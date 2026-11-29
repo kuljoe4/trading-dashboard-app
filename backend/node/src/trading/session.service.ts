@@ -48,6 +48,7 @@ import {
   formatValidationErrors,
 } from "../lib/logger";
 import { roundEight } from "../lib/math";
+import { applyConfigPatch } from "../lib/configPatch";
 import {
   CONFIG_LIMITS,
   EXIT_REASONS,
@@ -2600,13 +2601,16 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     partialConfig: Partial<SessionConfig>,
     ip?: string,
     userAgent?: string,
+    options?: { patch?: boolean; targetStrategyLabel?: string },
   ) {
     // Audit Item 13: Mutex/Promise chain to prevent race conditions during high-frequency config updates.
     // Scoped per-session to prevent global bottlenecks.
     const chain = this.updateSessionPromiseChains.get(id) || Promise.resolve();
 
     const next = chain
-      .then(() => this.executeUpdateSession(id, partialConfig, ip, userAgent))
+      .then(() =>
+        this.executeUpdateSession(id, partialConfig, ip, userAgent, options),
+      )
       .catch((e) => {
         // Log error but don't rethrow to avoid breaking the chain for subsequent updates.
         // We throw it inside a wrapper so the caller gets the error, but the chain itself recovers.
@@ -2631,6 +2635,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     partialConfig: Partial<SessionConfig>,
     ip?: string,
     userAgent?: string,
+    options?: { patch?: boolean; targetStrategyLabel?: string },
   ) {
     const queryRunner =
       this.sessionRepository.manager.connection.createQueryRunner();
@@ -2647,8 +2652,17 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
 
       if (!session) throw new NotFoundException("Session not found");
 
+      const useDeepPatch = Boolean(options?.patch || options?.targetStrategyLabel);
+      const baseLabel =
+        (typeof session.config?.strategy_label === "string" &&
+          session.config.strategy_label.trim()) ||
+        "Momentum Strategy";
+      const targetsBase =
+        !options?.targetStrategyLabel ||
+        options.targetStrategyLabel.trim() === baseLabel;
+
       // DATA-CONSISTENCY: Block modification of starting balances while session is running
-      if (this.sessionRunning && this.currentSessionId === id) {
+      if (this.sessionRunning && this.currentSessionId === id && targetsBase) {
         const startingBalanceFields = [
           "paper_starting_balance",
           "testnet_starting_balance",
@@ -2668,9 +2682,17 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       }
 
       // 1. Merge state instead of overwriting, strictly preserving the live mode and established paper mode
+      const mergedBase = useDeepPatch
+        ? applyConfigPatch(session.config || {}, partialConfig, {
+            targetStrategyLabel: options?.targetStrategyLabel,
+          })
+        : {
+            ...(session.config || {}),
+            ...partialConfig,
+          };
+
       const mergedConfig = {
-        ...(session.config || {}),
-        ...partialConfig,
+        ...mergedBase,
         trading_mode: session.tradingMode,
         paper_mode: session.paperMode,
       };
@@ -2728,7 +2750,13 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         actor: ip,
         ip,
         userAgent,
-        details: { partialConfig },
+        details: useDeepPatch
+          ? {
+              partialConfig,
+              patch: true,
+              targetStrategyLabel: options?.targetStrategyLabel || null,
+            }
+          : { partialConfig },
       });
 
       return { status: "updated", config: mergedConfig };

@@ -260,6 +260,45 @@ describe("SessionController", () => {
       expect("strategy_label" in passedConfig).toBe(false);
       expect("strategy_variants" in passedConfig).toBe(false);
     });
+
+    it("should forward patch and target_strategy_label options to sessionService.updateSession", async () => {
+      const mockReq = {
+        ip: "127.0.0.1",
+        headers: {},
+        body: {
+          config: { sl_distance_pct: 3.2 },
+          patch: true,
+          target_strategy_label: "Variant A",
+        },
+      } as any;
+      const sessionId = "550e8400-e29b-41d4-a716-446655440000";
+
+      await controller.updateSession(sessionId, mockReq.body, mockReq);
+      expect(sessionService.updateSession).toHaveBeenCalledWith(
+        sessionId,
+        expect.objectContaining({ sl_distance_pct: 3.2 }),
+        "127.0.0.1",
+        undefined,
+        { patch: true, targetStrategyLabel: "Variant A" },
+      );
+    });
+
+    it("should reject HTML injection in target_strategy_label", async () => {
+      const mockReq = {
+        ip: "127.0.0.1",
+        headers: {},
+        body: {
+          config: { sl_distance_pct: 3.2 },
+          patch: true,
+          target_strategy_label: "<script>alert(1)</script>",
+        },
+      } as any;
+      const sessionId = "550e8400-e29b-41d4-a716-446655440000";
+
+      await expect(
+        controller.updateSession(sessionId, mockReq.body, mockReq),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe("pauseSession DTO Whitelist Validation", () => {

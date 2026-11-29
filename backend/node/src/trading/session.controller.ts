@@ -279,12 +279,28 @@ export class SessionController {
       });
     }
 
-    return this.sessionService.updateSession(
-      id,
-      configInstance,
-      clientIp,
-      userAgent,
-    );
+    const updateOptions =
+      sessionDto.patch !== undefined || sessionDto.target_strategy_label !== undefined
+        ? {
+            patch: sessionDto.patch,
+            targetStrategyLabel: sessionDto.target_strategy_label,
+          }
+        : undefined;
+
+    return updateOptions
+      ? this.sessionService.updateSession(
+          id,
+          configInstance,
+          clientIp,
+          userAgent,
+          updateOptions,
+        )
+      : this.sessionService.updateSession(
+          id,
+          configInstance,
+          clientIp,
+          userAgent,
+        );
   }
 
   @Post("pause")

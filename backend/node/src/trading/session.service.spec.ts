@@ -1018,6 +1018,96 @@ describe('SessionService Validation', () => {
 
       await expect(service.updateSession(sessionId, partialConfig)).rejects.toThrow();
     });
+
+    it('should deep-merge nested maps and preserve variants when patch option is true', async () => {
+      const sessionId = 'patch-session-id';
+      const existingSession = {
+        id: sessionId,
+        tradingMode: 'paper',
+        paperMode: true,
+        config: {
+          strategy_label: 'Top 0.1% 1h 2.7sl',
+          trading_mode: 'paper',
+          paper_mode: true,
+          sl_distance_pct: 2.7,
+          signal_params: {
+            ema_fast_period: 9,
+            ema_slow_period: 21,
+            rsi_period: 14,
+          },
+          scanner_weights: {
+            momentum: 0.5,
+            volatility: 0.3,
+            trend: 0.2,
+          },
+          strategy_variants: [
+            { strategy_label: 'Variant Alpha', sl_distance_pct: 1.5, risk_pct_per_trade: 1.0 },
+          ],
+        },
+      };
+
+      mockQueryRunner.manager.findOne.mockResolvedValue(existingSession);
+
+      const result = await service.updateSession(
+        sessionId,
+        {
+          sl_distance_pct: 3.1,
+          signal_params: { ema_fast_period: 12, rsi_period: null },
+          scanner_weights: { momentum: 0.6 },
+        } as any,
+        '127.0.0.1',
+        undefined,
+        { patch: true },
+      );
+
+      expect(result.status).toBe('updated');
+      expect(result.config.sl_distance_pct).toBe(3.1);
+      expect(result.config.signal_params).toEqual({
+        ema_fast_period: 12,
+        ema_slow_period: 21,
+      });
+      expect(result.config.scanner_weights).toEqual({
+        momentum: 0.6,
+        volatility: 0.3,
+        trend: 0.2,
+      });
+      expect(result.config.strategy_variants).toHaveLength(1);
+      expect(result.config.trading_mode).toBe('paper');
+      expect(result.config.paper_mode).toBe(true);
+    });
+
+    it('should patch only the targeted variant when targetStrategyLabel is supplied', async () => {
+      const sessionId = 'patch-variant-id';
+      const existingSession = {
+        id: sessionId,
+        tradingMode: 'paper',
+        paperMode: true,
+        config: {
+          strategy_label: 'Base Strategy',
+          trading_mode: 'paper',
+          paper_mode: true,
+          sl_distance_pct: 2.7,
+          strategy_variants: [
+            { strategy_label: 'Variant Alpha', sl_distance_pct: 1.5, risk_pct_per_trade: 1.0 },
+          ],
+        },
+      };
+
+      mockQueryRunner.manager.findOne.mockResolvedValue(existingSession);
+
+      const result = await service.updateSession(
+        sessionId,
+        { sl_distance_pct: 2.2 } as any,
+        '127.0.0.1',
+        undefined,
+        { patch: true, targetStrategyLabel: 'Variant Alpha' },
+      );
+
+      expect(result.status).toBe('updated');
+      expect(result.config.sl_distance_pct).toBe(2.7);
+      expect(result.config.strategy_variants[0].sl_distance_pct).toBe(2.2);
+      expect(result.config.strategy_variants[0].risk_pct_per_trade).toBe(1.0);
+    });
   });
 
   describe('updateTradeConfig Validation', () => {

@@ -3,7 +3,7 @@ import { useSelectedEngine } from '../hooks/useSelectedEngine'
 import React, { useEffect, useMemo, useState, useId, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, Plus, Trash2, Save, FolderOpen, Search, Settings2, ShieldCheck, Clock, CheckCircle2, Check, Zap, XCircle, Activity, LayoutGrid, Briefcase, TrendingUp, Target, ArrowRight, Copy, RefreshCw, ClipboardPaste, Download, Upload, Info, AlertTriangle, Lock, Sparkles, Award, MoreHorizontal, MoreVertical, SlidersHorizontal, ChevronDown, ChevronRight, Layers, Edit3, Filter } from 'lucide-react'
+import { X, Plus, Trash2, Save, FolderOpen, Search, Settings2, ShieldCheck, Clock, CheckCircle2, Check, Zap, XCircle, Activity, LayoutGrid, Briefcase, TrendingUp, Target, ArrowRight, Copy, RefreshCw, ClipboardPaste, Download, Upload, Info, AlertTriangle, Lock, Sparkles, Award, MoreHorizontal, MoreVertical, SlidersHorizontal, ChevronDown, ChevronRight, Layers, Edit3, Filter, GitMerge } from 'lucide-react'
 import { cn, Btn, Tooltip, PaperBadge, DemoBadge, LiveBadge, CopyButton, VisuallyHidden, ModalAlertTicker, StatCard } from './ui/primitives'
 import { SmoothCollapse, SmoothSwap, MotionSegmentedPill } from './ui/SmoothMotion'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
@@ -12,9 +12,10 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ConfirmationModal } from './ConfirmationModal'
 import { PastWeekPromotionPanel } from './PastWeekPromotionPanel'
 import { CONFIG_LIMITS } from '../constants/configLimits'
-import { settingsAPI, presetsAPI, sessionAPI, smartOptimizerAPI } from '../api/client'
+import { settingsAPI, presetsAPI, sessionAPI, smartOptimizerAPI, sessionConfigAllowedKeys, formatApiErrorMessage } from '../api/client'
 import { useTradingStore } from '../store/trading'
 import { isSignalLayer } from '../utils/signalIdentity.js'
+import { analyzeConfigPatch, isLikelyPartialConfigPatch } from '../utils/configPatch.js'
 import { resolveStrategyConfig } from '../utils/strategyConfig.js'
 import {
   buildActiveConfigPromotionUpdate,
@@ -3919,6 +3920,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   const [showPasteOverlay, setShowPasteOverlay] = useState(false);
   const [pasteValue, setPasteValue] = useState('');
   const [pasteError, setPasteError] = useState(null);
+  const [pasteMode, setPasteMode] = useState('patch');
+  const [pasteModeManual, setPasteModeManual] = useState(false);
+  const [pasteTargetLabel, setPasteTargetLabel] = useState('__base__');
+  const [isPatchingLive, setIsPatchingLive] = useState(false);
   const [openSectionId, setOpenSectionId] = useState(() => {
     if (isEdit || initialEditingVariantIndex !== null) {
       return readStoredLastEditedLocation().sectionId;
@@ -5713,24 +5718,140 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
   }, [buildConfigToSave, addAlert]);
 
-  const handlePasteActiveFromClipboard = React.useCallback(async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text) {
-        addAlert({ level: 'warning', title: 'Clipboard Empty', message: 'No clipboard content found to paste.' });
-        return;
+  const getCanonicalCurrentConfig = React.useCallback(() => {
+    if (editingVariantIdx !== null) {
+      return coerceAndSanitizeConfig(cfg, true);
+    }
+    return buildConfigToSave();
+  }, [editingVariantIdx, cfg, buildConfigToSave]);
+
+  const applyParsedConfig = React.useCallback((parsed, mode = 'auto', options = {}) => {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Configuration JSON must be a JSON object.');
+    }
+
+    const effectiveMode = mode === 'auto'
+      ? (isLikelyPartialConfigPatch(parsed) ? 'patch' : 'replace')
+      : mode;
+
+    if (effectiveMode === 'patch') {
+      const currentCanonical = getCanonicalCurrentConfig();
+      const targetStrategyLabel = editingVariantIdx === null
+        ? (options.targetStrategyLabel || '__base__')
+        : null;
+      const analysis = analyzeConfigPatch(currentCanonical, parsed, {
+        allowedKeys: sessionConfigAllowedKeys,
+        isVariant: editingVariantIdx !== null,
+        targetStrategyLabel,
+      });
+
+      if (analysis.error) {
+        throw new Error(analysis.error);
       }
-      const parsed = JSON.parse(text);
-      const flattened = flattenConfig(parsed);
+
+      if (analysis.patchedKeyCount === 0) {
+        const ignoredMsg = analysis.unknownKeys.length > 0
+          ? ` Ignored unknown key(s): ${analysis.unknownKeys.slice(0, 5).join(', ')}.`
+          : '';
+        throw new Error(`No recognized configuration fields found in patch.${ignoredMsg}`);
+      }
+
+      const flattened = flattenConfig(analysis.mergedConfig);
+      hasUserLocalOverrideRef.current = true;
+      suppressDraftSaveRef.current = false;
       setCfg(flattened);
       setIsDirty(true);
+      setHasPendingSessionChanges(true);
       validate(flattened);
-      addAlert({ level: 'success', title: 'Pasted Configuration', message: 'Strategy configuration loaded successfully from clipboard.' });
+      if (!isEdit && editingVariantIdx === null) {
+        persistDraft(flattened, loadedPresetName);
+      }
+
+      const targetNote = analysis.resolvedTarget === 'variant'
+        ? ` on variant "${analysis.targetLabel}"`
+        : '';
+      const variantNote = analysis.resolvedTarget !== 'variant' && analysis.preservedVariantsCount > 0
+        ? ` (${analysis.preservedVariantsCount} variant(s) preserved)`
+        : '';
+      const unknownNote = analysis.unknownKeys.length > 0
+        ? ` Ignored ${analysis.unknownKeys.length} unknown key(s): ${analysis.unknownKeys.slice(0, 4).join(', ')}.`
+        : '';
+
+      addAlert({
+        level: analysis.unknownKeys.length > 0 ? 'warning' : 'success',
+        title: options.patchTitle || 'Configuration Patched',
+        message: `Merged ${analysis.patchedKeyCount} field(s)${targetNote}${variantNote}.${unknownNote}`,
+      });
+
+      return { mode: 'patch', analysis, flattened };
+    }
+
+    const flattened = flattenConfig(parsed);
+    hasUserLocalOverrideRef.current = true;
+    suppressDraftSaveRef.current = false;
+    setCfg(flattened);
+    setIsDirty(true);
+    setHasPendingSessionChanges(true);
+    validate(flattened);
+    if (!isEdit && editingVariantIdx === null) {
+      persistDraft(flattened, loadedPresetName);
+    }
+
+    addAlert({
+      level: 'success',
+      title: options.replaceTitle || 'Configuration Replaced',
+      message: options.replaceMessage || 'Full strategy configuration loaded.',
+    });
+
+    return { mode: 'replace', flattened };
+  }, [getCanonicalCurrentConfig, editingVariantIdx, validate, isEdit, persistDraft, loadedPresetName, addAlert]);
+
+  const handlePasteActiveFromClipboard = React.useCallback(async () => {
+    let text = '';
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      text = await navigator.clipboard.readText();
+    } catch (err) {
+      console.warn('[ConfigModal] Direct clipboard read unavailable, opening paste/patch editor:', err);
+      setPasteValue('');
+      setPasteError(null);
+      setPasteMode('patch');
+      setPasteModeManual(false);
+      setPasteTargetLabel('__base__');
+      setShowPasteOverlay(true);
+      addAlert({
+        level: 'info',
+        title: 'Clipboard Action',
+        message: 'Browser security requires manual paste. Patch / paste editor opened.',
+      });
+      return;
+    }
+
+    if (!text || !text.trim()) {
+      addAlert({ level: 'warning', title: 'Clipboard Empty', message: 'No clipboard content found to paste.' });
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(text);
+      applyParsedConfig(parsed, 'auto', {
+        patchTitle: 'Patched from Clipboard',
+        replaceTitle: 'Pasted Configuration',
+        replaceMessage: 'Strategy configuration loaded successfully from clipboard.',
+      });
     } catch (err) {
       console.error('[ConfigModal] Paste failed:', err);
-      addAlert({ level: 'error', title: 'Paste Failed', message: 'Invalid JSON strategy configuration in clipboard.' });
+      setPasteValue(text);
+      setPasteError(err.message);
+      setPasteMode('patch');
+      setPasteModeManual(false);
+      setPasteTargetLabel('__base__');
+      setShowPasteOverlay(true);
+      addAlert({ level: 'error', title: 'Paste Failed', message: err.message || 'Invalid JSON strategy configuration in clipboard.' });
     }
-  }, [addAlert, validate]);
+  }, [applyParsedConfig, addAlert]);
 
   const handleFileImport = React.useCallback((e) => {
     const file = e.target.files?.[0];
@@ -5771,20 +5892,20 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             addAlert({ level: 'error', title: 'Import Failed', message: 'No valid presets could be imported from file.' });
           }
         } else {
-          const flattened = flattenConfig(parsed);
-          setCfg(flattened);
-          setIsDirty(true);
-          validate(flattened);
-          addAlert({ level: 'success', title: 'Import Successful', message: 'Configuration imported from file.' });
+          applyParsedConfig(parsed, 'auto', {
+            patchTitle: 'Patch Imported from File',
+            replaceTitle: 'Import Successful',
+            replaceMessage: 'Configuration imported from file.',
+          });
         }
       } catch (err) {
         console.error('[ConfigModal] File import failed:', err);
-        addAlert({ level: 'error', title: 'Import Failed', message: 'Invalid JSON configuration file.' });
+        addAlert({ level: 'error', title: 'Import Failed', message: err.message || 'Invalid JSON configuration file.' });
       }
     };
     reader.readAsText(file);
     e.target.value = '';
-  }, [addAlert, validate, fetchPresets, presets]);
+  }, [applyParsedConfig, addAlert, fetchPresets, presets]);
 
   const toggleSelectPreset = React.useCallback((name) => {
     setSelectedPresetNames(prev => {
@@ -5871,6 +5992,15 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
   }, [selectedPresetNames, sessionActive, loadedPresetName, presetName, updateVariantsList, addAlert]);
 
+  const openPatchOverlay = React.useCallback(() => {
+    setPasteValue('');
+    setPasteError(null);
+    setPasteMode('patch');
+    setPasteModeManual(true);
+    setPasteTargetLabel('__base__');
+    setShowPasteOverlay(true);
+  }, []);
+
   const handlePasteConfig = React.useCallback(async () => {
     let text = '';
     let isPermissionError = false;
@@ -5888,11 +6018,14 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     if (isPermissionError) {
       setPasteValue('');
       setPasteError(null);
+      setPasteMode('patch');
+      setPasteModeManual(false);
+      setPasteTargetLabel('__base__');
       setShowPasteOverlay(true);
       addAlert({
         level: 'info',
         title: 'Clipboard Action',
-        message: 'Browser security requires manual paste. Fallback editor opened.'
+        message: 'Browser security requires manual paste. Patch / paste editor opened.'
       });
       return;
     }
@@ -5904,26 +6037,26 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
 
     try {
       const parsed = JSON.parse(text);
-      const flattened = flattenConfig(parsed);
-      hasUserLocalOverrideRef.current = true;
-      suppressDraftSaveRef.current = false;
-      setCfg(flattened);
-      setIsDirty(true);
-      setHasPendingSessionChanges(true);
-      validate(flattened);
-      addAlert({ level: 'success', title: 'Paste Successful', message: 'Configuration pasted from clipboard.' });
+      applyParsedConfig(parsed, 'auto', {
+        patchTitle: 'Patched from Clipboard',
+        replaceTitle: 'Paste Successful',
+        replaceMessage: 'Configuration pasted from clipboard.',
+      });
     } catch (err) {
       console.error('[ConfigModal] Direct paste JSON parse failed, opening fallback editor:', err);
       setPasteValue(text);
       setPasteError(err.message);
+      setPasteMode('patch');
+      setPasteModeManual(false);
+      setPasteTargetLabel('__base__');
       setShowPasteOverlay(true);
       addAlert({
         level: 'warn',
         title: 'Parse Failed',
-        message: 'Content is not valid JSON. Opening fallback editor to inspect.'
+        message: 'Content is not valid JSON. Opening patch / paste editor to inspect.'
       });
     }
-  }, [validate, addAlert]);
+  }, [applyParsedConfig, addAlert]);
 
   const handlePasteAreaChange = React.useCallback((val) => {
     setPasteValue(val);
@@ -5932,12 +6065,98 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       return;
     }
     try {
-      JSON.parse(val);
+      const parsed = JSON.parse(val);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setPasteError('Configuration JSON must be a JSON object ({ ... }).');
+        return;
+      }
       setPasteError(null);
+      if (!pasteModeManual) {
+        setPasteMode(isLikelyPartialConfigPatch(parsed) ? 'patch' : 'replace');
+      }
     } catch (err) {
       setPasteError(err.message);
     }
-  }, []);
+  }, [pasteModeManual]);
+
+  const pastePreview = useMemo(() => {
+    if (!showPasteOverlay || !pasteValue.trim() || pasteError) return null;
+    try {
+      const parsed = JSON.parse(pasteValue);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const currentCanonical = getCanonicalCurrentConfig();
+      const analysis = analyzeConfigPatch(currentCanonical, parsed, {
+        allowedKeys: sessionConfigAllowedKeys,
+        isVariant: editingVariantIdx !== null,
+        targetStrategyLabel: editingVariantIdx === null ? pasteTargetLabel : null,
+      });
+      return { parsed, analysis };
+    } catch {
+      return null;
+    }
+  }, [showPasteOverlay, pasteValue, pasteError, getCanonicalCurrentConfig, editingVariantIdx, pasteTargetLabel]);
+
+  const handlePatchAndSaveLive = React.useCallback(async () => {
+    if (!isEdit || !strategyId || !pastePreview?.analysis) return;
+    const { analysis } = pastePreview;
+    if (analysis.error || analysis.patchedKeyCount === 0) return;
+
+    const targetStrategyLabel =
+      editingVariantIdx !== null
+        ? cfg.strategy_label
+        : pasteTargetLabel !== '__base__'
+          ? pasteTargetLabel
+          : undefined;
+
+    setIsPatchingLive(true);
+    try {
+      const res = await sessionAPI.patch(strategyId, analysis.validPatch, {
+        targetStrategyLabel,
+      });
+      const authoritativeConfig = res?.data?.config || analysis.mergedConfig;
+      updateConfig(authoritativeConfig);
+
+      if (editingVariantIdx !== null) {
+        const updatedVariants = Array.isArray(authoritativeConfig?.strategy_variants)
+          ? authoritativeConfig.strategy_variants
+          : [];
+        const matchedVariant =
+          updatedVariants[editingVariantIdx] ||
+          updatedVariants.find(v => v?.strategy_label === cfg.strategy_label) ||
+          analysis.mergedConfig;
+        const flattenedVariant = flattenConfig(matchedVariant);
+        setCfg(flattenedVariant);
+        setBaseConfigBackup(flattenConfig(authoritativeConfig));
+        validate(flattenedVariant);
+      } else {
+        const flattenedRoot = flattenConfig(authoritativeConfig);
+        setCfg(flattenedRoot);
+        validate(flattenedRoot);
+      }
+
+      hasUserLocalOverrideRef.current = false;
+      setHasPendingSessionChanges(false);
+      setIsDirty(false);
+      addAlert({
+        level: 'success',
+        title: 'Live Patch Applied',
+        message: `Patched ${analysis.patchedKeyCount} field(s)${targetStrategyLabel ? ` on "${targetStrategyLabel}"` : ''} and saved live.`,
+      });
+      setShowPasteOverlay(false);
+      setPasteValue('');
+      setPasteError(null);
+    } catch (err) {
+      const msg = formatApiErrorMessage(err, 'Failed to apply live configuration patch');
+      setPasteError(msg);
+      addAlert({
+        level: 'error',
+        title: 'Live Patch Failed',
+        message: msg,
+      });
+    } finally {
+      setIsPatchingLive(false);
+    }
+  }, [isEdit, strategyId, pastePreview, editingVariantIdx, cfg.strategy_label, pasteTargetLabel, updateConfig, validate, addAlert]);
 
   const toggleVariant = React.useCallback((e, p) => {
     e.stopPropagation();
@@ -8474,12 +8693,15 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     exit={{ opacity: 0, height: 0 }}
                     className="overflow-hidden"
                   >
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 pb-0.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1 pb-0.5">
                       <Btn variant="ghost" onClick={handleCopyActiveToClipboard} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
                         <Copy size={12} className="mr-1.5" /> Copy active
                       </Btn>
                       <Btn variant="ghost" onClick={handlePasteActiveFromClipboard} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
                         <ClipboardPaste size={12} className="mr-1.5" /> Paste active
+                      </Btn>
+                      <Btn variant="ghost" onClick={openPatchOverlay} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
+                        <GitMerge size={12} className="mr-1.5" /> Patch JSON
                       </Btn>
                       <Btn variant="ghost" onClick={handleExportToFile} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
                         <Download size={12} className="mr-1.5" /> Export JSON
@@ -9049,7 +9271,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   className="w-9 h-9 flex items-center justify-center border border-border rounded-lg hover:bg-white/5 transition-all shrink-0"
                />
              </Tooltip>
-             <Tooltip content="Paste Configuration from Clipboard">
+             <Tooltip content="Paste or Patch Configuration from Clipboard">
                 <Btn
                   variant="ghost"
                   onClick={handlePasteConfig}
@@ -9057,6 +9279,16 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   className="w-9 h-9 p-0 flex items-center justify-center border border-border rounded-lg hover:bg-accent/5 hover:border-accent/40 transition-all shrink-0"
                 >
                   <ClipboardPaste size={14} className="text-dim group-hover:text-accent" />
+                </Btn>
+             </Tooltip>
+             <Tooltip content="Patch Configuration with Partial JSON">
+                <Btn
+                  variant="ghost"
+                  onClick={openPatchOverlay}
+                  aria-label="Patch Configuration with Partial JSON"
+                  className="w-9 h-9 p-0 flex items-center justify-center border border-border rounded-lg hover:bg-accent/5 hover:border-accent/40 transition-all shrink-0"
+                >
+                  <GitMerge size={14} className="text-dim group-hover:text-accent" />
                 </Btn>
              </Tooltip>
           </div>
@@ -9168,15 +9400,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               initial={{ scale: 0.95, y: 10 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.95, y: 10 }}
-              className="w-full max-w-lg bg-surface border border-border rounded-2xl shadow-2xl overflow-hidden p-5 flex flex-col gap-4"
+              className="w-full max-w-lg bg-surface border border-border rounded-2xl shadow-2xl overflow-hidden p-5 flex flex-col gap-3.5"
             >
               <div className="flex flex-col gap-2">
                 <div className="flex justify-between items-center">
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="w-8 h-8 rounded-lg bg-accent/10 flex items-center justify-center text-accent shrink-0">
-                      <ClipboardPaste size={16} />
+                      {pasteMode === 'patch' ? <GitMerge size={16} /> : <ClipboardPaste size={16} />}
                     </div>
-                    <h3 className="text-sm font-black uppercase tracking-tight truncate">Paste Configuration</h3>
+                    <h3 className="text-sm font-black uppercase tracking-tight truncate">
+                      {pasteMode === 'patch' ? 'Patch Configuration' : 'Replace Configuration'}
+                    </h3>
                     <InfoHelpButton
                       open={!!expandedHelpMap.paste_overlay_help}
                       onToggle={() => toggleHelpKey('paste_overlay_help')}
@@ -9192,7 +9426,60 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   </button>
                 </div>
                 {expandedHelpMap.paste_overlay_help && (
-                  <InfoDropdownBox>Direct clipboard fallback editor: paste strategy configuration JSON below to parse, validate, and apply to active fields.</InfoDropdownBox>
+                  <InfoDropdownBox>
+                    Paste a partial JSON patch to merge only specified fields (deep-merging nested maps like signal_params and scanner_weights while preserving omitted fields and variants), or switch to Replace All for a full config export.
+                  </InfoDropdownBox>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-border bg-background/70 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => { setPasteMode('patch'); setPasteModeManual(true); }}
+                    className={cn(
+                      "px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer",
+                      pasteMode === 'patch'
+                        ? "bg-accent text-white"
+                        : "text-dim hover:text-text"
+                    )}
+                  >
+                    Patch (Merge)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setPasteMode('replace'); setPasteModeManual(true); }}
+                    className={cn(
+                      "px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer",
+                      pasteMode === 'replace'
+                        ? "bg-accent text-white"
+                        : "text-dim hover:text-text"
+                    )}
+                  >
+                    Replace All
+                  </button>
+                </div>
+
+                {pasteMode === 'patch' && editingVariantIdx === null && activeVariants.length > 0 && (
+                  <label className="flex items-center gap-1.5 text-[11px] text-dim">
+                    <span className="font-semibold shrink-0">Target:</span>
+                    <select
+                      value={pasteTargetLabel}
+                      onChange={(e) => setPasteTargetLabel(e.target.value)}
+                      aria-label="Target Strategy for Patch"
+                      className="h-7 max-w-[200px] rounded-lg bg-background border border-border px-2 text-[11px] font-semibold text-text focus:outline-none focus:border-accent"
+                    >
+                      <option value="__base__">Base: {cfg.strategy_label || 'Momentum Strategy'}</option>
+                      {activeVariants.map((v, idx) => {
+                        const label = v?.strategy_label || `Variant ${idx + 1}`;
+                        return (
+                          <option key={`${label}-${idx}`} value={label}>
+                            Variant: {label}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
                 )}
               </div>
 
@@ -9201,9 +9488,13 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   <textarea
                     value={pasteValue}
                     onChange={(e) => handlePasteAreaChange(e.target.value)}
-                    placeholder='{ "strategy_label": "Scalp Momentum", ... }'
+                    placeholder={
+                      pasteMode === 'patch'
+                        ? '{ "sl_distance_pct": 2.7, "signal_params": { "ema_fast_period": 9 } }'
+                        : '{ "strategy_label": "Scalp Momentum", ... }'
+                    }
                     className={cn(
-                      "w-full h-48 bg-background border rounded-xl p-2.5 text-xs font-mono focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-all resize-none",
+                      "w-full h-44 bg-background border rounded-xl p-2.5 text-xs font-mono focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-all resize-none",
                       pasteError ? "border-red/40 focus:border-red focus-visible:ring-red" : pasteValue.trim() ? "border-green/40 focus:border-green focus-visible:ring-green" : "border-border focus:border-accent focus-visible:ring-accent"
                     )}
                     autoFocus
@@ -9211,44 +9502,124 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 </div>
                 <div className="flex items-center justify-between min-h-[20px]">
                   {pasteError ? (
-                    <span className="text-[10px] text-red font-bold flex items-center gap-1 uppercase">
-                      <AlertTriangle size={12} /> {pasteError}
+                    <span className="text-[10px] text-red font-bold flex items-center gap-1">
+                      <AlertTriangle size={12} className="shrink-0" /> {pasteError}
+                    </span>
+                  ) : pastePreview?.analysis?.error ? (
+                    <span className="text-[10px] text-red font-bold flex items-center gap-1">
+                      <AlertTriangle size={12} className="shrink-0" /> {pastePreview.analysis.error}
                     </span>
                   ) : pasteValue.trim() ? (
                     <span className="text-[10px] text-green font-bold flex items-center gap-1 uppercase">
-                      <CheckCircle2 size={12} /> Valid JSON Configuration
+                      <CheckCircle2 size={12} /> Valid JSON {pasteMode === 'patch' ? 'Patch' : 'Configuration'}
                     </span>
                   ) : (
                     <span className="text-[9px] text-dim font-bold uppercase tracking-wider">
-                      Awaiting clipboard input
+                      Awaiting JSON input
                     </span>
                   )}
                 </div>
+
+                {pastePreview?.analysis && !pastePreview.analysis.error && (
+                  <div className="rounded-xl border border-border/80 bg-background/60 px-3 py-2 text-[11px] flex flex-col gap-1.5">
+                    {pasteMode === 'patch' ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-text">
+                            {pastePreview.analysis.patchedKeyCount > 0
+                              ? `Merging ${pastePreview.analysis.patchedKeyCount} field(s) into "${pastePreview.analysis.targetLabel}"`
+                              : 'No recognized configuration keys in patch'}
+                          </span>
+                          {pastePreview.analysis.resolvedTarget !== 'variant' && pastePreview.analysis.preservedVariantsCount > 0 && (
+                            <span className="text-[10px] text-dim font-mono">
+                              {pastePreview.analysis.preservedVariantsCount} variant(s) preserved
+                            </span>
+                          )}
+                        </div>
+                        {pastePreview.analysis.detailedChanges.length > 0 && (
+                          <div className="text-[10px] font-mono text-dim truncate">
+                            {pastePreview.analysis.detailedChanges.slice(0, 6).map((c) => `${c.path}${c.action === 'removed' ? ' (remove)' : ''}`).join(', ')}
+                            {pastePreview.analysis.detailedChanges.length > 6
+                              ? ` +${pastePreview.analysis.detailedChanges.length - 6} more`
+                              : ''}
+                          </div>
+                        )}
+                        {pastePreview.analysis.unknownKeys.length > 0 && (
+                          <div className="text-[10px] text-amber-400 font-semibold flex items-center gap-1">
+                            <AlertTriangle size={11} className="shrink-0" />
+                            <span>
+                              Ignoring {pastePreview.analysis.unknownKeys.length} unknown key(s): {pastePreview.analysis.unknownKeys.slice(0, 4).join(', ')}
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-amber-300 font-semibold">
+                          Replace All overwrites omitted fields with defaults.
+                        </span>
+                        {pastePreview.analysis.isPartial && (
+                          <button
+                            type="button"
+                            onClick={() => { setPasteMode('patch'); setPasteModeManual(true); }}
+                            className="text-[10px] font-bold text-accent hover:underline shrink-0 cursor-pointer"
+                          >
+                            Switch to Patch
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
-              <div className="flex gap-2 justify-end">
+              <div className="flex flex-wrap gap-2 justify-end">
                 <Btn
                   variant="ghost"
                   onClick={() => { setShowPasteOverlay(false); setPasteValue(''); setPasteError(null); }}
-                  className="px-4 py-2 text-xs"
+                  className="px-3.5 py-2 text-xs"
                 >
                   Cancel
                 </Btn>
+                {isEdit && strategyId && pasteMode === 'patch' && (
+                  <Btn
+                    variant="ghost"
+                    loading={isPatchingLive}
+                    disabled={
+                      isPatchingLive ||
+                      !!pasteError ||
+                      !pasteValue.trim() ||
+                      !pastePreview?.analysis ||
+                      !!pastePreview.analysis.error ||
+                      pastePreview.analysis.patchedKeyCount === 0
+                    }
+                    onClick={handlePatchAndSaveLive}
+                    className="px-3.5 py-2 text-xs border border-accent/50 text-accent hover:bg-accent/10"
+                  >
+                    Patch & Save Live
+                  </Btn>
+                )}
                 <Btn
                   variant="primary"
-                  disabled={!!pasteError || !pasteValue.trim()}
+                  disabled={
+                    isPatchingLive ||
+                    !!pasteError ||
+                    !pasteValue.trim() ||
+                    (pasteMode === 'patch' && (
+                      !pastePreview?.analysis ||
+                      !!pastePreview.analysis.error ||
+                      pastePreview.analysis.patchedKeyCount === 0
+                    ))
+                  }
                   onClick={() => {
                     try {
                       const parsed = JSON.parse(pasteValue);
-                      const flattened = flattenConfig(parsed);
-                      hasUserLocalOverrideRef.current = true;
-                      suppressDraftSaveRef.current = false;
-                      setCfg(flattened);
-                      setIsDirty(true);
-                      setHasPendingSessionChanges(true);
-                      validate(flattened);
-                      if (!isEdit) persistDraft(flattened, loadedPresetName);
-                      addAlert({ level: 'success', title: 'Paste Successful', message: 'Configuration pasted and loaded.' });
+                      applyParsedConfig(parsed, pasteMode, {
+                        targetStrategyLabel: pasteTargetLabel,
+                        patchTitle: 'Patch Applied',
+                        replaceTitle: 'Configuration Replaced',
+                        replaceMessage: 'Configuration pasted and loaded.',
+                      });
                       setShowPasteOverlay(false);
                       setPasteValue('');
                       setPasteError(null);
@@ -9258,7 +9629,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   }}
                   className="px-4 py-2 text-xs bg-accent text-white"
                 >
-                  Apply Pasted Configuration
+                  {pasteMode === 'patch' ? 'Apply Patch' : 'Replace Configuration'}
                 </Btn>
               </div>
             </motion.div>

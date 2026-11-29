@@ -48,6 +48,23 @@ export class UpdateSessionDto {
   @Type(() => SessionConfig)
   @Transform(({ value, obj }) => retainExplicitKeys(value, obj?.config))
   config: SessionConfig;
+
+  @IsOptional()
+  @IsBoolean()
+  patch?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100, { message: "Target strategy label cannot exceed 100 characters" })
+  @Matches(/^[a-zA-Z0-9_\s.\-()><=%+,\[\]]*$/, {
+    message:
+      "Target strategy label can only contain alphanumeric characters, spaces, underscores, dots, hyphens, and safe descriptive characters like (), ><=, %, +, ,, and []",
+  })
+  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, {
+    message: "Target strategy label cannot contain HTML tags or tag-like structures",
+  })
+  target_strategy_label?: string;
 }
 
 export class AdoptPositionDto {

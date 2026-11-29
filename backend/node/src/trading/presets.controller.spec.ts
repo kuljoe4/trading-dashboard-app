@@ -194,6 +194,109 @@ describe("PresetsController", () => {
     });
   });
 
+  describe("patchPreset", () => {
+    it("should deep-merge partial config into existing preset without wiping omitted keys", async () => {
+      const existing = {
+        name: "Top 0.1% 1h 2.7sl",
+        config: {
+          strategy_label: "Top 0.1% 1h 2.7sl",
+          scan_interval: "1h",
+          sl_distance_pct: 2.7,
+          risk_pct_per_trade: 1.5,
+          signal_params: {
+            ema_dual: { fast_period: 9, slow_period: 21 },
+            rsi: { period: 14 },
+          },
+          strategy_variants: [
+            { strategy_label: "Variant A", sl_distance_pct: 2.0 },
+          ],
+        },
+      };
+      repo.findOne.mockResolvedValue(existing);
+      repo.save.mockClear();
+
+      const body = {
+        config: {
+          sl_distance_pct: 3.0,
+          signal_params: {
+            ema_dual: { fast_period: 12 },
+          },
+        },
+      };
+      const req = { ip: "127.0.0.1", headers: {}, body } as any;
+
+      const updated = await controller.patchPreset("Top 0.1% 1h 2.7sl", body as any, req);
+
+      expect(repo.save).toHaveBeenCalledTimes(1);
+      expect(updated.config.sl_distance_pct).toBe(3.0);
+      expect(updated.config.risk_pct_per_trade).toBe(1.5);
+      expect(updated.config.signal_params).toEqual({
+        ema_dual: { fast_period: 12, slow_period: 21 },
+        rsi: { period: 14 },
+      });
+      expect(updated.config.strategy_variants).toHaveLength(1);
+      expect(auditLog.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "PATCH_PRESET",
+          details: expect.objectContaining({ name: "Top 0.1% 1h 2.7sl" }),
+        }),
+      );
+    });
+
+    it("should patch a targeted variant inside a preset when target_strategy_label is provided", async () => {
+      const existing = {
+        name: "Portfolio Preset",
+        config: {
+          strategy_label: "Portfolio Preset",
+          sl_distance_pct: 2.5,
+          strategy_variants: [
+            { strategy_label: "Variant A", sl_distance_pct: 2.0, risk_pct_per_trade: 1.0 },
+          ],
+        },
+      };
+      repo.findOne.mockResolvedValue(existing);
+
+      const body = {
+        config: { sl_distance_pct: 3.5 },
+        target_strategy_label: "Variant A",
+      };
+      const req = { ip: "127.0.0.1", headers: {}, body } as any;
+
+      const updated = await controller.patchPreset("Portfolio Preset", body as any, req);
+      expect(updated.config.sl_distance_pct).toBe(2.5);
+      expect(updated.config.strategy_variants[0].sl_distance_pct).toBe(3.5);
+      expect(updated.config.strategy_variants[0].risk_pct_per_trade).toBe(1.0);
+    });
+
+    it("should reject unknown keys in preset patch config", async () => {
+      const body = { config: { unauthorized_key: 123 } };
+      const req = { ip: "127.0.0.1", headers: {}, body } as any;
+
+      await expect(
+        controller.patchPreset("Valid Preset", body as any, req),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it("should throw NotFoundException when patching a missing preset", async () => {
+      repo.findOne.mockResolvedValue(null);
+      const body = { config: { sl_distance_pct: 2.0 } };
+      const req = { ip: "127.0.0.1", headers: {}, body } as any;
+
+      await expect(
+        controller.patchPreset("Nonexistent Preset", body as any, req),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it("should reject malicious preset names in patchPreset", async () => {
+      const body = { config: { sl_distance_pct: 2.0 } };
+      const req = { ip: "127.0.0.1", headers: {}, body } as any;
+
+      await expect(
+        controller.patchPreset("../etc/passwd", body as any, req),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
   describe("CreateStrategyPresetDto Validation", () => {
     const { validate } = require("class-validator");
     const { CreateStrategyPresetDto } = require("./dto/strategy-preset.dto");

@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import crypto from 'crypto';
 import fs from 'fs';
 import { evaluateHtfEmaCrossFromCandles, pickBestRotationCandidate } from './frontend/src/utils/htfEmaCross.js';
+import { applyConfigPatch } from './frontend/src/utils/configPatch.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2355,22 +2356,33 @@ app.get('/session/list', (req, res) => {
 });
 
 app.patch('/session/:id', async (req, res) => {
-  const { config } = req.body || {};
+  const { config, patch, target_strategy_label } = req.body || {};
   if (req.params.id && req.params.id !== 'undefined' && req.params.id !== 'null') {
     state.strategyId = req.params.id;
   }
-  if (config && typeof config === 'object') {
-    state.config = deepMergeConfig(state.config, config);
-    if (config.strategy_label) {
+  if (config && typeof config === 'object' && !Array.isArray(config)) {
+    const useDeepPatch = Boolean(patch || target_strategy_label);
+    try {
+      if (useDeepPatch) {
+        state.config = applyConfigPatch(state.config, config, {
+          targetStrategyLabel: typeof target_strategy_label === 'string' ? target_strategy_label : undefined,
+        });
+      } else {
+        state.config = deepMergeConfig(state.config, config);
+      }
+    } catch (err: any) {
+      return res.status(400).json({ message: err?.message || 'Invalid configuration patch' });
+    }
+    if (!target_strategy_label && config.strategy_label) {
       state.strategyLabel = config.strategy_label;
     }
     enforceWatchlistLimit(state.config);
-    if (config.trading_mode === 'live') {
+    if (state.config.trading_mode === 'live') {
       state.config.paper_mode = false;
       await syncLiveAccountBaseline();
     }
     saveSessionStateToDisk();
-    addLog('Updated session configuration');
+    addLog(useDeepPatch ? 'Patched session configuration' : 'Updated session configuration');
     broadcast({ type: 'status', ...getStatusSnapshot() });
   }
   res.json({ status: 'updated', success: true, config: state.config });
@@ -2934,6 +2946,37 @@ app.post('/presets', (req, res) => {
   saveSessionStateToDisk();
   addLog(`Saved strategy preset "${normalizedName}"`);
   res.json({ success: true, preset: newPreset });
+});
+
+app.patch('/presets/:name', (req, res) => {
+  const name = decodeURIComponent(req.params.name || '').trim();
+  if (!name || name.length > 100 || /<[a-zA-Z!/]/.test(name) || !/^[a-zA-Z0-9_\s.\-()><=%+,\[\]]+$/.test(name)) {
+    return res.status(400).json({ message: 'Invalid preset name' });
+  }
+  const { config, target_strategy_label } = req.body || {};
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    return res.status(400).json({ message: 'Patch config object is required' });
+  }
+  const existingIdx = state.presets.findIndex(
+    p => p?.name && p.name.trim() === name
+  );
+  if (existingIdx === -1) {
+    return res.status(404).json({ message: `Preset with name "${name}" not found` });
+  }
+  try {
+    const merged = applyConfigPatch(state.presets[existingIdx].config || {}, config, {
+      targetStrategyLabel: typeof target_strategy_label === 'string' ? target_strategy_label : undefined,
+    });
+    state.presets[existingIdx] = {
+      ...state.presets[existingIdx],
+      config: merged,
+    };
+    saveSessionStateToDisk();
+    addLog(`Patched strategy preset "${name}"`);
+    return res.json(state.presets[existingIdx]);
+  } catch (err: any) {
+    return res.status(400).json({ message: err?.message || 'Failed to patch preset' });
+  }
 });
 
 app.delete('/presets/:name', (req, res) => {

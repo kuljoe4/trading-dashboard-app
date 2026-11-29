@@ -409,6 +409,16 @@ export const createSessionAPI = (apiInstance = api) => ({
     }
   }),
   update: (id, config) => apiInstance.patch(`/session/${id}`, { config: sanitizeSessionConfig(config) }),
+  patch: (id, patchConfig, options = {}) => {
+    const body = {
+      config: sanitizeSessionConfig(patchConfig),
+      patch: true,
+    };
+    if (typeof options?.targetStrategyLabel === 'string' && options.targetStrategyLabel.trim()) {
+      body.target_strategy_label = options.targetStrategyLabel.trim();
+    }
+    return apiInstance.patch(`/session/${id}`, body);
+  },
   pause: (paused, strategyLabel) => apiInstance.post('/session/pause', { paused, strategyLabel }),
   delete: (id) => apiInstance.delete(`/session/${id}`),
   rateLimit: () => apiInstance.get('/session/binance/rate-limit'),
@@ -454,6 +464,13 @@ export const presetsAPI = {
       body.overwrite = options.overwrite;
     }
     return api.post('/presets', body);
+  },
+  patch: (name, patchConfig, options = {}) => {
+    const body = { config: sanitizeSessionConfig(patchConfig) };
+    if (typeof options?.targetStrategyLabel === 'string' && options.targetStrategyLabel.trim()) {
+      body.target_strategy_label = options.targetStrategyLabel.trim();
+    }
+    return api.patch(`/presets/${encodeURIComponent(name)}`, body);
   },
   delete: (name) => api.delete(`/presets/${encodeURIComponent(name)}`),
 }

@@ -668,10 +668,12 @@ export function buildStrategyNarrative({
   }
 
   if (effectiveGate && effectiveGate !== 'ACTIVE' && effectiveGate !== 'OK') {
+    const baseDetail = effectiveReason || 'Entry orders throttled until portfolio/frequency gate clears.';
+    const normalized = baseDetail.endsWith('.') ? baseDetail : `${baseDetail}.`;
     return {
       tone: 'danger',
       headline: `Blocked at Risk Guard (${effectiveGate.toUpperCase()})`,
-      detail: effectiveReason || 'Entry orders throttled until portfolio/frequency gate clears.',
+      detail: `${normalized} Scanning & new entries are paused while open positions remain monitored.`,
       when: gateUpdatedAt ? `Triggered ${formatClockTime(gateUpdatedAt)} (${formatTimeAgo(gateUpdatedAt)})` : `Stream ${streamAgeSec}s`,
     };
   }

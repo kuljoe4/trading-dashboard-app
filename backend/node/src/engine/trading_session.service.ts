@@ -33,7 +33,7 @@ import {
 } from "../models/constants";
 import { VariantAnalyticsService } from "./variant-analytics.service";
 import { EngineBroadcasterService } from "./engine-broadcaster.service";
-import { GatingService } from "./gating.service";
+import { GatingService, isGatingState } from "./gating.service";
 import { MaintenanceService } from "./maintenance.service";
 import { AuditLogService } from "../trading/audit-log.service";
 import { TradeSerializationDto } from "../trading/dto/trade-serialization.dto";
@@ -104,13 +104,19 @@ export class TradingSessionService implements OnApplicationShutdown {
     const now = Date.now();
     const dropCooldownMs = 90000;
 
+    const activeKnifeTradesCount = this.positionTracker.activeList().filter((t: any) => t.is_knife).length;
+
     for (let i = 0; i < strategyConfigs.length; i++) {
       const sc = strategyConfigs[i];
       const label = sc.strategy_label || "Momentum Strategy";
       const isPaused = this.sessionState.isStrategyPaused
         ? this.sessionState.isStrategyPaused(label)
         : Boolean(this.sessionState.pausedStrategies?.has(label));
-      if (isPaused) continue;
+      if (isPaused || this.isStrategyGatedForScan(sc, label, activeKnifeTradesCount)) {
+        // Clear previous near-target map when paused/gated so entering a gate doesn't spam fake candidate removal logs
+        this.nearTargetCandidatesByStrategy.delete(label);
+        continue;
+      }
 
       const opps = scannerData[i]?.opportunities || [];
       const currentSymbols = new Set<string>();
@@ -322,6 +328,21 @@ export class TradingSessionService implements OnApplicationShutdown {
   isGated(): boolean {
     return this.sessionState.isGated();
   }
+  private isStrategyGatedForScan(
+    sc: SessionConfig,
+    label: string,
+    activeKnifeTradesCount: number,
+  ): boolean {
+    const gateInfo = this.sessionState.strategyGateStates?.get(label);
+    const effectiveGateState = gateInfo
+      ? gateInfo.gateState
+      : (label === (this.config?.strategy_label || "Momentum Strategy") ? this.sessionState.gateState : null);
+    if (!isGatingState(effectiveGateState)) return false;
+    const allowKnifeGatedBypass =
+      (sc.allow_knife_when_gated ?? false) && activeKnifeTradesCount === 0;
+    return !allowKnifeGatedBypass;
+  }
+
   private areAllStrategiesGated(activeTrades = this.positionTracker.activeList()): boolean {
     if (this.sessionState.paused) return true;
     const strategyConfigs = this.getStrategyConfigs();
@@ -330,16 +351,6 @@ export class TradingSessionService implements OnApplicationShutdown {
       this.sessionState.strategyGateStates &&
       this.sessionState.strategyGateStates.size > 0
     ) {
-      const GATING_STATES = new Set([
-        "max_trades",
-        "sl_guard",
-        "max_trades_period",
-        "max_trades_24h",
-        "sleeping",
-        "risk_pct",
-        "tod_risk",
-        "risk",
-      ]);
       const activeKnifeTradesCount = activeTrades.filter((t: any) => t.is_knife).length;
       for (const sc of strategyConfigs) {
         const label = sc.strategy_label || "Momentum Strategy";
@@ -348,7 +359,7 @@ export class TradingSessionService implements OnApplicationShutdown {
           : Boolean(this.sessionState.pausedStrategies?.has(label));
         if (isPaused) continue;
         const gateInfo = this.sessionState.strategyGateStates.get(label);
-        const isScGated = Boolean(gateInfo?.gateState && GATING_STATES.has(gateInfo.gateState));
+        const isScGated = isGatingState(gateInfo?.gateState);
         const allowKnifeGatedBypass =
           (sc.allow_knife_when_gated ?? false) && activeKnifeTradesCount === 0;
         if (!isScGated || allowKnifeGatedBypass) {
@@ -772,10 +783,20 @@ export class TradingSessionService implements OnApplicationShutdown {
           configByLabel.set(sc.strategy_label || "Momentum Strategy", sc);
         }
 
+        const pulseKnifeCount = activeTrades.filter((t: any) => t.is_knife).length;
         for (let vIdx = 0; vIdx < this.lastVariantScannerResults.length; vIdx++) {
           const vEntry = this.lastVariantScannerResults[vIdx];
           if (!vEntry || !Array.isArray(vEntry.opportunities) || vEntry.opportunities.length === 0) continue;
-          const sc = configByLabel.get(vEntry.strategy_label || "Momentum Strategy") || this.config;
+          const vLabel = vEntry.strategy_label || "Momentum Strategy";
+          const sc = configByLabel.get(vLabel) || this.config;
+          const isVPaused = this.sessionState.isStrategyPaused
+            ? this.sessionState.isStrategyPaused(vLabel)
+            : Boolean(this.sessionState.pausedStrategies?.has(vLabel));
+          if (isVPaused || this.isStrategyGatedForScan(sc, vLabel, pulseKnifeCount)) {
+            vEntry.opportunities = [];
+            anyCandidateChanged = true;
+            continue;
+          }
           const scanTf = sc.scan_interval || "1m";
           const lookback = Math.max(1, Number(sc.scan_lookback || 1));
           const limit = Math.min(ENGINE_CONSTANTS.SCANNER_MAX_RESULTS || 15, vEntry.opportunities.length);
@@ -966,9 +987,26 @@ export class TradingSessionService implements OnApplicationShutdown {
     let baseGateState: string | null = null;
     let baseGateReason: string | null = null;
     let baseRiskResult: any = null;
+    const prevStrategyGates = new Map<string, { gateState: string | null; gateReason: string | null; updatedAt?: number | null }>();
+    if (this.sessionState.strategyGateStates) {
+      for (const [k, v] of this.sessionState.strategyGateStates.entries()) {
+        prevStrategyGates.set(k, {
+          gateState: v?.gateState ?? null,
+          gateReason: v?.gateReason ?? null,
+          updatedAt: v?.updatedAt ?? null,
+        });
+      }
+    }
+
+    const activeLabels = new Set<string>();
+    let anyStrategyGateStateChanged = false;
+    const changedVariantTransitions: Array<{ label: string; prev: string | null; next: string | null; reason: string }> = [];
+    const gateEvalNow = Date.now();
+    const baseLabel = this.config.strategy_label || 'Momentum Strategy';
 
     for (const sc of strategyConfigs) {
       const label = sc.strategy_label || 'Momentum Strategy';
+      activeLabels.add(label);
       const isInsideWindow = this.gatingService.isInsideTradingWindow(sc);
       const riskResult = this.riskEngine.canEnter(
         activeTrades,
@@ -992,23 +1030,43 @@ export class TradingSessionService implements OnApplicationShutdown {
 
       if (!isInsideWindow && !hasUnscheduledMonitors) {
         gateState = "sleeping";
+        gateReason = "Outside configured trading window";
       } else if (!riskResult.canEnter) {
         if (!riskResult.reason.includes("Max open trades for")) {
           gateState = this.gatingService.mapGateState(riskResult.reason);
         }
+        gateReason = riskResult.reason;
+      } else {
+        gateReason = riskResult.reason;
       }
 
-      gateReason = riskResult.reason;
+      const prevEntry = prevStrategyGates.get(label);
+      const labelGateChanged = (prevEntry?.gateState ?? null) !== gateState;
+      const updatedAt = labelGateChanged ? gateEvalNow : (prevEntry?.updatedAt ?? gateEvalNow);
+
+      if (labelGateChanged) {
+        anyStrategyGateStateChanged = true;
+        if (label !== baseLabel) {
+          changedVariantTransitions.push({
+            label,
+            prev: prevEntry?.gateState ?? null,
+            next: gateState,
+            reason: gateReason || "OK",
+          });
+        }
+      }
 
       if (this.sessionState.strategyGateStates) {
         this.sessionState.strategyGateStates.set(label, {
           gateState,
           gateReason,
           isAdaptiveTightened: riskResult.isAdaptiveTightened || false,
+          nextSlotTs: riskResult.nextSlotTs ?? null,
+          updatedAt,
         });
       }
 
-      if (label === (this.config.strategy_label || 'Momentum Strategy')) {
+      if (label === baseLabel) {
         baseGateState = gateState;
         baseGateReason = gateReason;
         baseRiskResult = riskResult;
@@ -1016,8 +1074,18 @@ export class TradingSessionService implements OnApplicationShutdown {
       }
     }
 
+    // Prune stale gate state entries for removed/disabled strategy variants
+    if (this.sessionState.strategyGateStates) {
+      for (const existingLabel of Array.from(this.sessionState.strategyGateStates.keys())) {
+        if (!activeLabels.has(existingLabel)) {
+          this.sessionState.strategyGateStates.delete(existingLabel);
+          anyStrategyGateStateChanged = true;
+        }
+      }
+    }
+
     this.sessionState.gateState = baseGateState;
-    const riskResultToUse = baseRiskResult || { reason: 'OK', isAdaptiveTightened: false, nextSlotTs: null };
+    const riskResultToUse = baseRiskResult || { reason: baseGateReason || 'OK', isAdaptiveTightened: false, nextSlotTs: null };
 
     const shouldHibernate = this.areAllStrategiesGated(activeTrades) && activeTrades.length === 0;
 
@@ -1101,9 +1169,19 @@ export class TradingSessionService implements OnApplicationShutdown {
     const prevReason = this.sessionState.gateReason;
     this.sessionState.gateReason = riskResultToUse.reason;
 
+    for (const tr of changedVariantTransitions) {
+      const msg = `[Gating] Strategy "${tr.label}" changed: ${tr.prev || "ACTIVE"} -> ${tr.next || "ACTIVE"}. Reason: ${tr.reason}`;
+      this.logger.log(msg);
+      this.eventEmitter.emit(ENGINE_EVENTS.LOG_MESSAGE, {
+        msg,
+        level: "info",
+      });
+    }
+
     if (
       this.sessionState.gateState !== prevGateState ||
-      riskResultToUse.reason !== prevReason
+      riskResultToUse.reason !== prevReason ||
+      anyStrategyGateStateChanged
     ) {
       if (this.sessionState.gateState !== prevGateState) {
         const now = Date.now();
@@ -1125,6 +1203,7 @@ export class TradingSessionService implements OnApplicationShutdown {
       const now = Date.now();
       if (
         this.sessionState.gateState !== prevGateState ||
+        anyStrategyGateStateChanged ||
         now - this._lastGateBroadcastTs > 5000
       ) {
         this._lastGateBroadcastTs = now;
@@ -1133,16 +1212,15 @@ export class TradingSessionService implements OnApplicationShutdown {
           reason: riskResultToUse.reason,
           isAdaptiveTightened: riskResultToUse.isAdaptiveTightened,
           nextSlotTs: riskResultToUse.nextSlotTs,
+          strategy_gate_states: this.engineBroadcaster.serializeStrategyGateStates(),
           scannerPaused:
-            this.areAllStrategiesGated(activeTrades) &&
-            (this.sessionState.gateState === "max_trades" ||
-              this.sessionState.gateState === "sl_guard" ||
-              this.sessionState.gateState === "max_trades_period" ||
-              this.sessionState.paused),
+            this.areAllStrategiesGated(activeTrades) ||
+            this.sessionState.hibernating,
         });
       }
 
-      // BOLT: Allow watchlist updates during hibernation if in light sleep to prevent "drop to zero" bug
+      // BOLT: Allow watchlist updates during hibernation if in light sleep to prevent "drop to zero" bug.
+      // Trigger on ANY base or variant gate transition so gated variants' WS klines are immediately released.
       const hibMode = this.config.hibernation_mode || "adaptive";
       if (!this.sessionState.hibernating || hibMode === "light") {
         this.eventEmitter.emit(
@@ -1274,9 +1352,10 @@ export class TradingSessionService implements OnApplicationShutdown {
       }
 
       this.monitoringService.setLoopStage("SCANNING");
+      const activeKnifeTradesCountForScan = activeTrades.filter((t: any) => t.is_knife).length;
       for (const sc of strategyConfigs) {
         const label = sc.strategy_label || "Momentum Strategy";
-        if (isPausedLabel(label)) continue;
+        if (isPausedLabel(label) || this.isStrategyGatedForScan(sc, label, activeKnifeTradesCountForScan)) continue;
         const sig = this.scanSignature(sc);
         if (!opportunitiesBySignature.has(sig))
           opportunitiesBySignature.set(sig, this.momentumScanner.scan(sc, activePositionSymbols));
@@ -1285,7 +1364,7 @@ export class TradingSessionService implements OnApplicationShutdown {
       }
       const scannerData = strategyConfigs.map((c) => {
         const label = c.strategy_label || "Momentum Strategy";
-        if (isPausedLabel(label)) {
+        if (isPausedLabel(label) || this.isStrategyGatedForScan(c, label, activeKnifeTradesCountForScan)) {
           return {
             strategy_label: label,
             opportunities: [],
@@ -1404,7 +1483,7 @@ export class TradingSessionService implements OnApplicationShutdown {
 
         // Check if strategy gating is active
         const gateInfo = this.sessionState.strategyGateStates ? this.sessionState.strategyGateStates.get(label) : null;
-        const isGated = ['max_trades', 'sl_guard', 'max_trades_period', 'sleeping', 'risk_pct', 'tod_risk', 'risk'].includes(gateInfo?.gateState || '');
+        const isGated = isGatingState(gateInfo?.gateState);
 
         // Allow gated scan evaluating candidate entries if allow_knife_when_gated is active and 0 active knife trades exist
         const activeKnifeTradesCount = this.positionTracker.activeList().filter(t => t.is_knife).length;
@@ -1591,10 +1670,8 @@ export class TradingSessionService implements OnApplicationShutdown {
       agreementRequired: this.sessionState.agreementRequired,
       tradfiAgreementRequired: this.sessionState.tradfiAgreementRequired,
       scannerPaused:
-        this.sessionState.gateState === "max_trades" ||
-        this.sessionState.gateState === "sl_guard" ||
-        this.sessionState.gateState === "max_trades_period" ||
-        this.sessionState.paused,
+        this.areAllStrategiesGated() ||
+        this.sessionState.hibernating,
       activeTrades: serializedActiveTrades,
       scannerResults: this.lastScannerResults,
       variant_opportunities: this.lastVariantScannerResults,
@@ -1891,10 +1968,8 @@ export class TradingSessionService implements OnApplicationShutdown {
       nextSlotTs: lastRisk?.nextSlotTs,
       apiStatus: this.sessionState.apiStatus,
       scannerPaused:
-        this.sessionState.gateState === "max_trades" ||
-        this.sessionState.gateState === "sl_guard" ||
-        this.sessionState.gateState === "max_trades_period" ||
-        this.sessionState.paused,
+        this.areAllStrategiesGated() ||
+        this.sessionState.hibernating,
       history: this.sessionState.closedTrades
         .slice(0, 50)
         .map((t) =>

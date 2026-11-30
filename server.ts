@@ -2068,8 +2068,9 @@ function printStartupChecklistToConsole(cl: any) {
   }
 
   console.log(`${thinLine}`);
-  const statusStr = cl.ready ? '✅ READY FOR TRADING' : '❌ NOT READY (FAILURES DETECTED)';
-  console.log(`  VERDICT: ${statusStr} (${cl.summary.passed}/${cl.summary.total} Passed, ${cl.summary.warnings} Warnings, ${cl.summary.failed} Failed)`);
+  const statusStr = cl.ready ? '✅ READY FOR TRADING' : '❌ NOT READY (ISSUES DETECTED)';
+  const failedSuffix = cl.summary.failed > 0 ? `, ${cl.summary.failed} Failed` : '';
+  console.log(`  VERDICT: ${statusStr} (${cl.summary.passed}/${cl.summary.total} Passed, ${cl.summary.warnings} Warnings${failedSuffix})`);
   console.log(`  WEBSOCKET: ws://0.0.0.0:3000/session/ws  |  REST API: http://0.0.0.0:3000`);
   console.log(`${line}\n`);
 

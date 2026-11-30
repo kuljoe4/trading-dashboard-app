@@ -12,19 +12,20 @@ const preloadScannerOverlay = () => {
   import('./ScannerOverlay');
 };
 
-export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embedded = false }) => {
+export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embedded = false, strategyPaused = false, pauseReason = '' }) => {
   const { activeTrades, scannerPaused, hibernating } = useTradingStore(state => ({
     activeTrades: state.activeTrades || [],
     scannerPaused: state.scannerPaused,
     hibernating: state.hibernating
   }), shallow);
 
+  const isScanningHalted = Boolean(strategyPaused || scannerPaused || hibernating);
   const threshold = config?.scan_pct_threshold || 2
   const top = (scannerResults || []).slice(0, 5)
   // Pre-allocate 5 slots to prevent layout shift
   const placeholders = Array.from({ length: Math.max(0, 5 - top.length) })
 
-  const regimeInfo = getMarketRegimeInfo(scannerResults, config, { scannerPaused, hibernating });
+  const regimeInfo = getMarketRegimeInfo(scannerResults, config, { scannerPaused: isScanningHalted, hibernating });
 
   const getOppProximity = (opp) => calculateOpportunityProximity(opp, config);
 
@@ -57,7 +58,7 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
 
       <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-x-hidden">
         {top.length === 0 && placeholders.length === 5 ? (
-          !scannerPaused && !hibernating ? (
+          !isScanningHalted ? (
             <div className="flex flex-col flex-1 justify-between">
               <ScannerPreviewRowsSkeleton rows={4} />
               <div className="px-3 py-1.5 border-t border-border/25 bg-surface/20 flex items-center justify-between text-[9.5px] font-mono text-dim">
@@ -67,13 +68,13 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
             </div>
           ) : (
             <div className="h-full p-4 flex flex-col items-center justify-center text-center bg-surface/10 gap-2">
-              <div className="w-8 h-8 rounded-full bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
-                <Turtle size={16} />
+              <div className="w-8 h-8 rounded-full bg-amber/10 border border-amber/25 flex items-center justify-center text-amber">
+                <PauseCircle size={16} />
               </div>
               <div className="flex flex-col gap-0.5 max-w-sm">
-                <span className="text-[10.5px] font-black uppercase tracking-wider text-cyan-400">No Active Candidates</span>
+                <span className="text-[10.5px] font-black uppercase tracking-wider text-amber">Scanning Paused</span>
                 <p className="text-[9.5px] font-medium text-dim leading-snug">
-                  {regimeInfo.guidance}
+                  {pauseReason || regimeInfo.guidance}
                 </p>
               </div>
             </div>

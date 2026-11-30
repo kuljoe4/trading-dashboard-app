@@ -23,6 +23,7 @@ import { useNow } from '../hooks/useNow';
 import { useDelayedActive } from '../hooks/useDelayedActive';
 import { cn } from './ui/primitives';
 import { MOTION_EASE, SmoothCollapse } from './ui/SmoothMotion';
+import { isGatingState, formatGateWaitDuration } from '../utils/gating';
 
 const TONE_STYLES = {
   red: {
@@ -61,7 +62,11 @@ const GATE_COPY = {
   },
   max_trades_period: {
     title: 'Trade pace limit reached',
-    detail: 'Waiting for the next trading window before opening new trades.',
+    detail: 'Scanning and new entries are paused until the next trading window opens.',
+  },
+  max_trades_24h: {
+    title: 'Daily 24h trade limit reached',
+    detail: 'Scanning and new entries are paused until the next 24h rolling slot opens.',
   },
   sl_guard: {
     title: 'Loss protection active',
@@ -484,23 +489,23 @@ export const PersistentAlertBanner = () => {
       });
     }
 
-    // 7. Trading gates, pause & power saver (never mounts solely for transient background resume)
-    if (gateState || scannerPaused) {
+    // 7. Trading gates, pause & power saver (never mounts solely for transient background resume or per-symbol rejects)
+    if (isGatingState(gateState) || scannerPaused || hibernating) {
       const nextSlotSec = nextSlotTs ? Math.max(0, Math.ceil((nextSlotTs - now) / 1000)) : null;
-      const waitTimeStr =
-        nextSlotSec !== null
-          ? nextSlotSec > 60
-            ? `${Math.ceil(nextSlotSec / 60)}m`
-            : `${nextSlotSec}s`
-          : '';
-      const totalPeriodSec = Math.max(1, (config?.trades_period_min || 60) * 60);
+      const waitTimeStr = formatGateWaitDuration(nextSlotSec);
+      const totalPeriodSec = gateState === 'max_trades_24h'
+        ? 24 * 3600
+        : Math.max(1, (config?.trades_period_min || 60) * 60);
       const progressPct =
         nextSlotSec !== null && nextSlotSec > 0
           ? Math.min(100, Math.max(0, (nextSlotSec / totalPeriodSec) * 100))
           : 0;
 
       const isGatedIdle =
-        (gateState === 'sleeping' || gateState === 'max_trades_period' || gateState === 'sl_guard') &&
+        (gateState === 'sleeping' ||
+          gateState === 'max_trades_period' ||
+          gateState === 'max_trades_24h' ||
+          gateState === 'sl_guard') &&
         activeTradesCount === 0;
 
       const activeCopy = hibernating
@@ -513,8 +518,8 @@ export const PersistentAlertBanner = () => {
               title: 'Trade pace limit reached',
               detail:
                 nextSlotSec !== null
-                  ? 'Waiting for the next trade slot to open.'
-                  : 'Waiting for the next trading window before opening new trades.',
+                  ? 'Scanning and new entries are paused until the next trade slot opens.'
+                  : 'Scanning and new entries are paused until the next trading window.',
             }
           : GATE_COPY[gateState] ||
             (scannerPaused
@@ -524,7 +529,7 @@ export const PersistentAlertBanner = () => {
       const friendlyReason =
         gateReason &&
         gateReason !== 'OK' &&
-        !/^(max_trades|sl_guard|risk_pct|tod_risk|sleeping|paused)$/i.test(String(gateReason).trim())
+        !/^(max_trades|max_trades_period|max_trades_24h|sl_guard|risk_pct|tod_risk|sleeping|paused)$/i.test(String(gateReason).trim())
           ? String(gateReason)
           : '';
 

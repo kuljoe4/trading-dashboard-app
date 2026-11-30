@@ -229,8 +229,9 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
     );
 
     assert.ok(
-      alertBannerSource.includes('if (gateState || scannerPaused)') &&
-      !alertBannerSource.includes('if (gateState || scannerPaused || isSyncingOnResume)'),
+      (alertBannerSource.includes('if (gateState || scannerPaused)') ||
+        alertBannerSource.includes('if (isGatingState(gateState) || scannerPaused')) &&
+      !alertBannerSource.includes('isSyncingOnResume)'),
       'Unified top strip must not mount a gate notice solely for transient resume feedback'
     );
 

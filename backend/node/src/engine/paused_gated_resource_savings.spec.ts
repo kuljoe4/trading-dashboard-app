@@ -180,4 +180,66 @@ describe('Paused & Gated Strategy Resource Savings Spec', () => {
     expect(mockPositionTracker.checkTrailingStop).toHaveBeenCalledWith('BTCUSDT', 100, expect.anything());
     expect(mockPositionTracker.checkExitConditions).toHaveBeenCalledWith('BTCUSDT', 100, expect.anything(), '5m');
   });
+
+  it('4. should fast-fail and skip signal evaluation when strategy is gated on max_trades_24h', async () => {
+    const config = Object.assign(new SessionConfig(), {
+      paper_mode: true,
+      strategy_label: 'EMA14 5m 3R',
+      scan_interval: '5m',
+      allow_knife_when_gated: false,
+    });
+
+    mockSessionState.isStrategyPaused.mockReturnValue(false);
+    mockSessionState.strategyGateStates = new Map([
+      ['EMA14 5m 3R', { gateState: 'max_trades_24h', gateReason: 'Rolling 24h limit reached (12/12). Next slot in ~12.7h.' }],
+    ]);
+
+    const opportunities = [
+      { symbol: 'EVAAUSDT', direction: 'short', score: 95 },
+      { symbol: 'EULUSDT', direction: 'short', score: 90 },
+      { symbol: 'GRVTUSDT', direction: 'short', score: 85 },
+    ];
+
+    await executionService.processEntries(opportunities, config, 'EMA14 5m 3R');
+
+    expect(mockSignalEngine.checkEntry).not.toHaveBeenCalled();
+    expect(mockRiskEngine.canEnter).not.toHaveBeenCalled();
+    expect(mockOrderManager.enter).not.toHaveBeenCalled();
+  });
+
+  it('5. should break out of candidate loop on strategy-wide 24h limit without spamming per-symbol skip logs', async () => {
+    const config = Object.assign(new SessionConfig(), {
+      paper_mode: true,
+      strategy_label: 'EMA14 5m 3R',
+      scan_interval: '5m',
+    });
+
+    mockSessionState.isStrategyPaused.mockReturnValue(false);
+    mockSessionState.strategyGateStates = new Map();
+    mockSignalEngine.checkEntry.mockReturnValue({
+      allFired: true,
+      firedSignals: ['momentum_pct', 'ema_close'],
+      reason: 'All fired',
+    });
+    mockRiskEngine.canEnter.mockReturnValue({
+      canEnter: false,
+      reason: 'Rolling 24h limit reached (12/12). Next slot in ~12.7h.',
+    });
+
+    const opportunities = [
+      { symbol: 'SPACEUSDT', direction: 'short', score: 95 },
+      { symbol: 'GRVTUSDT', direction: 'short', score: 90 },
+      { symbol: 'EULUSDT', direction: 'short', score: 85 },
+    ];
+
+    await executionService.processEntries(opportunities, config, 'EMA14 5m 3R');
+
+    // Should stop after the very first candidate hits the strategy-wide 24h limit
+    expect(mockRiskEngine.canEnter).toHaveBeenCalledTimes(1);
+    const skipLogCalls = mockEventEmitter.emit.mock.calls.filter(
+      ([ev, payload]) => ev === 'engine.log' && String(payload?.msg || payload?.message || '').includes('Rolling 24h limit reached')
+    );
+    expect(skipLogCalls.length).toBe(1);
+    expect(mockOrderManager.enter).not.toHaveBeenCalled();
+  });
 });

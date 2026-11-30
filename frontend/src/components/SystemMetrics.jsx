@@ -6,6 +6,7 @@ import { healthAPI, sessionAPI } from '../api/client';
 import { useTradingStore } from '../store/trading';
 import { usePersistedFilter } from '../hooks/usePersistedFilter';
 import { useDelayedActive } from '../hooks/useDelayedActive';
+import { isGatingState } from '../utils/gating';
 
 const SignalBars = React.memo(({ latency }) => {
   if (latency === null || latency === undefined) {
@@ -314,7 +315,7 @@ export const SystemMetrics = ({ monitoring, rateLimit, rateLimitLastSync, apiSta
                 ? 'Failed'
                 : 'Offline'}
             </span>
-            {(gateState === 'sleeping' || gateState === 'max_trades' || gateState === 'max_trades_period') && (
+            {isGatingState(gateState) && (
               <span className="text-[8px] text-accent font-bold uppercase tracking-tight animate-pulse">Efficiency Active</span>
             )}
           </div>

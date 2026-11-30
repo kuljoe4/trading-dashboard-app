@@ -6,6 +6,7 @@ import { SessionConfig } from '../models/SessionConfig';
 import { roundEight } from '../lib/math';
 import { ENGINE_CONSTANTS } from '../models/constants';
 import { BinanceRequestQueue } from '../lib/binanceClientFactory';
+import { isGatingState } from './gating.service';
 
 @Injectable()
 export class SessionStateService {
@@ -56,7 +57,7 @@ export class SessionStateService {
   public gateState: string | null = null;
   public gateReason: string | null = null;
   public pausedStrategies: Set<string> = new Set();
-  public strategyGateStates: Map<string, { gateState: string | null; gateReason: string | null; isAdaptiveTightened?: boolean }> = new Map();
+  public strategyGateStates: Map<string, { gateState: string | null; gateReason: string | null; isAdaptiveTightened?: boolean; nextSlotTs?: number | null; updatedAt?: number | null }> = new Map();
   public hibernating = false;
   public agreementRequired = false;
   public tradfiAgreementRequired = false;
@@ -271,19 +272,30 @@ export class SessionStateService {
     return paperMode ? this.balancePaper : this.balanceLive;
   }
 
+  isStrategyGated(strategyLabel?: string): boolean {
+    if (this.paused) return true;
+    if (strategyLabel && this.strategyGateStates && this.strategyGateStates.size > 0) {
+      const state = this.strategyGateStates.get(strategyLabel);
+      if (state) {
+        return isGatingState(state.gateState);
+      }
+    }
+    return isGatingState(this.gateState);
+  }
+
   isGated(): boolean {
     if (this.paused) return true;
     if (this.strategyGateStates && this.strategyGateStates.size > 0) {
       for (const [label, state] of this.strategyGateStates.entries()) {
         const isPaused = this.pausedStrategies ? this.pausedStrategies.has(label) : false;
-        const isGated = ['max_trades', 'sl_guard', 'max_trades_period', 'sleeping', 'risk_pct', 'tod_risk', 'risk'].includes(state.gateState || '');
+        const isGated = isGatingState(state.gateState);
         if (!isPaused && !isGated) {
           return false; // at least one enabled strategy is NOT gated or paused
         }
       }
       return true; // all strategies are gated or paused
     }
-    return ['max_trades', 'sl_guard', 'max_trades_period', 'sleeping', 'risk_pct', 'tod_risk', 'risk'].includes(this.gateState || '');
+    return isGatingState(this.gateState);
   }
 
   private highWeightEvents: number[] = [];

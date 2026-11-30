@@ -1,4 +1,5 @@
 import { SessionStateService } from './session_state.service';
+import { isGatingState, isStrategyWideGateReason } from './gating.service';
 import { SessionConfig } from '../models/SessionConfig';
 import { Trade } from '../models/Trade';
 
@@ -37,11 +38,15 @@ describe('Independent Strategies and Gating', () => {
     expect(service.isStrategyPaused('Strategy B')).toBe(true);
   });
 
-  it('should evaluate isGated correctly for independent strategy gate states', () => {
+  it('should evaluate isGated correctly for independent strategy gate states including max_trades_24h', () => {
     const config = new SessionConfig();
     service.reset(config);
 
     // No strategyGateStates: fallback to global gateState
+    service.gateState = 'max_trades_24h';
+    expect(service.isGated()).toBe(true);
+    expect(service.isStrategyGated('Strategy A')).toBe(true);
+
     service.gateState = 'max_trades';
     expect(service.isGated()).toBe(true);
 
@@ -49,8 +54,11 @@ describe('Independent Strategies and Gating', () => {
     expect(service.isGated()).toBe(false);
 
     // Set strategy specific gate states
-    service.strategyGateStates.set('Strategy A', { gateState: 'max_trades', gateReason: 'Gated' });
+    service.strategyGateStates.set('Strategy A', { gateState: 'max_trades_24h', gateReason: 'Rolling 24h limit reached (12/12)' });
     service.strategyGateStates.set('Strategy B', { gateState: null, gateReason: null });
+
+    expect(service.isStrategyGated('Strategy A')).toBe(true);
+    expect(service.isStrategyGated('Strategy B')).toBe(false);
 
     // Since Strategy B is active (not gated and not paused), the session is NOT globally gated
     expect(service.isGated()).toBe(false);
@@ -65,6 +73,21 @@ describe('Independent Strategies and Gating', () => {
     service.strategyGateStates.set('Strategy B', { gateState: 'sl_guard', gateReason: 'SL guard' });
     // Now both A and B are gated -> session is gated
     expect(service.isGated()).toBe(true);
+  });
+
+  it('should distinguish canonical strategy-wide gate states from per-symbol rejections', () => {
+    expect(isGatingState('max_trades_24h')).toBe(true);
+    expect(isGatingState('max_trades_period')).toBe(true);
+    expect(isGatingState('sl_guard')).toBe(true);
+    expect(isGatingState('sleeping')).toBe(true);
+    expect(isGatingState('sl_out_of_bounds')).toBe(false);
+    expect(isGatingState('risk_rejected')).toBe(false);
+    expect(isGatingState('ACTIVE')).toBe(false);
+    expect(isGatingState(null)).toBe(false);
+
+    expect(isStrategyWideGateReason('Rolling 24h limit reached (12/12). Next slot in ~12.7h.')).toBe(true);
+    expect(isStrategyWideGateReason('Max trades per period reached')).toBe(true);
+    expect(isStrategyWideGateReason('Symbol BTCUSDT cooldown active')).toBe(false);
   });
 
   it('should update stats correctly when passing explicit strategyLabel', () => {

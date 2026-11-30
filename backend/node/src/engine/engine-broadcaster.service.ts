@@ -11,6 +11,7 @@ import { RiskEngineService } from './riskEngine';
 import { PositionTrackerService } from './positionTracker';
 import { TradeSerializationDto, TickTradeDto } from '../trading/dto/trade-serialization.dto';
 import { roundEight, roundTo } from '../lib/math';
+import { isGatingState } from './gating.service';
 
 // BOLT OPTIMIZATION: Module-level static frozen constants to eliminate GC allocations on hot broadcast paths
 const EMPTY_ARRAY: any[] = Object.freeze([]) as unknown as any[];
@@ -62,12 +63,15 @@ export class EngineBroadcasterService {
     const res: Record<string, any> = {};
     if (hasMap) {
       for (const [k, v] of map.entries()) {
-        res[k] = {
+        const entry: Record<string, any> = {
           gateState: v?.gateState || null,
           gateReason: v?.gateReason || null,
           isAdaptiveTightened: v?.isAdaptiveTightened || false,
           peakRrSwitchHits: switchMap?.get(k) || 0,
         };
+        if (v?.nextSlotTs != null) entry.nextSlotTs = v.nextSlotTs;
+        if (v?.updatedAt != null) entry.updatedAt = v.updatedAt;
+        res[k] = entry;
       }
     }
     if (hasSwitch) {
@@ -711,6 +715,7 @@ export class EngineBroadcasterService {
       maxTradesPeriod: this.lastRiskResult?.maxTradesPeriod,
       tradesIn24h: this.lastRiskResult?.tradesIn24h,
       maxTrades24h: this.lastRiskResult?.maxTrades24h,
+      nextSlotTs: this.lastRiskResult?.nextSlotTs ?? null,
       effectivePeriodMs: this.lastRiskResult?.effectivePeriodMs,
       jitterFactor: this.lastRiskResult?.jitterFactor,
       hibernating: this.sessionState.hibernating,
@@ -723,7 +728,9 @@ export class EngineBroadcasterService {
         ? Array.from(this.sessionState.pausedStrategies)
         : EMPTY_ARRAY,
       strategy_gate_states: this.serializeStrategyGateStates(),
-      scannerPaused: this.sessionState.gateState === 'max_trades' || this.sessionState.gateState === 'sl_guard' || this.sessionState.gateState === 'max_trades_period' || this.sessionState.paused,
+      scannerPaused: (typeof this.sessionState.isGated === 'function'
+        ? this.sessionState.isGated()
+        : isGatingState(this.sessionState.gateState)) || this.sessionState.hibernating,
       last_scan_ts: this.sessionState.last_scan_ts,
       next_scan_ts: this.sessionState.next_scan_ts,
       scan_interval_ms: this.sessionState.scan_interval_ms,

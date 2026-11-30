@@ -12,6 +12,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { shallow } from 'zustand/shallow'
 import { WatchlistManager } from './WatchlistManager'
 import { ScannerRowsSkeleton } from './ui/Skeletons'
+import { isGatingState, formatGateBadgeLabel } from '../utils/gating'
 
 export const StrategySelectorDropdown = React.memo(({
   allStrategies = [],
@@ -49,7 +50,7 @@ export const StrategySelectorDropdown = React.memo(({
     : (scannerResults || []).length;
 
   const activeGate = strategyGateStates?.[activeStrategy.label]?.gateState || (!activeStrategy.isVariant ? gateState : null);
-  const activeIsGated = activeGate && ['max_trades', 'sl_guard', 'max_trades_period'].includes(activeGate);
+  const activeIsGated = isGatingState(activeGate);
   const activeIsPaused = (pausedStrategies || []).includes(activeStrategy.label);
 
   return (
@@ -80,7 +81,7 @@ export const StrategySelectorDropdown = React.memo(({
           </span>
           {activeIsGated && (
             <span className="text-[7.5px] px-1 py-0.2 rounded bg-amber/20 text-amber border border-amber/40 font-mono font-black shrink-0">
-              {activeGate === 'max_trades' ? 'MAX' : 'GATED'}
+              {formatGateBadgeLabel(activeGate)}
             </span>
           )}
           {activeIsPaused && (
@@ -115,7 +116,7 @@ export const StrategySelectorDropdown = React.memo(({
                   ? ((variantScannerResults && variantScannerResults[s.label]) || []).length
                   : (scannerResults || []).length;
                 const gate = strategyGateStates?.[s.label]?.gateState || (!s.isVariant ? gateState : null);
-                const isGated = gate && ['max_trades', 'sl_guard', 'max_trades_period'].includes(gate);
+                const isGated = isGatingState(gate);
                 const isPaused = (pausedStrategies || []).includes(s.label);
 
                 return (
@@ -162,7 +163,7 @@ export const StrategySelectorDropdown = React.memo(({
                       </span>
                       {isGated && (
                         <span className="px-1 py-0.5 rounded bg-amber/20 text-amber font-black border border-amber/30 text-[7.5px]">
-                          {gate === 'max_trades' ? 'MAX' : 'GATED'}
+                          {formatGateBadgeLabel(gate)}
                         </span>
                       )}
                       {isPaused && (
@@ -829,7 +830,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
   const isStrategyPaused = (pausedStrategies || []).includes(effectiveStrategyLabel) || (!isVariant && sessionPaused);
   const isStrategyGated = Boolean(
     isStrategyPaused ||
-    (currentGateState && ['max_trades', 'sl_guard', 'max_trades_period', 'sleeping', 'risk_pct', 'tod_risk', 'risk'].includes(currentGateState))
+    isGatingState(currentGateState)
   );
 
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume;

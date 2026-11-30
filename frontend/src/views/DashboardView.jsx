@@ -8,6 +8,7 @@ import { calculateProximity, calculateOpportunityProximity } from '../lib/format
 import { calculatePerformanceMetrics } from '../lib/analytics'
 import { resolveAdaptivePeriodicLimit, isClosedValidTrade, computePeriodicBuckets, computePeriodBadges } from '../utils/periodicPerformance'
 import { formatTakeProfitDescriptor } from '../utils/strategySummary.js'
+import { isGatingState, formatGateBadgeLabel } from '../utils/gating.js'
 
 const formatTimeAgo = (ts) => {
   if (!ts) return 'ago';
@@ -606,7 +607,7 @@ const ModalLoadingFallback = () => (
 export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, hideEdit, paused, isPausing, gateInfo, className, isResuming, showResumingFeedback, onMouseEnter, onEditMouseEnter, stratMetrics = null, viewMode = 'detailed' }) => {
   const selectedEngine = useSelectedEngine();
   const analytics = useTradingStore(state => state.analytics);
-  const isGated = gateInfo && ['max_trades', 'sl_guard', 'max_trades_period', 'sleeping', 'risk_pct', 'tod_risk', 'risk'].includes(gateInfo.gateState || '');
+  const isGated = isGatingState(gateInfo?.gateState);
   const tradingMode = selectedEngine || config.trading_mode || (config.paper_mode ? 'paper' : 'live');
 
   const storeBalance = useTradingStore(state => state.balance);
@@ -819,7 +820,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
                 <Tooltip content={gateInfo.gateReason || 'Gated by Risk Rules'}>
                   <span className="text-[8.5px] font-black uppercase text-amber flex items-center gap-1 cursor-help">
                     <span className="w-1.5 h-1.5 rounded-full bg-amber animate-pulse shrink-0" />
-                    {gateInfo.gateState === 'sleeping' ? 'SLEEPING' : 'GATED'}
+                    {formatGateBadgeLabel(gateInfo.gateState)}
                   </span>
                 </Tooltip>
               )}

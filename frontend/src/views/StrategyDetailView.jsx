@@ -15,6 +15,7 @@ import {
   formatDecisionLogsForCopy,
 } from '../utils/strategyDiagnostics'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
+import { isGatingState, formatGateBadgeLabel } from '../utils/gating.js'
 import {
   evaluateStrategyAntiWhipsawLocks,
   evaluateCounterpartModeAntiWhipsaw,
@@ -459,6 +460,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const stratGate = strategyGateStates[stratName] || {};
   const effectiveGate = stratGate.gateState || (isVariant ? 'ACTIVE' : gateState);
   const effectiveReason = stratGate.gateReason || (isVariant ? (stratGate.gateState ? stratGate.gateState : 'OK') : gateReason);
+  const isStrategyGated = isGatingState(effectiveGate);
 
   // Resolve variant-aware timeframe and scanner opportunities list
   const strategyScannerResults = useMemo(() => {
@@ -1026,11 +1028,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         num: 1,
         title: '1. Scope & Discovery',
         short: 'Scope',
-        status: isStaticWatchlist ? `Static (${staticSymbols.length})` : `Top ${strategyConfig.watchlist_size || 15}`,
-        tone: 'neutral',
-        desc: isStaticWatchlist
-          ? `Fixed universe of ${staticSymbols.length} pairs explicitly monitored.`
-          : `Smart discovery scanning 24h ${strategyConfig.discovery_mode || 'volume'} universe on ${strategyConfig.scan_interval || '5m'}.`,
+        status: (isStrategyPaused || isStrategyGated)
+          ? 'Paused'
+          : (isStaticWatchlist ? `Static (${staticSymbols.length})` : `Top ${strategyConfig.watchlist_size || 15}`),
+        tone: (isStrategyPaused || isStrategyGated) ? 'warning' : 'neutral',
+        desc: (isStrategyPaused || isStrategyGated)
+          ? `Scanning halted (${isStrategyPaused ? 'strategy paused' : formatGateBadgeLabel(effectiveGate)}); open positions remain monitored.`
+          : isStaticWatchlist
+            ? `Fixed universe of ${staticSymbols.length} pairs explicitly monitored.`
+            : `Smart discovery scanning 24h ${strategyConfig.discovery_mode || 'volume'} universe on ${strategyConfig.scan_interval || '5m'}.`,
         criteria: [
           { label: 'Universe', value: isStaticWatchlist ? `${staticSymbols.length} Static Symbols` : `Top ${strategyConfig.watchlist_size || 15} (${strategyConfig.discovery_mode || 'volume'})` },
           { label: 'Min 24h Vol', value: `$${((strategyConfig.scan_min_volume_usdt || 500000) / 1000).toLocaleString()}k` },
@@ -1042,9 +1048,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         num: 2,
         title: '2. Technical Entry Rules',
         short: 'Signals',
-        status: entryMet ? 'Triggered' : (firedCount > 0 ? `${firedCount}/${signalsCount} Fired` : 'Evaluating'),
-        tone: entryMet ? 'positive' : firedCount > 0 ? 'accent' : 'neutral',
-        desc: `Evaluating ${signalsCount} entry signal(s) with ${signalLogic.toUpperCase()} logic on ${strategyConfig.entry_side || 'both'} side.`,
+        status: (isStrategyPaused || isStrategyGated)
+          ? 'Halted'
+          : (entryMet ? 'Triggered' : (firedCount > 0 ? `${firedCount}/${signalsCount} Fired` : 'Evaluating')),
+        tone: (isStrategyPaused || isStrategyGated)
+          ? 'warning'
+          : (entryMet ? 'positive' : firedCount > 0 ? 'accent' : 'neutral'),
+        desc: (isStrategyPaused || isStrategyGated)
+          ? `Entry signal evaluation is halted until ${isStrategyPaused ? 'automation resumes' : 'the active risk guard clears'}.`
+          : `Evaluating ${signalsCount} entry signal(s) with ${signalLogic.toUpperCase()} logic on ${strategyConfig.entry_side || 'both'} side.`,
         criteria: [
           { label: 'Entry Side', value: (strategyConfig.entry_side || 'both').toUpperCase() },
           { label: 'Formula Logic', value: conditionFormula },
@@ -1056,8 +1068,8 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         num: 3,
         title: '3. Pre-Trade Risk & SL Bounds',
         short: 'Risk & SL',
-        status: isStrategyPaused ? 'Paused' : (effectiveGate === 'ACTIVE' || effectiveGate === 'OK') ? 'Ready' : 'Blocked',
-        tone: isStrategyPaused ? 'warning' : (effectiveGate === 'ACTIVE' || effectiveGate === 'OK') ? 'positive' : 'danger',
+        status: isStrategyPaused ? 'Paused' : isStrategyGated ? 'Blocked' : 'Ready',
+        tone: isStrategyPaused ? 'warning' : isStrategyGated ? 'danger' : 'positive',
         desc: 'Validates SL bounds, anti-whipsaw delay, trade frequency, and portfolio exposure caps.',
         criteria: [
           {
@@ -1140,7 +1152,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     ];
   }, [
     isStaticWatchlist, staticSymbols.length, strategyConfig, entryMet, firedCount, signalsCount,
-    signalLogic, conditionFormula, reqLabels, timeframeDebugItems, isStrategyPaused, effectiveGate,
+    signalLogic, conditionFormula, reqLabels, timeframeDebugItems, isStrategyPaused, isStrategyGated, effectiveGate,
     startingBal, strategyActiveTrades, activeTradeCount, stratPerformance
   ]);
 
@@ -1175,7 +1187,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     return formatRelativeAge(ts, lastAuthoritativeUpdateTs || Date.now());
   }, [lastAuthoritativeUpdateTs]);
 
-  const regimeInfo = getMarketRegimeInfo(strategyScannerResults, strategyConfig, { scannerPaused: isStrategyPaused });
+  const regimeInfo = getMarketRegimeInfo(strategyScannerResults, strategyConfig, { scannerPaused: isStrategyPaused || isStrategyGated });
 
   const handleCopyReason = useCallback(async (item) => {
     try {
@@ -2252,6 +2264,19 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           {/* Unboxed live telemetry metadata (Desktop) */}
           <div className="hidden md:flex items-center gap-2 text-[11px] font-mono text-dim px-2 shrink-0">
             <StatusBadge status={s.sessionActive} />
+            {isStrategyPaused ? (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-amber">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
+                PAUSED
+              </span>
+            ) : isStrategyGated ? (
+              <Tooltip content={effectiveReason || 'Scanning & new entries paused by risk guard'}>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-amber cursor-help">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber animate-pulse shrink-0" />
+                  {formatGateBadgeLabel(effectiveGate)}
+                </span>
+              </Tooltip>
+            ) : null}
             <span className="text-dim/40" aria-hidden="true">·</span>
             <LiveStreamAge lastUpdateTs={lastAuthoritativeUpdateTs} />
           </div>
@@ -2313,6 +2338,19 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         </span>
         <div className="flex items-center gap-1.5 shrink-0 sm:ml-auto">
           <StatusBadge status={s.sessionActive} />
+          {isStrategyPaused ? (
+            <span className="inline-flex items-center gap-1 text-[9.5px] font-bold uppercase text-amber">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
+              PAUSED
+            </span>
+          ) : isStrategyGated ? (
+            <Tooltip content={effectiveReason || 'Scanning & new entries paused by risk guard'}>
+              <span className="inline-flex items-center gap-1 text-[9.5px] font-bold uppercase text-amber cursor-help">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber animate-pulse shrink-0" />
+                {formatGateBadgeLabel(effectiveGate)}
+              </span>
+            </Tooltip>
+          ) : null}
           <span className="text-dim/40" aria-hidden="true">·</span>
           <LiveStreamAge lastUpdateTs={lastAuthoritativeUpdateTs} compact />
         </div>
@@ -3126,9 +3164,13 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               aria-expanded={showScannerPreview}
             >
               <div className="flex items-center gap-2 text-xs font-mono min-w-0">
-                <Zap size={14} className="text-accent shrink-0" />
+                <Zap size={14} className={cn("shrink-0", (isStrategyPaused || isStrategyGated) ? "text-amber" : "text-accent")} />
                 <span className="font-semibold text-text truncate">Live Scanner</span>
-                <span className="text-dim shrink-0">· {strategyScannerResults.length} pairs</span>
+                {(isStrategyPaused || isStrategyGated) ? (
+                  <span className="text-amber shrink-0">· Paused ({isStrategyPaused ? 'Manual' : formatGateBadgeLabel(effectiveGate)})</span>
+                ) : (
+                  <span className="text-dim shrink-0">· {strategyScannerResults.length} pairs</span>
+                )}
               </div>
               <div className="flex items-center gap-1.5 text-xs font-semibold text-accent shrink-0">
                 <span>{showScannerPreview ? 'Collapse' : 'Expand'}</span>
@@ -3141,6 +3183,8 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   embedded
                   scannerResults={strategyScannerResults}
                   config={strategyConfig}
+                  strategyPaused={isStrategyPaused || isStrategyGated}
+                  pauseReason={isStrategyPaused ? 'Strategy automation is paused' : (effectiveReason || '')}
                   onOpen={() => onOpenScanner(s.strategy_label)}
                 />
               </div>

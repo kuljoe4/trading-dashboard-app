@@ -12,6 +12,7 @@ import { persist, createJSONStorage } from 'zustand/middleware'
 import { sessionAPI, normalizeUrl, setApiEngineMode } from '../api/client.js'
 import { CONFIG_LIMITS, ENGINE_CONSTANTS } from '../constants/configLimits.js'
 import { pickBestRotationCandidate, extractHtfEmaCross, formatHtfCrossCompact } from '../utils/htfEmaCross.js'
+import { isGatingState } from '../utils/gating.js'
 import {
   applyTheme,
   DEFAULT_APPEARANCE,
@@ -3310,9 +3311,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           };
         });
       } else if (d.type === 'gate') {
+        const incomingGate = d.gateState;
+        // Per-symbol transient rejections (e.g. sl_out_of_bounds, risk_rejected) must not overwrite global session gateState
+        const isGlobalGatePayload = incomingGate === null || incomingGate === undefined || isGatingState(incomingGate);
         set(st => ({
           lastAuthoritativeUpdateTs: nowTs,
-          gateState: d.gateState, gateReason: d.reason, nextSlotTs: d.nextSlotTs ?? st.nextSlotTs, hibernating: d.hibernating ?? st.hibernating, isAdaptiveTightened: d.isAdaptiveTightened ?? st.isAdaptiveTightened, scannerPaused: d.scannerPaused
+          ...(isGlobalGatePayload ? { gateState: incomingGate ?? null, gateReason: d.reason } : {}),
+          nextSlotTs: d.nextSlotTs ?? st.nextSlotTs,
+          hibernating: d.hibernating ?? st.hibernating,
+          isAdaptiveTightened: d.isAdaptiveTightened ?? st.isAdaptiveTightened,
+          strategyGateStates: d.strategy_gate_states ?? st.strategyGateStates,
+          scannerPaused: d.scannerPaused ?? st.scannerPaused
         }));
       }
       else if (d.type === 'api_status') set({ apiStatus: d });

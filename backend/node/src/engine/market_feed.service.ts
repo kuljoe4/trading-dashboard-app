@@ -18,6 +18,7 @@ import { BinanceExchangeInfo } from '../models/binance.types';
 import { BinanceRequestQueue, BinanceClientFactory } from '../lib/binanceClientFactory';
 import { BinanceSubscriptionManager } from '../lib/binanceSubscriptionManager';
 import { evaluateHtfEmaCross, HtfEmaCrossSummary } from './htfEmaCross';
+import { isGatingState } from './gating.service';
 
 interface BinanceKline {
   stream?: string;
@@ -981,14 +982,13 @@ export class MarketFeedService {
         return Boolean(this.sessionState.pausedStrategies?.has(label));
       };
 
-      const GATING_STATES = new Set(['max_trades', 'sl_guard', 'max_trades_period', 'max_trades_24h', 'sleeping', 'risk_pct', 'tod_risk', 'risk']);
       const isStrategyGatedFn = (label: string): boolean => {
         const stratGateMap = this.sessionState.strategyGateStates;
         if (stratGateMap && stratGateMap.size > 0) {
           const st = stratGateMap.get(label);
-          return Boolean(st && GATING_STATES.has(st.gateState || ''));
+          return Boolean(st && isGatingState(st.gateState));
         }
-        return GATING_STATES.has(this.sessionState.gateState || '') || Boolean(this.sessionState.isGated?.());
+        return isGatingState(this.sessionState.gateState) || Boolean(this.sessionState.isGated?.());
       };
 
       const canStrategyBypassKnifeFn = (sc: SessionConfig, label: string): boolean => {

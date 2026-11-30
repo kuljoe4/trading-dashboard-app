@@ -9,7 +9,7 @@ import { RiskEngineService } from './riskEngine';
 import { PositionTrackerService } from './positionTracker';
 import { OrderManagerService } from './orderManager';
 import { SessionStateService } from './session_state.service';
-import { GatingService } from './gating.service';
+import { GatingService, isGatingState, isStrategyWideGateReason } from './gating.service';
 import { BroadcastService } from './broadcast.service';
 import { MonitoringService } from './monitoring.service';
 import { EngineBroadcasterService } from './engine-broadcaster.service';
@@ -436,6 +436,18 @@ export class ExecutionService {
         if (this.sessionState.isStrategyPaused ? this.sessionState.isStrategyPaused(currentStrategyLabel) : (this.sessionState.paused || (this.sessionState.pausedStrategies && this.sessionState.pausedStrategies.has(currentStrategyLabel)))) {
           this.logger.debug(`Strategy "${currentStrategyLabel}" is paused. Skipping entries for ${opp.symbol}.`);
           continue;
+        }
+
+        // Fast-fail resource optimization: Skip entries if this strategy is gated (e.g. max_trades_24h, max_trades_period, sl_guard)
+        // unless allow_knife_when_gated bypass is enabled with 0 active knife trades.
+        const stratGateInfo = this.sessionState.strategyGateStates?.get(currentStrategyLabel);
+        if (isGatingState(stratGateInfo?.gateState)) {
+          const activeKnifeCount = this.positionTracker.activeList().filter((t: any) => t.is_knife).length;
+          const allowKnifeBypass = Boolean(resolvedConfig.allow_knife_when_gated) && activeKnifeCount === 0;
+          if (!allowKnifeBypass) {
+            this.logger.debug(`Strategy "${currentStrategyLabel}" is gated (${stratGateInfo?.gateState}). Skipping entries.`);
+            break;
+          }
         }
 
         // Agreement gate fast-fail: prevent per-symbol cooldown spam and keep crypto trading uninterrupted when only TradFi-Perps agreement is missing
@@ -904,7 +916,18 @@ export class ExecutionService {
           // Do NOT update global sessionState.gateState here as it causes log/UI flapping.
           // Global gating is handled by TradingSessionService.refreshRiskGating().
           this.logger.debug(`${opp.symbol}: Entry skipped - ${riskResult.reason}`);
-          this.emitEntrySkipLog(opp.symbol, currentStrategyLabel, 'risk_gate', riskResult.reason || 'risk gate rejected');
+          const isStrategyWideBlock = isStrategyWideGateReason(riskResult.reason);
+          this.emitEntrySkipLog(
+            isStrategyWideBlock ? currentStrategyLabel : opp.symbol,
+            currentStrategyLabel,
+            isStrategyWideBlock ? 'risk_gate_strategy' : 'risk_gate',
+            riskResult.reason || 'risk gate rejected',
+            'info',
+            isStrategyWideBlock ? 5 * 60 * 1000 : 60000,
+          );
+          if (isStrategyWideBlock) {
+            break; // Strategy-wide cap applies to all remaining candidates; stop looping & spamming logs
+          }
           continue;
         }
 

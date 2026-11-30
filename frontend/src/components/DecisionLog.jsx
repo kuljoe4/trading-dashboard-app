@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { useTradingStore } from '../store/trading'
 import { cn, CopyButton, Tooltip, VisuallyHidden } from './ui/primitives'
 import { SmoothCollapse } from './ui/SmoothMotion'
+import { isGatingState, formatGateBadgeLabel } from '../utils/gating'
 
 // BOLT OPTIMIZATION: Module-level pre-compiled regexes replace linear .some() array lookups & string transformations per word in log rendering
 const REGEX_POSITIVE = /BUY|PROFIT|TP|HIT|SUCCESS|STARTED|ENTER/i;
@@ -85,7 +86,7 @@ const VariantGatingSummary = React.memo(() => {
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex gap-1">
             {activeStrategies.map(({ label, info, isPaused }) => {
-              const isGated = info && ['max_trades', 'sl_guard', 'max_trades_period', 'sleeping', 'risk_pct', 'tod_risk', 'risk'].includes(info.gateState || '');
+              const isGated = isGatingState(info?.gateState);
               return (
                 <span
                   key={label}
@@ -112,8 +113,8 @@ const VariantGatingSummary = React.memo(() => {
           >
             <div className="p-2.5 flex flex-col gap-2.5 max-h-[380px] overflow-y-auto scrollbar-thin scrollbar-thumb-border hover:scrollbar-thumb-accent/50 min-w-0">
               {activeStrategies.map(({ label, info, isPaused }) => {
-                const isGated = info && ['max_trades', 'sl_guard', 'max_trades_period', 'sleeping', 'risk_pct', 'tod_risk', 'risk'].includes(info.gateState || '');
-                const stateLabel = isPaused ? 'PAUSED' : isGated ? (info.gateState || 'GATED').toUpperCase() : 'ACTIVE';
+                const isGated = isGatingState(info?.gateState);
+                const stateLabel = isPaused ? 'PAUSED' : isGated ? formatGateBadgeLabel(info?.gateState) : 'ACTIVE';
 
                 return (
                   <div key={label} className="flex flex-col gap-1 p-2.5 bg-surface/50 border border-border/30 rounded-xl text-left hover:border-border-hover transition-colors">

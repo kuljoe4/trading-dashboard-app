@@ -4275,4 +4275,128 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       signedViaApi: true,
     };
   }
+
+  /**
+   * Records a compact strategy promotion (2x) or demotion (0.5x) lifecycle event
+   * into audit_logs so full multi-month timeline & dwell durations survive restarts.
+   */
+  async recordPromotionEvent(
+    payload: {
+      action: "promote" | "demote";
+      strategy_label: string;
+      mode: "paper" | "testnet" | "live";
+      multiplier?: number;
+      prev_risk_pct_per_trade: number;
+      next_risk_pct_per_trade: number;
+      prev_max_total_risk_pct: number;
+      next_max_total_risk_pct: number;
+      prev_concurrent_slots?: number;
+      next_concurrent_slots?: number;
+      paused_strategy?: boolean;
+      applied_targets?: string[];
+      source?: string;
+      window_days?: number;
+      note?: string;
+      timestamp?: number;
+      metrics?: Record<string, any>;
+    },
+    clientIp?: string,
+    userAgent?: string,
+  ) {
+    const resolvedAction: "promote" | "demote" =
+      payload.action === "demote" ? "demote" : "promote";
+    const auditAction =
+      resolvedAction === "demote" ? "STRATEGY_DEMOTION" : "STRATEGY_PROMOTION";
+    const tsMs =
+      typeof payload.timestamp === "number" && Number.isFinite(payload.timestamp)
+        ? payload.timestamp
+        : Date.now();
+    const strategyLabel = String(payload.strategy_label || "Momentum Strategy").trim().slice(0, 100);
+    const mode = payload.mode === "live" || payload.mode === "testnet" ? payload.mode : "paper";
+
+    const compactDetails: Record<string, any> = {
+      action: resolvedAction,
+      strategy_label: strategyLabel,
+      mode,
+      timestamp: tsMs,
+      multiplier:
+        typeof payload.multiplier === "number" && Number.isFinite(payload.multiplier)
+          ? payload.multiplier
+          : resolvedAction === "demote"
+            ? 0.5
+            : 2,
+      prev_risk_pct_per_trade: Number(payload.prev_risk_pct_per_trade),
+      next_risk_pct_per_trade: Number(payload.next_risk_pct_per_trade),
+      prev_max_total_risk_pct: Number(payload.prev_max_total_risk_pct),
+      next_max_total_risk_pct: Number(payload.next_max_total_risk_pct),
+      ...(payload.prev_concurrent_slots !== undefined
+        ? { prev_concurrent_slots: Number(payload.prev_concurrent_slots) }
+        : {}),
+      ...(payload.next_concurrent_slots !== undefined
+        ? { next_concurrent_slots: Number(payload.next_concurrent_slots) }
+        : {}),
+      ...(typeof payload.paused_strategy === "boolean"
+        ? { paused_strategy: payload.paused_strategy }
+        : {}),
+      ...(Array.isArray(payload.applied_targets)
+        ? { applied_targets: payload.applied_targets.slice(0, 6).map((t) => String(t).slice(0, 40)) }
+        : {}),
+      ...(payload.source ? { source: String(payload.source).slice(0, 32) } : {}),
+      window_days: Number(payload.window_days) || 7,
+      ...(payload.note ? { note: String(payload.note).trim().slice(0, 240) } : {}),
+      ...(payload.metrics && typeof payload.metrics === "object"
+        ? {
+            metrics: {
+              ...(Number.isFinite(Number(payload.metrics.net_pnl)) ? { net_pnl: Number(payload.metrics.net_pnl) } : {}),
+              ...(Number.isFinite(Number(payload.metrics.win_rate)) ? { win_rate: Number(payload.metrics.win_rate) } : {}),
+              ...(Number.isFinite(Number(payload.metrics.profit_factor)) ? { profit_factor: Number(payload.metrics.profit_factor) } : {}),
+              ...(Number.isFinite(Number(payload.metrics.trades_count)) ? { trades_count: Number(payload.metrics.trades_count) } : {}),
+              ...(Number.isFinite(Number(payload.metrics.wins)) ? { wins: Number(payload.metrics.wins) } : {}),
+              ...(Number.isFinite(Number(payload.metrics.losses)) ? { losses: Number(payload.metrics.losses) } : {}),
+              ...(Number.isFinite(Number(payload.metrics.scratches)) ? { scratches: Number(payload.metrics.scratches) } : {}),
+              ...(payload.metrics.avg_r === null || Number.isFinite(Number(payload.metrics.avg_r))
+                ? { avg_r: payload.metrics.avg_r === null ? null : Number(payload.metrics.avg_r) }
+                : {}),
+              ...(Number.isFinite(Number(payload.metrics.gross_profit)) ? { gross_profit: Number(payload.metrics.gross_profit) } : {}),
+              ...(Number.isFinite(Number(payload.metrics.gross_loss)) ? { gross_loss: Number(payload.metrics.gross_loss) } : {}),
+              ...(Number.isFinite(Number(payload.metrics.rank)) ? { rank: Number(payload.metrics.rank) } : {}),
+            },
+          }
+        : {}),
+    };
+
+    const saved = await this.auditLog.log({
+      action: auditAction,
+      actor: clientIp || "USER",
+      ip: clientIp,
+      userAgent,
+      resourceId: strategyLabel,
+      details: compactDetails,
+      level: "INFO",
+      timestamp: new Date(tsMs),
+    });
+
+    const record = AuditLogService.toPromotionEventRecord({
+      id: saved?.id || `promo-${tsMs}-${Math.random().toString(36).slice(2, 8)}`,
+      action: auditAction,
+      resourceId: strategyLabel,
+      timestamp: new Date(tsMs),
+      details: compactDetails,
+    });
+
+    return { event: record };
+  }
+
+  async getPromotionEvents(options: {
+    mode?: string;
+    strategyLabel?: string;
+    action?: "promote" | "demote";
+    limit?: number;
+  } = {}) {
+    const events = await this.auditLog.findPromotionEvents(options);
+    return {
+      events,
+      total: events.length,
+    };
+  }
 }

@@ -23,7 +23,7 @@ import { BacktestService, RunBacktestDto } from "../engine/backtest.service";
 import { SmartOptimizerService, RunOptimizationDto } from "../engine/smart-optimizer.service";
 import { ApiKeyGuard } from "../lib/api-key.guard";
 import { SessionConfig, retainExplicitKeys } from "../models/SessionConfig";
-import { StartSessionDto, UpdateSessionDto, UpdateTradeConfigDto, AdoptPositionDto, BackfillKlinesDto } from "./dto/session.dto";
+import { StartSessionDto, UpdateSessionDto, UpdateTradeConfigDto, AdoptPositionDto, BackfillKlinesDto, CreatePromotionEventDto } from "./dto/session.dto";
 import { PauseSessionDto } from "./dto/pause-session.dto";
 import { extractIp } from "../lib/throttle";
 import { formatValidationErrors } from "../lib/logger";
@@ -551,5 +551,73 @@ export class SessionController {
       req.ip || extractIp(req.headers, req.socket?.remoteAddress || "unknown");
     const userAgent = req.headers["user-agent"];
     return this.sessionService.resetPaperBalance(clientIp, userAgent);
+  }
+
+  @Get("promotion-events")
+  async getPromotionEvents(
+    @Query("mode") mode?: string,
+    @Query("strategyLabel") strategyLabel?: string,
+    @Query("action") action?: string,
+    @Query("limit", new LimitPipe(500)) limit?: number,
+  ) {
+    const normalizedMode = mode ? String(mode).toLowerCase() : undefined;
+    if (
+      normalizedMode &&
+      !["paper", "testnet", "live", "all"].includes(normalizedMode)
+    ) {
+      throw new BadRequestException("Invalid mode. Must be one of: paper, testnet, live, all");
+    }
+
+    const normalizedAction = action ? String(action).toLowerCase() : undefined;
+    if (
+      normalizedAction &&
+      !["promote", "demote", "all"].includes(normalizedAction)
+    ) {
+      throw new BadRequestException("Invalid action. Must be one of: promote, demote, all");
+    }
+
+    if (strategyLabel !== undefined && strategyLabel !== "") {
+      if (
+        typeof strategyLabel !== "string" ||
+        strategyLabel.length > 100 ||
+        /<[a-zA-Z!/]/.test(strategyLabel)
+      ) {
+        throw new BadRequestException("Invalid strategyLabel parameter");
+      }
+    }
+
+    return this.sessionService.getPromotionEvents({
+      mode: normalizedMode === "all" ? undefined : normalizedMode,
+      strategyLabel: strategyLabel?.trim() || undefined,
+      action:
+        normalizedAction === "promote" || normalizedAction === "demote"
+          ? normalizedAction
+          : undefined,
+      limit: limit ?? 200,
+    });
+  }
+
+  @Post("promotion-events")
+  async recordPromotionEvent(
+    @Body() body: CreatePromotionEventDto,
+    @Req() req: Request,
+  ) {
+    const dto = plainToInstance(CreatePromotionEventDto, body || {});
+    const dtoErrors = await validate(dto, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+    if (dtoErrors.length > 0) {
+      const detailedErrors = formatValidationErrors(dtoErrors);
+      throw new BadRequestException({
+        message: "Invalid promotion event payload",
+        detail: detailedErrors,
+      });
+    }
+
+    const clientIp =
+      req.ip || extractIp(req.headers, req.socket?.remoteAddress || "unknown");
+    const userAgent = req.headers["user-agent"];
+    return this.sessionService.recordPromotionEvent(dto, clientIp, userAgent);
   }
 }

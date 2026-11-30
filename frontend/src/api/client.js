@@ -446,6 +446,20 @@ export const createSessionAPI = (apiInstance = api) => ({
   checkAgreementStatus: () => apiInstance.get('/session/agreement/status'),
   signTradFiAgreement: () => apiInstance.post('/session/agreement/sign-tradfi'),
   resetAgreementRequirement: () => apiInstance.post('/session/agreement/reset'),
+  getPromotionEvents: (params = {}, requestConfig = {}) => apiInstance.get('/session/promotion-events', {
+    _suppressGlobalApiError: true,
+    ...requestConfig,
+    params: {
+      ...(params?.mode ? { mode: params.mode } : {}),
+      ...(params?.strategyLabel ? { strategyLabel: params.strategyLabel } : {}),
+      ...(params?.action ? { action: params.action } : {}),
+      ...(params?.limit ? { limit: params.limit } : {}),
+      ...(requestConfig?.params || {}),
+    },
+  }),
+  recordPromotionEvent: (payload) => apiInstance.post('/session/promotion-events', payload, {
+    _suppressGlobalApiError: true,
+  }),
 })
 
 export const sessionAPI = createSessionAPI()

@@ -150,3 +150,174 @@ export class UpdateTradeConfigDto {
   @Transform(({ value, obj }) => retainExplicitKeys(value, obj?.strategy_config))
   strategy_config?: SessionConfig;
 }
+
+export class PromotionMetricsSnapshotDto {
+  @IsOptional()
+  @IsNumber()
+  @Min(-1000000000)
+  @Max(1000000000)
+  net_pnl?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  win_rate?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  profit_factor?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000000)
+  trades_count?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000000)
+  wins?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000000)
+  losses?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000000)
+  scratches?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(-1000)
+  @Max(1000)
+  avg_r?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000000000)
+  gross_profit?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000000000)
+  gross_loss?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(1000)
+  rank?: number;
+}
+
+export class CreatePromotionEventDto {
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^(promote|demote)$/, { message: "action must be 'promote' or 'demote'" })
+  action: "promote" | "demote";
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100, { message: "strategy_label cannot exceed 100 characters" })
+  @Matches(/^[a-zA-Z0-9_\s.\-()><=%+,\[\]/]*$/, {
+    message: "strategy_label contains unsupported characters",
+  })
+  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, {
+    message: "strategy_label cannot contain HTML tags",
+  })
+  strategy_label: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^(paper|testnet|live)$/, { message: "mode must be paper, testnet, or live" })
+  mode: "paper" | "testnet" | "live";
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0.05)
+  @Max(10)
+  multiplier?: number;
+
+  @IsNumber()
+  @Min(0.01)
+  @Max(100)
+  prev_risk_pct_per_trade: number;
+
+  @IsNumber()
+  @Min(0.01)
+  @Max(100)
+  next_risk_pct_per_trade: number;
+
+  @IsNumber()
+  @Min(0.1)
+  @Max(100)
+  prev_max_total_risk_pct: number;
+
+  @IsNumber()
+  @Min(0.1)
+  @Max(100)
+  next_max_total_risk_pct: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  prev_concurrent_slots?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  next_concurrent_slots?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  paused_strategy?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @MaxLength(40, { each: true })
+  @ArrayMaxSize(6)
+  applied_targets?: string[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^(history|presets_modal|manual)$/)
+  source?: "history" | "presets_modal" | "manual";
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(365)
+  window_days?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(240)
+  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, {
+    message: "note cannot contain HTML tags",
+  })
+  note?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1577836800000) // 2020-01-01
+  @Max(4102444800000) // 2100-01-01
+  timestamp?: number;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => PromotionMetricsSnapshotDto)
+  metrics?: PromotionMetricsSnapshotDto;
+}

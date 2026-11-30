@@ -22,6 +22,8 @@ import {
   buildPromotedPresetPayload,
   formatRiskPct,
 } from '../utils/strategyPromotion.js'
+import { buildPromotionEventPayload } from '../utils/promotionTimeline.js'
+import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { EntrySignalCard, ExitSignalCard } from './config/SignalCards'
 import { ActiveSummaryPanel } from './config/ActiveSummaryPanel'
 import { DraggableSectionList } from './config/DraggableSectionList'
@@ -5292,6 +5294,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     return buildConfigToSave();
   }, [section, buildConfigToSave, cfg]);
 
+  const promotionPanelMode =
+    presetTabFilter === 'live' || presetTabFilter === 'testnet' || presetTabFilter === 'paper'
+      ? presetTabFilter
+      : (cfg.trading_mode || (cfg.paper_mode ? 'paper' : 'live'));
+
+  const {
+    promotionEvents,
+    promotionEventsLoading,
+    recordPromotionEvent,
+  } = usePromotionEvents({ mode: promotionPanelMode, enabled: section === 'presets' });
+
   const handlePromotePastWeekFromModal = React.useCallback(async (item, options = {}) => {
     if (!item) return false;
     const {
@@ -5414,6 +5427,20 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         }
       }
 
+      if (actionsTaken.length > 0) {
+        recordPromotionEvent(
+          buildPromotionEventPayload({
+            item,
+            action: resolvedAction,
+            riskPlan: activePlan,
+            mode: promotionPanelMode,
+            appliedTargets: actionsTaken,
+            pauseStrategy,
+            source: 'presets_modal',
+          })
+        ).catch(() => {});
+      }
+
       addAlert({
         level: 'success',
         title: isDemote ? 'Strategy Demoted (0.5× Risk)' : 'Strategy Promoted (2× Risk)',
@@ -5430,7 +5457,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     } finally {
       setPromotingStrategyLabel(null);
     }
-  }, [buildConfigToSave, editingVariantIdx, baseConfigBackup, loadedPresetName, isEdit, sessionActive, strategyId, updateConfig, persistDraft, recordRecentlyUsed, addAlert]);
+  }, [buildConfigToSave, editingVariantIdx, baseConfigBackup, loadedPresetName, isEdit, sessionActive, strategyId, updateConfig, persistDraft, recordRecentlyUsed, addAlert, promotionPanelMode, recordPromotionEvent]);
 
   const handleOpenSaveAsNew = React.useCallback((presetToCopy = null) => {
     const targetConfig = presetToCopy ? presetToCopy.config : cfg;
@@ -9207,20 +9234,18 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 </div>
               )}
 
-              {/* Past 7 Days Winner Promotion (2x Risk) */}
+              {/* Past 7 Days Winner Promotion (2x Risk) & Lifecycle Timeline */}
               <PastWeekPromotionPanel
                 trades={tradeHistory}
                 sessions={sessionList}
                 activeConfig={canonicalModalConfig}
                 presets={presets}
-                mode={
-                  presetTabFilter === 'live' || presetTabFilter === 'testnet' || presetTabFilter === 'paper'
-                    ? presetTabFilter
-                    : (cfg.trading_mode || (cfg.paper_mode ? 'paper' : 'live'))
-                }
+                mode={promotionPanelMode}
                 sessionActive={sessionActive}
                 promotingLabel={promotingStrategyLabel}
                 onPromoteStrategy={handlePromotePastWeekFromModal}
+                promotionEvents={promotionEvents}
+                promotionEventsLoading={promotionEventsLoading}
                 compact
                 storageKey="presets_past_week_promotion_expanded"
               />

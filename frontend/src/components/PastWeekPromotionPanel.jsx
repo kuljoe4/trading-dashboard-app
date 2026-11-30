@@ -11,16 +11,19 @@ import {
   X,
   Layers,
   Check,
+  History,
 } from 'lucide-react';
 import { cn, Btn } from './ui/primitives';
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion';
 import { fmtUSD, pnlClass } from '../lib/theme';
 import { usePersistedFilter } from '../hooks/usePersistedFilter';
+import { PromotionTimelinePanel } from './PromotionTimelinePanel';
 import {
   aggregatePastWeekStrategies,
   formatRiskPct,
   PAST_WEEK_WINDOW_DAYS,
 } from '../utils/strategyPromotion';
+import { formatRelativeAge, normalizePromotionEvent } from '../utils/promotionTimeline';
 
 const MODE_LABELS = {
   paper: 'Paper',
@@ -49,12 +52,19 @@ export const PastWeekPromotionPanel = ({
   sessionActive = false,
   promotingLabel = null,
   onPromoteStrategy,
+  promotionEvents = [],
+  promotionEventsLoading = false,
+  selectedEventId = null,
+  onSelectEvent = null,
+  onJumpToChart = null,
+  timelineFocusRequest = null,
   compact = false,
   defaultExpanded = false,
   storageKey = 'past_week_promotion_expanded',
   className = '',
 }) => {
   const [isExpanded, setIsExpanded] = usePersistedFilter(storageKey, defaultExpanded);
+  const [activeTab, setActiveTab] = useState('review'); // 'review' | 'timeline'
   const [reviewFilter, setReviewFilter] = useState('all'); // 'all' | 'winners' | 'underperformers'
   const [confirmState, setConfirmState] = useState(null); // { item, action: 'promote' | 'demote' }
   const [updateActiveOpt, setUpdateActiveOpt] = useState(true);
@@ -66,6 +76,41 @@ export const PastWeekPromotionPanel = ({
 
   const normalizedMode = String(mode || 'paper').toLowerCase();
   const modeLabel = MODE_LABELS[normalizedMode] || normalizedMode.toUpperCase();
+
+  // Lightweight O(E) header cue for recorded promotions/demotions in this mode
+  const timelineCue = useMemo(() => {
+    const safeList = Array.isArray(promotionEvents) ? promotionEvents : [];
+    let count = 0;
+    let promotes = 0;
+    let demotes = 0;
+    let latestTs = 0;
+    for (let i = 0; i < safeList.length; i++) {
+      const ev = normalizePromotionEvent(safeList[i]);
+      if (!ev) continue;
+      if (normalizedMode !== 'all' && ev.mode !== normalizedMode) continue;
+      count += 1;
+      if (ev.action === 'demote') demotes += 1;
+      else promotes += 1;
+      if (ev.timestamp > latestTs) latestTs = ev.timestamp;
+    }
+    return {
+      count,
+      promotes,
+      demotes,
+      lastAgeLabel: latestTs > 0 ? formatRelativeAge(latestTs) : null,
+    };
+  }, [promotionEvents, normalizedMode]);
+
+  const openTimelineTab = () => {
+    setActiveTab('timeline');
+    setIsExpanded(true);
+  };
+
+  useEffect(() => {
+    if (!timelineFocusRequest?.nonce) return;
+    setActiveTab('timeline');
+    setIsExpanded(true);
+  }, [timelineFocusRequest?.nonce, setIsExpanded]);
 
   const { strategies, summary } = useMemo(
     () =>
@@ -474,26 +519,78 @@ export const PastWeekPromotionPanel = ({
     );
   };
 
-  // Empty 7D state: quiet single-line summary bar
+  // Empty 7D state: quiet summary bar that still unlocks the Promotion & Demotion Timeline
   if (strategies.length === 0) {
+    const showEmptyTimeline = isExpanded && activeTab === 'timeline';
     return (
-      <div
+      <section
         data-testid="past-week-promotion-panel"
+        aria-label="Past 7 Days Strategy Promotion and Demotion"
         className={cn(
-          'rounded-2xl border border-border/45 bg-surface/35 px-3 py-2.5 flex items-center justify-between gap-2 text-xs',
+          'rounded-2xl border border-border/45 bg-surface/35 overflow-hidden transition-colors',
           className
         )}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <TrendingUp size={14} className="text-dim shrink-0" />
-          <span className="font-semibold text-text truncate">Past 7 Days Risk Review</span>
-          <span aria-hidden="true" className="text-dim/40">·</span>
-          <span className="text-[11px] text-dim truncate">
-            No closed {modeLabel.toLowerCase()} trades in the last 7 days
-          </span>
+        <div className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <TrendingUp size={14} className="text-dim shrink-0" />
+            <span className="font-semibold text-text truncate">Past 7 Days Risk Review</span>
+            <span aria-hidden="true" className="text-dim/40">·</span>
+            <span className="text-[11px] text-dim truncate">
+              No closed {modeLabel.toLowerCase()} trades in the last 7 days
+            </span>
+            {timelineCue.count > 0 && timelineCue.lastAgeLabel && (
+              <>
+                <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                <span className="text-[11px] font-mono tabular-nums text-dim hidden sm:inline">
+                  Last change {timelineCue.lastAgeLabel} ({timelineCue.promotes}↑ {timelineCue.demotes}↓)
+                </span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="toggle-promotion-timeline-btn"
+            aria-expanded={showEmptyTimeline}
+            onClick={() => {
+              if (showEmptyTimeline) {
+                setIsExpanded(false);
+              } else {
+                openTimelineTab();
+              }
+            }}
+            className={cn(
+              'min-h-[34px] sm:min-h-[28px] px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+              showEmptyTimeline
+                ? 'bg-accent/15 border-accent/40 text-accent'
+                : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
+            )}
+          >
+            <History size={12} className="shrink-0" />
+            <span>Timeline{timelineCue.count > 0 ? ` (${timelineCue.count})` : ''}</span>
+          </button>
         </div>
+
+        <SmoothCollapse isOpen={showEmptyTimeline}>
+          {showEmptyTimeline && (
+            <div className="px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2 border-t border-border/35 bg-background/20">
+              <PromotionTimelinePanel
+                events={promotionEvents}
+                trades={trades}
+                sessions={sessions}
+                mode={normalizedMode}
+                loading={promotionEventsLoading}
+                compact={compact}
+                selectedEventId={selectedEventId}
+                onSelectEvent={onSelectEvent}
+                onJumpToChart={onJumpToChart}
+              />
+            </div>
+          )}
+        </SmoothCollapse>
+
         {renderConfirmDialog()}
-      </div>
+      </section>
     );
   }
 
@@ -527,6 +624,9 @@ export const PastWeekPromotionPanel = ({
                 <span aria-hidden="true" className="text-dim/40">·</span>
                 <span className="font-mono text-[11px] text-dim tabular-nums">
                   {modeLabel} · {summary.profitableCount} up · {summary.underperformingCount} down
+                  {timelineCue.count > 0 && timelineCue.lastAgeLabel
+                    ? ` · Last ${timelineCue.lastAgeLabel}`
+                    : ''}
                 </span>
               </div>
 
@@ -601,6 +701,22 @@ export const PastWeekPromotionPanel = ({
               </button>
             )}
 
+            {!isExpanded && (
+              <button
+                type="button"
+                data-testid="toggle-promotion-timeline-btn"
+                onClick={openTimelineTab}
+                title="View promotion & demotion timeline with timestamps, duration, and metrics"
+                className="min-h-[38px] sm:min-h-[32px] px-2.5 rounded-xl border text-xs font-semibold bg-background/60 border-border/60 text-dim hover:text-text hover:border-border flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+              >
+                <History size={12} className="shrink-0" />
+                <span className="hidden xs:inline">Timeline</span>
+                {timelineCue.count > 0 && (
+                  <span className="font-mono tabular-nums text-[11px]">({timelineCue.count})</span>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="toggle-past-week-promotion"
@@ -623,39 +739,93 @@ export const PastWeekPromotionPanel = ({
         </div>
       </div>
 
-      {/* Expanded Ranked Strategy Cards */}
+      {/* Expanded Content: Segmented 7D Review vs Promotion & Demotion Timeline */}
       <SmoothCollapse isOpen={isExpanded}>
-        <div className="px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2 border-t border-border/35 flex flex-col gap-2 bg-background/20">
-          {summary.profitableCount > 0 && summary.underperformingCount > 0 && (
-            <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2 border-t border-border/35 flex flex-col gap-2.5 bg-background/20">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div
+              role="tablist"
+              aria-label="Promotion panel sections"
+              className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-background/55 border border-border/50"
+            >
               {[
-                { id: 'all', label: `All (${strategies.length})` },
-                { id: 'winners', label: `Winners (${summary.profitableCount})` },
-                { id: 'underperformers', label: `Underperformers (${summary.underperformingCount})` },
+                { id: 'review', label: `7D Review (${strategies.length})` },
+                { id: 'timeline', label: `Timeline (${timelineCue.count})` },
               ].map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setReviewFilter(tab.id)}
-                  aria-pressed={reviewFilter === tab.id}
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  data-testid={`promotion-tab-${tab.id}`}
+                  onClick={() => setActiveTab(tab.id)}
                   className={cn(
-                    'relative overflow-hidden min-h-[32px] sm:min-h-[26px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer',
-                    reviewFilter === tab.id
-                      ? 'border-accent/40 text-accent'
-                      : 'bg-background/50 border-border/50 text-dim hover:text-text'
+                    'relative overflow-hidden min-h-[30px] sm:min-h-[26px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                    activeTab === tab.id ? 'text-accent' : 'text-dim hover:text-text'
                   )}
                 >
-                  {reviewFilter === tab.id && (
+                  {activeTab === tab.id && (
                     <MotionSegmentedPill
-                      layoutId="past-week-review-filter"
-                      className="rounded-lg bg-accent/15 z-0"
+                      layoutId={`${storageKey}-section-tab`}
+                      className="rounded-lg bg-accent/15 border border-accent/35 z-0"
                     />
                   )}
-                  <span className="relative z-10">{tab.label}</span>
+                  <span className="relative z-10 inline-flex items-center gap-1">
+                    {tab.id === 'timeline' && <History size={11} className="shrink-0" />}
+                    {tab.label}
+                  </span>
                 </button>
               ))}
             </div>
-          )}
+
+            {activeTab === 'review' && summary.profitableCount > 0 && summary.underperformingCount > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[
+                  { id: 'all', label: `All (${strategies.length})` },
+                  { id: 'winners', label: `Winners (${summary.profitableCount})` },
+                  { id: 'underperformers', label: `Underperformers (${summary.underperformingCount})` },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setReviewFilter(tab.id)}
+                    aria-pressed={reviewFilter === tab.id}
+                    className={cn(
+                      'relative overflow-hidden min-h-[30px] sm:min-h-[26px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer',
+                      reviewFilter === tab.id
+                        ? 'border-accent/40 text-accent'
+                        : 'bg-background/50 border-border/50 text-dim hover:text-text'
+                    )}
+                  >
+                    {reviewFilter === tab.id && (
+                      <MotionSegmentedPill
+                        layoutId="past-week-review-filter"
+                        className="rounded-lg bg-accent/15 z-0"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {activeTab === 'timeline' ? (
+            isExpanded && (
+              <PromotionTimelinePanel
+                events={promotionEvents}
+                trades={trades}
+                sessions={sessions}
+                mode={normalizedMode}
+                loading={promotionEventsLoading}
+                compact={compact}
+                onSwitchToReview={() => setActiveTab('review')}
+                selectedEventId={selectedEventId}
+                onSelectEvent={onSelectEvent}
+                onJumpToChart={onJumpToChart}
+              />
+            )
+          ) : (
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             {filteredStrategies.map((item) => {
@@ -800,6 +970,7 @@ export const PastWeekPromotionPanel = ({
               );
             })}
           </div>
+          )}
         </div>
       </SmoothCollapse>
 

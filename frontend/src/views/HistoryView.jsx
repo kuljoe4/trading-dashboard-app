@@ -14,6 +14,8 @@ import { ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawer
 import { ConfirmationModal } from '../components/ConfirmationModal'
 import { PastWeekPromotionPanel } from '../components/PastWeekPromotionPanel'
 import { buildActiveConfigPromotionUpdate, buildPromotedPresetPayload, formatRiskPct } from '../utils/strategyPromotion'
+import { buildPromotionEventPayload } from '../utils/promotionTimeline'
+import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { formatDuration } from '../lib/formatters'
 import { lazyWithRetry } from '../lib/lazy'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -2179,8 +2181,18 @@ export const HistoryView = () => {
     }
   }, [sessionActive, strategyId, updateConfig, addAlert])
 
+  const [lifetimeMode, setLifetimeMode] = useState(() => localStorage.getItem('history_trade_mode') || 'paper')
   const [promotionPresets, setPromotionPresets] = useState([])
   const [promotingLabel, setPromotingLabel] = useState(null)
+  const [selectedPromotionEventId, setSelectedPromotionEventId] = useState(null)
+  const [timelineFocusRequest, setTimelineFocusRequest] = useState(null)
+  const promotionPanelRef = React.useRef(null)
+  const equityChartRef = React.useRef(null)
+  const {
+    promotionEvents,
+    promotionEventsLoading,
+    recordPromotionEvent,
+  } = usePromotionEvents({ mode: lifetimeMode })
 
   useEffect(() => {
     let mounted = true
@@ -2281,6 +2293,20 @@ export const HistoryView = () => {
         actionsTaken.push(`preset "${name}"`)
       }
 
+      if (actionsTaken.length > 0) {
+        recordPromotionEvent(
+          buildPromotionEventPayload({
+            item,
+            action: resolvedAction,
+            riskPlan: activePlan,
+            mode: lifetimeMode,
+            appliedTargets: actionsTaken,
+            pauseStrategy,
+            source: 'history',
+          })
+        ).catch(() => {})
+      }
+
       addAlert?.({
         level: 'success',
         title: isDemote ? 'Strategy Demoted (0.5× Risk)' : 'Strategy Promoted (2× Risk)',
@@ -2297,9 +2323,8 @@ export const HistoryView = () => {
     } finally {
       setPromotingLabel(null)
     }
-  }, [config, sessionActive, strategyId, updateConfig, addAlert])
+  }, [config, sessionActive, strategyId, updateConfig, addAlert, lifetimeMode, recordPromotionEvent])
 
-  const [lifetimeMode, setLifetimeMode] = useState(() => localStorage.getItem('history_trade_mode') || 'paper')
   const [timeRange, setTimeRange] = useState(() => localStorage.getItem('history_time_range') || 'ALL') // '24H', '7D', '30D', 'ALL'
   const [tradeLimit, setTradeLimit] = useState(() => {
     const saved = localStorage.getItem('history_trade_limit')
@@ -3139,19 +3164,38 @@ export const HistoryView = () => {
           );
         })()}
 
-        {/* Past 7 Days Strategy Promotion (2x Risk) */}
-        <PastWeekPromotionPanel
-          trades={tradeHistory}
-          sessions={sessionList}
-          activeConfig={config}
-          presets={promotionPresets}
-          mode={lifetimeMode}
-          sessionActive={sessionActive}
-          promotingLabel={promotingLabel}
-          onPromoteStrategy={handlePromotePastWeekStrategy}
-          storageKey="history_past_week_promotion_expanded"
-          className="mb-5"
-        />
+        {/* Past 7 Days Strategy Promotion (2x Risk) & Lifecycle Timeline */}
+        <div ref={promotionPanelRef}>
+          <PastWeekPromotionPanel
+            trades={tradeHistory}
+            sessions={sessionList}
+            activeConfig={config}
+            presets={promotionPresets}
+            mode={lifetimeMode}
+            sessionActive={sessionActive}
+            promotingLabel={promotingLabel}
+            onPromoteStrategy={handlePromotePastWeekStrategy}
+            promotionEvents={promotionEvents}
+            promotionEventsLoading={promotionEventsLoading}
+            selectedEventId={selectedPromotionEventId}
+            onSelectEvent={setSelectedPromotionEventId}
+            timelineFocusRequest={timelineFocusRequest}
+            onJumpToChart={(eventId) => {
+              setSelectedPromotionEventId(eventId);
+              if (!analyticsExpanded) {
+                setAnalyticsExpanded(true);
+                try {
+                  localStorage.setItem('history_analytics_expanded', 'true');
+                } catch (_) {}
+              }
+              requestAnimationFrame(() => {
+                equityChartRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+              });
+            }}
+            storageKey="history_past_week_promotion_expanded"
+            className="mb-5"
+          />
+        </div>
 
         {/* Modern Collapsible Analytics & Optimization Section */}
         <div className="mb-8">
@@ -3391,9 +3435,24 @@ export const HistoryView = () => {
 
                 {/* 3. Charts Area */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  <div className="lg:col-span-2 bg-surface border border-border rounded-2xl p-5 md:p-8 shadow-sm overflow-hidden relative">
+                  <div
+                    ref={equityChartRef}
+                    className="lg:col-span-2 bg-surface border border-border rounded-2xl p-5 md:p-8 shadow-sm overflow-hidden relative"
+                  >
                     <React.Suspense fallback={<ChartSkeleton height={260} />}>
-                      <EquityCurve data={currentAnalytics?.cumulativePnL || []} />
+                      <EquityCurve
+                        data={currentAnalytics?.cumulativePnL || []}
+                        promotionEvents={promotionEvents}
+                        activePromotionEventId={selectedPromotionEventId}
+                        onSelectPromotionEvent={setSelectedPromotionEventId}
+                        onJumpToTimeline={(eventId) => {
+                          setSelectedPromotionEventId(eventId);
+                          setTimelineFocusRequest({ id: eventId, nonce: Date.now() });
+                          requestAnimationFrame(() => {
+                            promotionPanelRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                          });
+                        }}
+                      />
                     </React.Suspense>
                   </div>
                   <div className="bg-surface border border-border rounded-2xl p-6 shadow-sm">

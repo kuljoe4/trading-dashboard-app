@@ -4,13 +4,27 @@ import { fmtUSD, solveSmoothing, pnlClass } from '../lib/theme';
 import { formatDuration } from '../lib/formatters';
 import { cn, Tooltip } from '../components/ui/primitives';
 import { MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion';
-import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, TrendingUp, TrendingDown, History } from 'lucide-react';
+import { mapPromotionEventsToEquityCurve } from '../utils/promotionTimeline';
 
-export const EquityCurve = ({ data = [], height = 180, colorDrawdown = false, hideAxes = false, configChanges = [] }) => {
+export const EquityCurve = ({
+  data = [],
+  height = 180,
+  colorDrawdown = false,
+  hideAxes = false,
+  configChanges = [],
+  promotionEvents = [],
+  activePromotionEventId = null,
+  onSelectPromotionEvent = null,
+  onJumpToTimeline = null,
+}) => {
   const gradientId = useId().replace(/:/g, '')
   const glowId = `${gradientId}-glow`
   const containerRef = useRef(null);
+  const plotRef = useRef(null);
   const [hoverData, setHoverData] = useState(null);
+  const [hoveredMarkerId, setHoveredMarkerId] = useState(null);
+  const [showPromoMarkers, setShowPromoMarkers] = useState(true);
 
   // BOLT OPTIMIZATION: Fused Single-Pass Downsampling, Extreme Tracking & Peak Path Generation
   // Consolidates downsampling, valid PnL filtering, scalar min/max tracking, and SVG peak/drawdown path construction
@@ -137,6 +151,39 @@ export const EquityCurve = ({ data = [], height = 180, colorDrawdown = false, hi
     return markers;
   }, [points, configChanges]);
 
+  // O(M log P) interpolated promotion & demotion markers + tier highlight spans
+  const promotionMarkers = useMemo(() => {
+    if (!showPromoMarkers || hideAxes) return [];
+    return mapPromotionEventsToEquityCurve(points, promotionEvents);
+  }, [points, promotionEvents, showPromoMarkers, hideAxes]);
+
+  const promotionMarkerCounts = useMemo(() => {
+    if (!Array.isArray(promotionEvents) || promotionEvents.length === 0 || points.length < 2 || hideAxes) {
+      return { total: 0, promotes: 0, demotes: 0 };
+    }
+    const mapped = showPromoMarkers
+      ? promotionMarkers
+      : mapPromotionEventsToEquityCurve(points, promotionEvents);
+    let promotes = 0;
+    let demotes = 0;
+    for (let i = 0; i < mapped.length; i++) {
+      if (mapped[i].action === 'demote') demotes += 1;
+      else promotes += 1;
+    }
+    return { total: mapped.length, promotes, demotes };
+  }, [promotionEvents, points, hideAxes, showPromoMarkers, promotionMarkers]);
+
+  const focusedMarker = useMemo(() => {
+    if (promotionMarkers.length === 0) return null;
+    if (hoveredMarkerId) {
+      return promotionMarkers.find((m) => m.id === hoveredMarkerId) || null;
+    }
+    if (activePromotionEventId) {
+      return promotionMarkers.find((m) => m.id === activePromotionEventId) || null;
+    }
+    return null;
+  }, [promotionMarkers, hoveredMarkerId, activePromotionEventId]);
+
   const pathD = useMemo(() => solveSmoothing(points), [points]);
 
   const zeroY = useMemo(() => {
@@ -147,9 +194,10 @@ export const EquityCurve = ({ data = [], height = 180, colorDrawdown = false, hi
   const areaBelowD = points.length >= 2 ? `${pathD} L 100 ${zeroY} L 0 ${zeroY} Z` : '';
 
   const handleInteraction = (clientX) => {
-    if (!containerRef.current || points.length < 2) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const xPct = ((clientX - rect.left) / rect.width) * 100;
+    const targetEl = plotRef.current || containerRef.current;
+    if (!targetEl || points.length < 2) return;
+    const rect = targetEl.getBoundingClientRect();
+    const xPct = Math.max(0, Math.min(100, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
 
     // Find closest point
     let closest = points[0];
@@ -215,25 +263,50 @@ export const EquityCurve = ({ data = [], height = 180, colorDrawdown = false, hi
             </div>
           </div>
 
-          {/* High/Low Markers - Improved Contrast & Visibility */}
+          {/* High/Low Markers + Optional Promotion Markers Toggle */}
           <div className="flex flex-col items-end gap-1.5 pt-1">
             <div className="flex items-center gap-2">
                <span className="text-[9px] text-dim font-bold uppercase tracking-tight">High</span>
-               <span className="text-[11px] text-text font-bold font-mono">{fmtUSD(viewMax)}</span>
+               <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtUSD(viewMax)}</span>
             </div>
             <div className="flex items-center gap-2">
                <span className="text-[9px] text-dim font-bold uppercase tracking-tight">Low</span>
-               <span className="text-[11px] text-text font-bold font-mono">{fmtUSD(viewMin)}</span>
+               <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtUSD(viewMin)}</span>
             </div>
+            {promotionMarkerCounts.total > 0 && (
+              <button
+                type="button"
+                data-testid="toggle-equity-promo-markers"
+                aria-pressed={showPromoMarkers}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowPromoMarkers((prev) => !prev);
+                }}
+                className={cn(
+                  'mt-0.5 px-2 py-0.5 rounded-md border text-[10px] font-mono tabular-nums font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                  showPromoMarkers
+                    ? 'border-accent/35 bg-accent/10 text-text'
+                    : 'border-border/50 bg-background/40 text-dim hover:text-text'
+                )}
+              >
+                <span className="text-green">{promotionMarkerCounts.promotes}↑</span>
+                <span className="text-amber">{promotionMarkerCounts.demotes}↓</span>
+                <span className="font-sans text-dim">{showPromoMarkers ? 'On' : 'Off'}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
 
+      <div
+        ref={plotRef}
+        className={cn("relative w-full", hideAxes ? "h-full mt-0" : "mt-2")}
+        style={hideAxes ? undefined : { height: `${height}px` }}
+      >
       <svg
         viewBox="0 0 100 100"
         preserveAspectRatio="none"
-        className={cn("w-full overflow-visible", hideAxes ? "mt-0" : "mt-2")}
-        style={{ height: hideAxes ? '100%' : `${height}px` }}
+        className="w-full h-full overflow-visible"
       >
         <defs>
           <linearGradient id={`${gradientId}-area-above`} x1="0" y1="0" x2="0" y2="1">
@@ -306,6 +379,38 @@ export const EquityCurve = ({ data = [], height = 180, colorDrawdown = false, hi
           className="transition-all duration-700"
         />
 
+        {/* Active Promotion/Demotion Tier Highlight Band (exact start -> next change span) */}
+        {focusedMarker && (
+          <rect
+            x={focusedMarker.x}
+            y="0"
+            width={Math.max(0.6, focusedMarker.endX - focusedMarker.x)}
+            height="100"
+            fill={focusedMarker.action === 'demote' ? 'var(--color-amber)' : 'var(--color-green)'}
+            fillOpacity="0.09"
+          />
+        )}
+
+        {/* Promotion & Demotion Vertical Hairline Guides */}
+        {promotionMarkers.map((marker) => {
+          const isFocused = focusedMarker?.id === marker.id;
+          const isDemote = marker.action === 'demote';
+          return (
+            <line
+              key={`promo-line-${marker.id}`}
+              x1={marker.x}
+              y1="0"
+              x2={marker.x}
+              y2="100"
+              stroke={isDemote ? 'var(--color-amber)' : 'var(--color-green)'}
+              strokeWidth={isFocused ? '1.25' : '0.8'}
+              strokeDasharray={isFocused ? undefined : '2,2'}
+              opacity={isFocused ? 0.85 : 0.4}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+
         {/* Config Change Timeline Markers */}
         {changeMarkers.map((marker, i) => (
           <g key={`cfg-marker-${i}`} className="cursor-pointer">
@@ -346,6 +451,136 @@ export const EquityCurve = ({ data = [], height = 180, colorDrawdown = false, hi
           />
         )}
       </svg>
+
+      {/* Non-distorted HTML interactive pin markers (compositor-only, crisp 1:1 circles) */}
+      {promotionMarkers.length > 0 && (
+        <div
+          data-testid="equity-promo-markers-layer"
+          className="absolute inset-0 pointer-events-none"
+        >
+          {promotionMarkers.map((marker) => {
+            const isDemote = marker.action === 'demote';
+            const isFocused = focusedMarker?.id === marker.id;
+            const isSelected = activePromotionEventId === marker.id;
+            return (
+              <button
+                key={`promo-pin-${marker.id}`}
+                type="button"
+                data-testid={`equity-promo-marker-${marker.id}`}
+                aria-label={`${isDemote ? 'Demoted 0.5×' : 'Promoted 2×'} ${marker.strategyLabel} (${marker.riskStepLabel}) on ${marker.timestampParts.dateTimeLabel}`}
+                aria-pressed={isSelected}
+                style={{
+                  left: `${marker.x}%`,
+                  top: `${marker.y}%`,
+                  transform: `translate(-50%, -50%) scale(${isFocused ? 1.18 : 1})`,
+                }}
+                onMouseEnter={() => setHoveredMarkerId(marker.id)}
+                onMouseLeave={() => setHoveredMarkerId(null)}
+                onFocus={() => setHoveredMarkerId(marker.id)}
+                onBlur={() => setHoveredMarkerId(null)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (typeof onSelectPromotionEvent === 'function') {
+                    onSelectPromotionEvent(isSelected ? null : marker.id);
+                  }
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (typeof onJumpToTimeline === 'function') {
+                    onJumpToTimeline(marker.id);
+                  }
+                }}
+                className={cn(
+                  'pointer-events-auto absolute w-5 h-5 rounded-full border flex items-center justify-center transition-transform duration-150 cursor-pointer shadow-sm focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                  isDemote
+                    ? isFocused
+                      ? 'bg-amber text-black border-amber z-20'
+                      : 'bg-surface/95 text-amber border-amber/75 hover:bg-amber hover:text-black z-10'
+                    : isFocused
+                      ? 'bg-green text-black border-green z-20'
+                      : 'bg-surface/95 text-green border-green/75 hover:bg-green hover:text-black z-10'
+                )}
+              >
+                {isDemote ? <TrendingDown size={10} strokeWidth={2.5} /> : <TrendingUp size={10} strokeWidth={2.5} />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      </div>
+
+      {/* Zero-CLS Pre-Reserved Marker Inspection Strip (only rendered when chart has promotion/demotion markers) */}
+      {!hideAxes && promotionMarkerCounts.total > 0 && showPromoMarkers && (
+        <div
+          data-testid="equity-promo-inspector"
+          className="mt-3 pt-2.5 border-t border-border/35 min-h-[30px] flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono tabular-nums"
+        >
+          {focusedMarker ? (
+            <>
+              <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0">
+                <span
+                  className={cn(
+                    'font-sans font-semibold whitespace-nowrap',
+                    focusedMarker.action === 'demote' ? 'text-amber' : 'text-green'
+                  )}
+                >
+                  {focusedMarker.action === 'demote' ? 'Demoted 0.5×' : 'Promoted 2×'}
+                </span>
+                <span aria-hidden="true" className="text-dim/40">·</span>
+                <span className="font-sans font-bold text-text truncate max-w-[160px] sm:max-w-[220px]">
+                  {focusedMarker.strategyLabel}
+                </span>
+                <span aria-hidden="true" className="text-dim/40">·</span>
+                <span className="text-text">{focusedMarker.riskStepLabel}</span>
+                <span className="text-dim">({focusedMarker.capStepLabel} cap)</span>
+                <span aria-hidden="true" className="text-dim/40">·</span>
+                <span className="text-dim">{focusedMarker.timestampParts.dateTimeLabel}</span>
+                <span aria-hidden="true" className="text-dim/40">·</span>
+                <span className="text-text">
+                  {focusedMarker.isCurrentTier ? 'Active' : 'Held'} {focusedMarker.durationLabel}
+                </span>
+                <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                <span className={cn('font-semibold hidden sm:inline', pnlClass(focusedMarker.curvePnl))}>
+                  Eq {fmtUSD(focusedMarker.curvePnl)}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 font-sans">
+                {typeof onJumpToTimeline === 'function' && (
+                  <button
+                    type="button"
+                    data-testid="equity-jump-to-timeline-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onJumpToTimeline(focusedMarker.id);
+                    }}
+                    className="px-2 py-0.5 rounded-md border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                  >
+                    <History size={10} />
+                    <span>Timeline</span>
+                  </button>
+                )}
+                {activePromotionEventId === focusedMarker.id && typeof onSelectPromotionEvent === 'function' && (
+                  <button
+                    type="button"
+                    aria-label="Clear selected chart marker"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectPromotionEvent(null);
+                    }}
+                    className="p-1 rounded-md text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <span className="font-sans text-dim text-[11px]">
+              {promotionMarkerCounts.promotes} promotion{promotionMarkerCounts.promotes === 1 ? '' : 's'} · {promotionMarkerCounts.demotes} demotion{promotionMarkerCounts.demotes === 1 ? '' : 's'} on curve — hover or click any marker to inspect tier span
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 };

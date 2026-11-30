@@ -222,6 +222,7 @@ const state = {
   },
   activeTrades: [] as any[],
   livePositionMeta: {} as Record<string, any>,
+  promotionEvents: [] as any[],
   tradeHistory: [
     {
       id: 'trade-init-1',
@@ -2205,6 +2206,7 @@ function saveSessionStateToDisk() {
       activeTrades: state.activeTrades,
       livePositionMeta: state.livePositionMeta,
       tradeHistory: (state.tradeHistory || []).slice(0, 200),
+      promotionEvents: (state.promotionEvents || []).slice(0, 500),
       config: state.config,
       presets: state.presets,
     };
@@ -2245,6 +2247,7 @@ function loadSessionStateFromDisk() {
         state.livePositionMeta = saved.livePositionMeta;
       }
       if (Array.isArray(saved.tradeHistory)) state.tradeHistory = saved.tradeHistory;
+      if (Array.isArray(saved.promotionEvents)) state.promotionEvents = saved.promotionEvents.slice(0, 500);
       if (saved.config && typeof saved.config === 'object') {
         state.config = deepMergeConfig(state.config, saved.config);
         if (state.config.strategy_label) state.strategyLabel = state.config.strategy_label;
@@ -2841,6 +2844,112 @@ app.get('/session/analytics', (req, res) => {
 
 app.get('/session/lifetime-analytics', (req, res) => {
   res.json(computeSessionAnalytics(state.tradeHistory, state.balance || 10000));
+});
+
+app.get('/session/promotion-events', (req, res) => {
+  const rawMode = typeof req.query.mode === 'string' ? req.query.mode.toLowerCase() : 'all';
+  if (!['paper', 'testnet', 'live', 'all'].includes(rawMode)) {
+    return res.status(400).json({ message: 'Invalid mode. Must be paper, testnet, live, or all' });
+  }
+  const rawAction = typeof req.query.action === 'string' ? req.query.action.toLowerCase() : 'all';
+  if (!['promote', 'demote', 'all'].includes(rawAction)) {
+    return res.status(400).json({ message: 'Invalid action. Must be promote, demote, or all' });
+  }
+  const rawLabel = typeof req.query.strategyLabel === 'string' ? req.query.strategyLabel.trim() : '';
+  if (rawLabel.length > 100 || /<[a-zA-Z!/]/.test(rawLabel)) {
+    return res.status(400).json({ message: 'Invalid strategyLabel parameter' });
+  }
+  const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
+
+  let list = Array.isArray(state.promotionEvents) ? [...state.promotionEvents] : [];
+  if (rawMode !== 'all') {
+    list = list.filter((e) => String(e?.mode || 'paper').toLowerCase() === rawMode);
+  }
+  if (rawAction !== 'all') {
+    list = list.filter((e) => String(e?.action || '').toLowerCase() === rawAction);
+  }
+  if (rawLabel) {
+    list = list.filter((e) => String(e?.strategy_label || '').trim() === rawLabel);
+  }
+  list.sort((a, b) => (Number(b?.timestamp) || 0) - (Number(a?.timestamp) || 0));
+  const sliced = list.slice(0, limit);
+  return res.json({ events: sliced, total: sliced.length });
+});
+
+app.post('/session/promotion-events', (req, res) => {
+  const b = req.body && typeof req.body === 'object' ? req.body : {};
+  const action = b.action === 'demote' ? 'demote' : b.action === 'promote' ? 'promote' : null;
+  if (!action) {
+    return res.status(400).json({ message: "action must be 'promote' or 'demote'" });
+  }
+  const strategyLabel = typeof b.strategy_label === 'string' ? b.strategy_label.trim() : '';
+  if (!strategyLabel || strategyLabel.length > 100 || /<[a-zA-Z!/]/.test(strategyLabel)) {
+    return res.status(400).json({ message: 'Invalid strategy_label' });
+  }
+  const mode = b.mode === 'live' || b.mode === 'testnet' || b.mode === 'paper' ? b.mode : null;
+  if (!mode) {
+    return res.status(400).json({ message: 'mode must be paper, testnet, or live' });
+  }
+  const prevRisk = Number(b.prev_risk_pct_per_trade);
+  const nextRisk = Number(b.next_risk_pct_per_trade);
+  const prevMax = Number(b.prev_max_total_risk_pct);
+  const nextMax = Number(b.next_max_total_risk_pct);
+  if (
+    !Number.isFinite(prevRisk) || prevRisk < 0.01 || prevRisk > 100 ||
+    !Number.isFinite(nextRisk) || nextRisk < 0.01 || nextRisk > 100 ||
+    !Number.isFinite(prevMax) || prevMax < 0.1 || prevMax > 100 ||
+    !Number.isFinite(nextMax) || nextMax < 0.1 || nextMax > 100
+  ) {
+    return res.status(400).json({ message: 'Invalid risk percentage values' });
+  }
+  const noteStr = typeof b.note === 'string' ? b.note.trim().slice(0, 240) : undefined;
+  if (noteStr && /<[a-zA-Z!/]/.test(noteStr)) {
+    return res.status(400).json({ message: 'Invalid note' });
+  }
+
+  const tsMs = Number.isFinite(Number(b.timestamp)) && Number(b.timestamp) > 1577836800000
+    ? Number(b.timestamp)
+    : Date.now();
+  const m = b.metrics && typeof b.metrics === 'object' ? b.metrics : undefined;
+  const event = {
+    id: `promo-${tsMs}-${Math.random().toString(36).slice(2, 8)}`,
+    action,
+    strategy_label: strategyLabel,
+    mode,
+    timestamp: tsMs,
+    created_at: new Date(tsMs).toISOString(),
+    multiplier: Number.isFinite(Number(b.multiplier)) ? Number(b.multiplier) : (action === 'demote' ? 0.5 : 2),
+    prev_risk_pct_per_trade: prevRisk,
+    next_risk_pct_per_trade: nextRisk,
+    prev_max_total_risk_pct: prevMax,
+    next_max_total_risk_pct: nextMax,
+    ...(Number.isFinite(Number(b.prev_concurrent_slots)) ? { prev_concurrent_slots: Number(b.prev_concurrent_slots) } : {}),
+    ...(Number.isFinite(Number(b.next_concurrent_slots)) ? { next_concurrent_slots: Number(b.next_concurrent_slots) } : {}),
+    ...(typeof b.paused_strategy === 'boolean' ? { paused_strategy: b.paused_strategy } : {}),
+    ...(Array.isArray(b.applied_targets) ? { applied_targets: b.applied_targets.slice(0, 6).map((t: any) => String(t).slice(0, 40)) } : {}),
+    ...(typeof b.source === 'string' ? { source: b.source.slice(0, 32) } : {}),
+    window_days: Number.isFinite(Number(b.window_days)) ? Number(b.window_days) : 7,
+    ...(noteStr ? { note: noteStr } : {}),
+    ...(m ? {
+      metrics: {
+        ...(Number.isFinite(Number(m.net_pnl)) ? { net_pnl: Number(m.net_pnl) } : {}),
+        ...(Number.isFinite(Number(m.win_rate)) ? { win_rate: Number(m.win_rate) } : {}),
+        ...(Number.isFinite(Number(m.profit_factor)) ? { profit_factor: Number(m.profit_factor) } : {}),
+        ...(Number.isFinite(Number(m.trades_count)) ? { trades_count: Number(m.trades_count) } : {}),
+        ...(Number.isFinite(Number(m.wins)) ? { wins: Number(m.wins) } : {}),
+        ...(Number.isFinite(Number(m.losses)) ? { losses: Number(m.losses) } : {}),
+        ...(Number.isFinite(Number(m.scratches)) ? { scratches: Number(m.scratches) } : {}),
+        ...(m.avg_r === null || Number.isFinite(Number(m.avg_r)) ? { avg_r: m.avg_r === null ? null : Number(m.avg_r) } : {}),
+        ...(Number.isFinite(Number(m.gross_profit)) ? { gross_profit: Number(m.gross_profit) } : {}),
+        ...(Number.isFinite(Number(m.gross_loss)) ? { gross_loss: Number(m.gross_loss) } : {}),
+        ...(Number.isFinite(Number(m.rank)) ? { rank: Number(m.rank) } : {}),
+      }
+    } : {}),
+  };
+
+  state.promotionEvents = [event, ...(state.promotionEvents || [])].slice(0, 500);
+  saveSessionStateToDisk();
+  return res.status(201).json({ event });
 });
 
 app.post('/session/reset-paper-balance', (req, res) => {

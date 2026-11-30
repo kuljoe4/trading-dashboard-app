@@ -18,7 +18,7 @@ import { BinanceExchangeInfo } from '../models/binance.types';
 import { BinanceRequestQueue, BinanceClientFactory } from '../lib/binanceClientFactory';
 import { BinanceSubscriptionManager } from '../lib/binanceSubscriptionManager';
 import { evaluateHtfEmaCross, HtfEmaCrossSummary } from './htfEmaCross';
-import { isGatingState } from './gating.service';
+import { isGatingState } from './gating.utils';
 
 interface BinanceKline {
   stream?: string;

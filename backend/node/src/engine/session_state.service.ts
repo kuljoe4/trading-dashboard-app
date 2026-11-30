@@ -6,7 +6,7 @@ import { SessionConfig } from '../models/SessionConfig';
 import { roundEight } from '../lib/math';
 import { ENGINE_CONSTANTS } from '../models/constants';
 import { BinanceRequestQueue } from '../lib/binanceClientFactory';
-import { isGatingState } from './gating.service';
+import { isGatingState } from './gating.utils';
 
 @Injectable()
 export class SessionStateService {

@@ -11,7 +11,7 @@ import { RiskEngineService } from './riskEngine';
 import { PositionTrackerService } from './positionTracker';
 import { TradeSerializationDto, TickTradeDto } from '../trading/dto/trade-serialization.dto';
 import { roundEight, roundTo } from '../lib/math';
-import { isGatingState } from './gating.service';
+import { isGatingState } from './gating.utils';
 
 // BOLT OPTIMIZATION: Module-level static frozen constants to eliminate GC allocations on hot broadcast paths
 const EMPTY_ARRAY: any[] = Object.freeze([]) as unknown as any[];

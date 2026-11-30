@@ -33,7 +33,8 @@ import {
 } from "../models/constants";
 import { VariantAnalyticsService } from "./variant-analytics.service";
 import { EngineBroadcasterService } from "./engine-broadcaster.service";
-import { GatingService, isGatingState } from "./gating.service";
+import { GatingService } from "./gating.service";
+import { isGatingState } from "./gating.utils";
 import { MaintenanceService } from "./maintenance.service";
 import { AuditLogService } from "../trading/audit-log.service";
 import { TradeSerializationDto } from "../trading/dto/trade-serialization.dto";

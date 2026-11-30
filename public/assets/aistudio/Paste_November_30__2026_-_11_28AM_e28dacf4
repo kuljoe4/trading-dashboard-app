@@ -1,0 +1,529 @@
+2026-11-30T10:25:10.073880237Z [inf]  Starting Container
+2026-11-30T10:25:10.387412598Z [err]    })
+2026-11-30T10:25:10.387452997Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:10.387457247Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:10.387464137Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:10.387468297Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:10.387472917Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:10.387476587Z [err]  
+2026-11-30T10:25:10.387481417Z [err]  Potential solutions:
+2026-11-30T10:25:10.387485087Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:10.387489007Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:10.387493737Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:10.387496937Z [err]    @Module({
+2026-11-30T10:25:10.387500747Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:10.387902393Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:10.387906033Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:10.387907953Z [err]  
+2026-11-30T10:25:10.387909463Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:10.387930202Z [err]  Potential solutions:
+2026-11-30T10:25:10.387933282Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:10.387936402Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:10.387939072Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:10.387942262Z [err]    @Module({
+2026-11-30T10:25:10.387946122Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:10.387948782Z [err]    })
+2026-11-30T10:25:10.387951632Z [err]  
+2026-11-30T10:25:10.387954352Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:10.387957832Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:10.387999492Z [err]  [39m
+2026-11-30T10:25:10.388002752Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:10.390322509Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:10.390329719Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:10.390336859Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:10.390341509Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:10.390345839Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:10.390349648Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:10.390354358Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:10.390408778Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:10.390413058Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:10.390416288Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:09 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:10.391522437Z [err]  [39m
+2026-11-30T10:25:10.391554976Z [err]  
+2026-11-30T10:25:10.391557646Z [err]  Potential solutions:
+2026-11-30T10:25:10.391560676Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:10.391563836Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:10.391567926Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:10.391570466Z [err]    @Module({
+2026-11-30T10:25:10.391572866Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:10.391575696Z [err]    })
+2026-11-30T10:25:10.981122719Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:10 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:10.997544687Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:10 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:10.997549107Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:10 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:10.997554137Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:10 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:11.006354592Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:11.006356752Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:11 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:11.006359482Z [err]  
+2026-11-30T10:25:11.006362702Z [err]  Potential solutions:
+2026-11-30T10:25:11.006363312Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:11.006365452Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:11.006368071Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:11.006368401Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:11.006371231Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:11.006373171Z [err]    @Module({
+2026-11-30T10:25:11.006379341Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:11.006399781Z [err]    @Module({
+2026-11-30T10:25:11.006411341Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:11.006416911Z [err]    })
+2026-11-30T10:25:11.006421031Z [err]  [39m
+2026-11-30T10:25:11.006426591Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:11.006431241Z [err]  
+2026-11-30T10:25:11.006435101Z [err]  Potential solutions:
+2026-11-30T10:25:11.007903046Z [err]    })
+2026-11-30T10:25:11.007908316Z [err]  
+2026-11-30T10:25:11.007912106Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:11.007927715Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:11.007930925Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:11.007934085Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:11.007938255Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:11.007941265Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:11.007943875Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:11.007946345Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:11.007949115Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:11.008688788Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:11.013963207Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:11 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:11.013965987Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:11 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:11.013968427Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:11 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:11.013970817Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:11 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:11.013973637Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:11 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:11.013976277Z [err]  
+2026-11-30T10:25:11.013979567Z [err]  Potential solutions:
+2026-11-30T10:25:11.013981847Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:11.013984087Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:11.013987117Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:11.013989367Z [err]    @Module({
+2026-11-30T10:25:11.013991677Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:11.013993987Z [err]    })
+2026-11-30T10:25:11.013996127Z [err]  [39m
+2026-11-30T10:25:12.163776409Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:12.175403895Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:12.175407005Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:12.175411095Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:12.187965082Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:12.187974482Z [err]  
+2026-11-30T10:25:12.187978842Z [err]  Potential solutions:
+2026-11-30T10:25:12.187984642Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:12.187988661Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:12.187993381Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:12.187997581Z [err]    @Module({
+2026-11-30T10:25:12.188000901Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:12.188004491Z [err]    })
+2026-11-30T10:25:12.188008061Z [err]  [39m
+2026-11-30T10:25:12.188011431Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:12.188014581Z [err]  
+2026-11-30T10:25:12.188017851Z [err]  Potential solutions:
+2026-11-30T10:25:12.188020771Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:12.188023751Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:12.188026571Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:12.188029221Z [err]    @Module({
+2026-11-30T10:25:12.188033801Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:12.188806803Z [err]    })
+2026-11-30T10:25:12.188809703Z [err]  
+2026-11-30T10:25:12.188812203Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:12.188815273Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:12.188818033Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:12.188820863Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:12.188823593Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:12.188826123Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:12.188828403Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:12.188830803Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:12.188833063Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:12.189873393Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:12.190877253Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:12.190882943Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:12.190886073Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:12.190889083Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:12.192193839Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:12 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:12.192199609Z [err]  
+2026-11-30T10:25:12.192203309Z [err]  Potential solutions:
+2026-11-30T10:25:12.192206419Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:12.192209869Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:12.192212639Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:12.192215419Z [err]    @Module({
+2026-11-30T10:25:12.192217819Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:12.192221619Z [err]    })
+2026-11-30T10:25:12.192224219Z [err]  [39m
+2026-11-30T10:25:13.379116258Z [err]    @Module({
+2026-11-30T10:25:13.379127408Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:13.379132418Z [err]    })
+2026-11-30T10:25:13.379365446Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:13.379379326Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:13.379382086Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:13.379384746Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:13.379402866Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:13.379405525Z [err]  
+2026-11-30T10:25:13.379408055Z [err]  Potential solutions:
+2026-11-30T10:25:13.379411205Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:13.379414345Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:13.379417215Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:13.381083089Z [err]    })
+2026-11-30T10:25:13.381088649Z [err]  
+2026-11-30T10:25:13.381092349Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:13.381095849Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:13.381099509Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:13.381103509Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:13.381106949Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:13.381186818Z [err]  [39m
+2026-11-30T10:25:13.381190148Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:13.381193268Z [err]  
+2026-11-30T10:25:13.381196398Z [err]  Potential solutions:
+2026-11-30T10:25:13.381199528Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:13.381202948Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:13.381206128Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:13.381208908Z [err]    @Module({
+2026-11-30T10:25:13.381211798Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:13.382153538Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:13.382157078Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:13.382160398Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:13.382163058Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:13.382165668Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:13.382167958Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:13.382170228Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:13.382172628Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:13.382174768Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:13.382176818Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:13 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:13.383651003Z [err]  
+2026-11-30T10:25:13.383653453Z [err]  Potential solutions:
+2026-11-30T10:25:13.383656423Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:13.383659263Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:13.383662573Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:13.383666093Z [err]    @Module({
+2026-11-30T10:25:13.383669983Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:13.383673433Z [err]    })
+2026-11-30T10:25:13.383676743Z [err]  [39m
+2026-11-30T10:25:14.679493353Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:14.689672053Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:14.689675143Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:14.690653153Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:14.698068300Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:14.698071260Z [err]  
+2026-11-30T10:25:14.698074130Z [err]  Potential solutions:
+2026-11-30T10:25:14.698076630Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:14.698079400Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:14.698081830Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:14.698084720Z [err]    @Module({
+2026-11-30T10:25:14.698087460Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:14.698089660Z [err]    })
+2026-11-30T10:25:14.698092170Z [err]  [39m
+2026-11-30T10:25:14.698094380Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:14.698100140Z [err]  
+2026-11-30T10:25:14.698103040Z [err]  Potential solutions:
+2026-11-30T10:25:14.698106530Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:14.698109190Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:14.698111970Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:14.698114710Z [err]    @Module({
+2026-11-30T10:25:14.698117760Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:14.700342908Z [err]    })
+2026-11-30T10:25:14.700348238Z [err]  
+2026-11-30T10:25:14.700353348Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:14.700357838Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:14.700361198Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:14.700365318Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:14.700368408Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:14.700371208Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:14.700374048Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:14.700377108Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:14.700379788Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:14.701497586Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:14.707888204Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:14.707901154Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:14.707904974Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:14.707930374Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:14.707934314Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:14 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:14.707938533Z [err]  
+2026-11-30T10:25:14.707941933Z [err]  Potential solutions:
+2026-11-30T10:25:14.707945663Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:14.707948943Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:14.707952063Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:14.707955813Z [err]    @Module({
+2026-11-30T10:25:14.707959603Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:14.707962783Z [err]    })
+2026-11-30T10:25:14.707966053Z [err]  [39m
+2026-11-30T10:25:15.868773188Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:15.886287526Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:15.886290496Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:15.886293266Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:15.895986130Z [err]  
+2026-11-30T10:25:15.895991220Z [err]  Potential solutions:
+2026-11-30T10:25:15.895994770Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:15.895997320Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:15.896000210Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:15.896002990Z [err]    @Module({
+2026-11-30T10:25:15.896005770Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:15.896025930Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:15.896028910Z [err]  
+2026-11-30T10:25:15.896032020Z [err]  Potential solutions:
+2026-11-30T10:25:15.896036080Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:15.896039049Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:15.896042459Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:15.896045589Z [err]    @Module({
+2026-11-30T10:25:15.896048339Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:15.896051189Z [err]    })
+2026-11-30T10:25:15.896053689Z [err]  [39m
+2026-11-30T10:25:15.896056289Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:15.897047970Z [err]    })
+2026-11-30T10:25:15.897055700Z [err]  
+2026-11-30T10:25:15.897060400Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:15.897064440Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:15.897069810Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:15.897073760Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:15.897077330Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:15.897080750Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:15.897085000Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:15.897090110Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:15.897093520Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:15.898025980Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:15.903738174Z [err]    })
+2026-11-30T10:25:15.903743374Z [err]  
+2026-11-30T10:25:15.903744284Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:15.903751474Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:15.903751754Z [err]  [39m
+2026-11-30T10:25:15.903754074Z [err]  Potential solutions:
+2026-11-30T10:25:15.903756444Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:15.903759094Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:15.903760103Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:15.903763563Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:15.903763843Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:15 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:15.903767553Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:15.903770933Z [err]    @Module({
+2026-11-30T10:25:15.903774233Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:17.161270799Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:17.175112053Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:17.175115503Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:17.175118953Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:17.181992956Z [err]    @Module({
+2026-11-30T10:25:17.182005956Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:17.182012676Z [err]    })
+2026-11-30T10:25:17.182018356Z [err]  [39m
+2026-11-30T10:25:17.182023526Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:17.182031786Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:17.182031966Z [err]  
+2026-11-30T10:25:17.182037406Z [err]  Potential solutions:
+2026-11-30T10:25:17.182040696Z [err]  
+2026-11-30T10:25:17.182043426Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:17.182049735Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:17.182051915Z [err]  Potential solutions:
+2026-11-30T10:25:17.182055305Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:17.182060995Z [err]    @Module({
+2026-11-30T10:25:17.182061635Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:17.182065365Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:17.182068275Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:17.182072455Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:17.183013936Z [err]    })
+2026-11-30T10:25:17.183019976Z [err]  
+2026-11-30T10:25:17.183024766Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:17.183028655Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:17.183031975Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:17.183035425Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:17.183039165Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:17.183042955Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:17.183046375Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:17.183049965Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:17.183053675Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:17.183644809Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:17.192486773Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:17.192489323Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:17.192491663Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:17.192494163Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:17.192496873Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:17 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:17.192499943Z [err]  
+2026-11-30T10:25:17.192503223Z [err]  Potential solutions:
+2026-11-30T10:25:17.192506303Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:17.192509533Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:17.192513853Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:17.192516783Z [err]    @Module({
+2026-11-30T10:25:17.192520473Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:17.192524133Z [err]    })
+2026-11-30T10:25:17.192527363Z [err]  [39m
+2026-11-30T10:25:18.613574662Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:18.627846982Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:18.627849262Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:18.629475896Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:18.635643366Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:18.635646256Z [err]  
+2026-11-30T10:25:18.635648566Z [err]  Potential solutions:
+2026-11-30T10:25:18.635650826Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:18.635659096Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:18.635661506Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:18.635663955Z [err]    @Module({
+2026-11-30T10:25:18.635666505Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:18.635668875Z [err]    })
+2026-11-30T10:25:18.635673585Z [err]  [39m
+2026-11-30T10:25:18.635675905Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:18.635678245Z [err]  
+2026-11-30T10:25:18.635680735Z [err]  Potential solutions:
+2026-11-30T10:25:18.635683305Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:18.635686545Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:18.635690395Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:18.635692895Z [err]    @Module({
+2026-11-30T10:25:18.635695185Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:18.635899793Z [err]    })
+2026-11-30T10:25:18.635903533Z [err]  
+2026-11-30T10:25:18.635905883Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:18.635908223Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:18.635910633Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:18.635912983Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:18.635930273Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:18.635934443Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:18.635936733Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:18.635939073Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:18.635941323Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:18.636808144Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:18.644284641Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:18.644289971Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:18.644293651Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:18.647486649Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:18.647490859Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:18 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:18.647494399Z [err]  
+2026-11-30T10:25:18.647499949Z [err]  Potential solutions:
+2026-11-30T10:25:18.647503869Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:18.647507529Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:18.647510829Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:18.647514219Z [err]    @Module({
+2026-11-30T10:25:18.647518519Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:18.647522239Z [err]    })
+2026-11-30T10:25:18.647526359Z [err]  [39m
+2026-11-30T10:25:19.855231072Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:19.868275554Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:19.868278814Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:19.868281524Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:19.877870371Z [err]    @Module({
+2026-11-30T10:25:19.877879420Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:19.877894620Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:19.877899140Z [err]  
+2026-11-30T10:25:19.877902770Z [err]  Potential solutions:
+2026-11-30T10:25:19.877906640Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:19.877910770Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:19.877914060Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:19.877917660Z [err]    @Module({
+2026-11-30T10:25:19.877921860Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:19.877926140Z [err]    })
+2026-11-30T10:25:19.877929590Z [err]  [39m
+2026-11-30T10:25:19.877933010Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:19.877936830Z [err]  
+2026-11-30T10:25:19.877940370Z [err]  Potential solutions:
+2026-11-30T10:25:19.877943880Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:19.877947200Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:19.877950320Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:19.883500735Z [err]    })
+2026-11-30T10:25:19.883505325Z [err]  
+2026-11-30T10:25:19.883509135Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:19.883512885Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:19.883516335Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:19.883520065Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:19.883523545Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:19.883527795Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:19.883531835Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:19.883535535Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:19.883539215Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:19.884037510Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:19.889265998Z [err]    })
+2026-11-30T10:25:19.889272248Z [err]  [39m
+2026-11-30T10:25:19.889284568Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:19.889287038Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:19.889290318Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:19.889293088Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:19.889295538Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:19 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:19.889298408Z [err]  
+2026-11-30T10:25:19.889300888Z [err]  Potential solutions:
+2026-11-30T10:25:19.889303428Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:19.889305698Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:19.889308268Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:19.889310688Z [err]    @Module({
+2026-11-30T10:25:19.889314008Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:21.136630514Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:21.157760326Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:21.157764286Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:21.157767506Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:21.166048424Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:21.166051184Z [err]  
+2026-11-30T10:25:21.166053954Z [err]  Potential solutions:
+2026-11-30T10:25:21.166056574Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:21.166059104Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:21.166061704Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:21.166064354Z [err]    @Module({
+2026-11-30T10:25:21.166066704Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:21.166069074Z [err]    })
+2026-11-30T10:25:21.166071614Z [err]  [39m
+2026-11-30T10:25:21.166074834Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:21.166077484Z [err]  
+2026-11-30T10:25:21.166080404Z [err]  Potential solutions:
+2026-11-30T10:25:21.166083084Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:21.166085774Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:21.166090084Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:21.166092844Z [err]    @Module({
+2026-11-30T10:25:21.166095794Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:21.167181134Z [err]    })
+2026-11-30T10:25:21.167184864Z [err]  
+2026-11-30T10:25:21.167187694Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:21.167190714Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:21.167194384Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:21.167196864Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:21.167199454Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:21.167201704Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:21.167205494Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:21.167208034Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:21.167210473Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:21.168339882Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:21.178471433Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:21.178474982Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:21.178477462Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:21.179484852Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:21.179487832Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:21 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:21.179491082Z [err]  
+2026-11-30T10:25:21.179494742Z [err]  Potential solutions:
+2026-11-30T10:25:21.179497342Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:21.179499632Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:21.179501912Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:21.179504522Z [err]    @Module({
+2026-11-30T10:25:21.179507432Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:21.179510572Z [err]    })
+2026-11-30T10:25:21.179513002Z [err]  [39m
+2026-11-30T10:25:22.418700418Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [32m    LOG[39m [38;5;3m[NestFactory] [39m[32mStarting Nest application...[39m
+2026-11-30T10:25:22.418703118Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:22.418705697Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:22.418708097Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [32m    LOG[39m [38;5;3m[InjectorLogger] [39m[32mNest encountered an undefined dependency. This may be due to a circular import or a missing dependency declaration.[39m
+2026-11-30T10:25:22.418711417Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [31m  ERROR[39m [38;5;3m[ExceptionHandler] [39m[31mNest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:22.418730487Z [err]  
+2026-11-30T10:25:22.418732947Z [err]  Potential solutions:
+2026-11-30T10:25:22.418738117Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:22.418741297Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:22.418745577Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:22.418748367Z [err]    @Module({
+2026-11-30T10:25:22.418751137Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:22.418753527Z [err]    })
+2026-11-30T10:25:22.419426740Z [err]  [39m
+2026-11-30T10:25:22.419436290Z [err]  Error: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:22.419548379Z [err]  
+2026-11-30T10:25:22.419557909Z [err]  Potential solutions:
+2026-11-30T10:25:22.419563479Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:22.419568159Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:22.419574009Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:22.419578489Z [err]    @Module({
+2026-11-30T10:25:22.419583909Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:22.419589429Z [err]    })
+2026-11-30T10:25:22.419593508Z [err]  
+2026-11-30T10:25:22.419601388Z [err]      at Injector.resolveSingleParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:199:19)
+2026-11-30T10:25:22.419605268Z [err]      at resolveParam (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:129:49)
+2026-11-30T10:25:22.419609168Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:22.419613128Z [err]      at Injector.resolveConstructorParams (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:144:58)
+2026-11-30T10:25:22.419616698Z [err]      at Injector.loadInstance (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:70:24)
+2026-11-30T10:25:22.421016255Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:40:24
+2026-11-30T10:25:22.421020205Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mAppModule dependencies initialized[39m
+2026-11-30T10:25:22.421024975Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mEngineContextModule dependencies initialized[39m
+2026-11-30T10:25:22.421032585Z [inf]  [32m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [32m    LOG[39m [38;5;3m[InstanceLoader] [39m[32mTypeOrmModule dependencies initialized[39m
+2026-11-30T10:25:22.421037125Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mServer startup failed:[39m
+2026-11-30T10:25:22.421040815Z [err]  [31m[Nest] 1  - [39m11/30/2026, 10:25:22 AM [31m  ERROR[39m [38;5;3m[Bootstrap] [39m[31mError: Nest can't resolve dependencies of the MarketFeedService (TickerCacheService, KlineStoreService, ?, SignalEngineService, MonitoringService, EventEmitter, +, SettingsRepository). Please make sure that the argument dependency at index [2] is available in the TradingModule context.
+2026-11-30T10:25:22.421081534Z [err]      at Injector.loadProvider (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/injector.js:98:20)
+2026-11-30T10:25:22.421085324Z [err]      at /app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:56:33
+2026-11-30T10:25:22.421088874Z [err]      at Array.map (<anonymous>)
+2026-11-30T10:25:22.421092294Z [err]      at InstanceLoader.createInstancesOfProviders (/app/node_modules/.pnpm/@nestjs+core@10.4.22_@nestjs+common@10.4.22_class-transformer@0.5.1_class-validator@0.1_23bb31028a62d4e08458c3b53296d643/node_modules/@nestjs/core/injector/instance-loader.js:55:36)
+2026-11-30T10:25:22.421778647Z [err]  
+2026-11-30T10:25:22.421780997Z [err]  Potential solutions:
+2026-11-30T10:25:22.421783597Z [err]  - Is TradingModule a valid NestJS module?
+2026-11-30T10:25:22.421786527Z [err]  - If dependency is a provider, is it part of the current TradingModule?
+2026-11-30T10:25:22.421792547Z [err]  - If dependency is exported from a separate @Module, is that module imported within TradingModule?
+2026-11-30T10:25:22.421795517Z [err]    @Module({
+2026-11-30T10:25:22.421798277Z [err]      imports: [ /* the Module containing dependency */ ]
+2026-11-30T10:25:22.421800787Z [err]    })
+2026-11-30T10:25:22.421803567Z [err]  [39m

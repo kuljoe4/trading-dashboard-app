@@ -218,4 +218,30 @@ describe('TradingSessionService gating & scanner pause (max_trades_24h)', () => 
     // Once a knife trade is already open, scan is gated again
     expect((service as any).isStrategyGatedForScan(sc, 'EMA14 5m 3R', 1)).toBe(true);
   });
+
+  it('resolves all NestJS constructor paramtypes without circular-import undefined dependencies', () => {
+    // Regression guard against CommonJS circular import causing NestJS:
+    // "Nest can't resolve dependencies of the MarketFeedService (..., ?, ...)"
+    require('reflect-metadata');
+    const { MarketFeedService } = require('./market_feed.service');
+    const { ExecutionService } = require('./execution.service');
+    const { EngineBroadcasterService } = require('./engine-broadcaster.service');
+
+    for (const ServiceClass of [
+      MarketFeedService,
+      GatingService,
+      SessionStateService,
+      ExecutionService,
+      EngineBroadcasterService,
+      TradingSessionService,
+    ]) {
+      const paramTypes: any[] = Reflect.getMetadata('design:paramtypes', ServiceClass) || [];
+      expect(paramTypes.length).toBeGreaterThan(0);
+      paramTypes.forEach((pt, idx) => {
+        expect({ service: ServiceClass.name, index: idx, type: pt }).not.toEqual(
+          expect.objectContaining({ type: undefined }),
+        );
+      });
+    }
+  });
 });

@@ -327,7 +327,9 @@ export class TradingSessionService implements OnApplicationShutdown {
     return this.sessionState.isEcoMode(this.running);
   }
   isGated(): boolean {
-    return this.sessionState.isGated();
+    return typeof this.sessionState?.isGated === "function"
+      ? this.sessionState.isGated()
+      : isGatingState(this.sessionState?.gateState);
   }
   private isStrategyGatedForScan(
     sc: SessionConfig,

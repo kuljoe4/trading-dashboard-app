@@ -17,6 +17,7 @@ describe('TradingSessionService Restart PnL Consistency', () => {
       minimize: jest.fn(),
       updateStatsOnClose: jest.fn(),
       addClosedTrade: jest.fn(),
+      isGated: jest.fn().mockReturnValue(false),
     };
     orderManager = {
       setBinanceClient: jest.fn(),

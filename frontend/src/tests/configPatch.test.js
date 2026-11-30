@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   analyzeConfigPatch,
   applyConfigPatch,
@@ -173,8 +174,9 @@ test('sessionAPI.patch sends sanitized patch payload with patch: true and option
 test('presetsAPI exposes patch method and ConfigModal wires end-to-end patching', () => {
   assert.equal(typeof presetsAPI.patch, 'function');
 
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const modalSrc = fs.readFileSync(
-    path.resolve(process.cwd(), 'frontend/src/components/ConfigModal.jsx'),
+    path.resolve(__dirname, '../components/ConfigModal.jsx'),
     'utf8',
   );
   assert.match(modalSrc, /analyzeConfigPatch/);

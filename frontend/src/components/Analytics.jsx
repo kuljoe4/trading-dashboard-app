@@ -248,15 +248,15 @@ export const EquityCurve = ({
     >
       {/* Header Info - Moved above chart plot to prevent overlap */}
       {!hideAxes && (
-        <div className="flex items-start justify-between mb-6 min-h-[64px]">
-          <div className="flex flex-col gap-0.5">
+        <div className="flex items-start justify-between gap-3 mb-6 min-h-[64px]">
+          <div className="flex flex-col gap-0.5 min-w-0">
             <span className="text-[10px] text-dim font-bold uppercase tracking-widest">Cumulative P&L</span>
-            <span className={cn("text-2xl font-bold font-mono tracking-tighter", currentPnl >= 0 ? "text-green" : "text-red")}>
+            <span className={cn("text-xl sm:text-2xl font-bold font-mono tracking-tighter tabular-nums truncate", currentPnl >= 0 ? "text-green" : "text-red")}>
               {fmtUSD(hoverData ? hoverData.pnl : currentPnl)}
             </span>
             <div className="h-4"> {/* Fix CLS by pre-allocating space for date */}
               {hoverData?.ts && (
-                <span className="text-[9px] text-dim font-mono uppercase mt-1">
+                <span className="text-[9px] text-dim font-mono uppercase mt-1 truncate block">
                   {new Date(hoverData.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                 </span>
               )}
@@ -264,7 +264,7 @@ export const EquityCurve = ({
           </div>
 
           {/* High/Low Markers + Optional Promotion Markers Toggle */}
-          <div className="flex flex-col items-end gap-1.5 pt-1">
+          <div className="flex flex-col items-end gap-1.5 pt-1 shrink-0">
             <div className="flex items-center gap-2">
                <span className="text-[9px] text-dim font-bold uppercase tracking-tight">High</span>
                <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtUSD(viewMax)}</span>

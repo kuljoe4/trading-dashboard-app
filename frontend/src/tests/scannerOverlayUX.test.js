@@ -45,3 +45,31 @@ test('ScannerOverlay utility controls and close button include explicit focus-vi
     'ScannerOverlay header must have search input removed for a clean UI'
   )
 })
+
+test('ScannerOverlay mobile header prevents badge/dropdown overlap and strategy menu text clipping', () => {
+  const filePath = path.resolve(__dirname, '../components/ScannerOverlay.jsx')
+  const content = fs.readFileSync(filePath, 'utf8')
+
+  assert.ok(
+    content.includes('<div className="relative min-w-0 shrink" ref={dropdownRef}>') &&
+    content.includes('max-w-full min-w-0 overflow-hidden'),
+    'StrategySelectorDropdown wrapper must allow shrinking with bounded button overflow so mobile header controls never collide'
+  )
+
+  assert.ok(
+    content.includes('w-[min(340px,calc(100vw-32px))] sm:w-[360px]') &&
+    content.includes('max-h-[min(320px,56vh)]'),
+    'Strategy selector listbox must size responsively on mobile without clipping bottom options'
+  )
+
+  assert.ok(
+    content.includes("isStrategyPaused ? 'PAUSED' : formatGateBadgeLabel(currentGateState)"),
+    'ScannerOverlay Row 1 gate indicator must use formatGateBadgeLabel consistently instead of duplicating mismatched labels'
+  )
+
+  assert.ok(
+    content.includes('absolute right-0 top-full mt-1.5 w-56 max-w-[calc(100vw-24px)]'),
+    'DiscoveryModeDropdown menu must anchor from right-0 within viewport bounds on mobile'
+  )
+})
+

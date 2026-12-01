@@ -54,12 +54,12 @@ export const StrategySelectorDropdown = React.memo(({
   const activeIsPaused = (pausedStrategies || []).includes(activeStrategy.label);
 
   return (
-    <div className="relative shrink-0 min-w-0" ref={dropdownRef}>
+    <div className="relative min-w-0 shrink" ref={dropdownRef}>
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         className={cn(
-          "h-7 flex items-center gap-1.5 px-2 rounded-lg text-[11px] font-bold transition-all border outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shadow-xs select-none",
+          "h-8 sm:h-7 max-w-full min-w-0 overflow-hidden flex items-center gap-1 sm:gap-1.5 px-2 rounded-lg text-[11px] font-bold transition-all border outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shadow-xs select-none",
           isOpen
             ? "bg-accent/20 border-accent text-accent"
             : "bg-surface/90 border-border/80 text-text hover:border-accent/50 hover:bg-surface"
@@ -69,23 +69,23 @@ export const StrategySelectorDropdown = React.memo(({
         aria-label={`Strategy Selector: Current strategy ${activeStrategy.label}`}
       >
         <Layers size={11} className="text-accent shrink-0" />
-        <div className="flex items-center gap-1 min-w-0">
-          <span className="font-black text-[11px] tracking-tight truncate max-w-[92px] sm:max-w-[160px]">
+        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
+          <span className="font-black text-[11px] tracking-tight truncate min-w-0 sm:max-w-[170px]">
             {activeStrategy.label}
           </span>
-          <span className="text-[8px] px-1 py-0.2 rounded bg-black/40 border border-white/10 font-mono text-accent font-bold shrink-0">
+          <span className="text-[8.5px] px-1 py-0.5 rounded bg-black/40 border border-white/10 font-mono text-accent font-bold shrink-0 leading-none">
             {activeStrategy.timeframe}
           </span>
-          <span className="hidden xs:inline text-[8px] px-1 py-0.2 rounded bg-white/10 font-mono text-dim font-bold shrink-0">
+          <span className="hidden sm:inline text-[8.5px] px-1 py-0.5 rounded bg-white/10 font-mono text-dim font-bold shrink-0 leading-none tabular-nums">
             {activeCount}
           </span>
           {activeIsGated && (
-            <span className="text-[7.5px] px-1 py-0.2 rounded bg-amber/20 text-amber border border-amber/40 font-mono font-black shrink-0">
+            <span className="hidden md:inline text-[7.5px] px-1 py-0.5 rounded bg-amber/20 text-amber border border-amber/40 font-mono font-black shrink-0 leading-none">
               {formatGateBadgeLabel(activeGate)}
             </span>
           )}
           {activeIsPaused && (
-            <span className="text-[7.5px] px-1 py-0.2 rounded bg-red/20 text-red border border-red/40 font-mono font-black shrink-0">
+            <span className="hidden md:inline text-[7.5px] px-1 py-0.5 rounded bg-red/20 text-red border border-red/40 font-mono font-black shrink-0 leading-none">
               PAUSED
             </span>
           )}
@@ -101,15 +101,15 @@ export const StrategySelectorDropdown = React.memo(({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.98 }}
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="absolute left-0 top-full mt-1.5 w-64 sm:w-72 bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 overflow-hidden p-1.5 flex flex-col gap-1"
+            className="absolute left-0 top-full mt-1.5 w-[min(340px,calc(100vw-32px))] sm:w-[360px] bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 overflow-hidden p-1.5 flex flex-col gap-1"
             role="listbox"
           >
-            <div className="px-2 py-1 text-[8.5px] font-black uppercase tracking-wider text-dim border-b border-border/20 flex items-center justify-between">
-              <span>Select Active Strategy</span>
-              <span className="text-[7.5px] text-accent/80 font-mono">{allStrategies.length} Available</span>
+            <div className="px-2 py-1 text-[8.5px] font-black uppercase tracking-wider text-dim border-b border-border/20 flex items-center justify-between gap-2">
+              <span className="whitespace-nowrap">Select Active Strategy</span>
+              <span className="text-[7.5px] text-accent/80 font-mono whitespace-nowrap tabular-nums">{allStrategies.length} Available</span>
             </div>
 
-            <div className="max-h-60 overflow-y-auto no-scrollbar flex flex-col gap-0.5">
+            <div className="max-h-[min(320px,56vh)] overflow-y-auto overscroll-contain no-scrollbar flex flex-col gap-1 pb-0.5">
               {allStrategies.map((s, idx) => {
                 const isSelected = s.label === effectiveStrategyLabel;
                 const count = s.isVariant
@@ -130,44 +130,44 @@ export const StrategySelectorDropdown = React.memo(({
                       setIsOpen(false);
                     }}
                     className={cn(
-                      "w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition-all outline-none cursor-pointer",
+                      "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-all outline-none cursor-pointer shrink-0",
                       isSelected
                         ? "bg-accent/15 border border-accent/40 text-text"
                         : "hover:bg-white/5 border border-transparent text-dim hover:text-text"
                     )}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-1 pr-1">
                       <div className={cn(
                         "w-2 h-2 rounded-full shrink-0",
                         isSelected ? "bg-accent animate-pulse" : "bg-dim/30"
                       )} />
-                      <div className="flex flex-col min-w-0">
+                      <div className="flex flex-col min-w-0 flex-1">
                         <span className={cn(
-                          "text-xs font-bold truncate",
+                          "text-xs font-bold truncate whitespace-nowrap",
                           isSelected ? "text-accent font-black" : "text-text"
                         )}>
                           {s.label}
                         </span>
-                        <span className="text-[8.5px] text-dim/70 font-mono">
-                          {s.isVariant ? `Strategy Variant #${idx}` : 'Primary Base Strategy'}
+                        <span className="text-[8.5px] text-dim/75 font-mono truncate whitespace-nowrap">
+                          {s.isVariant ? `Variant #${idx}` : 'Base Strategy'}
                         </span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0 font-mono text-[8.5px]">
-                      <span className="px-1.5 py-0.5 rounded bg-black/40 text-accent font-bold border border-white/5">
+                    <div className="flex items-center gap-1 shrink-0 font-mono text-[8.5px] tabular-nums">
+                      <span className="px-1.5 py-0.5 rounded bg-black/40 text-accent font-bold border border-white/5 whitespace-nowrap">
                         {s.timeframe}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-white/5 text-text font-bold">
-                        {count} opps
+                      <span className="px-1.5 py-0.5 rounded bg-white/5 text-text font-bold whitespace-nowrap">
+                        {count} {count === 1 ? 'opp' : 'opps'}
                       </span>
                       {isGated && (
-                        <span className="px-1 py-0.5 rounded bg-amber/20 text-amber font-black border border-amber/30 text-[7.5px]">
+                        <span className="px-1 py-0.5 rounded bg-amber/20 text-amber font-black border border-amber/30 text-[7.5px] whitespace-nowrap">
                           {formatGateBadgeLabel(gate)}
                         </span>
                       )}
                       {isPaused && (
-                        <span className="px-1 py-0.5 rounded bg-red/20 text-red font-black border border-red/30 text-[7.5px]">
+                        <span className="px-1 py-0.5 rounded bg-red/20 text-red font-black border border-red/30 text-[7.5px] whitespace-nowrap">
                           PAUSED
                         </span>
                       )}
@@ -229,7 +229,7 @@ export const DiscoveryModeDropdown = React.memo(({
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         className={cn(
-          "h-7 flex items-center gap-1 px-2 rounded-lg text-[10.5px] font-mono font-bold transition-all border outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shadow-xs select-none whitespace-nowrap",
+          "h-8 sm:h-7 flex items-center gap-1 px-1.5 sm:px-2 rounded-lg text-[10.5px] font-mono font-bold transition-all border outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shadow-xs select-none whitespace-nowrap",
           isOpen
             ? "bg-accent/20 border-accent text-accent"
             : isPureStatic
@@ -243,7 +243,7 @@ export const DiscoveryModeDropdown = React.memo(({
         aria-label={`Discovery Filter Menu: ${buttonLabel}`}
       >
         {isPureStatic ? <Shield size={10} className="text-accent shrink-0" /> : <Filter size={10} className="text-accent shrink-0" />}
-        <span className="truncate max-w-[76px] sm:max-w-[110px]">{buttonLabel}</span>
+        <span className="truncate max-w-[64px] sm:max-w-[110px]">{buttonLabel}</span>
         <ChevronDown size={11} className={cn("text-dim transition-transform duration-200 shrink-0", isOpen && "rotate-180 text-accent")} />
       </button>
 
@@ -254,7 +254,7 @@ export const DiscoveryModeDropdown = React.memo(({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.98 }}
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-56 bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 overflow-hidden p-1.5 flex flex-col gap-1 text-left"
+            className="absolute right-0 top-full mt-1.5 w-56 max-w-[calc(100vw-24px)] bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 overflow-hidden p-1.5 flex flex-col gap-1 text-left"
             role="listbox"
           >
             <div className="px-2 py-1 text-[8px] font-black uppercase tracking-wider text-dim border-b border-border/20 flex items-center justify-between">
@@ -513,7 +513,7 @@ export const FreshnessPill = React.memo(({ ts }) => {
   return (
     <Tooltip content={`Telemetry & quote timestamped ${formatDuration(age)} ago`}>
       <span className={cn(
-        "px-1 py-0.2 rounded text-[7px] font-mono font-black uppercase tracking-tighter border transition-colors cursor-help leading-none hidden xs:inline-flex items-center gap-1 shrink-0 select-none",
+        "px-1 py-0.5 rounded text-[7px] font-mono font-black uppercase tracking-tighter border transition-colors cursor-help leading-none hidden sm:inline-flex items-center gap-1 shrink-0 select-none",
         colorClass
       )}>
         <span className={cn("w-1 h-1 rounded-full shrink-0", age < 5000 ? "bg-green animate-pulse" : age < 15000 ? "bg-dim/60" : "bg-amber")} />
@@ -1020,10 +1020,10 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
   return (
     <div className="flex flex-col flex-1 h-full min-h-0 w-full max-w-full min-w-0 bg-surface text-text overflow-hidden">
       {/* ==================== FIXED ROW 1: STRATEGY SWITCHER, DISCOVERY MENU DROPDOWN, COUNTER & CLOSE ==================== */}
-      <div className="px-2.5 sm:px-3 py-1 border-b border-border bg-surface flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 h-[38px] min-h-[38px] relative z-30 w-full max-w-full min-w-0">
+      <div className="px-2 sm:px-3 py-1 border-b border-border bg-surface flex items-center justify-between gap-1 sm:gap-2 shrink-0 min-h-[42px] sm:h-[38px] sm:min-h-[38px] relative z-30 w-full max-w-full min-w-0">
         {/* Left: Status Dot, Title, Strategy Switcher Dropdown & Discovery Mode Dropdown */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-          <div className="relative flex items-center justify-center w-3 h-3 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1">
+          <div className="relative flex items-center justify-center w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0">
             <PulseDot color={showResumingFeedback ? "bg-accent" : hibernating ? (hibernationMode === 'light' ? "bg-accent" : "bg-amber") : scannerPaused ? "bg-red" : "bg-green"} />
           </div>
           <span className="text-[11px] font-black tracking-tight uppercase leading-none shrink-0 whitespace-nowrap hidden md:inline">
@@ -1082,16 +1082,12 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
         })()}
 
         {/* Right: Gate Status, Candidate Count & Close Button */}
-        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {isStrategyGated && (
-            <div className="flex items-center gap-1 px-1.5 h-6 rounded-md bg-amber/10 border border-amber/30 text-amber font-mono text-[8px] font-bold shrink-0 truncate max-w-[96px] sm:max-w-[140px]">
+            <div className="flex items-center gap-1 px-1.5 h-6 rounded-md bg-amber/10 border border-amber/30 text-amber font-mono text-[7.5px] sm:text-[8px] font-bold shrink-0 max-w-[82px] sm:max-w-[140px]">
               <PauseCircle size={10} className="text-amber animate-pulse shrink-0" />
               <span className="font-bold text-amber uppercase tracking-wider truncate">
-                {isStrategyPaused
-                  ? 'Paused'
-                  : currentGateState === 'max_trades'
-                  ? 'Max Trades'
-                  : `Gated`}
+                {isStrategyPaused ? 'PAUSED' : formatGateBadgeLabel(currentGateState)}
               </span>
             </div>
           )}
@@ -1106,7 +1102,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             <button
               type="button"
               onClick={onClose}
-              className="h-7 w-7 flex items-center justify-center hover:bg-white/5 focus-visible:bg-white/5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none rounded-lg transition-colors shrink-0 cursor-pointer text-dim hover:text-text"
+              className="h-8 w-8 sm:h-7 sm:w-7 flex items-center justify-center hover:bg-white/5 focus-visible:bg-white/5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none rounded-lg transition-colors shrink-0 cursor-pointer text-dim hover:text-text"
               aria-label="Close scanner"
             >
               <X size={15} />
@@ -1217,18 +1213,18 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
       <div className="flex-1 overflow-y-auto overflow-x-hidden touch-pan-y no-scrollbar min-h-0 pb-6 overscroll-contain relative z-0 w-full max-w-full min-w-0" data-vaul-no-drag>
         {/* Non-Sticky Target Strategy & Watchlist Summary Strip (scrolls away cleanly on mobile) */}
         <div className="border-b border-border/50 bg-background/25 w-full max-w-full min-w-0">
-          <div className="flex items-center justify-between px-2.5 sm:px-3.5 py-1.5 min-h-[34px] gap-2 w-full max-w-full min-w-0">
-            <div className="flex items-center gap-2 min-w-0 overflow-hidden flex-1">
+          <div className="flex items-center justify-between px-2.5 sm:px-3.5 py-1.5 min-h-[38px] gap-2 w-full max-w-full min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-hidden flex-1">
               <Target size={12} className="text-accent shrink-0" />
-              <span className="text-[11px] font-semibold text-text truncate max-w-[130px] sm:max-w-[200px]">
+              <span className="text-[11px] font-semibold text-text truncate min-w-0 sm:max-w-[200px]">
                 {effectiveStrategyLabel || config?.strategy_label || 'Base Strategy'}
               </span>
               {strategyConfig.watchlist_max_symbols === 1 && strategyConfig.symbols?.length === 1 ? (
-                <span className="px-1.5 py-0.5 rounded bg-accent/12 border border-accent/30 text-accent font-mono text-[10px] font-medium shrink-0">
+                <span className="px-1.5 py-0.5 rounded bg-accent/12 border border-accent/30 text-accent font-mono text-[10px] font-medium shrink-0 whitespace-nowrap">
                   Solo: {strategyConfig.symbols[0].replace(/USDT$/, '')}
                 </span>
               ) : (
-                <span className="text-[11px] font-mono text-muted shrink-0 tabular-nums">
+                <span className="text-[11px] font-mono text-muted shrink-0 tabular-nums whitespace-nowrap">
                   Static: <strong className="text-text">{strategyConfig.symbols?.length || 0}</strong>{strategyConfig.watchlist_max_symbols ? `/${strategyConfig.watchlist_max_symbols}` : ''}
                 </span>
               )}
@@ -1255,15 +1251,16 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
               type="button"
               onClick={() => setIsWatchlistCollapsed(!isWatchlistCollapsed)}
               className={cn(
-                "flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shrink-0",
+                "flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-md text-[11px] font-medium border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shrink-0 whitespace-nowrap",
                 !isWatchlistCollapsed
                   ? "bg-accent/15 border-accent/40 text-accent"
                   : "bg-surface border-border text-text hover:border-accent/40 hover:text-accent"
               )}
               aria-label={isWatchlistCollapsed ? "Expand Watchlist Manager" : "Collapse Watchlist Manager"}
             >
-              <span>{isWatchlistCollapsed ? 'Add / Manage Watchlist' : 'Hide Watchlist'}</span>
-              {isWatchlistCollapsed ? <ChevronDown size={12} className="text-accent" /> : <ChevronUp size={12} />}
+              <span className="sm:hidden">{isWatchlistCollapsed ? 'Watchlist' : 'Hide'}</span>
+              <span className="hidden sm:inline">{isWatchlistCollapsed ? 'Add / Manage Watchlist' : 'Hide Watchlist'}</span>
+              {isWatchlistCollapsed ? <ChevronDown size={12} className="text-accent shrink-0" /> : <ChevronUp size={12} className="shrink-0" />}
             </button>
           </div>
 

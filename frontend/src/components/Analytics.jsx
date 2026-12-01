@@ -1,11 +1,16 @@
-import React, { useId, useMemo, useState, useRef, useEffect } from 'react';
+import React, { useId, useMemo, useState, useRef, useEffect, Suspense } from 'react';
+import { createPortal } from 'react-dom';
+import * as Dialog from '@radix-ui/react-dialog';
 import { motion, AnimatePresence } from 'framer-motion';
 import { fmtUSD, solveSmoothing, pnlClass } from '../lib/theme';
 import { formatDuration } from '../lib/formatters';
 import { cn, Tooltip } from '../components/ui/primitives';
 import { MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion';
-import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, TrendingUp, TrendingDown, History } from 'lucide-react';
-import { mapPromotionEventsToEquityCurve } from '../utils/promotionTimeline';
+import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, TrendingUp, TrendingDown, History, SlidersHorizontal, CandlestickChart, Loader2 } from 'lucide-react';
+import { mapPromotionEventsToEquityCurve, clusterEquityCurveMarkers } from '../utils/promotionTimeline';
+import { lazyWithRetry } from '../lib/lazy';
+
+const LazyTradeCandlestickChart = lazyWithRetry(() => import('./TradeCandlestickChart'));
 
 export const EquityCurve = ({
   data = [],
@@ -25,6 +30,7 @@ export const EquityCurve = ({
   const [hoverData, setHoverData] = useState(null);
   const [hoveredMarkerId, setHoveredMarkerId] = useState(null);
   const [showPromoMarkers, setShowPromoMarkers] = useState(true);
+  const [showConfigMarkers, setShowConfigMarkers] = useState(true);
 
   // BOLT OPTIMIZATION: Fused Single-Pass Downsampling, Extreme Tracking & Peak Path Generation
   // Consolidates downsampling, valid PnL filtering, scalar min/max tracking, and SVG peak/drawdown path construction
@@ -151,27 +157,38 @@ export const EquityCurve = ({
     return markers;
   }, [points, configChanges]);
 
-  // O(M log P) interpolated promotion & demotion markers + tier highlight spans
-  const promotionMarkers = useMemo(() => {
-    if (!showPromoMarkers || hideAxes) return [];
+  // O(M log P) interpolated lifecycle markers (promotions, demotions & config edits) + epoch highlight spans
+  const allMappedMarkers = useMemo(() => {
+    if (hideAxes || !Array.isArray(promotionEvents) || promotionEvents.length === 0 || points.length < 2) {
+      return [];
+    }
     return mapPromotionEventsToEquityCurve(points, promotionEvents);
-  }, [points, promotionEvents, showPromoMarkers, hideAxes]);
+  }, [points, promotionEvents, hideAxes]);
 
   const promotionMarkerCounts = useMemo(() => {
-    if (!Array.isArray(promotionEvents) || promotionEvents.length === 0 || points.length < 2 || hideAxes) {
-      return { total: 0, promotes: 0, demotes: 0 };
-    }
-    const mapped = showPromoMarkers
-      ? promotionMarkers
-      : mapPromotionEventsToEquityCurve(points, promotionEvents);
     let promotes = 0;
     let demotes = 0;
-    for (let i = 0; i < mapped.length; i++) {
-      if (mapped[i].action === 'demote') demotes += 1;
+    let configs = 0;
+    for (let i = 0; i < allMappedMarkers.length; i++) {
+      const a = allMappedMarkers[i].action;
+      if (a === 'demote') demotes += 1;
+      else if (a === 'config_change') configs += 1;
       else promotes += 1;
     }
-    return { total: mapped.length, promotes, demotes };
-  }, [promotionEvents, points, hideAxes, showPromoMarkers, promotionMarkers]);
+    return { total: allMappedMarkers.length, promotes, demotes, configs };
+  }, [allMappedMarkers]);
+
+  const promotionMarkers = useMemo(() => {
+    if (hideAxes || allMappedMarkers.length === 0) return [];
+    return allMappedMarkers.filter((m) =>
+      m.action === 'config_change' ? showConfigMarkers : showPromoMarkers
+    );
+  }, [allMappedMarkers, showPromoMarkers, showConfigMarkers, hideAxes]);
+
+  // O(M) single-pass anti-overlap clustering for closely spaced chart markers
+  const clusteredMarkers = useMemo(() => {
+    return clusterEquityCurveMarkers(promotionMarkers, 2.6);
+  }, [promotionMarkers]);
 
   const focusedMarker = useMemo(() => {
     if (promotionMarkers.length === 0) return null;
@@ -183,6 +200,15 @@ export const EquityCurve = ({
     }
     return null;
   }, [promotionMarkers, hoveredMarkerId, activePromotionEventId]);
+
+  const focusedCluster = useMemo(() => {
+    if (!focusedMarker) return null;
+    return (
+      clusteredMarkers.find(
+        (c) => c.isCluster && c.items.some((item) => item.id === focusedMarker.id)
+      ) || null
+    );
+  }, [clusteredMarkers, focusedMarker]);
 
   const pathD = useMemo(() => solveSmoothing(points), [points]);
 
@@ -274,25 +300,50 @@ export const EquityCurve = ({
                <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtUSD(viewMin)}</span>
             </div>
             {promotionMarkerCounts.total > 0 && (
-              <button
-                type="button"
-                data-testid="toggle-equity-promo-markers"
-                aria-pressed={showPromoMarkers}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowPromoMarkers((prev) => !prev);
-                }}
-                className={cn(
-                  'mt-0.5 px-2 py-0.5 rounded-md border text-[10px] font-mono tabular-nums font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-                  showPromoMarkers
-                    ? 'border-accent/35 bg-accent/10 text-text'
-                    : 'border-border/50 bg-background/40 text-dim hover:text-text'
+              <div className="flex items-center gap-1 mt-0.5 flex-wrap justify-end">
+                {(promotionMarkerCounts.promotes > 0 || promotionMarkerCounts.demotes > 0) && (
+                  <button
+                    type="button"
+                    data-testid="toggle-equity-promo-markers"
+                    aria-pressed={showPromoMarkers}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowPromoMarkers((prev) => !prev);
+                    }}
+                    className={cn(
+                      'px-2 py-0.5 rounded-md border text-[10px] font-mono tabular-nums font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                      showPromoMarkers
+                        ? 'border-accent/35 bg-accent/10 text-text'
+                        : 'border-border/50 bg-background/40 text-dim hover:text-text'
+                    )}
+                  >
+                    <span className="text-green">{promotionMarkerCounts.promotes}↑</span>
+                    <span className="text-amber">{promotionMarkerCounts.demotes}↓</span>
+                    <span className="font-sans text-dim">{showPromoMarkers ? 'On' : 'Off'}</span>
+                  </button>
                 )}
-              >
-                <span className="text-green">{promotionMarkerCounts.promotes}↑</span>
-                <span className="text-amber">{promotionMarkerCounts.demotes}↓</span>
-                <span className="font-sans text-dim">{showPromoMarkers ? 'On' : 'Off'}</span>
-              </button>
+                {promotionMarkerCounts.configs > 0 && (
+                  <button
+                    type="button"
+                    data-testid="toggle-equity-config-markers"
+                    aria-pressed={showConfigMarkers}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowConfigMarkers((prev) => !prev);
+                    }}
+                    className={cn(
+                      'px-2 py-0.5 rounded-md border text-[10px] font-mono tabular-nums font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                      showConfigMarkers
+                        ? 'border-accent/40 bg-accent/12 text-accent'
+                        : 'border-border/50 bg-background/40 text-dim hover:text-text'
+                    )}
+                  >
+                    <SlidersHorizontal size={9} className="shrink-0" />
+                    <span>{promotionMarkerCounts.configs}</span>
+                    <span className="font-sans text-dim">{showConfigMarkers ? 'On' : 'Off'}</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -379,22 +430,33 @@ export const EquityCurve = ({
           className="transition-all duration-700"
         />
 
-        {/* Active Promotion/Demotion Tier Highlight Band (exact start -> next change span) */}
+        {/* Active Epoch Highlight Band (exact start -> next change span) */}
         {focusedMarker && (
           <rect
             x={focusedMarker.x}
             y="0"
             width={Math.max(0.6, focusedMarker.endX - focusedMarker.x)}
             height="100"
-            fill={focusedMarker.action === 'demote' ? 'var(--color-amber)' : 'var(--color-green)'}
-            fillOpacity="0.09"
+            fill={
+              focusedMarker.action === 'demote'
+                ? 'var(--color-amber)'
+                : focusedMarker.action === 'config_change'
+                  ? 'var(--color-accent)'
+                  : 'var(--color-green)'
+            }
+            fillOpacity="0.1"
           />
         )}
 
-        {/* Promotion & Demotion Vertical Hairline Guides */}
+        {/* Lifecycle Event Vertical Hairline Guides */}
         {promotionMarkers.map((marker) => {
           const isFocused = focusedMarker?.id === marker.id;
-          const isDemote = marker.action === 'demote';
+          const strokeColor =
+            marker.action === 'demote'
+              ? 'var(--color-amber)'
+              : marker.action === 'config_change'
+                ? 'var(--color-accent)'
+                : 'var(--color-green)';
           return (
             <line
               key={`promo-line-${marker.id}`}
@@ -402,7 +464,7 @@ export const EquityCurve = ({
               y1="0"
               x2={marker.x}
               y2="100"
-              stroke={isDemote ? 'var(--color-amber)' : 'var(--color-green)'}
+              stroke={strokeColor}
               strokeWidth={isFocused ? '1.25' : '0.8'}
               strokeDasharray={isFocused ? undefined : '2,2'}
               opacity={isFocused ? 0.85 : 0.4}
@@ -452,22 +514,77 @@ export const EquityCurve = ({
         )}
       </svg>
 
-      {/* Non-distorted HTML interactive pin markers (compositor-only, crisp 1:1 circles) */}
-      {promotionMarkers.length > 0 && (
+      {/* Non-distorted HTML interactive pin markers (compositor-only, clustered to prevent overlap) */}
+      {clusteredMarkers.length > 0 && (
         <div
           data-testid="equity-promo-markers-layer"
           className="absolute inset-0 pointer-events-none"
         >
-          {promotionMarkers.map((marker) => {
+          {clusteredMarkers.map((cluster) => {
+            if (cluster.isCluster) {
+              const containsFocused = Boolean(
+                focusedMarker && cluster.items.some((item) => item.id === focusedMarker.id)
+              );
+              const containsSelected = Boolean(
+                activePromotionEventId && cluster.items.some((item) => item.id === activePromotionEventId)
+              );
+              const targetMarker =
+                cluster.items.find((item) => item.id === activePromotionEventId) || cluster.primary;
+              return (
+                <button
+                  key={cluster.id}
+                  type="button"
+                  data-testid={`equity-cluster-marker-${cluster.count}`}
+                  aria-label={`${cluster.count} strategy events near ${cluster.primary.timestampParts.dateTimeLabel}. Click to inspect each change.`}
+                  aria-pressed={containsSelected}
+                  style={{
+                    left: `${cluster.x}%`,
+                    top: `${cluster.y}%`,
+                    transform: `translate(-50%, -50%) scale(${containsFocused ? 1.15 : 1})`,
+                  }}
+                  onMouseEnter={() => setHoveredMarkerId(targetMarker.id)}
+                  onMouseLeave={() => setHoveredMarkerId(null)}
+                  onFocus={() => setHoveredMarkerId(targetMarker.id)}
+                  onBlur={() => setHoveredMarkerId(null)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (typeof onSelectPromotionEvent === 'function') {
+                      if (containsSelected) {
+                        const idx = cluster.items.findIndex((item) => item.id === activePromotionEventId);
+                        const nextItem = cluster.items[(idx + 1) % cluster.items.length];
+                        onSelectPromotionEvent(nextItem.id);
+                      } else {
+                        onSelectPromotionEvent(cluster.primary.id);
+                      }
+                    }
+                  }}
+                  className={cn(
+                    'pointer-events-auto absolute min-w-[22px] h-[22px] px-1 rounded-full border font-mono tabular-nums text-[10px] font-bold flex items-center justify-center transition-transform duration-150 cursor-pointer shadow-sm focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                    containsFocused
+                      ? 'bg-accent text-white border-accent z-20'
+                      : 'bg-surface/95 text-accent border-accent/75 hover:bg-accent hover:text-white z-10'
+                  )}
+                >
+                  {cluster.count}
+                </button>
+              );
+            }
+
+            const marker = cluster.primary;
             const isDemote = marker.action === 'demote';
+            const isConfig = marker.action === 'config_change';
             const isFocused = focusedMarker?.id === marker.id;
             const isSelected = activePromotionEventId === marker.id;
+            const ariaDesc = isConfig
+              ? `Config Edit ${marker.strategyLabel} (${marker.diffSummary}) on ${marker.timestampParts.dateTimeLabel}`
+              : `${isDemote ? 'Demoted 0.5×' : 'Promoted 2×'} ${marker.strategyLabel} (${marker.riskStepLabel}) on ${marker.timestampParts.dateTimeLabel}`;
+
             return (
               <button
                 key={`promo-pin-${marker.id}`}
                 type="button"
                 data-testid={`equity-promo-marker-${marker.id}`}
-                aria-label={`${isDemote ? 'Demoted 0.5×' : 'Promoted 2×'} ${marker.strategyLabel} (${marker.riskStepLabel}) on ${marker.timestampParts.dateTimeLabel}`}
+                aria-label={ariaDesc}
                 aria-pressed={isSelected}
                 style={{
                   left: `${marker.x}%`,
@@ -492,16 +609,26 @@ export const EquityCurve = ({
                 }}
                 className={cn(
                   'pointer-events-auto absolute w-5 h-5 rounded-full border flex items-center justify-center transition-transform duration-150 cursor-pointer shadow-sm focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-                  isDemote
+                  isConfig
                     ? isFocused
-                      ? 'bg-amber text-black border-amber z-20'
-                      : 'bg-surface/95 text-amber border-amber/75 hover:bg-amber hover:text-black z-10'
-                    : isFocused
-                      ? 'bg-green text-black border-green z-20'
-                      : 'bg-surface/95 text-green border-green/75 hover:bg-green hover:text-black z-10'
+                      ? 'bg-accent text-white border-accent z-20'
+                      : 'bg-surface/95 text-accent border-accent/75 hover:bg-accent hover:text-white z-10'
+                    : isDemote
+                      ? isFocused
+                        ? 'bg-amber text-black border-amber z-20'
+                        : 'bg-surface/95 text-amber border-amber/75 hover:bg-amber hover:text-black z-10'
+                      : isFocused
+                        ? 'bg-green text-black border-green z-20'
+                        : 'bg-surface/95 text-green border-green/75 hover:bg-green hover:text-black z-10'
                 )}
               >
-                {isDemote ? <TrendingDown size={10} strokeWidth={2.5} /> : <TrendingUp size={10} strokeWidth={2.5} />}
+                {isConfig ? (
+                  <SlidersHorizontal size={10} strokeWidth={2.4} />
+                ) : isDemote ? (
+                  <TrendingDown size={10} strokeWidth={2.5} />
+                ) : (
+                  <TrendingUp size={10} strokeWidth={2.5} />
+                )}
               </button>
             );
           })}
@@ -509,75 +636,144 @@ export const EquityCurve = ({
       )}
       </div>
 
-      {/* Zero-CLS Pre-Reserved Marker Inspection Strip (only rendered when chart has promotion/demotion markers) */}
-      {!hideAxes && promotionMarkerCounts.total > 0 && showPromoMarkers && (
+      {/* Zero-CLS Pre-Reserved Marker Inspection Strip (rendered whenever any lifecycle markers exist & enabled) */}
+      {!hideAxes && promotionMarkerCounts.total > 0 && (showPromoMarkers || showConfigMarkers) && (
         <div
           data-testid="equity-promo-inspector"
-          className="mt-3 pt-2.5 border-t border-border/35 min-h-[30px] flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono tabular-nums"
+          className="mt-3 pt-2.5 border-t border-border/35 min-h-[30px] flex flex-col gap-1.5 text-[11px] font-mono tabular-nums"
         >
-          {focusedMarker ? (
-            <>
-              <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0">
-                <span
-                  className={cn(
-                    'font-sans font-semibold whitespace-nowrap',
-                    focusedMarker.action === 'demote' ? 'text-amber' : 'text-green'
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            {focusedMarker ? (
+              <>
+                <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0">
+                  <span
+                    className={cn(
+                      'font-sans font-semibold whitespace-nowrap',
+                      focusedMarker.action === 'config_change'
+                        ? 'text-accent'
+                        : focusedMarker.action === 'demote'
+                          ? 'text-amber'
+                          : 'text-green'
+                    )}
+                  >
+                    {focusedMarker.action === 'config_change'
+                      ? `Config Edit${focusedMarker.editCount > 1 ? ` ×${focusedMarker.editCount}` : ''}`
+                      : focusedMarker.action === 'demote'
+                        ? 'Demoted 0.5×'
+                        : 'Promoted 2×'}
+                  </span>
+                  <span aria-hidden="true" className="text-dim/40">·</span>
+                  <span className="font-sans font-bold text-text truncate max-w-[160px] sm:max-w-[220px]">
+                    {focusedMarker.strategyLabel}
+                  </span>
+                  <span aria-hidden="true" className="text-dim/40">·</span>
+                  {focusedMarker.action === 'config_change' ? (
+                    <span className="text-text truncate max-w-[240px] sm:max-w-[340px]">
+                      {focusedMarker.diffSummary}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="text-text">{focusedMarker.riskStepLabel}</span>
+                      <span className="text-dim">({focusedMarker.capStepLabel} cap)</span>
+                    </>
                   )}
-                >
-                  {focusedMarker.action === 'demote' ? 'Demoted 0.5×' : 'Promoted 2×'}
-                </span>
-                <span aria-hidden="true" className="text-dim/40">·</span>
-                <span className="font-sans font-bold text-text truncate max-w-[160px] sm:max-w-[220px]">
-                  {focusedMarker.strategyLabel}
-                </span>
-                <span aria-hidden="true" className="text-dim/40">·</span>
-                <span className="text-text">{focusedMarker.riskStepLabel}</span>
-                <span className="text-dim">({focusedMarker.capStepLabel} cap)</span>
-                <span aria-hidden="true" className="text-dim/40">·</span>
-                <span className="text-dim">{focusedMarker.timestampParts.dateTimeLabel}</span>
-                <span aria-hidden="true" className="text-dim/40">·</span>
-                <span className="text-text">
-                  {focusedMarker.isCurrentTier ? 'Active' : 'Held'} {focusedMarker.durationLabel}
-                </span>
-                <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
-                <span className={cn('font-semibold hidden sm:inline', pnlClass(focusedMarker.curvePnl))}>
-                  Eq {fmtUSD(focusedMarker.curvePnl)}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0 font-sans">
-                {typeof onJumpToTimeline === 'function' && (
+                  <span aria-hidden="true" className="text-dim/40">·</span>
+                  <span className="text-dim">{focusedMarker.timestampParts.dateTimeLabel}</span>
+                  <span aria-hidden="true" className="text-dim/40">·</span>
+                  <span className="text-text">
+                    {focusedMarker.isCurrentTier ? 'Active' : 'Held'} {focusedMarker.durationLabel}
+                  </span>
+                  <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                  <span className={cn('font-semibold hidden sm:inline', pnlClass(focusedMarker.curvePnl))}>
+                    Eq {fmtUSD(focusedMarker.curvePnl)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 font-sans">
+                  {typeof onJumpToTimeline === 'function' && (
+                    <button
+                      type="button"
+                      data-testid="equity-jump-to-timeline-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onJumpToTimeline(focusedMarker.id);
+                      }}
+                      className="px-2 py-0.5 rounded-md border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                    >
+                      <History size={10} />
+                      <span>Timeline</span>
+                    </button>
+                  )}
+                  {activePromotionEventId === focusedMarker.id && typeof onSelectPromotionEvent === 'function' && (
+                    <button
+                      type="button"
+                      aria-label="Clear selected chart marker"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectPromotionEvent(null);
+                      }}
+                      className="p-1 rounded-md text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <span className="font-sans text-dim text-[11px]">
+                {[
+                  promotionMarkerCounts.promotes > 0
+                    ? `${promotionMarkerCounts.promotes} promotion${promotionMarkerCounts.promotes === 1 ? '' : 's'}`
+                    : null,
+                  promotionMarkerCounts.demotes > 0
+                    ? `${promotionMarkerCounts.demotes} demotion${promotionMarkerCounts.demotes === 1 ? '' : 's'}`
+                    : null,
+                  promotionMarkerCounts.configs > 0
+                    ? `${promotionMarkerCounts.configs} config edit${promotionMarkerCounts.configs === 1 ? '' : 's'}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}{' '}
+                on curve — hover or click any marker to inspect epoch span
+              </span>
+            )}
+          </div>
+
+          {/* Cluster event selector strip when inspecting an overlapped cluster pin */}
+          {focusedCluster && (
+            <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-border/25">
+              <span className="font-sans text-[10px] text-dim">Cluster ({focusedCluster.count}):</span>
+              {focusedCluster.items.map((item) => {
+                const isActive = focusedMarker?.id === item.id;
+                const labelText =
+                  item.action === 'config_change'
+                    ? `Config · ${item.timestampParts.shortDateLabel}`
+                    : item.action === 'demote'
+                      ? `0.5× · ${item.timestampParts.shortDateLabel}`
+                      : `2× · ${item.timestampParts.shortDateLabel}`;
+                return (
                   <button
+                    key={`cluster-chip-${item.id}`}
                     type="button"
-                    data-testid="equity-jump-to-timeline-btn"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onJumpToTimeline(focusedMarker.id);
+                      if (typeof onSelectPromotionEvent === 'function') {
+                        onSelectPromotionEvent(item.id);
+                      } else {
+                        setHoveredMarkerId(item.id);
+                      }
                     }}
-                    className="px-2 py-0.5 rounded-md border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                    className={cn(
+                      'px-2 py-0.5 rounded-md border text-[10px] font-mono transition-colors cursor-pointer',
+                      isActive
+                        ? 'border-accent/50 bg-accent/15 text-text font-semibold'
+                        : 'border-border/45 bg-background/40 text-dim hover:text-text'
+                    )}
                   >
-                    <History size={10} />
-                    <span>Timeline</span>
+                    {labelText}
                   </button>
-                )}
-                {activePromotionEventId === focusedMarker.id && typeof onSelectPromotionEvent === 'function' && (
-                  <button
-                    type="button"
-                    aria-label="Clear selected chart marker"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectPromotionEvent(null);
-                    }}
-                    className="p-1 rounded-md text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer"
-                  >
-                    <X size={11} />
-                  </button>
-                )}
-              </div>
-            </>
-          ) : (
-            <span className="font-sans text-dim text-[11px]">
-              {promotionMarkerCounts.promotes} promotion{promotionMarkerCounts.promotes === 1 ? '' : 's'} · {promotionMarkerCounts.demotes} demotion{promotionMarkerCounts.demotes === 1 ? '' : 's'} on curve — hover or click any marker to inspect tier span
-            </span>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -589,6 +785,7 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
   const [currentDate, setCurrentDate] = useState(new Date());
   const [viewMode, setViewMode] = useState('GRID'); // 'GRID' | 'LIST'
   const [selectedDayDetail, setSelectedDayDetail] = useState(null);
+  const [chartTradeKey, setChartTradeKey] = useState(null);
 
   const handlePrevMonth = () => {
     setCurrentDate(prev => new Date(prev.getFullYear(), prev.getMonth() - 1, 1));
@@ -882,7 +1079,7 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                     <button
                       key={day.key}
                       type="button"
-                      onClick={() => setSelectedDayDetail(day)}
+                      onClick={() => setSelectedDayDetail({ dateKey: day.key, ...day })}
                       className="w-full text-left p-3 rounded-xl bg-surface/40 hover:bg-surface border border-border/30 hover:border-accent/40 transition-[background-color,border-color] duration-150 flex items-center justify-between gap-3 group focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
                       aria-label={`${day.key}: ${fmtUSD(day.pnl)}, ${day.wins} Wins, ${day.losses} Losses (${winRate}% Win Rate). Tap for full trade details.`}
                     >
@@ -925,124 +1122,202 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
           )}
       </motion.div>
 
-      {/* Daily Detail Interactive Popover Modal / Drawer */}
-      {selectedDayDetail && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Daily details for ${selectedDayDetail.dateKey}`}
-          className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200"
-          onClick={() => setSelectedDayDetail(null)}
-        >
-          <div
-            className="bg-background border-t sm:border border-border/60 rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 w-full max-w-lg max-h-[85vh] flex flex-col gap-4 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+      {/* Daily Detail Interactive Modal — Portaled via Radix Dialog.Portal to escape ancestor transform / contain:layout */}
+      <Dialog.Root
+        open={Boolean(selectedDayDetail)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSelectedDayDetail(null);
+            setChartTradeKey(null);
+          }
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-[10120] bg-black/75 backdrop-blur-sm" />
+          <Dialog.Content
+            data-testid="calendar-day-detail-modal"
+            className={cn(
+              'fixed bottom-0 top-auto left-0 right-0 sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:-translate-y-1/2 z-[10130] w-full sm:w-[calc(100%-2rem)] max-h-[88dvh] outline-none transition-[max-width] duration-200',
+              chartTradeKey ? 'sm:max-w-2xl' : 'sm:max-w-lg'
+            )}
           >
-            {/* Modal Header */}
-            <div className="flex items-start justify-between gap-3 border-b border-border/20 pb-3">
-              <div className="flex items-center gap-3">
-                <div className={cn(
-                  "w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border",
-                  selectedDayDetail.pnl >= 0 ? "bg-green/10 border-green/30 text-green" : "bg-red/10 border-red/30 text-red"
-                )}>
-                  <CalendarIcon size={18} />
-                </div>
-                <div className="flex flex-col">
-                  <h3 className="text-sm sm:text-base font-black uppercase text-text font-mono tracking-tight">
-                    {selectedDayDetail.dateKey} Details
-                  </h3>
-                  <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider font-mono">
-                    {selectedDayDetail.count} {selectedDayDetail.count === 1 ? 'Trade' : 'Trades'} Recorded
-                  </span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSelectedDayDetail(null)}
-                aria-label="Close daily details"
-                className="p-1.5 rounded-lg bg-surface/50 border border-border/40 text-dim hover:text-text hover:bg-surface transition-all focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            {/* Summary Stat Grid */}
-            <div className="grid grid-cols-3 gap-2 bg-surface/30 p-3 rounded-xl border border-border/30">
-              <div className="flex flex-col items-center justify-center text-center">
-                <span className="text-[8px] text-dim/60 font-black uppercase tracking-widest">Daily P&L</span>
-                <span className={cn("text-xs sm:text-sm font-black font-mono mt-0.5", selectedDayDetail.pnl >= 0 ? "text-green" : "text-red")}>
-                  {fmtUSD(selectedDayDetail.pnl)}
-                </span>
-              </div>
-              <div className="flex flex-col items-center justify-center text-center border-x border-border/20">
-                <span className="text-[8px] text-dim/60 font-black uppercase tracking-widest">Wins / Losses</span>
-                <span className="text-xs sm:text-sm font-black font-mono text-text mt-0.5">
-                  {selectedDayDetail.wins}W / {selectedDayDetail.losses}L
-                </span>
-              </div>
-              <div className="flex flex-col items-center justify-center text-center">
-                <span className="text-[8px] text-dim/60 font-black uppercase tracking-widest">Win Rate</span>
-                <span className="text-xs sm:text-sm font-black font-mono text-accent mt-0.5">
-                  {selectedDayDetail.count > 0 ? ((selectedDayDetail.wins / selectedDayDetail.count) * 100).toFixed(0) : 0}%
-                </span>
-              </div>
-            </div>
-
-            {/* Daily Executed Trades List */}
-            <div className="flex flex-col gap-2 overflow-y-auto max-h-[50vh] pr-1">
-              <span className="text-[9px] text-dim font-black uppercase tracking-widest">Executed Trades</span>
-              {(!selectedDayDetail.trades || selectedDayDetail.trades.length === 0) ? (
-                <div className="p-4 text-center text-dim font-mono text-[10px] uppercase">No trade items recorded</div>
-              ) : (
-                selectedDayDetail.trades.map((t, idx) => {
-                  const pnl = Number(t.pnl || 0);
-                  const isLong = t.direction === 'LONG' || t.side === 'BUY';
-                  const exitTimeStr = t.exit_ts ? new Date(t.exit_ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-
-                  return (
+            {selectedDayDetail && (
+              <div className="bg-surface border-t sm:border border-border/70 rounded-t-3xl sm:rounded-2xl p-4 sm:p-5 w-full max-h-[88dvh] flex flex-col gap-3.5 shadow-2xl overflow-hidden">
+                {/* Modal Header */}
+                <div className="flex items-start justify-between gap-3 border-b border-border/30 pb-3 shrink-0">
+                  <div className="flex items-center gap-3 min-w-0">
                     <div
-                      key={t.id || `trade-${idx}`}
-                      className="p-3 rounded-xl bg-background/50 border border-border/30 flex items-center justify-between gap-3 text-xs font-mono"
+                      className={cn(
+                        'w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border',
+                        selectedDayDetail.pnl >= 0
+                          ? 'bg-green/10 border-green/30 text-green'
+                          : 'bg-red/10 border-red/30 text-red'
+                      )}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className={cn(
-                          "px-1.5 py-0.5 rounded text-[8px] font-black uppercase border shrink-0",
-                          isLong ? "bg-green/10 text-green border-green/30" : "bg-red/10 text-red border-red/30"
-                        )}>
-                          {t.direction || (isLong ? 'LONG' : 'SHORT')}
-                        </span>
-                        <div className="flex flex-col min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-text truncate uppercase">{t.symbol}</span>
-                            {t.is_knife && (
-                              <span className="text-[7.5px] bg-red/20 text-red border border-red/30 font-black px-1 py-0.2 rounded uppercase shrink-0">🗡️ KNIFE</span>
-                            )}
-                          </div>
-                          <span className="text-[8.5px] text-dim font-medium">
-                            {exitTimeStr} {t.exit_reason ? `· ${t.exit_reason}` : ''}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col items-end shrink-0">
-                        <span className={cn("font-bold text-xs font-mono", pnl >= 0 ? "text-green" : "text-red")}>
-                          {fmtUSD(pnl)}
-                        </span>
-                        {t.entry_price && t.exit_price && (
-                          <span className="text-[8px] text-dim/60 font-mono">
-                            ${t.entry_price} → ${t.exit_price}
-                          </span>
-                        )}
-                      </div>
+                      <CalendarIcon size={16} />
                     </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+                    <div className="flex flex-col min-w-0">
+                      <Dialog.Title className="text-sm sm:text-base font-bold text-text font-mono tabular-nums tracking-tight truncate">
+                        {selectedDayDetail.dateKey || selectedDayDetail.key} Details
+                      </Dialog.Title>
+                      <Dialog.Description className="text-[11px] text-dim font-mono tabular-nums">
+                        {selectedDayDetail.count} {selectedDayDetail.count === 1 ? 'trade' : 'trades'} closed
+                      </Dialog.Description>
+                    </div>
+                  </div>
+
+                  <Dialog.Close asChild>
+                    <button
+                      type="button"
+                      onClick={() => setChartTradeKey(null)}
+                      aria-label="Close daily details"
+                      className="p-1.5 rounded-lg bg-background/50 border border-border/45 text-dim hover:text-text hover:bg-background transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[34px] min-w-[34px] flex items-center justify-center shrink-0"
+                    >
+                      <X size={15} />
+                    </button>
+                  </Dialog.Close>
+                </div>
+
+                {/* Summary Stat Grid */}
+                <div className="grid grid-cols-3 divide-x divide-border/35 bg-background/50 py-2.5 rounded-xl border border-border/40 shrink-0 font-mono tabular-nums">
+                  <div className="flex flex-col items-center justify-center text-center px-2">
+                    <span className="font-sans text-[10px] text-dim font-medium">Daily P&amp;L</span>
+                    <span
+                      className={cn(
+                        'text-xs sm:text-sm font-bold mt-0.5',
+                        selectedDayDetail.pnl >= 0 ? 'text-green' : 'text-red'
+                      )}
+                    >
+                      {selectedDayDetail.pnl > 0 ? `+${fmtUSD(selectedDayDetail.pnl)}` : fmtUSD(selectedDayDetail.pnl)}
+                    </span>
+                  </div>
+                  <div className="flex flex-col items-center justify-center text-center px-2">
+                    <span className="font-sans text-[10px] text-dim font-medium">Wins / Losses</span>
+                    <span className="text-xs sm:text-sm font-bold text-text mt-0.5">
+                      {selectedDayDetail.wins}W / {selectedDayDetail.losses}L
+                    </span>
+                  </div>
+                  <div className="flex flex-col items-center justify-center text-center px-2">
+                    <span className="font-sans text-[10px] text-dim font-medium">Win Rate</span>
+                    <span className="text-xs sm:text-sm font-bold text-accent mt-0.5">
+                      {selectedDayDetail.count > 0
+                        ? ((selectedDayDetail.wins / selectedDayDetail.count) * 100).toFixed(0)
+                        : 0}
+                      %
+                    </span>
+                  </div>
+                </div>
+
+                {/* Daily Executed Trades List */}
+                <div className="flex flex-col gap-2 overflow-y-auto min-h-0 flex-1 pr-1 overscroll-contain">
+                  <span className="text-[10px] text-dim font-semibold uppercase tracking-wider">
+                    Executed Trades
+                  </span>
+                  {!selectedDayDetail.trades || selectedDayDetail.trades.length === 0 ? (
+                    <div className="p-4 text-center text-dim font-mono text-[11px]">
+                      No trade items recorded
+                    </div>
+                  ) : (
+                    selectedDayDetail.trades.map((t, idx) => {
+                      const rowKey = String(t.id || `trade-${idx}`);
+                      const isChartOpen = chartTradeKey === rowKey;
+                      const pnl = Number(t.pnl || 0);
+                      const dirRaw = String(t.direction || t.side || '').toUpperCase();
+                      const isLong = dirRaw === 'LONG' || dirRaw === 'BUY';
+                      const exitTimeStr = t.exit_ts
+                        ? new Date(t.exit_ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        : '';
+
+                      return (
+                        <div
+                          key={rowKey}
+                          className="rounded-xl bg-background/55 border border-border/35 overflow-hidden"
+                        >
+                          <div className="p-2.5 flex items-center justify-between gap-2.5 text-xs font-mono tabular-nums">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className={cn(
+                                  'text-[10px] font-bold uppercase shrink-0',
+                                  isLong ? 'text-green' : 'text-red'
+                                )}
+                              >
+                                {isLong ? 'LONG' : 'SHORT'}
+                              </span>
+                              <div className="flex flex-col min-w-0">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-text truncate uppercase">{t.symbol}</span>
+                                  {t.is_knife && (
+                                    <span className="text-[9px] text-red font-bold uppercase shrink-0">
+                                      · KNIFE
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] text-dim font-sans truncate">
+                                  {exitTimeStr}
+                                  {t.exit_reason ? ` · ${t.exit_reason}` : ''}
+                                  {t.strategy_label ? ` · ${t.strategy_label}` : ''}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="flex flex-col items-end">
+                                <span className={cn('font-bold text-xs', pnl >= 0 ? 'text-green' : 'text-red')}>
+                                  {pnl > 0 ? `+${fmtUSD(pnl)}` : fmtUSD(pnl)}
+                                </span>
+                                {t.entry_price && t.exit_price && (
+                                  <span className="text-[10px] text-dim/75">
+                                    ${t.entry_price} → ${t.exit_price}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setChartTradeKey(isChartOpen ? null : rowKey)}
+                                aria-expanded={isChartOpen}
+                                title={isChartOpen ? 'Hide chart' : `Open ${t.symbol} candlestick chart`}
+                                className={cn(
+                                  'p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0',
+                                  isChartOpen
+                                    ? 'bg-[#f0b90b]/15 border-[#f0b90b]/45 text-[#f0b90b]'
+                                    : 'bg-surface/70 border-border/45 text-dim hover:text-text hover:border-border'
+                                )}
+                              >
+                                <CandlestickChart size={13} />
+                              </button>
+                            </div>
+                          </div>
+                          {isChartOpen && t.symbol && (
+                            <div className="p-2 pt-0 border-t border-border/25">
+                              <Suspense
+                                fallback={
+                                  <div className="rounded-lg bg-[#0b0e11] h-[240px] flex items-center justify-center gap-2 text-xs font-mono text-dim">
+                                    <Loader2 size={13} className="animate-spin text-accent" />
+                                    <span>Loading {t.symbol} chart…</span>
+                                  </div>
+                                }
+                              >
+                                <LazyTradeCandlestickChart
+                                  symbol={t.symbol}
+                                  trade={t}
+                                  strategyConfig={t.strategy_config}
+                                  contextLabel="Closed Trade"
+                                  defaultHeight={240}
+                                  onClose={() => setChartTradeKey(null)}
+                                />
+                              </Suspense>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 };
@@ -2382,9 +2657,14 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
   );
 
   if (isFullscreen) {
-    return (
-      <div className="fixed inset-0 z-[9999] bg-background/95 backdrop-blur-2xl p-4 md:p-6 flex flex-col gap-4 animate-in fade-in duration-200 overflow-hidden select-none">
-        <div className="flex items-center justify-between border-b border-border/40 pb-3">
+    const fullscreenOverlay = (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Strategy Performance Overlay Fullscreen"
+        className="fixed inset-0 z-[10120] bg-background/95 backdrop-blur-2xl p-4 md:p-6 flex flex-col gap-4 overflow-hidden select-none"
+      >
+        <div className="flex items-center justify-between border-b border-border/40 pb-3 shrink-0">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-accent animate-pulse" />
             <span className="font-bold text-sm uppercase tracking-wider text-text font-mono">
@@ -2405,6 +2685,9 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
         </div>
       </div>
     );
+    return typeof document !== 'undefined'
+      ? createPortal(fullscreenOverlay, document.body)
+      : fullscreenOverlay;
   }
 
   return mainChartContent;

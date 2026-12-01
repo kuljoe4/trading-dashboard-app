@@ -45,6 +45,8 @@ import { SmoothCollapse, SmoothSwap, MotionSegmentedPill, MOTION_EASE } from '..
 import { StrategyDetailSkeleton, DecisionLogSkeleton, ScannerRowsSkeleton, SkeletonBlock } from '../components/ui/Skeletons'
 import { EngineSwitch } from '../components/EngineSwitch'
 import { useNow } from '../hooks/useNow'
+import { computeStrategyConfigDiffs } from '../utils/configDiff'
+import { recordTimelineEvent } from '../hooks/usePromotionEvents'
 
 const TemporalRiskGrid = React.memo(() => {
   const { config, gateState, gateReason, isAdaptiveTightened, configSyncing, patchConfig, tradesInPeriod, maxTradesPeriod, tradesIn24h, maxTrades24h, effectivePeriodMs, nextSlotTs } = useTradingStore(state => ({
@@ -1855,11 +1857,23 @@ export function DashboardView({ initialStrategy }) {
         }
       }
 
+      const prevConfigSnapshot = config;
       const targetStrategyId = strategyId || lastSession?.id || (sessionActive ? 'default-session' : null);
       if (isEditMode && targetStrategyId) {
         await sessionAPI.update(targetStrategyId, finalConfig)
         updateConfig(finalConfig)
         addAlert({ level: 'success', title: 'Config Updated', message: 'Strategy parameters synchronized with the engine.' });
+        try {
+          const diffPayloads = computeStrategyConfigDiffs(prevConfigSnapshot, finalConfig, {
+            mode: activeTradingMode || finalConfig.trading_mode || (finalConfig.paper_mode ? 'paper' : 'live'),
+            source: 'config_modal',
+          });
+          for (let i = 0; i < diffPayloads.length; i++) {
+            recordTimelineEvent(diffPayloads[i]);
+          }
+        } catch (_) {
+          // Never block config save on timeline logging
+        }
       } else {
         if (apiStatus?.isBanned) {
           addAlert({

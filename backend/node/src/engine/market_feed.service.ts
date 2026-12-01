@@ -1975,7 +1975,241 @@ export class MarketFeedService {
       isWarmupComplete,
       message: isWarmupComplete
         ? `Successfully synced ${count}/${requiredWarmup} candles for ${symbol} (${resolvedInterval}). Warmup complete.`
-        : `Synced ${count}/${requiredWarmup} candles for ${symbol} (${resolvedInterval}). ${requiredWarmup - count} candles remaining for full warmup.`
+        : `Synced ${count}/${requiredWarmup} candles for ${symbol} (${resolvedInterval}). ${requiredWarmup - count} candles remaining for full warmup.`,
+    };
+  }
+
+  /**
+   * On-demand kline fetcher for interactive candlestick charts.
+   * Strictly RAM/DB-first (0 Binance API weight) and only uses a single-shot
+   * BinanceRequestQueue call when the user requests a historical/uncached window.
+   */
+  public async getCandlesOnDemand(params: {
+    symbol: string;
+    interval?: string;
+    limit?: number;
+    startTime?: number;
+    endTime?: number;
+  }): Promise<{
+    symbol: string;
+    interval: string;
+    source: "cache" | "db" | "exchange";
+    candles: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }>;
+  }> {
+    const cleanSymbol = String(params.symbol || "").trim().toUpperCase();
+    const resolvedInterval =
+      this.resolveInterval(params.interval || "15m", this.sessionState.config) ||
+      params.interval ||
+      "15m";
+    const limit = Math.min(250, Math.max(20, Math.floor(Number(params.limit) || 120)));
+    const startTime =
+      typeof params.startTime === "number" && Number.isFinite(params.startTime) && params.startTime > 0
+        ? Math.floor(params.startTime)
+        : undefined;
+    const endTime =
+      typeof params.endTime === "number" && Number.isFinite(params.endTime) && params.endTime > 0
+        ? Math.floor(params.endTime)
+        : undefined;
+
+    const filterWindow = (list: any[]) => {
+      let sliced = Array.isArray(list) ? list : [];
+      if (startTime !== undefined || endTime !== undefined) {
+        sliced = sliced.filter((c) => {
+          const t = Number(c?.time);
+          if (!Number.isFinite(t)) return false;
+          if (startTime !== undefined && t < startTime) return false;
+          if (endTime !== undefined && t > endTime) return false;
+          return true;
+        });
+      }
+      if (sliced.length > limit) {
+        sliced = sliced.slice(-limit);
+      }
+      return sliced.map((c) => ({
+        time: Number(c.time),
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+        volume: Number(c.volume || 0),
+      }));
+    };
+
+    // 1. RAM hot buffer (0 API weight)
+    const rawCache = this.klineStore.getRawCandles(cleanSymbol, resolvedInterval);
+    const cacheWindow = filterWindow(rawCache);
+    const coversHistoricalEnd =
+      endTime === undefined ||
+      (cacheWindow.length >= 20 &&
+        cacheWindow[0].time <= endTime &&
+        cacheWindow[cacheWindow.length - 1].time >= endTime - 4 * 60 * 60 * 1000);
+    if (cacheWindow.length >= 20 && coversHistoricalEnd) {
+      return { symbol: cleanSymbol, interval: resolvedInterval, source: "cache", candles: cacheWindow };
+    }
+
+    // 2. Local DB fallback (0 API weight)
+    if (rawCache.length < 20) {
+      try {
+        await this.klineStore.loadFromDb(cleanSymbol, resolvedInterval, limit);
+        const dbWindow = filterWindow(this.klineStore.getRawCandles(cleanSymbol, resolvedInterval));
+        if (dbWindow.length >= 20 && (endTime === undefined || dbWindow[0].time <= endTime)) {
+          return { symbol: cleanSymbol, interval: resolvedInterval, source: "db", candles: dbWindow };
+        }
+      } catch (_) {}
+    }
+
+    // 3. Single-shot on-demand exchange fetch through BinanceRequestQueue (never during IP ban)
+    if (!this.sessionState.isBanned()) {
+      try {
+        let klines: any[][] = [];
+        if (this.binanceClient) {
+          const response = await this.binanceClient.restAPI.klineCandlestickData({
+            symbol: cleanSymbol,
+            interval: resolvedInterval as any,
+            limit,
+            ...(startTime !== undefined ? { startTime } : {}),
+            ...(endTime !== undefined ? { endTime } : {}),
+          } as any);
+          this.updateWeight(response.headers);
+          klines = (await response.data()) as any[][];
+        } else {
+          const qs = new URLSearchParams({
+            symbol: cleanSymbol,
+            interval: resolvedInterval,
+            limit: String(limit),
+          });
+          if (startTime !== undefined) qs.set("startTime", String(startTime));
+          if (endTime !== undefined) qs.set("endTime", String(endTime));
+          const url = `${this.currentRestBase}/fapi/v1/klines?${qs.toString()}`;
+          const response = await this.binanceClientFactory.genericRequest(
+            () => this.binanceClientFactory.proxyFetch(url, { signal: AbortSignal.timeout(10000) }, this.currentProxyUrl),
+            "klineCandlestickData",
+            false,
+            { estimatedWeight: limit < 100 ? 1 : 2 },
+          );
+          if (response.ok) {
+            klines = (await response.json()) as any[][];
+          }
+        }
+
+        if (Array.isArray(klines) && klines.length > 0) {
+          const normalized = klines
+            .map((k) => ({
+              time: Number(k[0]),
+              open: Number(k[1]),
+              high: Number(k[2]),
+              low: Number(k[3]),
+              close: Number(k[4]),
+              volume: Number(k[7] ?? k[5] ?? 0),
+            }))
+            .filter(
+              (c) =>
+                Number.isFinite(c.time) &&
+                Number.isFinite(c.open) &&
+                c.open > 0 &&
+                Number.isFinite(c.high) &&
+                Number.isFinite(c.low) &&
+                Number.isFinite(c.close),
+            );
+          if (normalized.length > 0) {
+            if (endTime === undefined) {
+              await this.klineStore.seedFromRest(cleanSymbol, resolvedInterval, klines).catch(() => {});
+            }
+            return { symbol: cleanSymbol, interval: resolvedInterval, source: "exchange", candles: normalized };
+          }
+        }
+      } catch (err: any) {
+        this.logger.warn(`[OnDemandKlines] Fetch fallback failed for ${cleanSymbol} ${resolvedInterval}: ${err?.message || err}`);
+      }
+    }
+
+    return {
+      symbol: cleanSymbol,
+      interval: resolvedInterval,
+      source: "cache",
+      candles: cacheWindow,
+    };
+  }
+
+  /**
+   * On-demand MACD Divergence & Convergence pattern ranker.
+   * Strictly reads already-warmed RAM KlineStore buffers — ZERO Binance API calls,
+   * bounded output, and O(1) cached evaluation per closed candle via SignalEngineService.
+   */
+  public getMacdRanksOnDemand(params: {
+    interval?: string;
+    mode?: string;
+    minScore?: number;
+    pivotWindow?: number;
+    limit?: number;
+    symbols?: string[];
+  }) {
+    const interval = String(params.interval || "15m").trim();
+    const modeRaw = String(params.mode || "all").trim().toLowerCase();
+    const mode = (["all", "both", "regular", "hidden", "convergence"].includes(modeRaw)
+      ? modeRaw
+      : "all") as "all" | "both" | "regular" | "hidden" | "convergence";
+    const minScore = Math.min(100, Math.max(0, Math.round(Number(params.minScore ?? 50))));
+    const pivotWindow = Math.min(5, Math.max(2, Math.floor(Number(params.pivotWindow ?? 3))));
+    const limit = Math.min(50, Math.max(1, Math.floor(Number(params.limit ?? 25))));
+
+    const requested = Array.isArray(params.symbols) && params.symbols.length > 0
+      ? params.symbols
+      : this.klineStore.getBufferedSymbols(interval);
+
+    const candidateSymbols =
+      requested.length > 0
+        ? requested
+        : this.klineStore.getBufferedSymbols();
+
+    const matched: any[] = [];
+    let scannedCount = 0;
+
+    for (let i = 0; i < candidateSymbols.length; i++) {
+      const sym = candidateSymbols[i];
+      const candles = this.klineStore.getRawCandles(sym, interval);
+      if (!candles || candles.length < 34) continue;
+      scannedCount++;
+
+      const pattern = this.signalEngine.scoreMacdDivConvForSymbol(sym, interval, {
+        mode,
+        pivotWindow,
+        preferredSide: "BOTH",
+        candles,
+      });
+      if (!pattern || pattern.score < minScore) continue;
+
+      const lastCandle = candles[candles.length - 1];
+      matched.push({
+        symbol: sym,
+        interval,
+        price: lastCandle ? Number(lastCandle.close) : 0,
+        ...pattern,
+      });
+    }
+
+    matched.sort((a, b) => b.score - a.score || a.barsAgo - b.barsAgo || a.symbol.localeCompare(b.symbol));
+    const ranks = matched.slice(0, limit).map((item, idx) => ({
+      rank: idx + 1,
+      ...item,
+    }));
+
+    return {
+      interval,
+      mode,
+      minScore,
+      pivotWindow,
+      scannedCount,
+      matchedCount: matched.length,
+      generatedAt: Date.now(),
+      ranks,
     };
   }
 

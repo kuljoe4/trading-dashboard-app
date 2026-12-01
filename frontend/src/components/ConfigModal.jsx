@@ -440,6 +440,7 @@ const SIGNALS = [
   ['macd_impulse', 'MACD Impulse', 'Phase 4 momentum pullback entry.'],
   ['macd_fade', 'MACD Fade', 'Phase 5 momentum exit when histogram weakens.'],
   ['macd_pbc', 'MACD PBC', 'Premium Pullback-to-Continuation pullback entry.'],
+  ['macd_divergence', 'MACD Div / Conv', 'Optional zero-API-weight Regular/Hidden MACD Divergence & Convergence pattern scorer (0-100).'],
   ['supertrend', 'Supertrend', 'Entry & Exit trend follower based on ATR.'],
   ['knife_catch', 'Knife Catch', 'Velocity ROC & wick rejection burst entry.'],
   ['htf_breakout', 'HTF / Prev-Day Breakout', 'Trigger candle close vs higher-timeframe extreme (e.g. 1h close > prev 1d high).'],
@@ -520,7 +521,7 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
     addParam('engulfing_sequential', 'boolean', true, null, {}, 'Sequential');
     addParam('engulfing_volume_confirm', 'boolean', false, null, {}, 'Vol Confirmation');
     addParam('engulfing_max_expansion_pct', 'number', 0, null, { min: 0, max: 100, step: 0.5 }, 'Max Expansion Cap %');
-  } else if (['macd_impulse', 'macd_fade', 'macd_pbc'].includes(baseType)) {
+  } else if (['macd_impulse', 'macd_fade', 'macd_pbc', 'macd_divergence', 'macd_convergence'].includes(baseType)) {
     addParam('macd_fast', 'number', 12, null, { min: 1 }, 'MACD Fast');
     addParam('macd_slow', 'number', 26, null, { min: 1 }, 'MACD Slow');
     addParam('macd_signal', 'number', 9, null, { min: 1 }, 'MACD Signal');
@@ -535,6 +536,20 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
       addParam('macd_pbc_trend_ema', 'number', 50, null, { min: 1 }, 'PBC Trend EMA');
       addParam('macd_pbc_lookback', 'number', 10, null, { min: 1 }, 'PBC Lookback');
       addParam('macd_pbc_max_continuation', 'number', 2, null, { min: 1, max: 50 }, 'Max Continuation Window');
+    }
+    if (sigKey.includes('divergence') || sigKey.includes('convergence')) {
+      addParam('macd_div_mode', 'text', sigKey.includes('convergence') ? 'convergence' : 'all', [
+        { value: 'all', label: 'All (Reg + Hid + Conv)' },
+        { value: 'regular', label: 'Regular Divergence Only' },
+        { value: 'hidden', label: 'Hidden Divergence Only' },
+        { value: 'convergence', label: 'Convergence / Coil Only' },
+      ], {}, 'Pattern Mode');
+      addParam('macd_div_min_score', 'number', 65, null, { min: 0, max: 100, step: 5 }, 'Min Score (0-100)');
+      addParam('macd_div_pivot_window', 'number', 3, [
+        { value: 2, label: '2 bars (Tight)' },
+        { value: 3, label: '3 bars (Balanced)' },
+        { value: 5, label: '5 bars (Wide)' },
+      ], {}, 'Pivot Sensitivity');
     }
   } else if (baseType === 'supertrend') {
     addParam('supertrend_period', 'number', 10, null, { min: 1, max: 39 }, 'ATR Period');
@@ -3389,6 +3404,7 @@ const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'engulfing_mode', 'engulfing_timing', 'engulfing_volume_confirm', 'engulfing_lookback',
       'engulfing_streak', 'engulfing_sequential', 'engulfing_max_expansion_pct',
       'macd_pbc_trend_ema', 'macd_pbc_lookback', 'macd_pbc_max_continuation',
+      'macd_div_mode', 'macd_div_min_score', 'macd_div_pivot_window',
     ];
     syncTopLevelKeys.forEach(k => {
       if (sp[k] !== undefined && sp[k] !== null && sp[k] !== '') {
@@ -3415,6 +3431,7 @@ const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'engulfing_lookback', 'engulfing_streak', 'engulfing_max_expansion_pct',
       'htf_breakout_lookback', 'htf_breakout_buffer_pct', 'htf_breakout_max_expansion_pct',
       'macd_pbc_trend_ema', 'macd_pbc_lookback', 'macd_pbc_max_continuation',
+      'macd_div_min_score', 'macd_div_pivot_window',
       'min_trade_interval_min', 'trades_jitter_pct', 'paper_starting_balance',
       'testnet_starting_balance', 'live_starting_balance', 'hot_loop_interval_ms',
       'main_loop_interval_ms', 'sl_lookback_period', 'sl_pct_limit',

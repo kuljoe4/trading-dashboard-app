@@ -1,0 +1,1039 @@
+/**
+ * Pure, zero-dependency, single-pass O(N) indicator & marker engine for the
+ * on-demand Trade & Snapshot Candlestick Chart.
+ *
+ * Extracts ONLY the indicators actually configured/used by the trade's strategy
+ * so the chart stays crisp, accurate, and completely clutter-free.
+ */
+
+export const SUPPORTED_CHART_INTERVALS = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'];
+
+export const INTERVAL_MS = {
+  '1m': 60_000,
+  '3m': 180_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '2h': 7_200_000,
+  '4h': 14_400_000,
+  '6h': 21_600_000,
+  '8h': 28_800_000,
+  '12h': 43_200_000,
+  '1d': 86_400_000,
+};
+
+/**
+ * Resolves the best native chart timeframe for a strategy config or trade snapshot.
+ */
+export function resolveChartIntervalForStrategy(strategyConfig = {}, trade = null) {
+  const cfg = trade?.strategy_config || strategyConfig || {};
+  const candidates = [
+    cfg.timeframe,
+    cfg.scan_interval,
+    cfg.signal_timeframe,
+    cfg.kline_interval,
+    cfg.signal_timeframes?.ema,
+    cfg.signal_timeframes?.momentum,
+    cfg.signal_timeframes?.breakout,
+    cfg.signal_timeframes?.rsi,
+    cfg.signal_timeframes?.macd,
+  ];
+  for (let i = 0; i < candidates.length; i++) {
+    const raw = String(candidates[i] || '').trim().toLowerCase();
+    if (INTERVAL_MS[raw]) return raw;
+  }
+  return '15m';
+}
+
+/**
+ * Computes Exponential Moving Average in O(N) single pass.
+ */
+export function computeEMA(closes, period = 14) {
+  const len = closes.length;
+  const p = Math.max(2, Math.floor(Number(period) || 14));
+  const out = new Array(len).fill(null);
+  if (len === 0) return out;
+  const k = 2 / (p + 1);
+  let sum = 0;
+  let ema = null;
+  for (let i = 0; i < len; i++) {
+    const v = Number(closes[i]);
+    if (!Number.isFinite(v)) continue;
+    if (ema === null) {
+      sum += v;
+      if (i + 1 === p) {
+        ema = sum / p;
+        out[i] = ema;
+      } else if (len < p && i === len - 1) {
+        out[i] = sum / (i + 1);
+      }
+    } else {
+      ema = v * k + ema * (1 - k);
+      out[i] = ema;
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes Simple Moving Average in O(N) sliding window.
+ */
+export function computeSMA(closes, period = 20) {
+  const len = closes.length;
+  const p = Math.max(2, Math.floor(Number(period) || 20));
+  const out = new Array(len).fill(null);
+  let sum = 0;
+  for (let i = 0; i < len; i++) {
+    sum += Number(closes[i]) || 0;
+    if (i >= p) sum -= Number(closes[i - p]) || 0;
+    if (i >= p - 1) out[i] = sum / p;
+  }
+  return out;
+}
+
+/**
+ * Computes Bollinger Bands (upper, middle, lower) in O(N).
+ */
+export function computeBollinger(closes, period = 20, stdMult = 2) {
+  const len = closes.length;
+  const p = Math.max(2, Math.floor(Number(period) || 20));
+  const mult = Number.isFinite(Number(stdMult)) && Number(stdMult) > 0 ? Number(stdMult) : 2;
+  const upper = new Array(len).fill(null);
+  const middle = new Array(len).fill(null);
+  const lower = new Array(len).fill(null);
+  let sum = 0;
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const v = Number(closes[i]) || 0;
+    sum += v;
+    sumSq += v * v;
+    if (i >= p) {
+      const old = Number(closes[i - p]) || 0;
+      sum -= old;
+      sumSq -= old * old;
+    }
+    if (i >= p - 1) {
+      const mean = sum / p;
+      const variance = Math.max(0, sumSq / p - mean * mean);
+      const sd = Math.sqrt(variance);
+      middle[i] = mean;
+      upper[i] = mean + mult * sd;
+      lower[i] = mean - mult * sd;
+    }
+  }
+  return { upper, middle, lower };
+}
+
+/**
+ * Computes session VWAP in O(N).
+ */
+export function computeVWAP(candles) {
+  const len = candles.length;
+  const out = new Array(len).fill(null);
+  let cumPV = 0;
+  let cumV = 0;
+  for (let i = 0; i < len; i++) {
+    const c = candles[i];
+    const tp = (c.high + c.low + c.close) / 3;
+    const vol = Math.max(Number(c.volume) || 0, 1);
+    cumPV += tp * vol;
+    cumV += vol;
+    out[i] = cumPV / cumV;
+  }
+  return out;
+}
+
+/**
+ * Computes Donchian / Lookback High-Low Breakout Channel in O(N * P) (tiny P <= 50).
+ */
+export function computeDonchian(candles, period = 20) {
+  const len = candles.length;
+  const p = Math.max(2, Math.min(60, Math.floor(Number(period) || 20)));
+  const upper = new Array(len).fill(null);
+  const lower = new Array(len).fill(null);
+  for (let i = p - 1; i < len; i++) {
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let j = i - p + 1; j <= i; j++) {
+      if (candles[j].high > hi) hi = candles[j].high;
+      if (candles[j].low < lo) lo = candles[j].low;
+    }
+    upper[i] = hi;
+    lower[i] = lo;
+  }
+  return { upper, lower };
+}
+
+/**
+ * Computes Wilder's ATR & Supertrend in O(N).
+ */
+export function computeSupertrend(candles, period = 10, mult = 3) {
+  const len = candles.length;
+  const p = Math.max(2, Math.floor(Number(period) || 10));
+  const m = Number.isFinite(Number(mult)) && Number(mult) > 0 ? Number(mult) : 3;
+  const values = new Array(len).fill(null);
+  const dirs = new Array(len).fill(0); // +1 bullish, -1 bearish
+  if (len < p + 1) return { values, dirs };
+
+  let atr = 0;
+  let upperBand = 0;
+  let lowerBand = 0;
+  let dir = 1;
+
+  for (let i = 0; i < len; i++) {
+    const c = candles[i];
+    const prevClose = i > 0 ? candles[i - 1].close : c.open;
+    const tr = Math.max(
+      c.high - c.low,
+      Math.abs(c.high - prevClose),
+      Math.abs(c.low - prevClose)
+    );
+    if (i < p) {
+      atr += tr / p;
+      continue;
+    }
+    atr = (atr * (p - 1) + tr) / p;
+    const hl2 = (c.high + c.low) / 2;
+    const basicUpper = hl2 + m * atr;
+    const basicLower = hl2 - m * atr;
+
+    if (i === p) {
+      upperBand = basicUpper;
+      lowerBand = basicLower;
+      dir = c.close >= hl2 ? 1 : -1;
+    } else {
+      upperBand = basicUpper < upperBand || prevClose > upperBand ? basicUpper : upperBand;
+      lowerBand = basicLower > lowerBand || prevClose < lowerBand ? basicLower : lowerBand;
+      if (dir === -1 && c.close > upperBand) dir = 1;
+      else if (dir === 1 && c.close < lowerBand) dir = -1;
+    }
+    values[i] = dir === 1 ? lowerBand : upperBand;
+    dirs[i] = dir;
+  }
+
+  return { values, dirs };
+}
+
+/**
+ * Computes Wilder's RSI in O(N).
+ */
+export function computeRSI(closes, period = 14) {
+  const len = closes.length;
+  const p = Math.max(2, Math.floor(Number(period) || 14));
+  const out = new Array(len).fill(null);
+  if (len <= p) return out;
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= p; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff >= 0) gainSum += diff;
+    else lossSum += -diff;
+  }
+  let avgGain = gainSum / p;
+  let avgLoss = lossSum / p;
+  out[p] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+
+  for (let i = p + 1; i < len; i++) {
+    const diff = closes[i] - closes[i - 1];
+    const gain = diff > 0 ? diff : 0;
+    const loss = diff < 0 ? -diff : 0;
+    avgGain = (avgGain * (p - 1) + gain) / p;
+    avgLoss = (avgLoss * (p - 1) + loss) / p;
+    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return out;
+}
+
+/**
+ * Computes MACD (line, signal, histogram) in O(N).
+ */
+export function computeMACD(closes, fast = 12, slow = 26, signalPeriod = 9) {
+  const len = closes.length;
+  const emaFast = computeEMA(closes, fast);
+  const emaSlow = computeEMA(closes, slow);
+  const macdLine = new Array(len).fill(null);
+  const validVals = [];
+  const validIdx = [];
+  for (let i = 0; i < len; i++) {
+    if (emaFast[i] !== null && emaSlow[i] !== null) {
+      const v = emaFast[i] - emaSlow[i];
+      macdLine[i] = v;
+      validVals.push(v);
+      validIdx.push(i);
+    }
+  }
+  const sigCompact = computeEMA(validVals, signalPeriod);
+  const signalLine = new Array(len).fill(null);
+  const histogram = new Array(len).fill(null);
+  for (let j = 0; j < validIdx.length; j++) {
+    const idx = validIdx[j];
+    const s = sigCompact[j];
+    if (s !== null) {
+      signalLine[idx] = s;
+      histogram[idx] = macdLine[idx] - s;
+    }
+  }
+  return { macdLine, signalLine, histogram };
+}
+
+const OVERLAY_PALETTE = [
+  '#f0b90b', // Binance Gold
+  '#38bdf8', // Sky Cyan
+  '#a855f7', // Violet
+  '#ec4899', // Magenta Pink
+  '#fb923c', // Amber Orange
+  '#22d3ee', // Bright Teal
+];
+
+function getBaseSignalKey(rawSig) {
+  const tok = String(rawSig || '').trim().toLowerCase();
+  if (!tok) return '';
+  // Strip numeric instance suffix like ema_dual_2, supertrend_2, macd_impulse_2
+  return tok.replace(/_\d+$/, '');
+}
+
+function resolveSigParam(params, cfg, rawSig, baseSig, key, fallback) {
+  const sp = params && typeof params === 'object' ? params : {};
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  if (rawSig && baseSig && rawSig !== baseSig) {
+    const suffix = rawSig.slice(baseSig.length); // e.g. "_2"
+    const suffixed = `${key}${suffix}`;
+    if (sp[suffixed] !== undefined && sp[suffixed] !== null && sp[suffixed] !== '') return sp[suffixed];
+    if (key.startsWith(baseSig)) {
+      const replaced = rawSig + key.slice(baseSig.length);
+      if (sp[replaced] !== undefined && sp[replaced] !== null && sp[replaced] !== '') return sp[replaced];
+    }
+  }
+  if (sp[key] !== undefined && sp[key] !== null && sp[key] !== '') return sp[key];
+  if (c[key] !== undefined && c[key] !== null && c[key] !== '') return c[key];
+  return fallback;
+}
+
+/**
+ * Inspects a strategy configuration and extracts ONLY the indicators actually used
+ * by that strategy (up to 6 clean overlay specs + 1 oscillator sub-pane).
+ */
+export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
+  const cfg = strategyConfig && typeof strategyConfig === 'object' ? strategyConfig : {};
+  const sp = cfg.signal_params && typeof cfg.signal_params === 'object' ? cfg.signal_params : {};
+
+  // Track entry vs exit signal tokens separately so entry_ema_* and exit_ema_* periods resolve accurately
+  const entrySignalList = [];
+  const exitSignalList = [];
+  const allSignalTokens = new Set();
+
+  const collectInto = (arr, target) => {
+    if (!Array.isArray(arr)) return;
+    for (let i = 0; i < arr.length; i++) {
+      const tok = String(arr[i] || '').trim().toLowerCase();
+      if (!tok) continue;
+      if (target && !target.includes(tok)) target.push(tok);
+      allSignalTokens.add(tok);
+    }
+  };
+  collectInto(cfg.enabled_signals, entrySignalList);
+  collectInto(cfg.entry_signals, entrySignalList);
+  collectInto(cfg.active_signals, entrySignalList);
+  collectInto(cfg.required_signals, entrySignalList);
+  collectInto(cfg.exit_signals, exitSignalList);
+
+  const hasToken = (re) => {
+    for (const tok of allSignalTokens) {
+      if (re.test(tok)) return true;
+    }
+    return false;
+  };
+
+  const overlays = [];
+  const addedKeys = new Set();
+  let paletteIdx = 0;
+  const nextColor = () => OVERLAY_PALETTE[paletteIdx++ % OVERLAY_PALETTE.length];
+
+  const addOverlay = (spec) => {
+    if (addedKeys.has(spec.id) || overlays.length >= 6) return;
+    addedKeys.add(spec.id);
+    overlays.push({
+      ...spec,
+      color: spec.color || nextColor(),
+    });
+  };
+
+  const addEmaPeriod = (rawPeriod, labelPrefix = 'EMA') => {
+    const p = Math.floor(Number(rawPeriod));
+    if (!Number.isFinite(p) || p < 2 || p > 500) return;
+    addOverlay({
+      id: `ema-${p}`,
+      type: 'ema',
+      period: p,
+      label: `${labelPrefix} ${p}`,
+    });
+  };
+
+  let wantsMacdOscillator = false;
+  let macdFast = Number(sp.macd_fast ?? cfg.macd_fast ?? 12) || 12;
+  let macdSlow = Number(sp.macd_slow ?? cfg.macd_slow ?? 26) || 26;
+  let macdSig = Number(sp.macd_signal ?? cfg.macd_signal ?? 9) || 9;
+
+  const inspectSignals = (list, purpose) => {
+    for (let i = 0; i < list.length; i++) {
+      const rawSig = list[i];
+      const base = getBaseSignalKey(rawSig);
+      const p = (key, fallback) => resolveSigParam(sp, cfg, rawSig, base, key, fallback);
+
+      // 1. Dual EMA (ema_dual, ema_dual_cross, ema_dual_close, ema_cross, ma_cross, htf_ema)
+      if (
+        base === 'ema_dual' ||
+        base === 'ema_dual_cross' ||
+        base === 'ema_dual_close' ||
+        /^(ema_?cross|ma_?cross|htf_?ema)$/.test(base)
+      ) {
+        const fast =
+          purpose === 'exit'
+            ? p('exit_ema_fast', p('entry_ema_fast', p('ema_fast_period', p('ema_fast', 9))))
+            : p('entry_ema_fast', p('exit_ema_fast', p('ema_fast_period', p('ema_fast', 9))));
+        const slow =
+          purpose === 'exit'
+            ? p('exit_ema_slow', p('entry_ema_slow', p('ema_slow_period', p('ema_slow', 21))))
+            : p('entry_ema_slow', p('exit_ema_slow', p('ema_slow_period', p('ema_slow', 21))));
+        addEmaPeriod(fast);
+        if (Number(slow) !== Number(fast)) addEmaPeriod(slow);
+
+        const macdFilter = p('ema_dual_macd_filter', p('ema_macd_filter_enabled', false));
+        if (macdFilter === true || macdFilter === 'true') {
+          wantsMacdOscillator = true;
+          macdFast = Number(p('macd_fast', macdFast)) || macdFast;
+          macdSlow = Number(p('macd_slow', macdSlow)) || macdSlow;
+          macdSig = Number(p('macd_signal', macdSig)) || macdSig;
+        }
+        continue;
+      }
+
+      // 2. Single EMA (ema_price_cross, ema_close, ema, ema_trend, ema_slope, ema_pullback)
+      if (
+        base === 'ema_price_cross' ||
+        base === 'ema_close' ||
+        base === 'ema' ||
+        /^ema_(trend|slope|pullback)$/.test(base)
+      ) {
+        const fallback = p('ema_period', 12);
+        const period =
+          purpose === 'exit'
+            ? p('exit_ema_period', fallback)
+            : p('entry_ema_period', fallback);
+        addEmaPeriod(period);
+        continue;
+      }
+
+      // 3. Simple Moving Average (ma, sma)
+      if (base === 'ma' || base === 'sma') {
+        const period = Math.max(2, Math.floor(Number(p('ma_period', p('sma_period', 20))) || 20));
+        addOverlay({
+          id: `sma-${period}`,
+          type: 'sma',
+          period,
+          label: `MA ${period}`,
+        });
+        continue;
+      }
+
+      // 4. Supertrend
+      if (base === 'supertrend') {
+        const period = Math.max(2, Math.floor(Number(p('supertrend_period', 10)) || 10));
+        const mult = Number(p('supertrend_multiplier', p('supertrend_mult', 3))) || 3;
+        addOverlay({
+          id: `st-${period}-${mult}`,
+          type: 'supertrend',
+          period,
+          mult,
+          label: `Supertrend (${period},${mult})`,
+          color: '#0ecb81',
+        });
+        continue;
+      }
+
+      // 5. Bollinger Bands
+      if (base === 'bollinger' || base === 'bb' || base.startsWith('bb_')) {
+        const period = Math.max(2, Math.floor(Number(p('bb_period', 20)) || 20));
+        const mult = Number(p('bb_std', 2)) || 2;
+        addOverlay({
+          id: `bb-${period}`,
+          type: 'bollinger',
+          period,
+          mult,
+          label: `BB (${period},${mult})`,
+          color: '#a855f7',
+        });
+        continue;
+      }
+
+      // 6. VWAP
+      if (base === 'vwap' || base.includes('vwap')) {
+        addOverlay({ id: 'vwap', type: 'vwap', label: 'VWAP', color: '#eab308' });
+        continue;
+      }
+
+      // 7. Breakout / Donchian / Prev-Day H/L Channel
+      if (
+        base === 'breakout_hl' ||
+        base === 'htf_breakout' ||
+        base === 'prev_day_breakout' ||
+        base === 'donchian' ||
+        base.includes('compression')
+      ) {
+        const rawLb =
+          base === 'breakout_hl'
+            ? p('breakout_lookback', cfg.scan_lookback ?? 10)
+            : base === 'htf_breakout' || base === 'prev_day_breakout'
+              ? p('htf_breakout_lookback', p('breakout_lookback', 20))
+              : p('donchian_period', p('breakout_lookback', 20));
+        const period = Math.max(2, Math.min(60, Math.floor(Number(rawLb) || 10)));
+        addOverlay({
+          id: `donchian-${period}`,
+          type: 'donchian',
+          period,
+          label: `H/L (${period})`,
+          color: '#38bdf8',
+        });
+        continue;
+      }
+
+      // 8. MACD family (impulse, fade, pbc, divergence, convergence)
+      if (base.startsWith('macd')) {
+        wantsMacdOscillator = true;
+        macdFast = Number(p('macd_fast', macdFast)) || macdFast;
+        macdSlow = Number(p('macd_slow', macdSlow)) || macdSlow;
+        macdSig = Number(p('macd_signal', macdSig)) || macdSig;
+        if (base === 'macd_pbc') {
+          const trendEma = Number(p('macd_pbc_trend_ema', 50)) || 50;
+          addEmaPeriod(trendEma);
+        }
+      }
+    }
+  };
+
+  inspectSignals(entrySignalList, 'entry');
+  inspectSignals(exitSignalList, 'exit');
+
+  // Standalone strategy-level filter flags (even when not listed in enabled_signals)
+  if (cfg.htf_trend_enabled || cfg.ema_cross_enabled) {
+    const fast = Number(sp.ema_fast ?? cfg.htf_ema_fast_period ?? cfg.ema_fast ?? 9) || 9;
+    const slow = Number(sp.ema_slow ?? cfg.htf_ema_slow_period ?? cfg.ema_slow ?? 21) || 21;
+    addEmaPeriod(fast);
+    if (slow !== fast) addEmaPeriod(slow);
+  }
+  if (cfg.supertrend_enabled) {
+    const period = Number(sp.supertrend_period ?? cfg.supertrend_period ?? 10) || 10;
+    const mult = Number(sp.supertrend_multiplier ?? sp.supertrend_mult ?? cfg.supertrend_multiplier ?? 3) || 3;
+    addOverlay({
+      id: `st-${period}-${mult}`,
+      type: 'supertrend',
+      period,
+      mult,
+      label: `Supertrend (${period},${mult})`,
+      color: '#0ecb81',
+    });
+  }
+  if (cfg.bollinger_enabled) {
+    const period = Number(sp.bb_period ?? cfg.bb_period ?? 20) || 20;
+    const mult = Number(sp.bb_std ?? cfg.bb_std ?? 2) || 2;
+    addOverlay({ id: `bb-${period}`, type: 'bollinger', period, mult, label: `BB (${period},${mult})`, color: '#a855f7' });
+  }
+  if (cfg.vwap_enabled) {
+    addOverlay({ id: 'vwap', type: 'vwap', label: 'VWAP', color: '#eab308' });
+  }
+
+  // Optional single oscillator sub-pane (only when explicitly used by strategy)
+  let oscillator = null;
+  if (wantsMacdOscillator || hasToken(/macd/)) {
+    oscillator = {
+      id: `macd-${macdFast}-${macdSlow}-${macdSig}`,
+      type: 'macd',
+      fast: macdFast,
+      slow: macdSlow,
+      signal: macdSig,
+      label: `MACD (${macdFast},${macdSlow},${macdSig})`,
+    };
+  } else if (hasToken(/\brsi\b|rsi_/)) {
+    const period = Number(sp.rsi_period ?? cfg.rsi_period ?? 14) || 14;
+    const overbought = Number(sp.rsi_overbought ?? cfg.rsi_overbought ?? 70) || 70;
+    const oversold = Number(sp.rsi_oversold ?? cfg.rsi_oversold ?? 30) || 30;
+    oscillator = { id: `rsi-${period}`, type: 'rsi', period, overbought, oversold, label: `RSI (${period})` };
+  }
+
+  // Fallback: if strategy uses pure price action/momentum with zero configured overlay OR oscillator
+  // indicators, provide clean EMA 9 / EMA 21 trend references so the chart still has helpful context.
+  if (overlays.length === 0 && !oscillator) {
+    addEmaPeriod(9);
+    addEmaPeriod(21);
+  }
+
+  return { overlays, oscillator };
+}
+
+/**
+ * Computes all overlay & oscillator series for the given candle array and strategy config.
+ */
+export function computeCandlestickIndicators(candles = [], strategyConfig = {}) {
+  const specs = extractStrategyIndicatorSpecs(strategyConfig);
+  if (!Array.isArray(candles) || candles.length === 0) {
+    return { overlays: [], oscillator: null };
+  }
+  const closes = candles.map((c) => Number(c.close));
+
+  const overlays = specs.overlays.map((spec) => {
+    if (spec.type === 'ema') {
+      return { ...spec, series: computeEMA(closes, spec.period) };
+    }
+    if (spec.type === 'sma') {
+      return { ...spec, series: computeSMA(closes, spec.period) };
+    }
+    if (spec.type === 'vwap') {
+      return { ...spec, series: computeVWAP(candles) };
+    }
+    if (spec.type === 'bollinger') {
+      return { ...spec, ...computeBollinger(closes, spec.period, spec.mult) };
+    }
+    if (spec.type === 'donchian') {
+      return { ...spec, ...computeDonchian(candles, spec.period) };
+    }
+    if (spec.type === 'supertrend') {
+      return { ...spec, ...computeSupertrend(candles, spec.period, spec.mult) };
+    }
+    return spec;
+  });
+
+  let oscillator = null;
+  if (specs.oscillator?.type === 'rsi') {
+    oscillator = {
+      ...specs.oscillator,
+      series: computeRSI(closes, specs.oscillator.period),
+    };
+  } else if (specs.oscillator?.type === 'macd') {
+    oscillator = {
+      ...specs.oscillator,
+      ...computeMACD(closes, specs.oscillator.fast, specs.oscillator.slow, specs.oscillator.signal),
+    };
+  }
+
+  return { overlays, oscillator };
+}
+
+/**
+ * Finds the nearest candle index for a timestamp via binary search O(log N).
+ */
+export function findNearestCandleIndex(candles = [], targetTs) {
+  const ts = Number(targetTs);
+  if (!Array.isArray(candles) || candles.length === 0 || !Number.isFinite(ts) || ts <= 0) return -1;
+  let lo = 0;
+  let hi = candles.length - 1;
+  if (ts <= candles[0].time) return 0;
+  if (ts >= candles[hi].time) return hi;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time <= ts) lo = mid;
+    else hi = mid;
+  }
+  return Math.abs(candles[lo].time - ts) <= Math.abs(candles[hi].time - ts) ? lo : hi;
+}
+
+/**
+ * Builds clean, non-cluttered price lines and candle-pinned event markers
+ * for live trades, closed trades, and entry/exit snapshots.
+ */
+export function buildTradeChartMarkers({ trade = null, opp = null, candles = [] } = {}) {
+  const levels = [];
+  const pins = [];
+
+  const toTs = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+    if (typeof v === 'string' && v.trim()) {
+      const parsed = Date.parse(v);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    }
+    return null;
+  };
+
+  const toPosNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+
+  if (trade) {
+    const dirRaw = String(trade.direction || trade.side || 'LONG').toUpperCase();
+    const isLong = dirRaw === 'LONG' || dirRaw === 'BUY';
+    const entryPrice = toPosNum(trade.entry_price ?? trade.entryPrice ?? trade.price);
+    const exitPrice = toPosNum(trade.exit_price ?? trade.exitPrice);
+    const activeSl = toPosNum(trade.current_sl ?? trade.sl_price ?? trade.stop_loss ?? trade.sl);
+    const initialSl = toPosNum(trade.initial_sl ?? trade.initialSl);
+    const tpPrice = toPosNum(trade.tp_price ?? trade.take_profit ?? trade.tp);
+    const markPrice = !exitPrice ? toPosNum(trade.mark_price ?? trade.current_price ?? trade.markPrice) : null;
+
+    const entryTs = toTs(trade.entry_ts_ms ?? trade.entry_ts ?? trade.created_at ?? trade.timestamp);
+    const exitTs = toTs(trade.exit_ts_ms ?? trade.exit_ts ?? trade.closed_at);
+
+    if (entryPrice) {
+      levels.push({ id: 'entry', label: 'Entry', price: entryPrice, color: '#6366f1', dashed: true });
+      const idx = entryTs ? findNearestCandleIndex(candles, entryTs) : Math.max(0, candles.length - 1);
+      if (idx >= 0) {
+        pins.push({
+          id: 'entry-pin',
+          kind: 'entry',
+          index: idx,
+          price: entryPrice,
+          isLong,
+          label: isLong ? 'LONG' : 'SHORT',
+          color: isLong ? '#10b981' : '#f43f5e',
+          timestamp: entryTs || candles[idx]?.time,
+        });
+      }
+    }
+
+    if (exitPrice) {
+      const pnlVal = Number(trade.pnl || 0);
+      const exitColor = pnlVal >= 0 ? '#10b981' : '#f43f5e';
+      const reasonShort = String(trade.exit_reason || 'EXIT').replace(/_/g, ' ').slice(0, 12);
+      levels.push({ id: 'exit', label: 'Exit', price: exitPrice, color: exitColor, dashed: true });
+      const idx = exitTs ? findNearestCandleIndex(candles, exitTs) : Math.max(0, candles.length - 1);
+      if (idx >= 0) {
+        pins.push({
+          id: 'exit-pin',
+          kind: 'exit',
+          index: idx,
+          price: exitPrice,
+          isLong: !isLong,
+          label: reasonShort,
+          color: exitColor,
+          timestamp: exitTs || candles[idx]?.time,
+        });
+      }
+    }
+
+    if (activeSl) {
+      levels.push({ id: 'sl', label: 'SL', price: activeSl, color: '#f43f5e', dashed: true });
+    }
+    if (initialSl && (!activeSl || Math.abs(initialSl - activeSl) / activeSl > 0.0005)) {
+      levels.push({ id: 'init-sl', label: 'Init SL', price: initialSl, color: '#94a3b8', dashed: true, subtle: true });
+    }
+    if (tpPrice) {
+      levels.push({ id: 'tp', label: 'TP', price: tpPrice, color: '#a855f7', dashed: true });
+    }
+    if (markPrice) {
+      levels.push({ id: 'mark', label: 'Mark', price: markPrice, color: '#f8fafc', dashed: false, subtle: true });
+    }
+  } else if (opp) {
+    const oppPrice = toPosNum(opp.price ?? opp.current_price ?? opp.mark_price);
+    const estSl = toPosNum(opp.sl_price ?? opp.estimated_sl ?? opp.stop_loss);
+    const estTp = toPosNum(opp.tp_price ?? opp.estimated_tp ?? opp.take_profit);
+    const sigTs = toTs(opp.snapshot_ts ?? opp.ts ?? opp.timestamp);
+    if (oppPrice) {
+      levels.push({ id: 'spot', label: 'Spot', price: oppPrice, color: '#6366f1', dashed: true });
+      const idx = sigTs ? findNearestCandleIndex(candles, sigTs) : Math.max(0, candles.length - 1);
+      if (idx >= 0 && (opp.is_snapshot || opp.signal_triggered || opp.ready)) {
+        const isLong = String(opp.direction || opp.side || 'LONG').toUpperCase() !== 'SHORT';
+        pins.push({
+          id: 'signal-pin',
+          kind: 'signal',
+          index: idx,
+          price: oppPrice,
+          isLong,
+          label: opp.is_snapshot ? 'SNAP' : 'SIG',
+          color: '#6366f1',
+          timestamp: sigTs || candles[idx]?.time,
+        });
+      }
+    }
+    if (estSl) {
+      levels.push({ id: 'sl', label: 'Est SL', price: estSl, color: '#f43f5e', dashed: true });
+    }
+    if (estTp) {
+      levels.push({ id: 'tp', label: 'Est TP', price: estTp, color: '#a855f7', dashed: true });
+    }
+  }
+
+  return { levels, pins };
+}
+
+const MACD_PATTERN_LABELS = {
+  bullish_regular: { label: 'Bullish Regular Divergence', shortLabel: 'Bull Reg' },
+  bearish_regular: { label: 'Bearish Regular Divergence', shortLabel: 'Bear Reg' },
+  bullish_hidden: { label: 'Bullish Hidden Divergence', shortLabel: 'Bull Hid' },
+  bearish_hidden: { label: 'Bearish Hidden Divergence', shortLabel: 'Bear Hid' },
+  bullish_convergence: { label: 'Bullish MACD Convergence', shortLabel: 'Bull Conv' },
+  bearish_convergence: { label: 'Bearish MACD Convergence', shortLabel: 'Bear Conv' },
+};
+
+function clampNum(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Pure, deterministic O(N) MACD Divergence & Convergence detector and 0-100 scorer.
+ * Mirrors backend `macd_divergence.ts` so charts and on-demand rankers stay 100% consistent.
+ */
+export function detectMacdDivConvPattern(candles = [], macdData = null, opts = {}) {
+  const n = Array.isArray(candles) ? candles.length : 0;
+  if (n < 28) return null;
+
+  const series =
+    macdData && Array.isArray(macdData.macdLine) && macdData.macdLine.length === n
+      ? macdData
+      : computeMACD(
+          candles.map((c) => Number(c.close)),
+          Number(opts.fast) || 12,
+          Number(opts.slow) || 26,
+          Number(opts.signal) || 9
+        );
+
+  const { macdLine, histogram } = series;
+  if (!Array.isArray(macdLine) || !Array.isArray(histogram) || macdLine.length !== n) return null;
+
+  const mode = String(opts.mode || 'all').trim().toLowerCase();
+  const pivotW = clampNum(Math.floor(Number(opts.pivotWindow) || 3), 2, 5);
+  const lookback = clampNum(Math.floor(Number(opts.lookbackBars) || 64), 30, 140);
+  const preferredSide = opts.preferredSide || 'BOTH';
+
+  const lastIdx = n - 1;
+  const startIdx = Math.max(pivotW, n - lookback);
+  const maxPivotIdx = lastIdx - pivotW;
+  if (maxPivotIdx <= startIdx + 4) return null;
+
+  let macdAbsSum = 0;
+  let macdValidCount = 0;
+  for (let i = startIdx; i <= lastIdx; i++) {
+    const m = macdLine[i];
+    if (m !== null && m !== undefined && Number.isFinite(m)) {
+      macdAbsSum += Math.abs(m);
+      macdValidCount++;
+    }
+  }
+  if (macdValidCount < 15) return null;
+  const macdScale = Math.max(1e-10, macdAbsSum / macdValidCount);
+
+  const swingLows = [];
+  const swingHighs = [];
+  for (let i = startIdx; i <= maxPivotIdx; i++) {
+    const mi = macdLine[i];
+    const hiVal = histogram[i];
+    if (mi === null || mi === undefined || !Number.isFinite(mi)) continue;
+    if (hiVal === null || hiVal === undefined || !Number.isFinite(hiVal)) continue;
+
+    const lo = candles[i].low;
+    const hi = candles[i].high;
+    let isLow = true;
+    let isHigh = true;
+    for (let k = 1; k <= pivotW; k++) {
+      if (candles[i - k].low <= lo || candles[i + k].low < lo) isLow = false;
+      if (candles[i - k].high >= hi || candles[i + k].high > hi) isHigh = false;
+      if (!isLow && !isHigh) break;
+    }
+    if (isLow) swingLows.push(i);
+    if (isHigh) swingHighs.push(i);
+  }
+
+  const allowRegular = mode === 'all' || mode === 'both' || mode === 'regular';
+  const allowHidden = mode === 'all' || mode === 'both' || mode === 'hidden';
+  const allowConvergence = mode === 'all' || mode === 'convergence';
+
+  const latestHist = Number.isFinite(histogram[lastIdx]) ? histogram[lastIdx] : 0;
+  const prevHist = Number.isFinite(histogram[lastIdx - 1]) ? histogram[lastIdx - 1] : latestHist;
+
+  const candidates = [];
+
+  const scoreDivergence = (p1Idx, p2Idx, pattern, category, direction) => {
+    const spanBars = p2Idx - p1Idx;
+    const barsAgo = lastIdx - p2Idx;
+    if (spanBars < 5 || spanBars > 55 || barsAgo > 14) return;
+
+    const c1 = candles[p1Idx];
+    const c2 = candles[p2Idx];
+    const price1 = direction === 'LONG' ? c1.low : c1.high;
+    const price2 = direction === 'LONG' ? c2.low : c2.high;
+    const m1 = macdLine[p1Idx];
+    const m2 = macdLine[p2Idx];
+    const h1 = histogram[p1Idx];
+    const h2 = histogram[p2Idx];
+    if (!Number.isFinite(m1) || !Number.isFinite(m2) || price1 <= 0) return;
+
+    const priceDeltaPct = ((price2 - price1) / price1) * 100;
+    const macdDeltaNorm = (m2 - m1) / macdScale;
+
+    const priceMag = Math.min(1, Math.abs(priceDeltaPct) / 2.2);
+    const macdMag = Math.min(1, Math.abs(macdDeltaNorm) / 1.15);
+    const slopePts = Math.round(clampNum((priceMag * 0.42 + macdMag * 0.58) * 35, 8, 35));
+
+    let crossedZero = false;
+    for (let j = p1Idx + 1; j < p2Idx; j++) {
+      const mj = macdLine[j];
+      if (mj === null || mj === undefined || !Number.isFinite(mj)) continue;
+      if ((m1 < 0 && mj > 0) || (m1 > 0 && mj < 0)) {
+        crossedZero = true;
+        break;
+      }
+    }
+    const histImproving =
+      direction === 'LONG' ? latestHist > prevHist || latestHist > h2 : latestHist < prevHist || latestHist < h2;
+    const histFlipped = direction === 'LONG' ? latestHist > 0 && h2 < 0 : latestHist < 0 && h2 > 0;
+    const confirmPts = Math.round(
+      clampNum((histImproving ? 12 : 4) + (histFlipped ? 7 : 0) + (crossedZero ? 6 : 2), 4, 25)
+    );
+
+    const effectiveAge = Math.max(0, barsAgo - pivotW);
+    const freshnessPts = Math.round(clampNum(25 - effectiveAge * 2.4, 5, 25));
+
+    let spacingPts = 15;
+    if (spanBars < 8) spacingPts = Math.round(8 + ((spanBars - 5) / 3) * 7);
+    else if (spanBars > 34) spacingPts = Math.round(clampNum(15 - ((spanBars - 34) / 21) * 8, 6, 15));
+
+    const score = clampNum(slopePts + confirmPts + freshnessPts + spacingPts, 0, 100);
+    const meta = MACD_PATTERN_LABELS[pattern];
+
+    candidates.push({
+      pattern,
+      category,
+      direction,
+      score,
+      breakdown: {
+        slope: slopePts,
+        confirmation: confirmPts,
+        freshness: freshnessPts,
+        spacing: spacingPts,
+      },
+      pivot1: { index: p1Idx, time: c1.time, price: price1, macd: m1, histogram: h1 },
+      pivot2: { index: p2Idx, time: c2.time, price: price2, macd: m2, histogram: h2 },
+      barsAgo,
+      spanBars,
+      priceDeltaPct: Number(priceDeltaPct.toFixed(2)),
+      macdDeltaNorm: Number(macdDeltaNorm.toFixed(2)),
+      crossedZero,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      description: `${meta.shortLabel} (${score}/100): Price ${priceDeltaPct >= 0 ? '+' : ''}${priceDeltaPct.toFixed(2)}% vs MACD ${macdDeltaNorm >= 0 ? '+' : ''}${macdDeltaNorm.toFixed(2)}σ across ${spanBars} bars (${barsAgo}b ago)`,
+    });
+  };
+
+  if ((preferredSide === 'BOTH' || preferredSide === 'LONG') && swingLows.length >= 2) {
+    const p2Idx = swingLows[swingLows.length - 1];
+    const startCheck = Math.max(0, swingLows.length - 4);
+    for (let k = swingLows.length - 2; k >= startCheck; k--) {
+      const p1Idx = swingLows[k];
+      const p1 = candles[p1Idx].low;
+      const p2 = candles[p2Idx].low;
+      const m1 = macdLine[p1Idx];
+      const m2 = macdLine[p2Idx];
+      if (!Number.isFinite(m1) || !Number.isFinite(m2)) continue;
+      if (allowRegular && p2 < p1 * 0.9992 && m2 > m1 + macdScale * 0.08 && m1 < macdScale * 0.25) {
+        scoreDivergence(p1Idx, p2Idx, 'bullish_regular', 'regular', 'LONG');
+      }
+      if (allowHidden && p2 > p1 * 1.0008 && m2 < m1 - macdScale * 0.08) {
+        scoreDivergence(p1Idx, p2Idx, 'bullish_hidden', 'hidden', 'LONG');
+      }
+    }
+  }
+
+  if ((preferredSide === 'BOTH' || preferredSide === 'SHORT') && swingHighs.length >= 2) {
+    const p2Idx = swingHighs[swingHighs.length - 1];
+    const startCheck = Math.max(0, swingHighs.length - 4);
+    for (let k = swingHighs.length - 2; k >= startCheck; k--) {
+      const p1Idx = swingHighs[k];
+      const p1 = candles[p1Idx].high;
+      const p2 = candles[p2Idx].high;
+      const m1 = macdLine[p1Idx];
+      const m2 = macdLine[p2Idx];
+      if (!Number.isFinite(m1) || !Number.isFinite(m2)) continue;
+      if (allowRegular && p2 > p1 * 1.0008 && m2 < m1 - macdScale * 0.08 && m1 > -macdScale * 0.25) {
+        scoreDivergence(p1Idx, p2Idx, 'bearish_regular', 'regular', 'SHORT');
+      }
+      if (allowHidden && p2 < p1 * 0.9992 && m2 > m1 + macdScale * 0.08) {
+        scoreDivergence(p1Idx, p2Idx, 'bearish_hidden', 'hidden', 'SHORT');
+      }
+    }
+  }
+
+  if (allowConvergence && n >= 24) {
+    const win = Math.min(20, Math.floor((lastIdx - startIdx) * 0.5));
+    if (win >= 6) {
+      const midIdx = lastIdx - win;
+      const earlyStart = Math.max(startIdx, midIdx - win);
+      let earlyHistAbs = 0;
+      let lateHistAbs = 0;
+      let earlyRange = 0;
+      let lateRange = 0;
+      let earlyCnt = 0;
+      let lateCnt = 0;
+      for (let i = earlyStart; i < midIdx; i++) {
+        if (Number.isFinite(histogram[i])) {
+          earlyHistAbs += Math.abs(histogram[i]);
+          earlyRange += (candles[i].high - candles[i].low) / Math.max(1e-9, candles[i].close);
+          earlyCnt++;
+        }
+      }
+      for (let i = midIdx; i <= lastIdx; i++) {
+        if (Number.isFinite(histogram[i])) {
+          lateHistAbs += Math.abs(histogram[i]);
+          lateRange += (candles[i].high - candles[i].low) / Math.max(1e-9, candles[i].close);
+          lateCnt++;
+        }
+      }
+      if (earlyCnt >= 4 && lateCnt >= 4) {
+        const avgEarlyH = earlyHistAbs / earlyCnt;
+        const avgLateH = lateHistAbs / lateCnt;
+        const avgEarlyR = earlyRange / earlyCnt;
+        const avgLateR = lateRange / lateCnt;
+        const histCompression = avgEarlyH > 0 ? 1 - avgLateH / avgEarlyH : 0;
+        const rangeCompression = avgEarlyR > 0 ? 1 - avgLateR / avgEarlyR : 0;
+        const lastMacd = Number.isFinite(macdLine[lastIdx]) ? macdLine[lastIdx] : 0;
+        const macdNearZero = Math.abs(lastMacd) <= macdScale * 0.65;
+
+        if (histCompression >= 0.22 && rangeCompression >= 0.1 && macdNearZero) {
+          const direction = latestHist >= prevHist ? 'LONG' : 'SHORT';
+          if (preferredSide === 'BOTH' || preferredSide === direction) {
+            const pattern = direction === 'LONG' ? 'bullish_convergence' : 'bearish_convergence';
+            const slopePts = Math.round(clampNum((histCompression * 0.65 + rangeCompression * 0.35) * 42, 10, 35));
+            const confirmPts = Math.round(
+              clampNum(
+                (1 - Math.abs(lastMacd) / (macdScale * 0.8)) * 16 + (Math.abs(latestHist) < avgEarlyH * 0.45 ? 9 : 4),
+                6,
+                25
+              )
+            );
+            const freshnessPts = 22;
+            const spacingPts = 12;
+            const score = clampNum(slopePts + confirmPts + freshnessPts + spacingPts, 0, 100);
+            const meta = MACD_PATTERN_LABELS[pattern];
+            const p1Idx = earlyStart;
+            const p2Idx = lastIdx;
+            const c1 = candles[p1Idx];
+            const c2 = candles[p2Idx];
+            candidates.push({
+              pattern,
+              category: 'convergence',
+              direction,
+              score,
+              breakdown: {
+                slope: slopePts,
+                confirmation: confirmPts,
+                freshness: freshnessPts,
+                spacing: spacingPts,
+              },
+              pivot1: { index: p1Idx, time: c1.time, price: c1.close, macd: macdLine[p1Idx], histogram: histogram[p1Idx] },
+              pivot2: { index: p2Idx, time: c2.time, price: c2.close, macd: macdLine[p2Idx], histogram: histogram[p2Idx] },
+              barsAgo: 0,
+              spanBars: p2Idx - p1Idx,
+              priceDeltaPct: Number((((c2.close - c1.close) / Math.max(1e-9, c1.close)) * 100).toFixed(2)),
+              macdDeltaNorm: Number((((macdLine[p2Idx] ?? 0) - (macdLine[p1Idx] ?? 0)) / macdScale).toFixed(2)),
+              crossedZero: false,
+              label: meta.label,
+              shortLabel: meta.shortLabel,
+              description: `${meta.shortLabel} (${score}/100): Histogram compressed ${Math.round(histCompression * 100)}% toward zero line over ${p2Idx - p1Idx} bars`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score || a.barsAgo - b.barsAgo);
+  return candidates[0];
+}

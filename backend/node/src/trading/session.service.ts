@@ -2596,6 +2596,27 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  async getKlinesOnDemand(params: {
+    symbol: string;
+    interval?: string;
+    limit?: number;
+    startTime?: number;
+    endTime?: number;
+  }) {
+    return this.marketFeed.getCandlesOnDemand(params);
+  }
+
+  getMacdRanksOnDemand(params: {
+    interval?: string;
+    mode?: string;
+    minScore?: number;
+    pivotWindow?: number;
+    limit?: number;
+    symbols?: string[];
+  }) {
+    return this.marketFeed.getMacdRanksOnDemand(params);
+  }
+
   async updateSession(
     id: string,
     partialConfig: Partial<SessionConfig>,
@@ -4277,19 +4298,21 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Records a compact strategy promotion (2x) or demotion (0.5x) lifecycle event
+   * Records a compact strategy promotion (2x), demotion (0.5x), or config_change diff event
    * into audit_logs so full multi-month timeline & dwell durations survive restarts.
+   * Rapid consecutive config edits on the same (mode, strategy_label) within 10 minutes
+   * coalesce in-place to keep timeline & chart markers clean.
    */
   async recordPromotionEvent(
     payload: {
-      action: "promote" | "demote";
+      action: "promote" | "demote" | "config_change";
       strategy_label: string;
       mode: "paper" | "testnet" | "live";
       multiplier?: number;
-      prev_risk_pct_per_trade: number;
-      next_risk_pct_per_trade: number;
-      prev_max_total_risk_pct: number;
-      next_max_total_risk_pct: number;
+      prev_risk_pct_per_trade?: number;
+      next_risk_pct_per_trade?: number;
+      prev_max_total_risk_pct?: number;
+      next_max_total_risk_pct?: number;
       prev_concurrent_slots?: number;
       next_concurrent_slots?: number;
       paused_strategy?: boolean;
@@ -4298,21 +4321,267 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       window_days?: number;
       note?: string;
       timestamp?: number;
+      edit_count?: number;
+      categories?: string[];
+      changes?: Array<{
+        field: string;
+        label: string;
+        category: "risk" | "exit" | "signals" | "scope";
+        before: string;
+        after: string;
+      }>;
       metrics?: Record<string, any>;
     },
     clientIp?: string,
     userAgent?: string,
   ) {
-    const resolvedAction: "promote" | "demote" =
-      payload.action === "demote" ? "demote" : "promote";
+    const resolvedAction: "promote" | "demote" | "config_change" =
+      payload.action === "demote"
+        ? "demote"
+        : payload.action === "config_change"
+          ? "config_change"
+          : "promote";
     const auditAction =
-      resolvedAction === "demote" ? "STRATEGY_DEMOTION" : "STRATEGY_PROMOTION";
+      resolvedAction === "demote"
+        ? "STRATEGY_DEMOTION"
+        : resolvedAction === "config_change"
+          ? "STRATEGY_CONFIG_CHANGE"
+          : "STRATEGY_PROMOTION";
     const tsMs =
       typeof payload.timestamp === "number" && Number.isFinite(payload.timestamp)
         ? payload.timestamp
         : Date.now();
-    const strategyLabel = String(payload.strategy_label || "Momentum Strategy").trim().slice(0, 100);
+    const strategyLabel = String(payload.strategy_label || "Momentum Strategy")
+      .replace(/[<>]/g, "")
+      .trim()
+      .slice(0, 100) || "Momentum Strategy";
     const mode = payload.mode === "live" || payload.mode === "testnet" ? payload.mode : "paper";
+
+    const SECRET_FIELD_RE = /(secret|api_?key|token|password|credential|private)/i;
+    const VALID_CATEGORIES = new Set(["risk", "exit", "signals", "scope"]);
+    const sanitizeText = (v: unknown, maxLen: number) =>
+      String(v ?? "").replace(/[<>]/g, "").trim().slice(0, maxLen);
+
+    if (resolvedAction === "config_change") {
+      const rawChanges = Array.isArray(payload.changes) ? payload.changes : [];
+      const sanitizedChanges: Array<{
+        field: string;
+        label: string;
+        category: "risk" | "exit" | "signals" | "scope";
+        before: string;
+        after: string;
+      }> = [];
+
+      for (const item of rawChanges) {
+        if (!item || typeof item !== "object") continue;
+        const field = sanitizeText(item.field, 64);
+        const label = sanitizeText(item.label, 64);
+        const category = String(item.category || "").toLowerCase();
+        const before = sanitizeText(item.before, 80);
+        const after = sanitizeText(item.after, 80);
+        if (!field || !label || !VALID_CATEGORIES.has(category)) continue;
+        if (SECRET_FIELD_RE.test(field) || SECRET_FIELD_RE.test(label)) continue;
+        if (before === after) continue;
+        sanitizedChanges.push({
+          field,
+          label,
+          category: category as "risk" | "exit" | "signals" | "scope",
+          before,
+          after,
+        });
+        if (sanitizedChanges.length >= 20) break;
+      }
+
+      if (sanitizedChanges.length === 0) {
+        throw new BadRequestException(
+          "Config change events require at least one valid parameter diff.",
+        );
+      }
+
+      const categories = Array.from(new Set(sanitizedChanges.map((c) => c.category)));
+      const COALESCE_WINDOW_MS = 10 * 60 * 1000;
+
+      // Coalesce rapid consecutive config edits on the same (mode, strategy_label) within 10 minutes
+      const recentList = await this.auditLog.findPromotionEvents({
+        mode,
+        strategyLabel,
+        action: "config_change",
+        limit: 1,
+      });
+      const latest = recentList[0];
+      if (
+        latest &&
+        latest.action === "config_change" &&
+        tsMs >= latest.timestamp &&
+        tsMs - latest.timestamp <= COALESCE_WINDOW_MS
+      ) {
+        const byField = new Map<
+          string,
+          { field: string; label: string; category: "risk" | "exit" | "signals" | "scope"; before: string; after: string }
+        >();
+        for (const c of latest.changes || []) {
+          byField.set(c.field, { ...c });
+        }
+        for (const c of sanitizedChanges) {
+          const prev = byField.get(c.field);
+          if (prev) {
+            if (prev.before === c.after) {
+              byField.delete(c.field);
+            } else {
+              byField.set(c.field, {
+                ...prev,
+                label: c.label,
+                category: c.category,
+                after: c.after,
+              });
+            }
+          } else {
+            byField.set(c.field, { ...c });
+          }
+        }
+        const mergedChanges = Array.from(byField.values()).slice(0, 20);
+        const finalChanges = mergedChanges.length > 0 ? mergedChanges : sanitizedChanges;
+        const mergedCategories = Array.from(new Set(finalChanges.map((c) => c.category)));
+        const nextEditCount = (Number(latest.edit_count) || 1) + 1;
+        const mergedNote = finalChanges
+          .slice(0, 2)
+          .map((c) => `${c.label} ${c.before}→${c.after}`)
+          .join(" · ")
+          .concat(finalChanges.length > 2 ? ` +${finalChanges.length - 2} more` : "")
+          .slice(0, 240);
+
+        const mergedDetails: Record<string, any> = {
+          action: "config_change",
+          strategy_label: strategyLabel,
+          mode,
+          timestamp: tsMs,
+          multiplier: 1,
+          prev_risk_pct_per_trade:
+            Number.isFinite(Number(latest.prev_risk_pct_per_trade))
+              ? Number(latest.prev_risk_pct_per_trade)
+              : Number(payload.prev_risk_pct_per_trade ?? 0),
+          next_risk_pct_per_trade:
+            Number.isFinite(Number(payload.next_risk_pct_per_trade))
+              ? Number(payload.next_risk_pct_per_trade)
+              : Number(latest.next_risk_pct_per_trade ?? 0),
+          prev_max_total_risk_pct:
+            Number.isFinite(Number(latest.prev_max_total_risk_pct))
+              ? Number(latest.prev_max_total_risk_pct)
+              : Number(payload.prev_max_total_risk_pct ?? 0),
+          next_max_total_risk_pct:
+            Number.isFinite(Number(payload.next_max_total_risk_pct))
+              ? Number(payload.next_max_total_risk_pct)
+              : Number(latest.next_max_total_risk_pct ?? 0),
+          edit_count: nextEditCount,
+          categories: mergedCategories,
+          changes: finalChanges,
+          ...(Array.isArray(payload.applied_targets)
+            ? {
+                applied_targets: payload.applied_targets
+                  .slice(0, 6)
+                  .map((t) => sanitizeText(t, 40)),
+              }
+            : latest.applied_targets
+              ? { applied_targets: latest.applied_targets }
+              : {}),
+          source: sanitizeText(payload.source || latest.source || "config_modal", 32),
+          note: mergedNote,
+        };
+
+        await this.auditLog.updateAuditDetails(latest.id, mergedDetails, new Date(tsMs));
+        const coalescedRecord = AuditLogService.toPromotionEventRecord({
+          id: latest.id,
+          action: "STRATEGY_CONFIG_CHANGE",
+          resourceId: strategyLabel,
+          timestamp: new Date(tsMs),
+          details: mergedDetails,
+        });
+        return { event: coalescedRecord, coalesced: true };
+      }
+
+      const compactConfigDetails: Record<string, any> = {
+        action: "config_change",
+        strategy_label: strategyLabel,
+        mode,
+        timestamp: tsMs,
+        multiplier: 1,
+        prev_risk_pct_per_trade: Number.isFinite(Number(payload.prev_risk_pct_per_trade))
+          ? Number(payload.prev_risk_pct_per_trade)
+          : 0,
+        next_risk_pct_per_trade: Number.isFinite(Number(payload.next_risk_pct_per_trade))
+          ? Number(payload.next_risk_pct_per_trade)
+          : 0,
+        prev_max_total_risk_pct: Number.isFinite(Number(payload.prev_max_total_risk_pct))
+          ? Number(payload.prev_max_total_risk_pct)
+          : 0,
+        next_max_total_risk_pct: Number.isFinite(Number(payload.next_max_total_risk_pct))
+          ? Number(payload.next_max_total_risk_pct)
+          : 0,
+        edit_count: Math.max(1, Math.min(100, Number(payload.edit_count) || 1)),
+        categories,
+        changes: sanitizedChanges,
+        ...(Array.isArray(payload.applied_targets)
+          ? {
+              applied_targets: payload.applied_targets
+                .slice(0, 6)
+                .map((t) => sanitizeText(t, 40)),
+            }
+          : {}),
+        source: sanitizeText(payload.source || "config_modal", 32),
+        note: sanitizeText(
+          payload.note ||
+            sanitizedChanges
+              .slice(0, 2)
+              .map((c) => `${c.label} ${c.before}→${c.after}`)
+              .join(" · "),
+          240,
+        ),
+      };
+
+      const saved = await this.auditLog.log({
+        action: "STRATEGY_CONFIG_CHANGE",
+        actor: clientIp || "USER",
+        ip: clientIp,
+        userAgent,
+        resourceId: strategyLabel,
+        details: compactConfigDetails,
+        level: "INFO",
+        timestamp: new Date(tsMs),
+      });
+
+      const record = AuditLogService.toPromotionEventRecord({
+        id: saved?.id || `cfg-${tsMs}-${Math.random().toString(36).slice(2, 8)}`,
+        action: "STRATEGY_CONFIG_CHANGE",
+        resourceId: strategyLabel,
+        timestamp: new Date(tsMs),
+        details: compactConfigDetails,
+      });
+      return { event: record };
+    }
+
+    // Validate required risk percentages for promote/demote events
+    const prevRisk = Number(payload.prev_risk_pct_per_trade);
+    const nextRisk = Number(payload.next_risk_pct_per_trade);
+    const prevMax = Number(payload.prev_max_total_risk_pct);
+    const nextMax = Number(payload.next_max_total_risk_pct);
+    if (
+      !Number.isFinite(prevRisk) ||
+      !Number.isFinite(nextRisk) ||
+      !Number.isFinite(prevMax) ||
+      !Number.isFinite(nextMax) ||
+      prevRisk <= 0 ||
+      nextRisk <= 0 ||
+      prevMax <= 0 ||
+      nextMax <= 0 ||
+      prevRisk > 100 ||
+      nextRisk > 100 ||
+      prevMax > 100 ||
+      nextMax > 100
+    ) {
+      throw new BadRequestException(
+        "Promotion/demotion events require valid risk percentages between 0.01 and 100.",
+      );
+    }
 
     const compactDetails: Record<string, any> = {
       action: resolvedAction,
@@ -4325,10 +4594,10 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
           : resolvedAction === "demote"
             ? 0.5
             : 2,
-      prev_risk_pct_per_trade: Number(payload.prev_risk_pct_per_trade),
-      next_risk_pct_per_trade: Number(payload.next_risk_pct_per_trade),
-      prev_max_total_risk_pct: Number(payload.prev_max_total_risk_pct),
-      next_max_total_risk_pct: Number(payload.next_max_total_risk_pct),
+      prev_risk_pct_per_trade: prevRisk,
+      next_risk_pct_per_trade: nextRisk,
+      prev_max_total_risk_pct: prevMax,
+      next_max_total_risk_pct: nextMax,
       ...(payload.prev_concurrent_slots !== undefined
         ? { prev_concurrent_slots: Number(payload.prev_concurrent_slots) }
         : {}),
@@ -4339,11 +4608,11 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         ? { paused_strategy: payload.paused_strategy }
         : {}),
       ...(Array.isArray(payload.applied_targets)
-        ? { applied_targets: payload.applied_targets.slice(0, 6).map((t) => String(t).slice(0, 40)) }
+        ? { applied_targets: payload.applied_targets.slice(0, 6).map((t) => sanitizeText(t, 40)) }
         : {}),
-      ...(payload.source ? { source: String(payload.source).slice(0, 32) } : {}),
+      ...(payload.source ? { source: sanitizeText(payload.source, 32) } : {}),
       window_days: Number(payload.window_days) || 7,
-      ...(payload.note ? { note: String(payload.note).trim().slice(0, 240) } : {}),
+      ...(payload.note ? { note: sanitizeText(payload.note, 240) } : {}),
       ...(payload.metrics && typeof payload.metrics === "object"
         ? {
             metrics: {
@@ -4390,7 +4659,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   async getPromotionEvents(options: {
     mode?: string;
     strategyLabel?: string;
-    action?: "promote" | "demote";
+    action?: "promote" | "demote" | "config_change";
     limit?: number;
   } = {}) {
     const events = await this.auditLog.findPromotionEvents(options);

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Lock, ShieldAlert, Key, ArrowRight, Eye, EyeOff, XCircle } from 'lucide-react';
 import { setAdminApiKey } from '../api/client';
@@ -43,14 +44,14 @@ export const AuthOverlay = () => {
     window.location.reload();
   };
 
-  return (
+  const overlayContent = (
     <AnimatePresence>
       {visible && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[9999] flex items-center justify-center bg-background/80 backdrop-blur-md p-4"
+          className="fixed inset-0 z-[10140] flex items-center justify-center bg-background/80 backdrop-blur-md p-4"
         >
           <motion.div
             role="dialog"
@@ -138,4 +139,8 @@ export const AuthOverlay = () => {
       )}
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(overlayContent, document.body)
+    : overlayContent;
 };

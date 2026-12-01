@@ -6,11 +6,23 @@ import * as path from 'path';
 import { AuditLog as AuditLogEntity } from '../models/entities/AuditLog.entity';
 import { sanitize } from '../lib/logger';
 
-export const PROMOTION_AUDIT_ACTIONS = ['STRATEGY_PROMOTION', 'STRATEGY_DEMOTION'] as const;
+export const PROMOTION_AUDIT_ACTIONS = [
+  'STRATEGY_PROMOTION',
+  'STRATEGY_DEMOTION',
+  'STRATEGY_CONFIG_CHANGE',
+] as const;
+
+export interface ConfigDiffItem {
+  field: string;
+  label: string;
+  category: 'risk' | 'exit' | 'signals' | 'scope';
+  before: string;
+  after: string;
+}
 
 export interface PromotionEventRecord {
   id: string;
-  action: 'promote' | 'demote';
+  action: 'promote' | 'demote' | 'config_change';
   strategy_label: string;
   mode: 'paper' | 'testnet' | 'live';
   timestamp: number;
@@ -27,6 +39,9 @@ export interface PromotionEventRecord {
   source?: string;
   window_days?: number;
   note?: string;
+  edit_count?: number;
+  categories?: Array<'risk' | 'exit' | 'signals' | 'scope'>;
+  changes?: ConfigDiffItem[];
   metrics?: {
     net_pnl?: number;
     win_rate?: number;
@@ -138,13 +153,13 @@ export class AuditLogService {
   }
 
   /**
-   * Fetches compact strategy promotion & demotion lifecycle records from audit_logs
+   * Fetches compact strategy promotion, demotion & config-change lifecycle records from audit_logs
    * using strictly parameterized queries and bounded result limits.
    */
   async findPromotionEvents(options: {
     mode?: string;
     strategyLabel?: string;
-    action?: 'promote' | 'demote';
+    action?: 'promote' | 'demote' | 'config_change';
     limit?: number;
   } = {}): Promise<PromotionEventRecord[]> {
     const safeLimit = Math.min(500, Math.max(1, Number(options.limit) || 200));
@@ -153,7 +168,9 @@ export class AuditLogService {
         ? ['STRATEGY_PROMOTION']
         : options.action === 'demote'
           ? ['STRATEGY_DEMOTION']
-          : [...PROMOTION_AUDIT_ACTIONS];
+          : options.action === 'config_change'
+            ? ['STRATEGY_CONFIG_CHANGE']
+            : [...PROMOTION_AUDIT_ACTIONS];
 
     try {
       const qb = this.auditLogRepository
@@ -182,26 +199,74 @@ export class AuditLogService {
     }
   }
 
+  /**
+   * Updates an existing timeline audit record in place (used to coalesce rapid back-to-back config edits).
+   */
+  async updateAuditDetails(id: string, details: any, timestamp?: Date): Promise<boolean> {
+    if (!id || typeof (this.auditLogRepository as any).update !== 'function') return false;
+    try {
+      const sanitizedDetails = details ? sanitize(details) : undefined;
+      await this.auditLogRepository.update(
+        { id },
+        {
+          details: sanitizedDetails,
+          ...(timestamp instanceof Date && !isNaN(timestamp.getTime()) ? { timestamp } : {}),
+        } as any,
+      );
+      return true;
+    } catch (err) {
+      this.logger.error(`Failed to coalesce audit log ${id}: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+
   static toPromotionEventRecord(row: Partial<AuditLogEntity>): PromotionEventRecord {
     const d = (row.details && typeof row.details === 'object') ? row.details : {};
     const tsDate = row.timestamp instanceof Date ? row.timestamp : new Date(row.timestamp || d.timestamp || Date.now());
     const tsMs = Number.isFinite(Number(d.timestamp)) && Number(d.timestamp) > 0
       ? Number(d.timestamp)
       : tsDate.getTime();
-    const resolvedAction: 'promote' | 'demote' =
-      row.action === 'STRATEGY_DEMOTION' || d.action === 'demote' ? 'demote' : 'promote';
+    const resolvedAction: 'promote' | 'demote' | 'config_change' =
+      row.action === 'STRATEGY_CONFIG_CHANGE' || d.action === 'config_change'
+        ? 'config_change'
+        : row.action === 'STRATEGY_DEMOTION' || d.action === 'demote'
+          ? 'demote'
+          : 'promote';
     const rawMode = String(d.mode || 'paper').toLowerCase();
     const resolvedMode: 'paper' | 'testnet' | 'live' =
       rawMode === 'live' || rawMode === 'testnet' ? rawMode : 'paper';
 
+    const changes: ConfigDiffItem[] | undefined = Array.isArray(d.changes)
+      ? d.changes
+          .slice(0, 20)
+          .filter((c: any) => c && typeof c === 'object' && typeof c.field === 'string')
+          .map((c: any) => ({
+            field: String(c.field).slice(0, 64),
+            label: String(c.label || c.field).slice(0, 64),
+            category: (['risk', 'exit', 'signals', 'scope'].includes(String(c.category))
+              ? String(c.category)
+              : 'scope') as ConfigDiffItem['category'],
+            before: String(c.before ?? '—').slice(0, 80),
+            after: String(c.after ?? '—').slice(0, 80),
+          }))
+      : undefined;
+
+    const categories = Array.isArray(d.categories)
+      ? d.categories
+          .filter((c: any) => ['risk', 'exit', 'signals', 'scope'].includes(String(c)))
+          .slice(0, 6)
+      : undefined;
+
     return {
-      id: row.id || `promo-${tsMs}`,
+      id: row.id || `${resolvedAction === 'config_change' ? 'cfg' : 'promo'}-${tsMs}`,
       action: resolvedAction,
       strategy_label: String(d.strategy_label || row.resourceId || 'Momentum Strategy'),
       mode: resolvedMode,
       timestamp: tsMs,
       created_at: new Date(tsMs).toISOString(),
-      multiplier: Number.isFinite(Number(d.multiplier)) ? Number(d.multiplier) : (resolvedAction === 'demote' ? 0.5 : 2),
+      multiplier: Number.isFinite(Number(d.multiplier))
+        ? Number(d.multiplier)
+        : (resolvedAction === 'demote' ? 0.5 : resolvedAction === 'config_change' ? 1 : 2),
       prev_risk_pct_per_trade: Number(d.prev_risk_pct_per_trade) || 0,
       next_risk_pct_per_trade: Number(d.next_risk_pct_per_trade) || 0,
       prev_max_total_risk_pct: Number(d.prev_max_total_risk_pct) || 0,
@@ -213,6 +278,9 @@ export class AuditLogService {
       ...(d.source ? { source: String(d.source) } : {}),
       ...(Number.isFinite(Number(d.window_days)) ? { window_days: Number(d.window_days) } : {}),
       ...(d.note ? { note: String(d.note) } : {}),
+      ...(Number.isFinite(Number(d.edit_count)) && Number(d.edit_count) > 1 ? { edit_count: Number(d.edit_count) } : {}),
+      ...(categories && categories.length > 0 ? { categories } : {}),
+      ...(changes && changes.length > 0 ? { changes } : {}),
       ...(d.metrics && typeof d.metrics === 'object' ? { metrics: d.metrics } : {}),
     };
   }

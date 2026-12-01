@@ -1,5 +1,11 @@
 import { isClosedValidTrade, getTradeExitMs } from './periodicPerformance.js';
 import { formatRiskPct, PAST_WEEK_WINDOW_DAYS } from './strategyPromotion.js';
+import {
+  CONFIG_DIFF_COALESCE_WINDOW_MS,
+  MAX_CONFIG_DIFF_ITEMS,
+  coalesceConfigChangePair,
+  formatConfigDiffSummary,
+} from './configDiff.js';
 
 export const PROMOTION_EVENTS_STORAGE_KEY = 'momentum_promotion_events_v1';
 export const MAX_LOCAL_PROMOTION_EVENTS = 200;
@@ -7,6 +13,8 @@ export const MAX_LOCAL_PROMOTION_EVENTS = 200;
 const MS_MINUTE = 60 * 1000;
 const MS_HOUR = 60 * MS_MINUTE;
 const MS_DAY = 24 * MS_HOUR;
+
+const VALID_CONFIG_CATEGORIES = new Set(['risk', 'exit', 'signals', 'scope']);
 
 /**
  * Formats a positive millisecond duration into a compact, scannable tabular label.
@@ -42,7 +50,7 @@ export function formatDurationDays(ms) {
   if (!Number.isFinite(num) || num < 0) return '—';
   if (num >= MS_DAY) {
     const days = num / MS_DAY;
-    return days >= 10 ? `${days.toFixed(1)}d` : `${days.toFixed(1)}d`;
+    return `${days.toFixed(1)}d`;
   }
   return formatDurationCompact(num);
 }
@@ -71,6 +79,7 @@ export function formatTimestampParts(tsMs, nowTs = Date.now()) {
       shortDateLabel: '—',
       timeLabel: '—',
       dateTimeLabel: '—',
+      fullDateTimeLabel: '—',
       relativeLabel: '—',
       iso: '',
     };
@@ -96,12 +105,38 @@ export function formatTimestampParts(tsMs, nowTs = Date.now()) {
   };
 }
 
+function normalizeConfigChangesList(rawChanges) {
+  if (!Array.isArray(rawChanges)) return [];
+  const out = [];
+  for (let i = 0; i < rawChanges.length && out.length < MAX_CONFIG_DIFF_ITEMS; i++) {
+    const item = rawChanges[i];
+    if (!item || typeof item !== 'object') continue;
+    const field = String(item.field || '').replace(/[<>]/g, '').trim().slice(0, 64);
+    const label = String(item.label || field).replace(/[<>]/g, '').trim().slice(0, 64);
+    const catRaw = String(item.category || '').toLowerCase();
+    const category = VALID_CONFIG_CATEGORIES.has(catRaw) ? catRaw : 'signals';
+    const before = String(item.before ?? '—').replace(/[<>]/g, '').trim().slice(0, 80);
+    const after = String(item.after ?? '—').replace(/[<>]/g, '').trim().slice(0, 80);
+    if (!field || !label) continue;
+    out.push({ field, label, category, before, after });
+  }
+  return out;
+}
+
 /**
- * Normalizes a raw API or localStorage promotion/demotion event into a strict canonical shape.
+ * Normalizes a raw API or localStorage lifecycle event ('promote' | 'demote' | 'config_change')
+ * into a strict canonical shape.
  */
 export function normalizePromotionEvent(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const action = raw.action === 'demote' ? 'demote' : raw.action === 'promote' ? 'promote' : null;
+  const action =
+    raw.action === 'demote'
+      ? 'demote'
+      : raw.action === 'promote'
+        ? 'promote'
+        : raw.action === 'config_change'
+          ? 'config_change'
+          : null;
   if (!action) return null;
 
   const ts = Number(raw.timestamp ?? (raw.created_at ? Date.parse(raw.created_at) : NaN));
@@ -116,6 +151,19 @@ export function normalizePromotionEvent(raw) {
   const prevMax = Number(raw.prev_max_total_risk_pct ?? raw.prevMaxTotalRisk ?? 0);
   const nextMax = Number(raw.next_max_total_risk_pct ?? raw.nextMaxTotalRisk ?? 0);
 
+  const changes = action === 'config_change' ? normalizeConfigChangesList(raw.changes) : [];
+  const rawCats = Array.isArray(raw.categories)
+    ? raw.categories.map((c) => String(c || '').toLowerCase()).filter((c) => VALID_CONFIG_CATEGORIES.has(c))
+    : [];
+  const categories =
+    action === 'config_change'
+      ? Array.from(new Set(rawCats.length > 0 ? rawCats : changes.map((c) => c.category)))
+      : [];
+  const editCount =
+    action === 'config_change'
+      ? Math.max(1, Math.min(100, Number(raw.edit_count ?? raw.editCount ?? 1) || 1))
+      : 1;
+
   const m = raw.metrics && typeof raw.metrics === 'object' ? raw.metrics : {};
   const metrics = {
     netPnl: Number.isFinite(Number(m.net_pnl ?? m.netPnl)) ? Number(m.net_pnl ?? m.netPnl) : null,
@@ -125,22 +173,36 @@ export function normalizePromotionEvent(raw) {
     wins: Number.isFinite(Number(m.wins)) ? Number(m.wins) : null,
     losses: Number.isFinite(Number(m.losses)) ? Number(m.losses) : null,
     scratches: Number.isFinite(Number(m.scratches)) ? Number(m.scratches) : null,
-    avgR: (m.avg_r === null || m.avgR === null)
-      ? null
-      : (Number.isFinite(Number(m.avg_r ?? m.avgR)) ? Number(m.avg_r ?? m.avgR) : null),
+    avgR:
+      m.avg_r === null || m.avgR === null
+        ? null
+        : Number.isFinite(Number(m.avg_r ?? m.avgR))
+          ? Number(m.avg_r ?? m.avgR)
+          : null,
     grossProfit: Number.isFinite(Number(m.gross_profit ?? m.grossProfit)) ? Number(m.gross_profit ?? m.grossProfit) : null,
     grossLoss: Number.isFinite(Number(m.gross_loss ?? m.grossLoss)) ? Number(m.gross_loss ?? m.grossLoss) : null,
     rank: Number.isFinite(Number(m.rank)) ? Number(m.rank) : null,
   };
 
+  const diffSummary =
+    action === 'config_change'
+      ? formatConfigDiffSummary(changes, 2)
+      : '';
+
   return {
-    id: String(raw.id || `promo-${ts}-${strategyLabel.toLowerCase().replace(/\s+/g, '_')}-${action}`),
+    id: String(raw.id || `${action === 'config_change' ? 'cfg' : 'promo'}-${ts}-${strategyLabel.toLowerCase().replace(/\s+/g, '_')}-${action}`),
     action,
     strategyLabel,
     mode,
     timestamp: ts,
     createdAt: raw.created_at || new Date(ts).toISOString(),
-    multiplier: Number.isFinite(Number(raw.multiplier)) ? Number(raw.multiplier) : (action === 'demote' ? 0.5 : 2),
+    multiplier: Number.isFinite(Number(raw.multiplier))
+      ? Number(raw.multiplier)
+      : action === 'demote'
+        ? 0.5
+        : action === 'config_change'
+          ? 1
+          : 2,
     prevRiskPerTrade: Number.isFinite(prevRisk) ? prevRisk : 0,
     nextRiskPerTrade: Number.isFinite(nextRisk) ? nextRisk : 0,
     prevMaxTotalRisk: Number.isFinite(prevMax) ? prevMax : 0,
@@ -155,11 +217,15 @@ export function normalizePromotionEvent(raw) {
     appliedTargets: Array.isArray(raw.applied_targets ?? raw.appliedTargets)
       ? (raw.applied_targets ?? raw.appliedTargets).slice(0, 6).map(String)
       : [],
-    source: String(raw.source || 'history'),
+    source: String(raw.source || (action === 'config_change' ? 'config_modal' : 'history')),
     windowDays: Number.isFinite(Number(raw.window_days ?? raw.windowDays))
       ? Number(raw.window_days ?? raw.windowDays)
       : PAST_WEEK_WINDOW_DAYS,
-    note: typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim() : '',
+    note: typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim() : diffSummary,
+    editCount,
+    categories,
+    changes,
+    diffSummary,
     metrics,
   };
 }
@@ -242,24 +308,109 @@ export function buildPromotionEventPayload({
 }
 
 /**
+ * Coalesces rapid consecutive `config_change` events on the same (mode, strategyLabel)
+ * within the 10-minute window (ascending chronological pass, O(E)).
+ * Preserves original `before`, updates `after`, and prunes reverted fields.
+ */
+export function coalesceRapidConfigEvents(events = [], windowMs = CONFIG_DIFF_COALESCE_WINDOW_MS) {
+  if (!Array.isArray(events) || events.length <= 1) return Array.isArray(events) ? events : [];
+  const asc = [...events].sort((a, b) => a.timestamp - b.timestamp);
+  const out = [];
+  const lastConfigIdxByKey = new Map();
+
+  for (let i = 0; i < asc.length; i++) {
+    const ev = asc[i];
+    if (ev.action !== 'config_change') {
+      out.push(ev);
+      continue;
+    }
+    const key = `${ev.mode}|${ev.strategyLabel.toLowerCase()}`;
+    const prevIdx = lastConfigIdxByKey.get(key);
+    if (prevIdx !== undefined) {
+      const prev = out[prevIdx];
+      // Do not coalesce across an intervening promote/demote of the same strategy
+      let hasInterveningRiskEvent = false;
+      for (let j = prevIdx + 1; j < out.length; j++) {
+        const mid = out[j];
+        if (
+          mid.action !== 'config_change' &&
+          mid.mode === ev.mode &&
+          mid.strategyLabel.toLowerCase() === ev.strategyLabel.toLowerCase()
+        ) {
+          hasInterveningRiskEvent = true;
+          break;
+        }
+      }
+      if (!hasInterveningRiskEvent && ev.timestamp - prev.timestamp <= windowMs) {
+        const merged = normalizePromotionEvent(coalesceConfigChangePair(prev, ev));
+        if (merged) {
+          out[prevIdx] = merged;
+          continue;
+        }
+      }
+    }
+    lastConfigIdxByKey.set(key, out.length);
+    out.push(ev);
+  }
+
+  return out;
+}
+
+/**
  * Deduplicates and merges server-authoritative events with local fallback events,
  * keeping result strictly bounded and sorted newest-first.
  */
-export function mergePromotionEvents(serverEvents = [], localEvents = [], maxEvents = MAX_LOCAL_PROMOTION_EVENTS) {
+export function mergePromotionEvents(
+  serverEvents = [],
+  localEvents = [],
+  maxEvents = MAX_LOCAL_PROMOTION_EVENTS,
+  { coalesce = true } = {}
+) {
   const deduped = new Map();
-  const ingest = (raw) => {
+  const serverConfigBuckets = [];
+
+  const ingestServer = (raw) => {
     const norm = normalizePromotionEvent(raw);
     if (!norm) return;
-    // Key by semantic event identity (rounded to 1s window) so optimistic local + saved server entry coalesce
     const semanticKey = `${norm.mode}|${norm.strategyLabel.toLowerCase()}|${norm.action}|${Math.round(norm.timestamp / 1000)}`;
     if (!deduped.has(semanticKey)) {
       deduped.set(semanticKey, norm);
+      if (norm.action === 'config_change') {
+        serverConfigBuckets.push(norm);
+      }
     }
   };
-  (Array.isArray(serverEvents) ? serverEvents : []).forEach(ingest);
-  (Array.isArray(localEvents) ? localEvents : []).forEach(ingest);
 
-  return Array.from(deduped.values())
+  const ingestLocal = (raw) => {
+    const norm = normalizePromotionEvent(raw);
+    if (!norm) return;
+    const semanticKey = `${norm.mode}|${norm.strategyLabel.toLowerCase()}|${norm.action}|${Math.round(norm.timestamp / 1000)}`;
+    if (deduped.has(semanticKey)) return;
+
+    // If the server already holds an authoritative coalesced config_change within the 10-min window,
+    // drop the stale local optimistic entry rather than double-counting it.
+    if (norm.action === 'config_change' && String(norm.id).startsWith('local-')) {
+      const shadowedByServer = serverConfigBuckets.some(
+        (srv) =>
+          srv.mode === norm.mode &&
+          srv.strategyLabel.toLowerCase() === norm.strategyLabel.toLowerCase() &&
+          Math.abs(srv.timestamp - norm.timestamp) <= CONFIG_DIFF_COALESCE_WINDOW_MS
+      );
+      if (shadowedByServer) return;
+    }
+
+    deduped.set(semanticKey, norm);
+  };
+
+  (Array.isArray(serverEvents) ? serverEvents : []).forEach(ingestServer);
+  (Array.isArray(localEvents) ? localEvents : []).forEach(ingestLocal);
+
+  let combined = Array.from(deduped.values());
+  if (coalesce && combined.length > 1) {
+    combined = coalesceRapidConfigEvents(combined);
+  }
+
+  return combined
     .sort((a, b) => b.timestamp - a.timestamp)
     .slice(0, maxEvents);
 }
@@ -288,20 +439,22 @@ export function writeLocalPromotionEvents(events = [], storageKey = PROMOTION_EV
 
 function resolveTradeStrategyLabel(t, sessionMap) {
   const session = sessionMap.get(t.sessionId || t.session_id);
-  return String(
-    t.strategy_label ||
-    t.strategyLabel ||
-    t.strategy_config?.strategy_label ||
-    session?.strategy_label ||
-    session?.strategyLabel ||
-    session?.config?.strategy_label ||
-    'Momentum Strategy'
-  ).trim() || 'Momentum Strategy';
+  return (
+    String(
+      t.strategy_label ||
+        t.strategyLabel ||
+        t.strategy_config?.strategy_label ||
+        session?.strategy_label ||
+        session?.strategyLabel ||
+        session?.config?.strategy_label ||
+        'Momentum Strategy'
+    ).trim() || 'Momentum Strategy'
+  );
 }
 
 /**
  * Binary search: finds index of the latest event in `ascEvents` with `event.timestamp <= tradeTs`.
- * Returns -1 if the trade occurred before the first promotion/demotion event.
+ * Returns -1 if the trade occurred before the first event.
  */
 function findActiveEventIndex(ascEvents, tradeTs) {
   let lo = 0;
@@ -319,14 +472,81 @@ function findActiveEventIndex(ascEvents, tradeTs) {
   return ans;
 }
 
+function createEmptyBucket() {
+  return {
+    firstTradeTs: Infinity,
+    tradesCount: 0,
+    wins: 0,
+    losses: 0,
+    scratches: 0,
+    netPnl: 0,
+    grossProfit: 0,
+    grossLoss: 0,
+    rrSum: 0,
+    rrCount: 0,
+  };
+}
+
+function accumulateTradeIntoBucket(bucket, pnl, rrVal, exitMs) {
+  if (!bucket) return;
+  if (exitMs < bucket.firstTradeTs) bucket.firstTradeTs = exitMs;
+  bucket.tradesCount += 1;
+  bucket.netPnl += pnl;
+  if (pnl > 0) {
+    bucket.wins += 1;
+    bucket.grossProfit += pnl;
+  } else if (pnl < 0) {
+    bucket.losses += 1;
+    bucket.grossLoss += Math.abs(pnl);
+  } else {
+    bucket.scratches += 1;
+  }
+  if (Number.isFinite(rrVal)) {
+    bucket.rrSum += rrVal;
+    bucket.rrCount += 1;
+  }
+}
+
+function finalizeBucketOutcome(bucket, durationMs) {
+  const tradesCount = bucket?.tradesCount || 0;
+  const wins = bucket?.wins || 0;
+  const losses = bucket?.losses || 0;
+  const scratches = bucket?.scratches || 0;
+  const netPnl = bucket?.netPnl || 0;
+  const winRate = tradesCount > 0 ? (wins / tradesCount) * 100 : null;
+  const profitFactor =
+    bucket && bucket.grossLoss > 0
+      ? bucket.grossProfit / bucket.grossLoss
+      : bucket && bucket.grossProfit > 0
+        ? 99.99
+        : null;
+  const avgR = bucket && bucket.rrCount > 0 ? bucket.rrSum / bucket.rrCount : null;
+  const durDays = Number.isFinite(durationMs) && durationMs > 0 ? durationMs / MS_DAY : 0;
+  const effectiveDays = Math.max(durDays, 1 / 24);
+  const pnlPerDay = tradesCount > 0 ? netPnl / effectiveDays : null;
+
+  return {
+    tradesCount,
+    wins,
+    losses,
+    scratches,
+    netPnl,
+    winRate,
+    profitFactor,
+    avgR,
+    pnlPerDay,
+    durationMs: Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : null,
+    durationLabel: Number.isFinite(durationMs) && durationMs >= 0 ? formatDurationCompact(durationMs) : null,
+  };
+}
+
 /**
- * Single-pass O(E log E + T log E_s) timeline model builder.
+ * Single-pass O(E log E + T log E_s) unified Strategy Evolution timeline model builder.
  * Computes:
- *  - Exact dwell/hold duration for every promotion & demotion tier (in ms and days/hours)
- *  - Previous interval gap (time spent in the prior tier before this change)
- *  - Post-change realized performance (trades, win rate, PF, Net P&L, Avg R, P&L/day) during each tier window
+ *  - Exact dwell/hold duration for every promotion, demotion, and config-change epoch
+ *  - Both `priorOutcome` (Before epoch) and `postOutcome` (After epoch) + WR / PF / Avg R / Pace deltas
  *  - Proportional stage dwell-time bars per strategy (pure CSS/flex ready)
- *  - High-level KPI summary strip stats
+ *  - High-level KPI summary strip stats including config edit counts
  */
 export function buildPromotionTimelineModel({
   events = [],
@@ -347,7 +567,7 @@ export function buildPromotionTimelineModel({
     if (s?.id) sessionMap.set(s.id, s);
   }
 
-  // 1. Normalize & filter events by trading mode
+  // 1. Normalize, coalesce & filter events by trading mode
   const normalizedAll = mergePromotionEvents(events, [], 500).filter(
     (e) => !modeFilter || e.mode === modeFilter
   );
@@ -365,27 +585,17 @@ export function buildPromotionTimelineModel({
     byStrategyAsc.get(key).push(ev);
   }
 
-  // 2. Pre-allocate per-event post-change performance accumulators + earliest trade timestamp per strategy
-  const postBuckets = new Map(); // event.id -> stats bucket
-  const preBuckets = new Map(); // strategyKey -> { firstTradeTs, tradesCount, wins, losses, netPnl }
+  // 2. Pre-allocate per-event post-change performance accumulators + pre-first-event baseline bucket
+  const postBuckets = new Map(); // event.id -> bucket
+  const preBuckets = new Map(); // strategyKey -> bucket
   for (const [key, ascList] of byStrategyAsc.entries()) {
-    preBuckets.set(key, { firstTradeTs: Infinity, tradesCount: 0, wins: 0, losses: 0, netPnl: 0 });
+    preBuckets.set(key, createEmptyBucket());
     for (let i = 0; i < ascList.length; i++) {
-      postBuckets.set(ascList[i].id, {
-        tradesCount: 0,
-        wins: 0,
-        losses: 0,
-        scratches: 0,
-        netPnl: 0,
-        grossProfit: 0,
-        grossLoss: 0,
-        rrSum: 0,
-        rrCount: 0,
-      });
+      postBuckets.set(ascList[i].id, createEmptyBucket());
     }
   }
 
-  // 3. Single linear scan over closed trades to attribute realized post-change performance
+  // 3. Single linear scan over closed trades to attribute realized before/after performance
   if (byStrategyAsc.size > 0 && safeTrades.length > 0) {
     for (let i = 0; i < safeTrades.length; i++) {
       const t = safeTrades[i];
@@ -401,6 +611,7 @@ export function buildPromotionTimelineModel({
       const pnl = Number(t.pnl || 0);
       if (!Number.isFinite(pnl)) continue;
 
+      const rrVal = Number(t.exit_rr ?? t.rr);
       const pre = preBuckets.get(key);
       if (pre && exitMs < pre.firstTradeTs) {
         pre.firstTradeTs = exitMs;
@@ -408,39 +619,17 @@ export function buildPromotionTimelineModel({
 
       const evIdx = findActiveEventIndex(ascList, exitMs);
       if (evIdx === -1) {
-        if (pre) {
-          pre.tradesCount += 1;
-          pre.netPnl += pnl;
-          if (pnl > 0) pre.wins += 1;
-          else if (pnl < 0) pre.losses += 1;
-        }
+        accumulateTradeIntoBucket(pre, pnl, rrVal, exitMs);
         continue;
       }
 
-      const bucket = postBuckets.get(ascList[evIdx].id);
-      if (!bucket) continue;
-      bucket.tradesCount += 1;
-      bucket.netPnl += pnl;
-      if (pnl > 0) {
-        bucket.wins += 1;
-        bucket.grossProfit += pnl;
-      } else if (pnl < 0) {
-        bucket.losses += 1;
-        bucket.grossLoss += Math.abs(pnl);
-      } else {
-        bucket.scratches += 1;
-      }
-      const rrVal = Number(t.exit_rr ?? t.rr);
-      if (Number.isFinite(rrVal)) {
-        bucket.rrSum += rrVal;
-        bucket.rrCount += 1;
-      }
+      accumulateTradeIntoBucket(postBuckets.get(ascList[evIdx].id), pnl, rrVal, exitMs);
     }
   }
 
-  // 4. Enrich every event with exact dwell duration, previous gap, cumulative scaling, & post-change outcome
+  // 4. Enrich every event with exact dwell duration, before/after outcomes, deltas & segments
   const enrichedAll = [];
-  const strategyTimelines = new Map(); // strategyKey -> { strategyLabel, totalSpanMs, startMs, endMs, segments: [...] }
+  const strategyTimelines = new Map();
 
   let cadenceSumMs = 0;
   let cadenceCount = 0;
@@ -455,18 +644,21 @@ export function buildPromotionTimelineModel({
         ? pre.firstTradeTs
         : null;
 
-    const initialRisk = firstEvent.prevRiskPerTrade > 0 ? firstEvent.prevRiskPerTrade : null;
+    const firstRiskEvent = ascList.find((e) => e.prevRiskPerTrade > 0) || firstEvent;
+    const initialRisk = firstRiskEvent.prevRiskPerTrade > 0 ? firstRiskEvent.prevRiskPerTrade : null;
     const segments = [];
 
-    // Optional baseline segment before first promotion/demotion
     if (baselineStartMs !== null) {
       const baseDurMs = Math.max(0, firstEvent.timestamp - baselineStartMs);
       segments.push({
         id: `baseline-${key}`,
         kind: 'baseline',
         eventId: null,
-        label: 'Initial Tier',
-        riskLabel: `${formatRiskPct(firstEvent.prevRiskPerTrade)}/${formatRiskPct(firstEvent.prevMaxTotalRisk)}`,
+        label: 'Initial Setup',
+        riskLabel:
+          firstRiskEvent.prevRiskPerTrade > 0
+            ? `${formatRiskPct(firstRiskEvent.prevRiskPerTrade)}/${formatRiskPct(firstRiskEvent.prevMaxTotalRisk)}`
+            : 'Baseline',
         startMs: baselineStartMs,
         endMs: firstEvent.timestamp,
         durationMs: baseDurMs,
@@ -477,10 +669,16 @@ export function buildPromotionTimelineModel({
       });
     }
 
+    let lastKnownRisk = firstRiskEvent.prevRiskPerTrade || 0;
+    let lastKnownMaxRisk = firstRiskEvent.prevMaxTotalRisk || 0;
+
     for (let i = 0; i < ascList.length; i++) {
       const ev = ascList[i];
       const prevEv = i > 0 ? ascList[i - 1] : null;
       const nextEv = i + 1 < ascList.length ? ascList[i + 1] : null;
+
+      if (ev.nextRiskPerTrade > 0) lastKnownRisk = ev.nextRiskPerTrade;
+      if (ev.nextMaxTotalRisk > 0) lastKnownMaxRisk = ev.nextMaxTotalRisk;
 
       const tierStartMs = ev.timestamp;
       const tierEndMs = nextEv ? nextEv.timestamp : Math.max(nowTs, ev.timestamp);
@@ -490,7 +688,9 @@ export function buildPromotionTimelineModel({
 
       const prevTierDurationMs = prevEv
         ? Math.max(0, ev.timestamp - prevEv.timestamp)
-        : (baselineStartMs !== null ? Math.max(0, ev.timestamp - baselineStartMs) : null);
+        : baselineStartMs !== null
+          ? Math.max(0, ev.timestamp - baselineStartMs)
+          : null;
 
       if (prevEv && prevTierDurationMs !== null) {
         cadenceSumMs += prevTierDurationMs;
@@ -502,18 +702,33 @@ export function buildPromotionTimelineModel({
         longestTierStrategy = ev.strategyLabel;
       }
 
-      const rawBucket = postBuckets.get(ev.id);
-      const postTradesCount = rawBucket?.tradesCount || 0;
-      const postWins = rawBucket?.wins || 0;
-      const postLosses = rawBucket?.losses || 0;
-      const postNetPnl = rawBucket?.netPnl || 0;
-      const postWinRate = postTradesCount > 0 ? (postWins / postTradesCount) * 100 : null;
-      const postProfitFactor = rawBucket && rawBucket.grossLoss > 0
-        ? rawBucket.grossProfit / rawBucket.grossLoss
-        : (rawBucket && rawBucket.grossProfit > 0 ? 99.99 : null);
-      const postAvgR = rawBucket && rawBucket.rrCount > 0 ? rawBucket.rrSum / rawBucket.rrCount : null;
-      const effectiveDaysForVelocity = Math.max(tierDays, 1 / 24); // guard sub-hour spikes
-      const pnlPerDay = postTradesCount > 0 ? postNetPnl / effectiveDaysForVelocity : null;
+      const rawPostBucket = postBuckets.get(ev.id);
+      const rawPriorBucket = prevEv ? postBuckets.get(prevEv.id) : pre;
+
+      const postOutcome = finalizeBucketOutcome(rawPostBucket, tierDurationMs);
+      const priorOutcome = finalizeBucketOutcome(rawPriorBucket, prevTierDurationMs);
+
+      const deltas = {
+        winRateDelta:
+          postOutcome.winRate !== null && priorOutcome.winRate !== null
+            ? postOutcome.winRate - priorOutcome.winRate
+            : null,
+        pfDelta:
+          postOutcome.profitFactor !== null &&
+          priorOutcome.profitFactor !== null &&
+          postOutcome.profitFactor < 99 &&
+          priorOutcome.profitFactor < 99
+            ? postOutcome.profitFactor - priorOutcome.profitFactor
+            : null,
+        avgRDelta:
+          postOutcome.avgR !== null && priorOutcome.avgR !== null
+            ? postOutcome.avgR - priorOutcome.avgR
+            : null,
+        pnlPerDayDelta:
+          postOutcome.pnlPerDay !== null && priorOutcome.pnlPerDay !== null
+            ? postOutcome.pnlPerDay - priorOutcome.pnlPerDay
+            : null,
+      };
 
       const cumulativeScale =
         initialRisk && ev.nextRiskPerTrade > 0
@@ -538,33 +753,39 @@ export function buildPromotionTimelineModel({
         cumulativeScale,
         timestampParts: tsParts,
         tierEndParts: endParts,
-        postOutcome: {
-          tradesCount: postTradesCount,
-          wins: postWins,
-          losses: postLosses,
-          scratches: rawBucket?.scratches || 0,
-          netPnl: postNetPnl,
-          winRate: postWinRate,
-          profitFactor: postProfitFactor,
-          avgR: postAvgR,
-          pnlPerDay,
-        },
+        priorOutcome,
+        postOutcome,
+        deltas,
       };
 
       enrichedAll.push(enriched);
 
+      const segLabel =
+        ev.action === 'promote'
+          ? `Promoted #${i + 1}`
+          : ev.action === 'demote'
+            ? `Demoted #${i + 1}`
+            : `Config Edit #${i + 1}`;
+      const segRiskLabel =
+        ev.action === 'config_change'
+          ? ev.changes.length === 1
+            ? `${ev.changes[0].label}`
+            : `${ev.changes.length} param${ev.changes.length === 1 ? '' : 's'}`
+          : `${formatRiskPct(ev.nextRiskPerTrade)}/${formatRiskPct(ev.nextMaxTotalRisk)}`;
+
       segments.push({
         id: ev.id,
-        kind: ev.action, // 'promote' | 'demote'
+        kind: ev.action, // 'promote' | 'demote' | 'config_change'
         eventId: ev.id,
-        label: ev.action === 'promote' ? `Promoted #${i + 1}` : `Demoted #${i + 1}`,
-        riskLabel: `${formatRiskPct(ev.nextRiskPerTrade)}/${formatRiskPct(ev.nextMaxTotalRisk)}`,
+        label: segLabel,
+        riskLabel: segRiskLabel,
+        diffSummary: ev.diffSummary || '',
         startMs: tierStartMs,
         endMs: tierEndMs,
         durationMs: tierDurationMs,
         durationLabel: formatDurationCompact(tierDurationMs),
-        tradesCount: postTradesCount,
-        netPnl: postNetPnl,
+        tradesCount: postOutcome.tradesCount,
+        netPnl: postOutcome.netPnl,
         isCurrent: isCurrentTier,
       });
     }
@@ -573,7 +794,6 @@ export function buildPromotionTimelineModel({
     const spanEndMs = segments[segments.length - 1]?.endMs ?? nowTs;
     const totalSpanMs = Math.max(1, spanEndMs - spanStartMs);
 
-    // Assign proportional flex percentages (with tiny visual floor so short intervals remain clickable)
     const segmentsWithPct = segments.map((seg) => ({
       ...seg,
       sharePct: Math.max(0, Math.min(100, (seg.durationMs / totalSpanMs) * 100)),
@@ -589,7 +809,10 @@ export function buildPromotionTimelineModel({
       startParts: formatTimestampParts(spanStartMs, nowTs),
       endParts: formatTimestampParts(spanEndMs, nowTs),
       changeCount: ascList.length,
-      currentRiskLabel: `${formatRiskPct(ascList[ascList.length - 1].nextRiskPerTrade)} / ${formatRiskPct(ascList[ascList.length - 1].nextMaxTotalRisk)}`,
+      currentRiskLabel:
+        lastKnownRisk > 0
+          ? `${formatRiskPct(lastKnownRisk)} / ${formatRiskPct(lastKnownMaxRisk)}`
+          : 'Active Config',
       segments: segmentsWithPct,
     });
   }
@@ -614,7 +837,10 @@ export function buildPromotionTimelineModel({
 
   // Apply UI filters (strategyFilter + actionFilter)
   const normStrategyFilter = strategyFilter && strategyFilter !== 'all' ? String(strategyFilter).toLowerCase() : null;
-  const normActionFilter = actionFilter === 'promote' || actionFilter === 'demote' ? actionFilter : null;
+  const normActionFilter =
+    actionFilter === 'promote' || actionFilter === 'demote' || actionFilter === 'config_change'
+      ? actionFilter
+      : null;
 
   const filteredEvents = enrichedAll.filter((ev) => {
     if (normStrategyFilter && ev.strategyLabel.toLowerCase() !== normStrategyFilter) return false;
@@ -629,13 +855,15 @@ export function buildPromotionTimelineModel({
 
   let promotionsCount = 0;
   let demotionsCount = 0;
+  let configChangesCount = 0;
   let totalPostChangePnl = 0;
   let totalPostChangeTrades = 0;
   let totalPostChangeWins = 0;
   for (let i = 0; i < scopedEvents.length; i++) {
     const ev = scopedEvents[i];
     if (ev.action === 'promote') promotionsCount += 1;
-    else demotionsCount += 1;
+    else if (ev.action === 'demote') demotionsCount += 1;
+    else configChangesCount += 1;
     totalPostChangePnl += ev.postOutcome.netPnl;
     totalPostChangeTrades += ev.postOutcome.tradesCount;
     totalPostChangeWins += ev.postOutcome.wins;
@@ -643,7 +871,7 @@ export function buildPromotionTimelineModel({
 
   const latestEvent = scopedEvents[0] || null;
   const activeStrategyKey = normStrategyFilter || (latestEvent ? latestEvent.strategyLabel.toLowerCase() : null);
-  const activeStrategyTimeline = activeStrategyKey ? (strategyTimelines.get(activeStrategyKey) || null) : null;
+  const activeStrategyTimeline = activeStrategyKey ? strategyTimelines.get(activeStrategyKey) || null : null;
 
   return {
     events: filteredEvents,
@@ -655,6 +883,7 @@ export function buildPromotionTimelineModel({
       totalChanges: scopedEvents.length,
       promotionsCount,
       demotionsCount,
+      configChangesCount,
       distinctStrategies: strategyOptions.length,
       lastChangeTs: latestEvent?.timestamp || null,
       lastChangeAgeLabel: latestEvent ? formatRelativeAge(latestEvent.timestamp, nowTs) : null,
@@ -674,18 +903,15 @@ export function buildPromotionTimelineModel({
 }
 
 /**
- * Binary-search + linear interpolation mapper from promotion/demotion events onto
- * a downsampled EquityCurve points array (`[{ x, y, pnl, ts }]`).
+ * Binary-search + linear interpolation mapper from lifecycle events ('promote' | 'demote' | 'config_change')
+ * onto a downsampled EquityCurve points array (`[{ x, y, pnl, ts }]`).
  * Runs in O(M log P) with zero extra array allocations per mousemove.
- * Also computes each marker's tier highlight span `[x, endX]` up to the next
- * change of the same strategy (or the right edge of the chart).
  */
 export function mapPromotionEventsToEquityCurve(points = [], events = [], nowTs = Date.now()) {
   if (!Array.isArray(points) || points.length < 2 || !Array.isArray(events) || events.length === 0) {
     return [];
   }
 
-  // Extract valid timestamped curve points (already ordered chronologically by EquityCurve)
   const validPts = [];
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
@@ -698,10 +924,8 @@ export function mapPromotionEventsToEquityCurve(points = [], events = [], nowTs 
 
   const minTs = validPts[0].ts;
   const maxTs = validPts[validPts.length - 1].ts;
-  // Allow slight grace window after the last trade so recent promotions at the right edge remain visible
   const rightGraceTs = Math.max(maxTs, nowTs);
 
-  // Helper: interpolate (x, y, pnl) on curve for any timestamp
   const locateTs = (targetTs) => {
     if (targetTs <= minTs) {
       return { x: validPts[0].x, y: validPts[0].y, pnl: validPts[0].pnl };
@@ -728,7 +952,7 @@ export function mapPromotionEventsToEquityCurve(points = [], events = [], nowTs 
     };
   };
 
-  // Normalize & sort ascending to derive exact tier end timestamp per strategy
+  // Normalize, coalesce & sort ascending to derive exact epoch end timestamp per strategy
   const normalized = mergePromotionEvents(events, [], 200).reverse();
   const nextTsById = new Map();
   const lastSeenByStrategy = new Map();
@@ -750,6 +974,7 @@ export function mapPromotionEventsToEquityCurve(points = [], events = [], nowTs 
     const isCurrentTier = tierEndTs >= rightGraceTs;
     const durationMs = Math.max(0, (isCurrentTier ? Math.max(nowTs, ev.timestamp) : tierEndTs) - ev.timestamp);
     const tsParts = formatTimestampParts(ev.timestamp, nowTs);
+    const isConfig = ev.action === 'config_change';
 
     markers.push({
       id: ev.id,
@@ -765,11 +990,78 @@ export function mapPromotionEventsToEquityCurve(points = [], events = [], nowTs 
       durationMs,
       durationLabel: formatDurationCompact(durationMs),
       timestampParts: tsParts,
-      riskStepLabel: `${formatRiskPct(ev.prevRiskPerTrade)}→${formatRiskPct(ev.nextRiskPerTrade)}`,
-      capStepLabel: `${formatRiskPct(ev.prevMaxTotalRisk)}→${formatRiskPct(ev.nextMaxTotalRisk)}`,
+      riskStepLabel: isConfig
+        ? ''
+        : `${formatRiskPct(ev.prevRiskPerTrade)}→${formatRiskPct(ev.nextRiskPerTrade)}`,
+      capStepLabel: isConfig
+        ? ''
+        : `${formatRiskPct(ev.prevMaxTotalRisk)}→${formatRiskPct(ev.nextMaxTotalRisk)}`,
+      changes: ev.changes || [],
+      categories: ev.categories || [],
+      editCount: ev.editCount || 1,
+      diffSummary: isConfig ? ev.diffSummary || ev.note || 'Config updated' : '',
     });
   }
 
   return markers;
 }
 
+/**
+ * Single-pass O(M) anti-overlap marker clustering for the Overall PnL chart.
+ * Adjacent markers within `thresholdPct` horizontal percentage points merge into
+ * a single numbered cluster pin while preserving access to every underlying event.
+ */
+export function clusterEquityCurveMarkers(markers = [], thresholdPct = 2.6) {
+  if (!Array.isArray(markers) || markers.length === 0) return [];
+  const sorted = [...markers].sort((a, b) => a.x - b.x || a.timestamp - b.timestamp);
+  const clusters = [];
+
+  let group = [sorted[0]];
+  let anchorX = sorted[0].x;
+
+  const flush = (items) => {
+    if (items.length === 1) {
+      const m = items[0];
+      clusters.push({
+        id: m.id,
+        isCluster: false,
+        count: 1,
+        x: m.x,
+        y: m.y,
+        items,
+        primary: m,
+      });
+      return;
+    }
+    let sumX = 0;
+    let sumY = 0;
+    for (let i = 0; i < items.length; i++) {
+      sumX += items[i].x;
+      sumY += items[i].y;
+    }
+    const primary = items[items.length - 1]; // latest event in cluster
+    clusters.push({
+      id: `cluster-${items.map((m) => m.id).join('|')}`,
+      isCluster: true,
+      count: items.length,
+      x: sumX / items.length,
+      y: sumY / items.length,
+      items,
+      primary,
+    });
+  };
+
+  for (let i = 1; i < sorted.length; i++) {
+    const m = sorted[i];
+    if (m.x - anchorX <= thresholdPct) {
+      group.push(m);
+    } else {
+      flush(group);
+      group = [m];
+      anchorX = m.x;
+    }
+  }
+  flush(group);
+
+  return clusters;
+}

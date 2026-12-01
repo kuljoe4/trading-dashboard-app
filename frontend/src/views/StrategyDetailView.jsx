@@ -35,7 +35,7 @@ import {
   Activity, BarChart3, Zap, Pause, Play, Edit3, Loader2, Calendar as CalendarIcon,
   ChevronDown, Turtle, Flame, RefreshCw, Clock, Radio, Search,
   Copy, Check, FileText, X, ShieldCheck, AlertTriangle, CheckCircle2, Ban,
-  Pin, RotateCw, SkipForward, SlidersHorizontal, RotateCcw
+  Pin, RotateCw, SkipForward, SlidersHorizontal, RotateCcw, CandlestickChart, GitCompareArrows
 } from 'lucide-react'
 import { useResourceFocus } from '../hooks/useResourceFocus'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
@@ -46,6 +46,8 @@ import { lazyWithRetry } from '../lib/lazy'
 
 const LazyStrategyPerformanceOverlayChart = lazyWithRetry(() => import('../components/Analytics').then(m => ({ default: m.StrategyPerformanceOverlayChart })))
 const LazyStrategyCalendarPnL = lazyWithRetry(() => import('../components/Analytics').then(m => ({ default: m.StrategyCalendarPnL })))
+const LazyTradeCandlestickChart = lazyWithRetry(() => import('../components/TradeCandlestickChart'))
+const LazyMacdDivConvRankPanel = lazyWithRetry(() => import('../components/MacdDivConvRankPanel'))
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
@@ -376,6 +378,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const [isBatchSyncing, setIsBatchSyncing] = useState(false)
   const [activeTab, setActiveTab] = useState('pipeline') // 'pipeline' | 'decisions' | 'performance'
   const [rulesMobileSection, setRulesMobileSection] = usePersistedFilter('strategy_rules_mobile_section', 'all', ['all', 'entry', 'exit', 'risk']) // 'all' | 'entry' | 'exit' | 'risk'
+  const [showInspectChart, setShowInspectChart] = useState(false)
+  const [showMacdRanks, setShowMacdRanks] = useState(false)
+  const [selectedRankedPattern, setSelectedRankedPattern] = useState(null)
   const [showAllStaticSymbols, setShowAllStaticSymbols] = useState(false)
   const [showWarmupDebug, setShowWarmupDebug] = useState(null)
   const [showScannerPreview, setShowScannerPreview] = useState(false)
@@ -3013,18 +3018,133 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   </button>
                 ))}
               </div>
-              {rulesMobileSection !== 'all' && (
-                <span className="hidden sm:inline text-[10.5px] font-mono text-dim">
-                  {rulesMobileSection === 'entry'
-                    ? (isInspectingSnapshot ? 'Snapshot · Entry conditions only' : 'Showing Entry conditions only')
-                    : rulesMobileSection === 'exit'
-                      ? (isInspectingSnapshot
-                          ? (matchingOpenTradeForSymbol ? 'In-Pos · Live Exit Monitor' : 'Snapshot · Closed Exit outcome & rules')
-                          : (focusedTradeForGauge ? 'In-Pos · Live Exit Monitor' : 'Armed Exit rules preview'))
-                      : 'Showing Risk, SL & Guard checks only'}
-                </span>
-              )}
+              <div className="flex items-center gap-2 ml-auto">
+                {rulesMobileSection !== 'all' && (
+                  <span className="hidden md:inline text-[10.5px] font-mono text-dim">
+                    {rulesMobileSection === 'entry'
+                      ? (isInspectingSnapshot ? 'Snapshot · Entry conditions' : 'Entry conditions')
+                      : rulesMobileSection === 'exit'
+                        ? (isInspectingSnapshot
+                            ? (matchingOpenTradeForSymbol ? 'In-Pos · Live Exit Monitor' : 'Snapshot · Closed Exit')
+                            : (focusedTradeForGauge ? 'In-Pos · Live Exit Monitor' : 'Armed Exit rules'))
+                        : 'Risk, SL & Guard checks'}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowMacdRanks(v => !v)}
+                  aria-expanded={showMacdRanks}
+                  data-testid="strategy-macd-ranks-toggle"
+                  title="On-demand MACD Divergence & Convergence pattern ranks (click any ranked symbol to visualize on chart)"
+                  className={cn(
+                    'inline-flex items-center gap-1.5 min-h-[30px] sm:min-h-[26px] px-2.5 py-1 sm:py-0.5 rounded-md border text-[11px] font-mono font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                    showMacdRanks
+                      ? 'bg-purple-500/15 border-purple-400/50 text-purple-300'
+                      : 'bg-background/60 border-border/50 text-dim hover:text-text hover:border-border'
+                  )}
+                >
+                  <GitCompareArrows size={12} className="shrink-0" />
+                  <span>{showMacdRanks ? 'Hide Ranks' : 'Div/Conv'}</span>
+                </button>
+                {(selectedRankedPattern?.symbol || (bestOpp?.symbol && bestOpp.symbol !== '---')) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowInspectChart(v => !v)}
+                    aria-expanded={showInspectChart}
+                    title={showInspectChart ? 'Hide candlestick chart' : `Open ${selectedRankedPattern?.symbol || bestOpp?.symbol} candlestick chart with strategy indicators`}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 min-h-[30px] sm:min-h-[26px] px-2.5 py-1 sm:py-0.5 rounded-md border text-[11px] font-mono font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                      showInspectChart
+                        ? 'bg-[#f0b90b]/15 border-[#f0b90b]/45 text-[#f0b90b]'
+                        : 'bg-background/60 border-border/50 text-dim hover:text-text hover:border-border'
+                    )}
+                  >
+                    <CandlestickChart size={12} className="shrink-0" />
+                    <span>{showInspectChart ? 'Hide Chart' : 'Chart'}</span>
+                  </button>
+                )}
+              </div>
             </div>
+
+            {/* On-Demand MACD Divergence & Convergence Ranker (strictly lazy-loaded when clicked) */}
+            {showMacdRanks && (
+              <div className="px-3 py-2.5 sm:px-3.5 border-b border-border/30 bg-background/25">
+                <Suspense
+                  fallback={
+                    <div className="rounded-xl border border-border/50 bg-[#0b0e11] py-6 flex items-center justify-center gap-2 text-xs font-mono text-dim">
+                      <Loader2 size={14} className="animate-spin text-purple-400" />
+                      <span>Loading MACD Div/Conv ranks…</span>
+                    </div>
+                  }
+                >
+                  <LazyMacdDivConvRankPanel
+                    defaultInterval={diagnosticStrategyConfig?.scan_interval || diagnosticStrategyConfig?.timeframe || '15m'}
+                    strategyConfig={diagnosticStrategyConfig}
+                    inlineChart={false}
+                    onInspectSymbol={(item) => {
+                      setSelectedRankedPattern(item);
+                      setShowInspectChart(true);
+                    }}
+                    onClose={() => setShowMacdRanks(false)}
+                  />
+                </Suspense>
+              </div>
+            )}
+
+            {/* On-Demand Interactive Binance-Style Candlestick Chart (Live, Snapshots & Ranked Div/Conv Symbols) */}
+            {showInspectChart && (selectedRankedPattern?.symbol || (bestOpp?.symbol && bestOpp.symbol !== '---')) && (() => {
+              const targetSymbol = selectedRankedPattern?.symbol || bestOpp?.symbol;
+              const isRankedPreview = Boolean(selectedRankedPattern?.symbol);
+              const chartTrade = isRankedPreview
+                ? (strategyActiveTrades.find(t => String(t.symbol).toUpperCase() === String(targetSymbol).toUpperCase()) || null)
+                : (() => {
+                    if (focusedTradeForGauge) return focusedTradeForGauge;
+                    if (selectedFocusSymbol?.startsWith('snapshot:') || selectedFocusSymbol?.startsWith('trade:')) {
+                      const tid = selectedFocusSymbol.startsWith('snapshot:')
+                        ? selectedFocusSymbol.slice(9)
+                        : selectedFocusSymbol.slice(6);
+                      const found = [...strategyActiveTrades, ...strategyTrades].find(t => String(t.id) === tid);
+                      if (found) return found;
+                    }
+                    if (matchingOpenTradeForSymbol) return matchingOpenTradeForSymbol;
+                    if (bestOpp?.snapshotTradeId) {
+                      const bySnapId = [...strategyActiveTrades, ...strategyTrades].find(t => String(t.id) === String(bestOpp.snapshotTradeId));
+                      if (bySnapId) return bySnapId;
+                    }
+                    return null;
+                  })();
+              const chartContext = isRankedPreview
+                ? `#${selectedRankedPattern.rank} ${selectedRankedPattern.shortLabel} (${selectedRankedPattern.score})`
+                : isInspectingSnapshot
+                  ? (chartTrade?.exit_ts ? 'Closed Snapshot' : 'Entry Snapshot')
+                  : (chartTrade ? 'Live Position' : 'Live Candidate');
+              return (
+                <div className="px-3 py-2.5 sm:px-3.5 border-b border-border/30 bg-background/25">
+                  <Suspense
+                    fallback={
+                      <div className="rounded-xl border border-border/50 bg-[#0b0e11] h-[280px] flex items-center justify-center gap-2 text-xs font-mono text-dim">
+                        <Loader2 size={14} className="animate-spin text-accent" />
+                        <span>Loading {targetSymbol} chart…</span>
+                      </div>
+                    }
+                  >
+                    <LazyTradeCandlestickChart
+                      symbol={targetSymbol}
+                      trade={chartTrade}
+                      opp={isRankedPreview ? null : bestOpp}
+                      strategyConfig={diagnosticStrategyConfig}
+                      macdPattern={selectedRankedPattern}
+                      showDivConvDefault={isRankedPreview}
+                      contextLabel={chartContext}
+                      onClose={() => {
+                        setShowInspectChart(false);
+                        setSelectedRankedPattern(null);
+                      }}
+                    />
+                  </Suspense>
+                </div>
+              );
+            })()}
 
             {/* Live Capitalize.ai Entry/Exit & Anti-Whipsaw Target Meters (overflow-x-clip allows sticky Condition Widget header) */}
             <div className={cn(

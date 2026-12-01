@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react'
+import React, { useState, useMemo, useEffect, useRef, Suspense } from 'react'
 import { fmtVol } from '../lib/theme'
 import { formatDuration, calculateOpportunityProximity } from '../lib/formatters'
 import { PulseDot, Sparkline, cn, CopyButton, Tooltip, MonitoredBadge, InPosBadge, SmartCandidateBadge } from './ui/primitives'
@@ -7,12 +7,15 @@ import { useResourceFocus } from '../hooks/useResourceFocus'
 import { useNow } from '../hooks/useNow'
 import { useDelayedActive } from '../hooks/useDelayedActive'
 import { getMarketRegimeInfo } from '../utils/marketRegime'
-import { X, Shield, ChevronDown, ChevronUp, Activity, Clock, RefreshCw, PauseCircle, Eye, Layers, Target, Filter } from 'lucide-react'
+import { X, Shield, ChevronDown, ChevronUp, Activity, Clock, RefreshCw, PauseCircle, Eye, Layers, Target, Filter, GitCompareArrows, Loader2 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { shallow } from 'zustand/shallow'
 import { WatchlistManager } from './WatchlistManager'
 import { ScannerRowsSkeleton } from './ui/Skeletons'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating'
+import { lazyWithRetry } from '../lib/lazy'
+
+const LazyMacdDivConvRankPanel = lazyWithRetry(() => import('./MacdDivConvRankPanel'))
 
 export const StrategySelectorDropdown = React.memo(({
   allStrategies = [],
@@ -870,6 +873,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
 
   const activeTradeSymbols = useMemo(() => new Set((activeTrades || []).map(t => t.symbol)), [activeTrades])
   const [discoveryMode, setDiscoveryMode] = useState('all') // 'all' | 'volume' | 'pct_change'
+  const [showMacdRanks, setShowMacdRanks] = useState(false)
   const [sortBy, setSortBy] = useState('score') // 'score' | 'score_asc' | 'pct_desc' | 'pct_asc' | 'vol_desc' | 'vol_asc' | 'symbol_asc' | 'symbol_desc' | 'proximity' | 'proximity_asc'
   const [rangeFilter, setRangeFilter] = useState('all') // 'all' | 'pos' | 'neg' | 'movers' | 'extreme'
 
@@ -1108,6 +1112,23 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             onToggleWatchlist={() => setIsWatchlistCollapsed(prev => !prev)}
           />
 
+          <button
+            type="button"
+            onClick={() => setShowMacdRanks(v => !v)}
+            aria-expanded={showMacdRanks}
+            data-testid="scanner-macd-ranks-toggle"
+            title="On-demand MACD Divergence & Convergence pattern scores & ranks (0 extra API calls)"
+            className={cn(
+              "h-8 sm:h-7 inline-flex items-center gap-1 px-2 rounded-lg text-[10.5px] font-mono font-bold transition-colors border shrink-0 cursor-pointer select-none",
+              showMacdRanks
+                ? "bg-purple-500/15 border-purple-400/50 text-purple-300"
+                : "bg-surface/90 border-border/80 text-dim hover:text-text hover:border-purple-400/40"
+            )}
+          >
+            <GitCompareArrows size={11} className="shrink-0" />
+            <span className="hidden xs:inline">Div/Conv</span>
+          </button>
+
           <ScanStatus />
         </div>
 
@@ -1165,6 +1186,27 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
           </Tooltip>
         </div>
       </div>
+
+      {/* On-Demand MACD Divergence & Convergence Ranker (strictly lazy-loaded when toggled open) */}
+      {showMacdRanks && (
+        <div className="px-3 py-2 border-b border-border/60 bg-background/40 shrink-0">
+          <Suspense
+            fallback={
+              <div className="rounded-xl border border-border/50 bg-[#0b0e11] py-6 flex items-center justify-center gap-2 text-xs font-mono text-dim">
+                <Loader2 size={14} className="animate-spin text-purple-400" />
+                <span>Loading MACD Div/Conv ranker…</span>
+              </div>
+            }
+          >
+            <LazyMacdDivConvRankPanel
+              defaultInterval={strategyConfig?.scan_interval || strategyConfig?.timeframe || '15m'}
+              strategyConfig={strategyConfig}
+              inlineChart={true}
+              onClose={() => setShowMacdRanks(false)}
+            />
+          </Suspense>
+        </div>
+      )}
 
       {/* ==================== FIXED ROW 2: SORTABLE COLUMN HEADERS (ONLY OTHER STICKY/FIXED ROW) ==================== */}
       <div className="border-b border-border bg-surface/95 shrink-0 relative z-20 w-full max-w-full min-w-0">

@@ -9,6 +9,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { evaluateHtfEmaCrossFromCandles, pickBestRotationCandidate } from './frontend/src/utils/htfEmaCross.js';
 import { applyConfigPatch } from './frontend/src/utils/configPatch.js';
+import { computeMACD, detectMacdDivConvPattern } from './frontend/src/utils/candlestickIndicators.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2852,8 +2853,8 @@ app.get('/session/promotion-events', (req, res) => {
     return res.status(400).json({ message: 'Invalid mode. Must be paper, testnet, live, or all' });
   }
   const rawAction = typeof req.query.action === 'string' ? req.query.action.toLowerCase() : 'all';
-  if (!['promote', 'demote', 'all'].includes(rawAction)) {
-    return res.status(400).json({ message: 'Invalid action. Must be promote, demote, or all' });
+  if (!['promote', 'demote', 'config_change', 'all'].includes(rawAction)) {
+    return res.status(400).json({ message: 'Invalid action. Must be promote, demote, config_change, or all' });
   }
   const rawLabel = typeof req.query.strategyLabel === 'string' ? req.query.strategyLabel.trim() : '';
   if (rawLabel.length > 100 || /<[a-zA-Z!/]/.test(rawLabel)) {
@@ -2878,9 +2879,16 @@ app.get('/session/promotion-events', (req, res) => {
 
 app.post('/session/promotion-events', (req, res) => {
   const b = req.body && typeof req.body === 'object' ? req.body : {};
-  const action = b.action === 'demote' ? 'demote' : b.action === 'promote' ? 'promote' : null;
+  const action =
+    b.action === 'demote'
+      ? 'demote'
+      : b.action === 'promote'
+        ? 'promote'
+        : b.action === 'config_change'
+          ? 'config_change'
+          : null;
   if (!action) {
-    return res.status(400).json({ message: "action must be 'promote' or 'demote'" });
+    return res.status(400).json({ message: "action must be 'promote', 'demote', or 'config_change'" });
   }
   const strategyLabel = typeof b.strategy_label === 'string' ? b.strategy_label.trim() : '';
   if (!strategyLabel || strategyLabel.length > 100 || /<[a-zA-Z!/]/.test(strategyLabel)) {
@@ -2890,35 +2898,129 @@ app.post('/session/promotion-events', (req, res) => {
   if (!mode) {
     return res.status(400).json({ message: 'mode must be paper, testnet, or live' });
   }
-  const prevRisk = Number(b.prev_risk_pct_per_trade);
-  const nextRisk = Number(b.next_risk_pct_per_trade);
-  const prevMax = Number(b.prev_max_total_risk_pct);
-  const nextMax = Number(b.next_max_total_risk_pct);
-  if (
-    !Number.isFinite(prevRisk) || prevRisk < 0.01 || prevRisk > 100 ||
-    !Number.isFinite(nextRisk) || nextRisk < 0.01 || nextRisk > 100 ||
-    !Number.isFinite(prevMax) || prevMax < 0.1 || prevMax > 100 ||
-    !Number.isFinite(nextMax) || nextMax < 0.1 || nextMax > 100
+
+  const isConfigChange = action === 'config_change';
+  const prevRisk = Number(b.prev_risk_pct_per_trade ?? 0);
+  const nextRisk = Number(b.next_risk_pct_per_trade ?? 0);
+  const prevMax = Number(b.prev_max_total_risk_pct ?? 0);
+  const nextMax = Number(b.next_max_total_risk_pct ?? 0);
+  if (!isConfigChange) {
+    if (
+      !Number.isFinite(prevRisk) || prevRisk < 0.01 || prevRisk > 100 ||
+      !Number.isFinite(nextRisk) || nextRisk < 0.01 || nextRisk > 100 ||
+      !Number.isFinite(prevMax) || prevMax < 0.1 || prevMax > 100 ||
+      !Number.isFinite(nextMax) || nextMax < 0.1 || nextMax > 100
+    ) {
+      return res.status(400).json({ message: 'Invalid risk percentage values' });
+    }
+  } else if (
+    !Number.isFinite(prevRisk) || prevRisk < 0 || prevRisk > 100 ||
+    !Number.isFinite(nextRisk) || nextRisk < 0 || nextRisk > 100 ||
+    !Number.isFinite(prevMax) || prevMax < 0 || prevMax > 100 ||
+    !Number.isFinite(nextMax) || nextMax < 0 || nextMax > 100
   ) {
     return res.status(400).json({ message: 'Invalid risk percentage values' });
   }
+
   const noteStr = typeof b.note === 'string' ? b.note.trim().slice(0, 240) : undefined;
   if (noteStr && /<[a-zA-Z!/]/.test(noteStr)) {
     return res.status(400).json({ message: 'Invalid note' });
   }
 
+  const VALID_CATS = new Set(['risk', 'exit', 'signals', 'scope']);
+  const SECRET_FIELD_RE = /(secret|api_?key|token|password|credential|private)/i;
+  let sanitizedChanges: Array<{ field: string; label: string; category: string; before: string; after: string }> | undefined;
+  if (Array.isArray(b.changes)) {
+    sanitizedChanges = [];
+    for (const item of b.changes.slice(0, 20)) {
+      if (!item || typeof item !== 'object') continue;
+      const field = typeof item.field === 'string' ? item.field.trim().slice(0, 64) : '';
+      if (!field || !/^[a-zA-Z0-9_.\-]+$/.test(field) || SECRET_FIELD_RE.test(field)) continue;
+      const label = typeof item.label === 'string' ? item.label.trim().slice(0, 64) : field;
+      const before = String(item.before ?? '—').slice(0, 80);
+      const after = String(item.after ?? '—').slice(0, 80);
+      if (/<[a-zA-Z!/]/.test(label) || /<[a-zA-Z!/]/.test(before) || /<[a-zA-Z!/]/.test(after)) {
+        return res.status(400).json({ message: 'Config diff fields cannot contain HTML tags' });
+      }
+      const category = VALID_CATS.has(String(item.category)) ? String(item.category) : 'scope';
+      sanitizedChanges.push({ field, label, category, before, after });
+    }
+  }
+  if (isConfigChange && (!sanitizedChanges || sanitizedChanges.length === 0)) {
+    return res.status(400).json({ message: 'config_change event requires at least one valid diff item' });
+  }
+
+  const categories = Array.isArray(b.categories)
+    ? Array.from(new Set(b.categories.filter((c: any) => VALID_CATS.has(String(c))).map(String))).slice(0, 6)
+    : sanitizedChanges
+      ? Array.from(new Set(sanitizedChanges.map((c) => c.category))).slice(0, 6)
+      : undefined;
+
   const tsMs = Number.isFinite(Number(b.timestamp)) && Number(b.timestamp) > 1577836800000
     ? Number(b.timestamp)
     : Date.now();
   const m = b.metrics && typeof b.metrics === 'object' ? b.metrics : undefined;
+
+  // Rapid-edit coalescing (10-minute window) for consecutive config_change events on the same strategy & mode
+  const COALESCE_WINDOW_MS = 10 * 60 * 1000;
+  if (isConfigChange && Array.isArray(state.promotionEvents) && state.promotionEvents.length > 0) {
+    const existingIdx = state.promotionEvents.findIndex(
+      (ev: any) =>
+        ev &&
+        ev.action === 'config_change' &&
+        String(ev.mode || 'paper').toLowerCase() === mode &&
+        String(ev.strategy_label || '').trim() === strategyLabel &&
+        Math.abs(tsMs - (Number(ev.timestamp) || 0)) <= COALESCE_WINDOW_MS
+    );
+    if (existingIdx !== -1) {
+      const prevEv = state.promotionEvents[existingIdx];
+      const mergedMap = new Map<string, { field: string; label: string; category: string; before: string; after: string }>();
+      for (const c of (prevEv.changes || [])) {
+        mergedMap.set(c.field, { ...c });
+      }
+      for (const c of (sanitizedChanges || [])) {
+        const prior = mergedMap.get(c.field);
+        if (prior) {
+          if (prior.before === c.after) {
+            mergedMap.delete(c.field);
+          } else {
+            mergedMap.set(c.field, { ...prior, label: c.label, category: c.category, after: c.after });
+          }
+        } else {
+          mergedMap.set(c.field, { ...c });
+        }
+      }
+      const mergedChanges = Array.from(mergedMap.values()).slice(0, 20);
+      if (mergedChanges.length > 0) {
+        const mergedCats = Array.from(new Set(mergedChanges.map((c) => c.category))).slice(0, 6);
+        const coalesced = {
+          ...prevEv,
+          timestamp: Math.max(Number(prevEv.timestamp) || 0, tsMs),
+          created_at: new Date(Math.max(Number(prevEv.timestamp) || 0, tsMs)).toISOString(),
+          changes: mergedChanges,
+          categories: mergedCats,
+          edit_count: (Number(prevEv.edit_count) || 1) + 1,
+          ...(noteStr ? { note: noteStr } : {}),
+        };
+        const nextList = [...state.promotionEvents];
+        nextList.splice(existingIdx, 1);
+        state.promotionEvents = [coalesced, ...nextList].slice(0, 500);
+        saveSessionStateToDisk();
+        return res.status(200).json({ event: coalesced, coalesced: true });
+      }
+    }
+  }
+
   const event = {
-    id: `promo-${tsMs}-${Math.random().toString(36).slice(2, 8)}`,
+    id: `${isConfigChange ? 'cfg' : 'promo'}-${tsMs}-${Math.random().toString(36).slice(2, 8)}`,
     action,
     strategy_label: strategyLabel,
     mode,
     timestamp: tsMs,
     created_at: new Date(tsMs).toISOString(),
-    multiplier: Number.isFinite(Number(b.multiplier)) ? Number(b.multiplier) : (action === 'demote' ? 0.5 : 2),
+    multiplier: Number.isFinite(Number(b.multiplier))
+      ? Number(b.multiplier)
+      : (action === 'demote' ? 0.5 : isConfigChange ? 1 : 2),
     prev_risk_pct_per_trade: prevRisk,
     next_risk_pct_per_trade: nextRisk,
     prev_max_total_risk_pct: prevMax,
@@ -2930,6 +3032,9 @@ app.post('/session/promotion-events', (req, res) => {
     ...(typeof b.source === 'string' ? { source: b.source.slice(0, 32) } : {}),
     window_days: Number.isFinite(Number(b.window_days)) ? Number(b.window_days) : 7,
     ...(noteStr ? { note: noteStr } : {}),
+    ...(Number.isFinite(Number(b.edit_count)) && Number(b.edit_count) > 1 ? { edit_count: Number(b.edit_count) } : {}),
+    ...(categories && categories.length > 0 ? { categories } : {}),
+    ...(sanitizedChanges && sanitizedChanges.length > 0 ? { changes: sanitizedChanges } : {}),
     ...(m ? {
       metrics: {
         ...(Number.isFinite(Number(m.net_pnl)) ? { net_pnl: Number(m.net_pnl) } : {}),
@@ -2976,6 +3081,197 @@ app.post('/session/adopt-position', (req, res) => {
 
 app.post('/session/backfill-klines', (req, res) => {
   res.json({ success: true, count: 200 });
+});
+
+const SERVER_KLINE_INTERVAL_MS: Record<string, number> = {
+  '1m': 60_000,
+  '3m': 180_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '2h': 7_200_000,
+  '4h': 14_400_000,
+  '6h': 21_600_000,
+  '8h': 28_800_000,
+  '12h': 43_200_000,
+  '1d': 86_400_000,
+};
+
+function buildServerKlines(rawSym: string, interval: string, limit: number, endTime: number, anchorPriceRaw: number) {
+  const stepMs = SERVER_KLINE_INTERVAL_MS[interval];
+  const pInfo = prices.get(rawSym);
+  const isLiveWindow = Math.abs(Date.now() - endTime) < stepMs * 8;
+
+  if (pInfo && isLiveWindow && interval === '4h' && Array.isArray(pInfo.htf_history) && pInfo.htf_history.length >= 20) {
+    return { source: 'cache', candles: pInfo.htf_history.slice(-limit) };
+  }
+  if (pInfo && isLiveWindow && interval === '1m' && Array.isArray(pInfo.ohlc_history) && pInfo.ohlc_history.length >= 20) {
+    return { source: 'cache', candles: pInfo.ohlc_history.slice(-limit) };
+  }
+
+  const basePrice =
+    (Number.isFinite(anchorPriceRaw) && anchorPriceRaw > 0 ? anchorPriceRaw : null) ??
+    pInfo?.price ??
+    100;
+  let seed = 0;
+  const seedKey = `${rawSym}:${interval}:${Math.floor(endTime / stepMs)}`;
+  for (let i = 0; i < seedKey.length; i++) {
+    seed = ((seed << 5) - seed + seedKey.charCodeAt(i)) | 0;
+  }
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) | 0;
+    return ((seed >>> 0) % 10000) / 10000;
+  };
+
+  const alignedEnd = Math.floor(endTime / stepMs) * stepMs;
+  const volScale = interval === '1m' ? 0.0025 : interval === '5m' ? 0.0045 : interval === '15m' ? 0.007 : interval === '1h' ? 0.012 : 0.02;
+  const rawSteps: number[] = [];
+  let drift = 0;
+  for (let i = 0; i < limit; i++) {
+    const wave = Math.sin(i * 0.14) * volScale * 0.45;
+    const noise = (nextRand() - 0.495) * volScale;
+    drift += wave + noise;
+    rawSteps.push(drift);
+  }
+  const lastDrift = rawSteps[rawSteps.length - 1] || 0;
+  const candles = [];
+  let prevClose = basePrice * Math.exp(rawSteps[0] - lastDrift);
+
+  for (let i = 0; i < limit; i++) {
+    const time = alignedEnd - (limit - 1 - i) * stepMs;
+    const close = i === limit - 1 ? basePrice : basePrice * Math.exp(rawSteps[i] - lastDrift);
+    const open = i === 0 ? close * (1 + (nextRand() - 0.5) * volScale * 0.4) : prevClose;
+    const wickUp = Math.abs(nextRand()) * volScale * 0.65;
+    const wickDn = Math.abs(nextRand()) * volScale * 0.65;
+    const high = Math.max(open, close) * (1 + wickUp);
+    const low = Math.min(open, close) * (1 - wickDn);
+    const volume = Math.round((pInfo?.volume24h ? pInfo.volume24h / 288 : 500000) * (0.4 + nextRand() * 1.4));
+    candles.push({
+      time,
+      open: Number(open.toPrecision(6)),
+      high: Number(high.toPrecision(6)),
+      low: Number(low.toPrecision(6)),
+      close: Number(close.toPrecision(6)),
+      volume,
+    });
+    prevClose = close;
+  }
+
+  return { source: 'cache', candles };
+}
+
+app.get('/session/klines', (req, res) => {
+  const rawSym = String(req.query.symbol || '').trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{3,24}$/.test(rawSym)) {
+    return res.status(400).json({ error: 'Invalid symbol parameter' });
+  }
+  const interval = String(req.query.interval || '15m').trim();
+  if (!SERVER_KLINE_INTERVAL_MS[interval]) {
+    return res.status(400).json({ error: 'Invalid kline interval' });
+  }
+  const limitRaw = Number(req.query.limit || 120);
+  const limit = Number.isFinite(limitRaw) ? Math.min(250, Math.max(20, Math.floor(limitRaw))) : 120;
+  const endTimeRaw = req.query.endTime ? Number(req.query.endTime) : NaN;
+  const endTime = Number.isFinite(endTimeRaw) && endTimeRaw > 0 ? Math.floor(endTimeRaw) : Date.now();
+  const anchorPriceRaw = req.query.anchorPrice ? Number(req.query.anchorPrice) : NaN;
+
+  const built = buildServerKlines(rawSym, interval, limit, endTime, anchorPriceRaw);
+  return res.json({
+    symbol: rawSym,
+    interval,
+    source: built.source,
+    candles: built.candles,
+  });
+});
+
+app.get('/session/macd-ranks', (req, res) => {
+  const interval = String(req.query.interval || '15m').trim();
+  if (!SERVER_KLINE_INTERVAL_MS[interval]) {
+    return res.status(400).json({ error: 'Invalid kline interval' });
+  }
+  const ALLOWED_MODES = new Set(['all', 'both', 'regular', 'hidden', 'convergence']);
+  const mode = String(req.query.mode || 'all').trim().toLowerCase();
+  if (!ALLOWED_MODES.has(mode)) {
+    return res.status(400).json({ error: 'Invalid MACD pattern mode' });
+  }
+  const minScoreRaw = req.query.minScore !== undefined && req.query.minScore !== '' ? Number(req.query.minScore) : 50;
+  if (!Number.isFinite(minScoreRaw) || minScoreRaw < 0 || minScoreRaw > 100) {
+    return res.status(400).json({ error: 'Invalid minScore parameter (must be 0..100)' });
+  }
+  const minScore = Math.round(minScoreRaw);
+  const pivotRaw = req.query.pivotWindow !== undefined && req.query.pivotWindow !== '' ? Number(req.query.pivotWindow) : 3;
+  if (!Number.isFinite(pivotRaw) || pivotRaw < 2 || pivotRaw > 5) {
+    return res.status(400).json({ error: 'Invalid pivotWindow parameter (must be 2..5)' });
+  }
+  const pivotWindow = Math.floor(pivotRaw);
+  const limitRaw = req.query.limit !== undefined && req.query.limit !== '' ? Number(req.query.limit) : 25;
+  if (!Number.isFinite(limitRaw) || limitRaw < 1) {
+    return res.status(400).json({ error: 'Invalid limit parameter' });
+  }
+  const limit = Math.min(50, Math.max(1, Math.floor(limitRaw)));
+
+  let candidateSymbols: string[] = [];
+  if (req.query.symbols !== undefined && String(req.query.symbols).trim() !== '') {
+    const parts = String(req.query.symbols)
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    if (parts.length > 50) {
+      return res.status(400).json({ error: 'Too many symbols requested (max 50)' });
+    }
+    for (const s of parts) {
+      if (!/^[A-Z0-9_-]{3,24}$/.test(s)) {
+        return res.status(400).json({ error: `Invalid symbol parameter: ${s}` });
+      }
+    }
+    candidateSymbols = Array.from(new Set(parts));
+  } else {
+    candidateSymbols = Array.from(prices.keys()).slice(0, 50);
+  }
+
+  const now = Date.now();
+  const matched: any[] = [];
+  let scannedCount = 0;
+
+  for (let i = 0; i < candidateSymbols.length; i++) {
+    const sym = candidateSymbols[i];
+    const { candles } = buildServerKlines(sym, interval, 120, now, NaN);
+    if (!candles || candles.length < 34) continue;
+    scannedCount++;
+    const closedSlice = candles.slice(0, candles.length - 1);
+    const macdData = computeMACD(closedSlice.map((c: any) => Number(c.close)), 12, 26, 9);
+    const pattern = detectMacdDivConvPattern(closedSlice, macdData, {
+      mode,
+      pivotWindow,
+      preferredSide: 'BOTH',
+    });
+    if (!pattern || pattern.score < minScore) continue;
+    const lastCandle = candles[candles.length - 1];
+    matched.push({
+      symbol: sym,
+      interval,
+      price: lastCandle ? Number(lastCandle.close) : 0,
+      ...pattern,
+    });
+  }
+
+  matched.sort((a, b) => b.score - a.score || a.barsAgo - b.barsAgo || a.symbol.localeCompare(b.symbol));
+  const ranks = matched.slice(0, limit).map((item, idx) => ({
+    rank: idx + 1,
+    ...item,
+  }));
+
+  return res.json({
+    interval,
+    mode,
+    minScore,
+    pivotWindow,
+    scannedCount,
+    matchedCount: matched.length,
+    generatedAt: now,
+    ranks,
+  });
 });
 
 app.post('/session/backtest', (req, res) => {

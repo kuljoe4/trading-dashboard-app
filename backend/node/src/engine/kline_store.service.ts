@@ -60,6 +60,27 @@ export class KlineStoreService {
     return this.klines.get(key)?.length ?? 0;
   }
 
+  /**
+   * Returns unique symbols currently buffered in RAM (optionally filtered to a specific interval).
+   * Zero DB / exchange calls — used by on-demand pattern rankers.
+   */
+  getBufferedSymbols(interval?: string): string[] {
+    const out = new Set<string>();
+    const suffix = interval ? `_${interval}` : null;
+    for (const [key, list] of this.klines.entries()) {
+      if (!list || list.length === 0) continue;
+      if (suffix) {
+        if (!key.endsWith(suffix)) continue;
+        const sym = key.slice(0, key.length - suffix.length);
+        if (sym) out.add(sym);
+      } else {
+        const sep = key.lastIndexOf('_');
+        if (sep > 0) out.add(key.slice(0, sep));
+      }
+    }
+    return Array.from(out);
+  }
+
   private static readonly EMPTY_ARRAY: Candle[] = [];
 
   async upsertCandle(symbol: string, interval: string, kline: any) {

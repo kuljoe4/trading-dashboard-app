@@ -15,6 +15,8 @@ export const SIGNAL_LABELS = {
   macd_impulse: 'MACD Impulse',
   macd_fade: 'MACD Fade',
   macd_pbc: 'MACD PBC',
+  macd_divergence: 'MACD Div / Conv',
+  macd_convergence: 'MACD Convergence',
   supertrend: 'Supertrend',
   knife_catch: 'Knife Catch',
   htf_breakout: 'HTF Breakout',
@@ -119,7 +121,7 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
     if (timing === 'after_opportunity') tokens.push('Next-Bar');
     if (vol === true || vol === 'true') tokens.push('Vol↑');
     if (maxExp > 0) tokens.push(`Cap ${maxExp}%`);
-  } else if (['macd_impulse', 'macd_fade', 'macd_pbc'].includes(baseType)) {
+  } else if (['macd_impulse', 'macd_fade', 'macd_pbc', 'macd_divergence', 'macd_convergence'].includes(baseType)) {
     const mF = p('macd_fast', config.macd_fast || 12);
     const mS = p('macd_slow', config.macd_slow || 26);
     const mSig = p('macd_signal', config.macd_signal || 9);
@@ -133,6 +135,12 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
       const lb = p('macd_pbc_lookback', config.macd_pbc_lookback || 10);
       const mc = p('macd_pbc_max_continuation', config.macd_pbc_max_continuation || 2);
       tokens.push(`EMA(${ema}) · LB:${lb} · Cont:${mc}`);
+    }
+    if (baseType === 'macd_divergence' || baseType === 'macd_convergence') {
+      const mode = p('macd_div_mode', baseType === 'macd_convergence' ? 'convergence' : (config.macd_div_mode || 'all'));
+      const minScore = p('macd_div_min_score', config.macd_div_min_score ?? 65);
+      const piv = p('macd_div_pivot_window', config.macd_div_pivot_window ?? 3);
+      tokens.push(`${String(mode).toUpperCase()} · ≥${minScore}pts · W${piv}`);
     }
   } else if (baseType === 'supertrend') {
     const period = p('supertrend_period', 10);

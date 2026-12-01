@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo, memo, useRef } from 'react'
+import React, { useState, useEffect, useMemo, memo, useRef, Suspense } from 'react'
 import { 
   ShieldCheck, Clock, ArrowUpRight, ArrowDownRight, Activity, Zap, 
   Info, ShieldAlert, CheckCircle2, BarChart3, TrendingUp, XCircle, Loader2, Trash2, ArrowRight,
-  Edit3, Sliders, Plus, Trash, Copy, ClipboardPaste, RefreshCw, AlertTriangle, ChevronDown
+  Edit3, Sliders, Plus, Trash, Copy, ClipboardPaste, RefreshCw, AlertTriangle, ChevronDown,
+  CandlestickChart
 } from 'lucide-react'
 import { fmtUSD, pnlColor, pnlClass, fmt } from '../../lib/theme'
 import { useTradingStore } from '../../store/trading'
@@ -14,6 +15,9 @@ import { SignalGauge } from '../ui/SignalGauge'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ConfirmationModal } from '../ConfirmationModal'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../../utils/strategySummary.js'
+import { lazyWithRetry } from '../../lib/lazy'
+
+const LazyTradeCandlestickChart = lazyWithRetry(() => import('../TradeCandlestickChart'))
 
 const FRIENDLY_SIGNAL_NAMES = {
   ema_close: 'EMA Close',
@@ -1434,6 +1438,8 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
 
   // Master switch to enable/disable touch/click-to-edit inline interactivity
   const [interactiveEnabled, setInteractiveEnabled] = useState(false);
+  // Strictly on-demand candlestick chart toggle (zero resource overhead when closed)
+  const [showChart, setShowChart] = useState(false);
 
   const [copiedTrace, setCopiedTrace] = useState(false);
   const diagnostics = useMemo(() => analyzeTradeDiagnostics(trade, activeSessionConfig), [trade, activeSessionConfig]);
@@ -2488,54 +2494,101 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                 </div>
               </div>
 
-              {/* Slim Color-Filled Lookback + Trigger Candles Mini SVG with Wicks */}
-              <svg
-                width="46"
-                height="22"
-                viewBox="0 0 46 22"
-                className="shrink-0 rounded bg-surface/65 border border-border/40"
-                aria-label="Lookback and trigger candles"
+              {/* Interactive Mini Lookback Candles + On-Demand Chart Trigger */}
+              <button
+                type="button"
+                onClick={() => setShowChart(v => !v)}
+                className={cn(
+                  'shrink-0 inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 border transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none',
+                  showChart
+                    ? 'bg-accent/15 border-accent/45 text-accent'
+                    : 'bg-surface/75 border-border/45 text-dim hover:text-text hover:border-accent/40'
+                )}
+                title={showChart ? 'Hide candlestick chart' : 'Open interactive candlestick chart with strategy indicators'}
+                aria-expanded={showChart}
               >
-                {miniCandles.map((mc, idx) => {
-                  const cx = 6 + idx * 8.5;
-                  const yH = yMini(mc.high);
-                  const yL = yMini(mc.low);
-                  const yO = yMini(mc.open);
-                  const yC = yMini(mc.close);
-                  const bTop = Math.min(yO, yC);
-                  const bH = Math.max(1.8, Math.abs(yC - yO));
-                  const col = mc.isUp ? '#22c55e' : '#ef4444';
-                  return (
-                    <g key={idx}>
-                      <line
-                        x1={cx}
-                        y1={yH}
-                        x2={cx}
-                        y2={yL}
-                        stroke={col}
-                        strokeWidth={mc.isTrig ? '1.2' : '1'}
-                        strokeLinecap="round"
-                        strokeOpacity={mc.isTrig ? '0.98' : '0.82'}
-                      />
-                      <rect
-                        x={cx - 1.6}
-                        y={bTop}
-                        width="3.2"
-                        height={bH}
-                        rx="0.8"
-                        fill={col}
-                        fillOpacity={mc.isTrig ? '0.96' : '0.78'}
-                        stroke={col}
-                        strokeWidth="0.4"
-                      />
-                    </g>
-                  );
-                })}
-              </svg>
+                <svg
+                  width="36"
+                  height="18"
+                  viewBox="0 0 46 22"
+                  className="shrink-0"
+                  aria-hidden="true"
+                >
+                  {miniCandles.map((mc, idx) => {
+                    const cx = 6 + idx * 8.5;
+                    const yH = yMini(mc.high);
+                    const yL = yMini(mc.low);
+                    const yO = yMini(mc.open);
+                    const yC = yMini(mc.close);
+                    const bTop = Math.min(yO, yC);
+                    const bH = Math.max(1.8, Math.abs(yC - yO));
+                    const col = mc.isUp ? '#0ecb81' : '#f6465d';
+                    return (
+                      <g key={idx}>
+                        <line
+                          x1={cx}
+                          y1={yH}
+                          x2={cx}
+                          y2={yL}
+                          stroke={col}
+                          strokeWidth={mc.isTrig ? '1.2' : '1'}
+                          strokeLinecap="round"
+                          strokeOpacity={mc.isTrig ? '0.98' : '0.82'}
+                        />
+                        <rect
+                          x={cx - 1.6}
+                          y={bTop}
+                          width="3.2"
+                          height={bH}
+                          rx="0.8"
+                          fill={col}
+                          fillOpacity={mc.isTrig ? '0.96' : '0.78'}
+                          stroke={col}
+                          strokeWidth="0.4"
+                        />
+                      </g>
+                    );
+                  })}
+                </svg>
+                <span className="text-[9px] font-mono font-bold uppercase tracking-wider">
+                  {showChart ? 'Hide' : 'Chart'}
+                </span>
+              </button>
             </div>
           );
         })()}
       </div>
+
+      {/* On-Demand Interactive Binance-Style Candlestick Chart (lazy-loaded only when clicked) */}
+      {showChart && trade?.symbol && (
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-border/50 bg-[#0b0e11] h-[280px] flex items-center justify-center gap-2 text-xs font-mono text-dim">
+              <Loader2 size={14} className="animate-spin text-accent" />
+              <span>Loading chart…</span>
+            </div>
+          }
+        >
+          <LazyTradeCandlestickChart
+            symbol={trade.symbol}
+            trade={trade}
+            strategyConfig={trade.strategy_config || activeSessionConfig}
+            macdPattern={
+              trade.macd_pattern ||
+              trade.signal_details?.macd_divergence?.macd_pattern ||
+              trade.signal_details?.macd_convergence?.macd_pattern ||
+              null
+            }
+            showDivConvDefault={Boolean(
+              trade.macd_pattern ||
+              trade.signal_details?.macd_divergence?.macd_pattern ||
+              trade.signal_details?.macd_convergence?.macd_pattern
+            )}
+            contextLabel={trade.exit_ts ? 'Closed Trade' : 'Live Position'}
+            onClose={() => setShowChart(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Primary Metrics Grid */}
        <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-3 md:gap-4 gap-y-4">

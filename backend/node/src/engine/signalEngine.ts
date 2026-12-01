@@ -2,6 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { KlineStoreService, Candle } from './kline_store.service';
 import { SessionConfig } from '../models/SessionConfig';
 import { roundTo } from '../lib/math';
+import {
+  detectMacdDivConvPattern,
+  MacdDivConvMode,
+  MacdPatternResult,
+} from './macd_divergence';
 
 interface SignalDetail {
   fired: boolean;
@@ -53,6 +58,10 @@ export class SignalEngineService {
   // BOLT OPTIMIZATION: Stable cache for MACD calculations to bypass redundant passes on same dataset
   private readonly macdCache = new Map<string, { macdLine: number[]; signalLine: number[]; histogram: number[]; insufficientData: boolean }>();
 
+  // BOLT OPTIMIZATION: Bounded candle-close-only memoization cache for MACD Div/Conv patterns (max 200 entries, ~30-50 KB RAM)
+  private readonly macdDivCache = new Map<string, { result: MacdPatternResult | null }>();
+  private static readonly MACD_DIV_CACHE_MAX = 200;
+
   // BOLT OPTIMIZATION: Stable cache for Supertrend calculations to bypass redundant passes on same dataset
   private readonly supertrendCache = new Map<string, { supertrend: number[]; direction: ('up' | 'down')[]; insufficientData: boolean }>();
 
@@ -77,6 +86,8 @@ export class SignalEngineService {
     macd_impulse: this.macdImpulseSignal.bind(this),
     macd_fade: this.macdFadeSignal.bind(this),
     macd_pbc: this.macdPbcSignal.bind(this),
+    macd_divergence: this.macdDivergenceSignal.bind(this),
+    macd_convergence: this.macdDivergenceSignal.bind(this),
     supertrend: this.supertrendSignal.bind(this),
     knife_catch: this.knifeCatchSignal.bind(this),
     htf_breakout: this.htfBreakoutSignal.bind(this),
@@ -220,7 +231,13 @@ export class SignalEngineService {
         const lookbackVal = resolveParam(signalType, baseType, 'engulfing_lookback', config.engulfing_lookback || '1');
         const lookback = parseInt(String(lookbackVal), 10);
         maxReq = Math.max(maxReq, lookback + 1);
-      } else if (baseType === 'macd_impulse' || baseType === 'macd_fade' || baseType === 'macd_pbc') {
+      } else if (
+        baseType === 'macd_impulse' ||
+        baseType === 'macd_fade' ||
+        baseType === 'macd_pbc' ||
+        baseType === 'macd_divergence' ||
+        baseType === 'macd_convergence'
+      ) {
         const fastVal = resolveParam(signalType, baseType, 'macd_fast', '12');
         const slowVal = resolveParam(signalType, baseType, 'macd_slow', '26');
         const sigVal = resolveParam(signalType, baseType, 'macd_signal', '9');
@@ -230,7 +247,13 @@ export class SignalEngineService {
         const slow = parseInt(String(slowVal), 10);
         const signal = parseInt(String(sigVal), 10);
         const emaPeriod = parseInt(String(emaVal), 10);
-        maxReq = Math.max(maxReq, (Math.max(fast, slow) + signal) * 2, emaPeriod * 2);
+        const macdBaseReq = (Math.max(fast, slow) + signal) * 2;
+        maxReq = Math.max(
+          maxReq,
+          macdBaseReq,
+          baseType === 'macd_pbc' ? emaPeriod * 2 : 0,
+          baseType === 'macd_divergence' || baseType === 'macd_convergence' ? 60 : 0,
+        );
       } else if (baseType === 'supertrend') {
         const periodVal = resolveParam(signalType, baseType, 'supertrend_period', '10');
         const period = parseInt(String(periodVal), 10);
@@ -330,7 +353,13 @@ export class SignalEngineService {
     } else if (baseType === 'engulfing') {
       const lookback = parseInt(String(resolveParam(signalType, baseType, 'engulfing_lookback', config.engulfing_lookback || '1')), 10);
       return lookback + 1;
-    } else if (baseType === 'macd_impulse' || baseType === 'macd_fade' || baseType === 'macd_pbc') {
+    } else if (
+      baseType === 'macd_impulse' ||
+      baseType === 'macd_fade' ||
+      baseType === 'macd_pbc' ||
+      baseType === 'macd_divergence' ||
+      baseType === 'macd_convergence'
+    ) {
       const fast = parseInt(String(resolveParam(signalType, baseType, 'macd_fast', '12')), 10);
       const slow = parseInt(String(resolveParam(signalType, baseType, 'macd_slow', '26')), 10);
       const signal = parseInt(String(resolveParam(signalType, baseType, 'macd_signal', '9')), 10);
@@ -338,6 +367,8 @@ export class SignalEngineService {
       if (baseType === 'macd_pbc') {
         const emaPeriod = parseInt(String(resolveParam(signalType, baseType, 'macd_pbc_trend_ema', '50')), 10);
         req = Math.max(req, emaPeriod * 2);
+      } else if (baseType === 'macd_divergence' || baseType === 'macd_convergence') {
+        req = Math.max(req, 60);
       }
       return req;
     } else if (baseType === 'supertrend') {
@@ -2926,6 +2957,203 @@ export class SignalEngineService {
   }
 
   /**
+   * Public zero-API-weight MACD Divergence & Convergence scorer for a single symbol.
+   * Uses candle-close-only memoization (`macdDivCache`, max 200 entries) and shares
+   * `macdCache` with the signal engine so intra-candle ticks cost O(1) (~0ms).
+   */
+  public scoreMacdDivConvForSymbol(
+    symbol: string,
+    interval: string,
+    opts: {
+      mode?: MacdDivConvMode;
+      pivotWindow?: number;
+      fastPeriod?: number;
+      slowPeriod?: number;
+      signalPeriod?: number;
+      preferredSide?: 'LONG' | 'SHORT' | 'BOTH';
+      candles?: Candle[];
+    } = {},
+  ): MacdPatternResult | null {
+    const candles = opts.candles || this.klineStore.getRawCandles(symbol, interval);
+    const fast = opts.fastPeriod || 12;
+    const slow = opts.slowPeriod || 26;
+    const sig = opts.signalPeriod || 9;
+    const mode: MacdDivConvMode = opts.mode || 'all';
+    const pivotW = Math.min(5, Math.max(2, Math.floor(opts.pivotWindow || 3)));
+    const preferredSide = opts.preferredSide || 'BOTH';
+
+    if (!candles || candles.length < Math.max(fast, slow) + sig + pivotW + 4) {
+      return null;
+    }
+
+    // Key strictly on the last CLOSED candle timestamp (candles[len - 2].time) so intra-candle ticks hit cache in O(1)
+    const closedIdx = candles.length >= 2 ? candles.length - 2 : candles.length - 1;
+    const lastClosedTime = candles[closedIdx]?.time || 0;
+    const cacheKey = `${symbol}:${interval}:${fast}:${slow}:${sig}:${mode}:${pivotW}:${preferredSide}:${candles.length}:${lastClosedTime}`;
+    const cached = this.macdDivCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached.result;
+    }
+
+    const macdData = this.calculateMACD(candles, fast, slow, sig, symbol, interval);
+    if (!macdData || macdData.macdLine.length !== candles.length) {
+      return null;
+    }
+
+    // Evaluate on confirmed closed candles up to closedIdx (avoid live-candle repainting)
+    const closedSlice = candles.length > 30 ? candles.slice(0, closedIdx + 1) : candles;
+    const sliceLen = closedSlice.length;
+    const macdLineSlice = macdData.macdLine.slice(0, sliceLen);
+    const signalLineSlice = macdData.signalLine.slice(0, sliceLen);
+    const histogramSlice = macdData.histogram.slice(0, sliceLen);
+    // SignalEngine.calculateMACD stores raw fastEma in indices [fast-1 .. slow-2]; mask warmup bars to NaN
+    const warmupEnd = Math.min(sliceLen, Math.max(fast, slow) - 1);
+    for (let i = 0; i < warmupEnd; i++) {
+      macdLineSlice[i] = NaN;
+      signalLineSlice[i] = NaN;
+      histogramSlice[i] = NaN;
+    }
+    const result = detectMacdDivConvPattern(
+      closedSlice,
+      {
+        macdLine: macdLineSlice,
+        signalLine: signalLineSlice,
+        histogram: histogramSlice,
+      },
+      {
+        mode,
+        pivotWindow: pivotW,
+        preferredSide,
+      },
+    );
+
+    if (this.macdDivCache.size >= SignalEngineService.MACD_DIV_CACHE_MAX) {
+      const oldestKey = this.macdDivCache.keys().next().value;
+      if (oldestKey !== undefined) this.macdDivCache.delete(oldestKey);
+    }
+    this.macdDivCache.set(cacheKey, { result });
+    return result;
+  }
+
+  /**
+   * Optional Low-Footprint MACD Divergence & Convergence Strategy Signal.
+   * Zero extra API weight; scores Regular/Hidden Divergences & Convergence 0-100 on candle close.
+   */
+  private macdDivergenceSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    side?: 'LONG' | 'SHORT',
+    purpose?: 'entry' | 'exit',
+    passedCandles?: Candle[],
+    minimal?: boolean,
+    signalType: string = 'macd_divergence',
+  ): boolean | SignalDetail {
+    try {
+      const baseKey = signalType.startsWith('macd_convergence') ? 'macd_convergence' : 'macd_divergence';
+      const params = config.signal_params || {};
+      const fastPeriod =
+        parseInt(String(this.resolveSignalParam(params, signalType, baseKey, 'macd_fast', config.macd_fast || '12')), 10) || 12;
+      const slowPeriod =
+        parseInt(String(this.resolveSignalParam(params, signalType, baseKey, 'macd_slow', config.macd_slow || '26')), 10) || 26;
+      const signalPeriod =
+        parseInt(String(this.resolveSignalParam(params, signalType, baseKey, 'macd_signal', config.macd_signal || '9')), 10) || 9;
+      const rawMode = String(
+        this.resolveSignalParam(
+          params,
+          signalType,
+          baseKey,
+          'macd_div_mode',
+          baseKey === 'macd_convergence' ? 'convergence' : (config.macd_div_mode || 'all'),
+        ),
+      )
+        .trim()
+        .toLowerCase();
+      const mode: MacdDivConvMode = (['all', 'both', 'regular', 'hidden', 'convergence'].includes(rawMode)
+        ? rawMode
+        : 'all') as MacdDivConvMode;
+      const minScore = Math.min(
+        100,
+        Math.max(
+          0,
+          parseInt(
+            String(this.resolveSignalParam(params, signalType, baseKey, 'macd_div_min_score', config.macd_div_min_score ?? '65')),
+            10,
+          ) || 65,
+        ),
+      );
+      const pivotWindow = Math.min(
+        5,
+        Math.max(
+          2,
+          parseInt(
+            String(this.resolveSignalParam(params, signalType, baseKey, 'macd_div_pivot_window', config.macd_div_pivot_window ?? '3')),
+            10,
+          ) || 3,
+        ),
+      );
+
+      const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+      const minRequired = Math.max(Math.max(fastPeriod, slowPeriod) + signalPeriod + pivotWindow + 4, 34);
+
+      if (candles.length < minRequired) {
+        if (minimal) return false;
+        return {
+          fired: false,
+          value: 0,
+          threshold: minScore,
+          unit: 'pts',
+          metric: 'MACD Div/Conv Score',
+          description: `Insufficient candles (${candles.length}/${minRequired})`,
+          insufficientData: true,
+        };
+      }
+
+      const preferredSide: 'LONG' | 'SHORT' | 'BOTH' =
+        side === 'LONG' || side === 'SHORT' ? side : 'BOTH';
+
+      const pattern = this.scoreMacdDivConvForSymbol(symbol, interval, {
+        mode,
+        pivotWindow,
+        fastPeriod,
+        slowPeriod,
+        signalPeriod,
+        preferredSide,
+        candles,
+      });
+
+      const score = pattern ? pattern.score : 0;
+      const sideMatches = !side || (pattern ? pattern.direction === side : false);
+      const fired = Boolean(pattern && sideMatches && score >= minScore);
+
+      if (minimal) return fired;
+
+      return {
+        fired,
+        status: fired ? 'fired' : score >= minScore * 0.75 ? 'approaching' : undefined,
+        value: score,
+        threshold: minScore,
+        unit: 'pts',
+        metric: 'MACD Div/Conv Score',
+        description: pattern
+          ? pattern.description
+          : `No MACD ${mode === 'all' ? 'Div/Conv' : mode} pattern ≥ ${minScore} pts`,
+        macd_pattern: pattern,
+      };
+    } catch (error) {
+      this.logger.debug(`MACD Div/Conv signal error: ${error instanceof Error ? error.message : String(error)}`);
+      return {
+        fired: false,
+        value: 0,
+        threshold: 65,
+        unit: 'pts',
+        metric: 'MACD Div/Conv Score',
+        description: 'Signal error',
+      };
+    }
+  }
+
+  /**
    * Premium MACD Fade Exit Signal. Matches Phase 5 of the institutional momentum pullback strategy.
    * Detects 2 consecutive contracting histogram bars or a complete direction/color reversal.
    */
@@ -3920,6 +4148,7 @@ export class SignalEngineService {
     pruneMapBySymbolPrefix(this.emaStableCache);
     pruneMapBySymbolPrefix(this.smaStableCache);
     pruneMapBySymbolPrefix(this.macdCache);
+    pruneMapBySymbolPrefix(this.macdDivCache);
     pruneMapBySymbolPrefix(this.supertrendCache);
   }
 
@@ -3933,6 +4162,7 @@ export class SignalEngineService {
     this.emaStableCache.clear();
     this.smaStableCache.clear();
     this.macdCache.clear();
+    this.macdDivCache.clear();
     this.supertrendCache.clear();
   }
 
@@ -3952,6 +4182,7 @@ export class SignalEngineService {
     purgeBacktestKeys(this.emaStableCache);
     purgeBacktestKeys(this.smaStableCache);
     purgeBacktestKeys(this.macdCache);
+    purgeBacktestKeys(this.macdDivCache);
     purgeBacktestKeys(this.supertrendCache);
   }
 }

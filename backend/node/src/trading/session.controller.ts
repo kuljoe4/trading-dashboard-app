@@ -103,6 +103,112 @@ export class SessionController {
     }
   }
 
+  @Get("klines")
+  async getKlines(
+    @Query("symbol") symbol?: string,
+    @Query("interval") interval?: string,
+    @Query("limit") limit?: string,
+    @Query("startTime") startTime?: string,
+    @Query("endTime") endTime?: string,
+  ) {
+    const cleanSymbol = String(symbol || "").trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{3,24}$/.test(cleanSymbol)) {
+      throw new BadRequestException("Invalid symbol parameter");
+    }
+    const ALLOWED_INTERVALS = new Set([
+      "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d",
+    ]);
+    const cleanInterval = String(interval || "15m").trim();
+    if (!ALLOWED_INTERVALS.has(cleanInterval)) {
+      throw new BadRequestException("Invalid kline interval");
+    }
+    const parsedLimit = limit !== undefined ? Number(limit) : 120;
+    const boundedLimit = Number.isFinite(parsedLimit)
+      ? Math.min(250, Math.max(20, Math.floor(parsedLimit)))
+      : 120;
+    const parsedStart = startTime !== undefined && startTime !== "" ? Number(startTime) : undefined;
+    const parsedEnd = endTime !== undefined && endTime !== "" ? Number(endTime) : undefined;
+    if (parsedStart !== undefined && (!Number.isFinite(parsedStart) || parsedStart <= 0)) {
+      throw new BadRequestException("Invalid startTime parameter");
+    }
+    if (parsedEnd !== undefined && (!Number.isFinite(parsedEnd) || parsedEnd <= 0)) {
+      throw new BadRequestException("Invalid endTime parameter");
+    }
+    return this.sessionService.getKlinesOnDemand({
+      symbol: cleanSymbol,
+      interval: cleanInterval,
+      limit: boundedLimit,
+      startTime: parsedStart,
+      endTime: parsedEnd,
+    });
+  }
+
+  @Get("macd-ranks")
+  getMacdRanks(
+    @Query("interval") interval?: string,
+    @Query("mode") mode?: string,
+    @Query("minScore") minScore?: string,
+    @Query("pivotWindow") pivotWindow?: string,
+    @Query("limit") limit?: string,
+    @Query("symbols") symbols?: string,
+  ) {
+    const ALLOWED_INTERVALS = new Set([
+      "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d",
+    ]);
+    const cleanInterval = String(interval || "15m").trim();
+    if (!ALLOWED_INTERVALS.has(cleanInterval)) {
+      throw new BadRequestException("Invalid kline interval");
+    }
+
+    const ALLOWED_MODES = new Set(["all", "both", "regular", "hidden", "convergence"]);
+    const cleanMode = String(mode || "all").trim().toLowerCase();
+    if (!ALLOWED_MODES.has(cleanMode)) {
+      throw new BadRequestException("Invalid MACD pattern mode");
+    }
+
+    const parsedMinScore = minScore !== undefined && minScore !== "" ? Number(minScore) : 50;
+    if (!Number.isFinite(parsedMinScore) || parsedMinScore < 0 || parsedMinScore > 100) {
+      throw new BadRequestException("Invalid minScore parameter (must be 0..100)");
+    }
+
+    const parsedPivot = pivotWindow !== undefined && pivotWindow !== "" ? Number(pivotWindow) : 3;
+    if (!Number.isFinite(parsedPivot) || parsedPivot < 2 || parsedPivot > 5) {
+      throw new BadRequestException("Invalid pivotWindow parameter (must be 2..5)");
+    }
+
+    const parsedLimit = limit !== undefined && limit !== "" ? Number(limit) : 25;
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 1) {
+      throw new BadRequestException("Invalid limit parameter");
+    }
+    const boundedLimit = Math.min(50, Math.max(1, Math.floor(parsedLimit)));
+
+    let cleanSymbols: string[] | undefined;
+    if (symbols !== undefined && String(symbols).trim() !== "") {
+      const parts = String(symbols)
+        .split(",")
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      if (parts.length > 50) {
+        throw new BadRequestException("Too many symbols requested (max 50)");
+      }
+      for (const s of parts) {
+        if (!/^[A-Z0-9_-]{3,24}$/.test(s)) {
+          throw new BadRequestException(`Invalid symbol parameter: ${s}`);
+        }
+      }
+      cleanSymbols = Array.from(new Set(parts));
+    }
+
+    return this.sessionService.getMacdRanksOnDemand({
+      interval: cleanInterval,
+      mode: cleanMode,
+      minScore: Math.round(parsedMinScore),
+      pivotWindow: Math.floor(parsedPivot),
+      limit: boundedLimit,
+      symbols: cleanSymbols,
+    });
+  }
+
   @Post("smart-optimizer/run")
   async runSmartOptimization(@Body() body: RunOptimizationDto) {
     // SEC-SENTINEL: Defense-in-depth validation of outer RunOptimizationDto payload
@@ -571,9 +677,9 @@ export class SessionController {
     const normalizedAction = action ? String(action).toLowerCase() : undefined;
     if (
       normalizedAction &&
-      !["promote", "demote", "all"].includes(normalizedAction)
+      !["promote", "demote", "config_change", "all"].includes(normalizedAction)
     ) {
-      throw new BadRequestException("Invalid action. Must be one of: promote, demote, all");
+      throw new BadRequestException("Invalid action. Must be one of: promote, demote, config_change, all");
     }
 
     if (strategyLabel !== undefined && strategyLabel !== "") {
@@ -590,7 +696,9 @@ export class SessionController {
       mode: normalizedMode === "all" ? undefined : normalizedMode,
       strategyLabel: strategyLabel?.trim() || undefined,
       action:
-        normalizedAction === "promote" || normalizedAction === "demote"
+        normalizedAction === "promote" ||
+        normalizedAction === "demote" ||
+        normalizedAction === "config_change"
           ? normalizedAction
           : undefined,
       limit: limit ?? 200,

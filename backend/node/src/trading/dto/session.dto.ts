@@ -219,11 +219,42 @@ export class PromotionMetricsSnapshotDto {
   rank?: number;
 }
 
+export class ConfigDiffItemDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  @Matches(/^[a-zA-Z0-9_.\-]+$/, { message: "field contains unsupported characters" })
+  field: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, { message: "label cannot contain HTML tags" })
+  label: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^(risk|exit|signals|scope)$/, { message: "category must be risk, exit, signals, or scope" })
+  category: "risk" | "exit" | "signals" | "scope";
+
+  @IsString()
+  @MaxLength(80)
+  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, { message: "before cannot contain HTML tags" })
+  before: string;
+
+  @IsString()
+  @MaxLength(80)
+  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, { message: "after cannot contain HTML tags" })
+  after: string;
+}
+
 export class CreatePromotionEventDto {
   @IsString()
   @IsNotEmpty()
-  @Matches(/^(promote|demote)$/, { message: "action must be 'promote' or 'demote'" })
-  action: "promote" | "demote";
+  @Matches(/^(promote|demote|config_change)$/, {
+    message: "action must be 'promote', 'demote', or 'config_change'",
+  })
+  action: "promote" | "demote" | "config_change";
 
   @IsString()
   @IsNotEmpty()
@@ -247,25 +278,29 @@ export class CreatePromotionEventDto {
   @Max(10)
   multiplier?: number;
 
+  @IsOptional()
   @IsNumber()
-  @Min(0.01)
+  @Min(0)
   @Max(100)
-  prev_risk_pct_per_trade: number;
+  prev_risk_pct_per_trade?: number;
 
+  @IsOptional()
   @IsNumber()
-  @Min(0.01)
+  @Min(0)
   @Max(100)
-  next_risk_pct_per_trade: number;
+  next_risk_pct_per_trade?: number;
 
+  @IsOptional()
   @IsNumber()
-  @Min(0.1)
+  @Min(0)
   @Max(100)
-  prev_max_total_risk_pct: number;
+  prev_max_total_risk_pct?: number;
 
+  @IsOptional()
   @IsNumber()
-  @Min(0.1)
+  @Min(0)
   @Max(100)
-  next_max_total_risk_pct: number;
+  next_max_total_risk_pct?: number;
 
   @IsOptional()
   @IsNumber()
@@ -292,8 +327,8 @@ export class CreatePromotionEventDto {
 
   @IsOptional()
   @IsString()
-  @Matches(/^(history|presets_modal|manual)$/)
-  source?: "history" | "presets_modal" | "manual";
+  @Matches(/^(history|presets_modal|config_modal|session_update|manual)$/)
+  source?: "history" | "presets_modal" | "config_modal" | "session_update" | "manual";
 
   @IsOptional()
   @IsNumber()
@@ -314,6 +349,26 @@ export class CreatePromotionEventDto {
   @Min(1577836800000) // 2020-01-01
   @Max(4102444800000) // 2100-01-01
   timestamp?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(1000)
+  edit_count?: number;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @Matches(/^(risk|exit|signals|scope)$/, { each: true })
+  @ArrayMaxSize(6)
+  categories?: Array<"risk" | "exit" | "signals" | "scope">;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ConfigDiffItemDto)
+  changes?: ConfigDiffItemDto[];
 
   @IsOptional()
   @IsObject()

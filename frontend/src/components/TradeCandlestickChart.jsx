@@ -1,0 +1,2397 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
+import {
+  CandlestickChart,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  RefreshCw,
+  X,
+  Eye,
+  EyeOff,
+  GripHorizontal,
+  Loader2,
+  AlertCircle,
+  GitCompareArrows,
+} from 'lucide-react';
+import { sessionAPI } from '../api/client';
+import { cn } from './ui/primitives';
+import {
+  INTERVAL_MS,
+  resolveChartIntervalForStrategy,
+  computeCandlestickIndicators,
+  computeMACD,
+  detectMacdDivConvPattern,
+  findNearestCandleIndex,
+  buildTradeChartMarkers,
+} from '../utils/candlestickIndicators';
+import { resolveStrategyConfig } from '../utils/strategyConfig.js';
+
+// Binance-authentic palette harmonized with dark trading terminal
+const BINANCE_UP = '#0ecb81';
+const BINANCE_DOWN = '#f6465d';
+const BINANCE_BG = '#0b0e11';
+const BINANCE_GRID = 'rgba(132, 142, 156, 0.11)';
+const BINANCE_AXIS_TEXT = '#848e9c';
+const BINANCE_CROSSHAIR = 'rgba(183, 189, 198, 0.45)';
+
+const QUICK_INTERVALS = ['1m', '5m', '15m', '1h', '4h', '1d'];
+
+const HEIGHT_PRESETS = [
+  { id: 'S', label: 'S', px: 240 },
+  { id: 'M', label: 'M', px: 320 },
+  { id: 'L', label: 'L', px: 420 },
+  { id: 'XL', label: 'XL', px: 520 },
+];
+const HEIGHT_STORAGE_KEY = 'trade_candlestick_height_v1';
+const MIN_CHART_HEIGHT = 200;
+const MAX_CHART_HEIGHT = 640;
+
+// Bounded module-level LRU cache (zero memory when unused, eliminates redundant REST calls)
+const KLINE_CACHE_MAX = 24;
+const LIVE_TTL_MS = 45_000;
+const HIST_TTL_MS = 10 * 60_000;
+const klineCache = new Map();
+
+function getCachedKlines(key, ttlMs) {
+  const entry = klineCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > ttlMs) {
+    klineCache.delete(key);
+    return null;
+  }
+  klineCache.delete(key);
+  klineCache.set(key, entry);
+  return entry;
+}
+
+function setCachedKlines(key, data) {
+  if (klineCache.has(key)) klineCache.delete(key);
+  klineCache.set(key, { ...data, ts: Date.now() });
+  while (klineCache.size > KLINE_CACHE_MAX) {
+    const oldestKey = klineCache.keys().next().value;
+    klineCache.delete(oldestKey);
+  }
+}
+
+function readStoredHeight(fallback = 320) {
+  try {
+    const raw = localStorage.getItem(HEIGHT_STORAGE_KEY);
+    const num = Number(raw);
+    if (Number.isFinite(num) && num >= MIN_CHART_HEIGHT && num <= MAX_CHART_HEIGHT) {
+      return Math.round(num);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function toTimestampMs(v) {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+  if (typeof v === 'string' && v.trim()) {
+    const parsed = Date.parse(v);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function formatAxisTime(ts, interval) {
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  if (interval === '1d') {
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (interval === '4h' || interval === '1h') {
+    return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+  }
+  return `${hh}:${mm}`;
+}
+
+function formatFullKlineTime(ts) {
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const da = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}/${mo}/${da} ${hh}:${mm}`;
+}
+
+function formatPricePrecise(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 10000) return n.toFixed(1);
+  if (abs >= 100) return n.toFixed(2);
+  if (abs >= 1) return n.toFixed(4);
+  if (abs >= 0.01) return n.toFixed(5);
+  return n.toPrecision(4);
+}
+
+function formatCompactVolume(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(2)}K`;
+  return n.toFixed(2);
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r = 3) {
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+  } else {
+    ctx.rect(x, y, w, h);
+  }
+}
+
+/**
+ * Ultra-smooth, Binance-style On-Demand HiDPI Dual-Canvas Candlestick Chart.
+ * - Strictly lazy-loaded & zero resources when closed.
+ * - Dual-layer canvas: Base layer renders candles/indicators/markers; Overlay layer
+ *   renders 60fps crosshair + axis price/time pills via RAF with ZERO React re-renders.
+ * - Top-of-chart Binance Kline Stats Overlay (Time, O/H/L/C, Change %, Amplitude %, Vol
+ *   + live hovered strategy indicator values) updates smoothly on cursor hover.
+ */
+export const TradeCandlestickChart = memo(function TradeCandlestickChart({
+  symbol,
+  trade = null,
+  opp = null,
+  strategyConfig = null,
+  contextLabel = '',
+  defaultHeight = 320,
+  macdPattern = null,
+  showDivConvDefault = false,
+  onClose = null,
+  className = '',
+}) {
+  const cleanSymbol = useMemo(
+    () => String(symbol || trade?.symbol || opp?.symbol || '').trim().toUpperCase(),
+    [symbol, trade?.symbol, opp?.symbol]
+  );
+
+  // Resolve full strategy config (variant + snapshot + explicit trade signals) so EVERY indicator used by the strategy renders
+  const rawMergedConfig = useMemo(() => {
+    let base = strategyConfig && typeof strategyConfig === 'object' ? strategyConfig : {};
+
+    // If trade belongs to a strategy variant and only root config was supplied, resolve that variant's signals & params
+    const tradeLabel = trade?.strategy_label;
+    if (
+      tradeLabel &&
+      Array.isArray(base.strategy_variants) &&
+      base.strategy_label !== tradeLabel
+    ) {
+      const matchedVariant = base.strategy_variants.find((v) => v?.strategy_label === tradeLabel);
+      if (matchedVariant) {
+        base = resolveStrategyConfig(base, matchedVariant);
+      }
+    }
+
+    const snapCfg =
+      trade?.entry_signal_snapshot?.config && typeof trade.entry_signal_snapshot.config === 'object'
+        ? trade.entry_signal_snapshot.config
+        : opp?.snapshotConfig && typeof opp.snapshotConfig === 'object'
+          ? opp.snapshotConfig
+          : null;
+
+    const tradeCfg =
+      trade?.strategy_config && typeof trade.strategy_config === 'object' ? trade.strategy_config : null;
+
+    const merged = {
+      ...base,
+      ...(snapCfg || {}),
+      ...(tradeCfg || {}),
+      signal_params: {
+        ...(base.signal_params || {}),
+        ...(snapCfg?.signal_params || {}),
+        ...(tradeCfg?.signal_params || {}),
+      },
+    };
+
+    // Supplement with any live/snapshot signal keys observed on the trade or opportunity
+    const extraEntrySignals = [
+      ...(Array.isArray(merged.enabled_signals) ? merged.enabled_signals : []),
+      ...(Array.isArray(trade?.entry_signal_snapshot?.signalResult?.firedSignals)
+        ? trade.entry_signal_snapshot.signalResult.firedSignals
+        : []),
+      ...Object.keys(trade?.entry_signal_snapshot?.signalResult?.details || {}),
+      ...Object.keys(trade?.signal_details || {}),
+      ...Object.keys(opp?.signalResult?.details || {}),
+    ].filter(Boolean);
+
+    const extraExitSignals = [
+      ...(Array.isArray(merged.exit_signals) ? merged.exit_signals : []),
+      ...Object.keys(trade?.exit_signals_status || {}),
+      ...Object.keys(opp?.exitSnapshot?.exitSignalsStatus || {}),
+    ].filter(Boolean);
+
+    if (extraEntrySignals.length > 0) {
+      merged.enabled_signals = Array.from(new Set(extraEntrySignals));
+    }
+    if (extraExitSignals.length > 0) {
+      merged.exit_signals = Array.from(new Set(extraExitSignals));
+    }
+
+    return merged;
+  }, [
+    strategyConfig,
+    trade?.strategy_label,
+    trade?.strategy_config,
+    trade?.entry_signal_snapshot,
+    trade?.signal_details,
+    trade?.exit_signals_status,
+    opp?.snapshotConfig,
+    opp?.signalResult?.details,
+    opp?.exitSnapshot?.exitSignalsStatus,
+  ]);
+
+  const indicatorConfigSignature = useMemo(() => {
+    try {
+      return JSON.stringify({
+        tf: rawMergedConfig.timeframe,
+        si: rawMergedConfig.scan_interval,
+        slb: rawMergedConfig.scan_lookback,
+        stf: rawMergedConfig.signal_timeframe,
+        ki: rawMergedConfig.kline_interval,
+        sft: rawMergedConfig.signal_timeframes,
+        as: rawMergedConfig.active_signals,
+        es: rawMergedConfig.entry_signals,
+        xs: rawMergedConfig.exit_signals,
+        en: rawMergedConfig.enabled_signals,
+        req: rawMergedConfig.required_signals,
+        sp: rawMergedConfig.signal_params,
+        htf: rawMergedConfig.htf_trend_enabled,
+        hef: rawMergedConfig.htf_ema_fast_period,
+        hes: rawMergedConfig.htf_ema_slow_period,
+        st: rawMergedConfig.supertrend_enabled,
+        stp: rawMergedConfig.supertrend_period,
+        stm: rawMergedConfig.supertrend_multiplier,
+        bb: rawMergedConfig.bollinger_enabled,
+        vw: rawMergedConfig.vwap_enabled,
+        ef: rawMergedConfig.ema_fast,
+        esl: rawMergedConfig.ema_slow,
+        ep: rawMergedConfig.ema_period,
+        mp: rawMergedConfig.ma_period,
+        mf: rawMergedConfig.macd_fast,
+        ms: rawMergedConfig.macd_slow,
+        msg: rawMergedConfig.macd_signal,
+        mdm: rawMergedConfig.macd_div_mode,
+        mdp: rawMergedConfig.macd_div_pivot_window,
+      });
+    } catch {
+      return '';
+    }
+  }, [rawMergedConfig]);
+
+  const effectiveConfigRef = useRef(rawMergedConfig);
+  const effectiveConfig = useMemo(() => {
+    effectiveConfigRef.current = rawMergedConfig;
+    return rawMergedConfig;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [indicatorConfigSignature]);
+
+  const strategyUsesDivConv = useMemo(() => {
+    const allSigs = [
+      ...(Array.isArray(effectiveConfig.active_signals) ? effectiveConfig.active_signals : []),
+      ...(Array.isArray(effectiveConfig.entry_signals) ? effectiveConfig.entry_signals : []),
+      ...(Array.isArray(effectiveConfig.exit_signals) ? effectiveConfig.exit_signals : []),
+      ...(Array.isArray(effectiveConfig.enabled_signals) ? effectiveConfig.enabled_signals : []),
+    ];
+    return allSigs.some((s) => /macd_(divergence|convergence)/i.test(String(s || '')));
+  }, [effectiveConfig]);
+
+  const strategyDefaultInterval = useMemo(
+    () => macdPattern?.interval || resolveChartIntervalForStrategy(effectiveConfig, trade?.strategy_config ? { strategy_config: trade.strategy_config } : null),
+    [effectiveConfig, macdPattern?.interval, trade?.strategy_config]
+  );
+
+  const [interval, setIntervalState] = useState(strategyDefaultInterval);
+  const [rawCandles, setRawCandles] = useState([]);
+  const [source, setSource] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Height customization (persisted)
+  const [chartHeight, setChartHeight] = useState(() => readStoredHeight(defaultHeight));
+  const [isResizing, setIsResizing] = useState(false);
+
+  // Clean visibility toggles
+  const [disabledOverlays, setDisabledOverlays] = useState(() => ({}));
+  const [showOscillator, setShowOscillator] = useState(true);
+  const [showMarkers, setShowMarkers] = useState(true);
+  const [showDivConv, setShowDivConv] = useState(
+    () => Boolean(macdPattern || showDivConvDefault || strategyUsesDivConv)
+  );
+
+  // Auto-enable Div/Conv overlay whenever user drills in from a ranked MACD Div/Conv symbol
+  useEffect(() => {
+    if (macdPattern) {
+      setShowDivConv(true);
+      setShowOscillator(true);
+      if (macdPattern.interval && INTERVAL_MS[macdPattern.interval]) {
+        setIntervalState(macdPattern.interval);
+      }
+    }
+  }, [macdPattern]);
+
+  // Visible candle slice [start, end]
+  const [viewRange, setViewRange] = useState({ start: 0, end: 0 });
+  const [containerWidth, setContainerWidth] = useState(0);
+
+  // Dual-canvas & RAF refs (ZERO React state churn during cursor movement or touch gestures!)
+  const containerRef = useRef(null);
+  const baseCanvasRef = useRef(null);
+  const overlayCanvasRef = useRef(null);
+  const scaleRef = useRef(null);
+  const viewRangeRef = useRef(viewRange);
+  viewRangeRef.current = viewRange;
+  const hoverStateRef = useRef({ active: false, idx: -1, x: 0, y: 0 });
+  const rafIdRef = useRef(0);
+  const dragRef = useRef({ active: false, startX: 0, origStart: 0, origEnd: 0, origSlotW: 8 });
+  const touchGestureRef = useRef({
+    mode: 'idle', // 'idle' | 'undecided' | 'pan' | 'pinch' | 'scroll' | 'crosshair'
+    startX: 0,
+    startY: 0,
+    origStart: 0,
+    origEnd: 0,
+    origSlotW: 8,
+    pinchStartDist: 0,
+    pinchStartMidX: 0,
+    pinchAnchorRatio: 0.5,
+    holdTimer: 0,
+    lastTapTs: 0,
+  });
+  const resizeRef = useRef({ active: false, startY: 0, startHeight: 320 });
+
+  // Direct DOM refs for 60fps Binance top-of-chart OHLCV + Indicator stats overlay
+  const statTimeRef = useRef(null);
+  const statORef = useRef(null);
+  const statHRef = useRef(null);
+  const statLRef = useRef(null);
+  const statCRef = useRef(null);
+  const statChgRef = useRef(null);
+  const statAmpRef = useRef(null);
+  const statVolRef = useRef(null);
+  const indValRefs = useRef(new Map());
+  const oscValRef = useRef(null);
+
+  useEffect(() => {
+    setIntervalState(strategyDefaultInterval);
+  }, [cleanSymbol, strategyDefaultInterval]);
+
+  // Extract strictly primitive window parameters so live WebSocket ticks NEVER abort/restart kline fetches!
+  const exitTs = toTimestampMs(trade?.exit_ts_ms ?? trade?.exit_ts ?? trade?.closed_at);
+  const entryTs = toTimestampMs(trade?.entry_ts_ms ?? trade?.entry_ts ?? trade?.created_at);
+  const isSnapshot = Boolean(!trade && opp?.is_snapshot);
+  const snapTs = isSnapshot ? toTimestampMs(opp?.snapshot_ts ?? opp?.ts ?? opp?.timestamp) : null;
+  const isHistorical = Boolean(exitTs) || Boolean(isSnapshot && snapTs);
+
+  const stepMs = INTERVAL_MS[interval] || 900_000;
+  const endTime = exitTs
+    ? exitTs + 15 * stepMs
+    : isSnapshot && snapTs
+      ? snapTs + 12 * stepMs
+      : undefined;
+
+  const fetchLimit =
+    entryTs && exitTs && exitTs > entryTs
+      ? Math.min(220, Math.max(100, Math.ceil((exitTs - entryTs) / stepMs) + 45))
+      : 120;
+
+  // Keep latest anchor/live price in a ref so it never retriggers REST fetches
+  const livePriceCandidate = Number(
+    trade?.exit_price ??
+      trade?.current_price ??
+      trade?.mark_price ??
+      trade?.entry_price ??
+      opp?.price ??
+      opp?.current_price ??
+      macdPattern?.price ??
+      0
+  );
+  const anchorPriceRef = useRef(undefined);
+  anchorPriceRef.current =
+    Number.isFinite(livePriceCandidate) && livePriceCandidate > 0 ? livePriceCandidate : undefined;
+
+  // On-demand kline fetch with bounded LRU cache & AbortController (strictly primitive deps — ZERO tick loops!)
+  useEffect(() => {
+    if (!cleanSymbol || cleanSymbol === '---') {
+      setRawCandles([]);
+      setLoading(false);
+      return;
+    }
+
+    const bucketEnd = endTime ? Math.floor(endTime / 60_000) : 'live';
+    const cacheKey = `${cleanSymbol}|${interval}|${fetchLimit}|${bucketEnd}`;
+    const ttl = isHistorical ? HIST_TTL_MS : LIVE_TTL_MS;
+
+    if (refreshTick === 0) {
+      const cached = getCachedKlines(cacheKey, ttl);
+      if (cached && Array.isArray(cached.candles) && cached.candles.length > 0) {
+        setRawCandles(cached.candles);
+        setSource(cached.source || 'cache');
+        setLoading(false);
+        setError(null);
+        return;
+      }
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    setLoading(true);
+    setError(null);
+
+    const anchorHint = anchorPriceRef.current;
+
+    sessionAPI
+      .getKlines(
+        {
+          symbol: cleanSymbol,
+          interval,
+          limit: fetchLimit,
+          ...(endTime ? { endTime } : {}),
+          ...(anchorHint ? { anchorPrice: anchorHint } : {}),
+        },
+        { signal: controller.signal }
+      )
+      .then((res) => {
+        if (!active) return;
+        // Unwrap Axios response envelope cleanly (res.data) while supporting direct payloads
+        const payload = res?.data && typeof res.data === 'object' ? res.data : res;
+        const list = Array.isArray(payload?.candles) ? payload.candles : [];
+        if (list.length > 0) {
+          setCachedKlines(cacheKey, { candles: list, source: payload?.source || 'cache' });
+        }
+        setRawCandles(list);
+        setSource(payload?.source || 'cache');
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (
+          !active ||
+          err?.name === 'AbortError' ||
+          err?.name === 'CanceledError' ||
+          err?.code === 'ERR_CANCELED'
+        ) {
+          return;
+        }
+        setError(err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Unable to load candles');
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [cleanSymbol, interval, isHistorical, endTime, fetchLimit, refreshTick]);
+
+  // Smooth zero-network live last-candle tick sync (keeps rightmost candle moving like Binance without refetching)
+  const liveTickPrice = !isHistorical
+    ? Number(trade?.current_price ?? trade?.mark_price ?? opp?.price ?? opp?.current_price ?? 0)
+    : 0;
+
+  const candles = useMemo(() => {
+    if (
+      isHistorical ||
+      rawCandles.length === 0 ||
+      !Number.isFinite(liveTickPrice) ||
+      liveTickPrice <= 0
+    ) {
+      return rawCandles;
+    }
+    const last = rawCandles[rawCandles.length - 1];
+    if (!last || last.close === liveTickPrice) return rawCandles;
+    // Ignore stale/mismatched prices that deviate >25% from the candle close
+    if (last.close > 0 && Math.abs(liveTickPrice - last.close) / last.close > 0.25) {
+      return rawCandles;
+    }
+    const next = rawCandles.slice();
+    next[next.length - 1] = {
+      ...last,
+      close: liveTickPrice,
+      high: Math.max(last.high, liveTickPrice),
+      low: Math.min(last.low, liveTickPrice),
+    };
+    return next;
+  }, [rawCandles, isHistorical, liveTickPrice]);
+
+  // O(N) indicator math for ONLY the strategy's configured indicators
+  const baseIndicators = useMemo(
+    () => computeCandlestickIndicators(candles, effectiveConfig),
+    [candles, effectiveConfig]
+  );
+
+  // On-demand MACD sub-pane + Divergence/Convergence pattern (ZERO cost when showDivConv is false!)
+  const { indicators, activeDivConvPattern } = useMemo(() => {
+    if (!showDivConv || candles.length < 28) {
+      return { indicators: baseIndicators, activeDivConvPattern: null };
+    }
+
+    const sp = effectiveConfig?.signal_params || {};
+    const fast = Number(sp.macd_fast ?? effectiveConfig?.macd_fast ?? 12) || 12;
+    const slow = Number(sp.macd_slow ?? effectiveConfig?.macd_slow ?? 26) || 26;
+    const sig = Number(sp.macd_signal ?? effectiveConfig?.macd_signal ?? 9) || 9;
+
+    const macdOsc =
+      baseIndicators.oscillator?.type === 'macd'
+        ? baseIndicators.oscillator
+        : {
+            id: `macd-${fast}-${slow}-${sig}`,
+            type: 'macd',
+            fast,
+            slow,
+            signal: sig,
+            label: `MACD (${fast},${slow},${sig})`,
+            ...computeMACD(candles.map((c) => Number(c.close)), fast, slow, sig),
+          };
+
+    let resolvedPattern = null;
+
+    // Prefer passed-in ranked pattern when symbol + interval align cleanly onto loaded candles
+    if (
+      macdPattern &&
+      macdPattern.pivot1 &&
+      macdPattern.pivot2 &&
+      (!macdPattern.symbol || String(macdPattern.symbol).toUpperCase() === cleanSymbol) &&
+      (!macdPattern.interval || macdPattern.interval === interval)
+    ) {
+      const p1Idx = findNearestCandleIndex(candles, macdPattern.pivot1.time);
+      const p2Idx = findNearestCandleIndex(candles, macdPattern.pivot2.time);
+      if (p1Idx >= 0 && p2Idx > p1Idx && p2Idx < candles.length) {
+        const m1 = macdOsc.macdLine[p1Idx];
+        const m2 = macdOsc.macdLine[p2Idx];
+        resolvedPattern = {
+          ...macdPattern,
+          pivot1: {
+            ...macdPattern.pivot1,
+            index: p1Idx,
+            price: Number.isFinite(macdPattern.pivot1.price)
+              ? macdPattern.pivot1.price
+              : macdPattern.direction === 'LONG'
+                ? candles[p1Idx].low
+                : candles[p1Idx].high,
+            macd: Number.isFinite(m1) ? m1 : macdPattern.pivot1.macd,
+          },
+          pivot2: {
+            ...macdPattern.pivot2,
+            index: p2Idx,
+            price: Number.isFinite(macdPattern.pivot2.price)
+              ? macdPattern.pivot2.price
+              : macdPattern.direction === 'LONG'
+                ? candles[p2Idx].low
+                : candles[p2Idx].high,
+            macd: Number.isFinite(m2) ? m2 : macdPattern.pivot2.macd,
+          },
+        };
+      }
+    }
+
+    if (!resolvedPattern) {
+      const closedCount = !isHistorical && candles.length > 34 ? candles.length - 1 : candles.length;
+      const evalCandles = candles.slice(0, closedCount);
+      resolvedPattern = detectMacdDivConvPattern(
+        evalCandles,
+        {
+          macdLine: macdOsc.macdLine.slice(0, closedCount),
+          signalLine: macdOsc.signalLine.slice(0, closedCount),
+          histogram: macdOsc.histogram.slice(0, closedCount),
+        },
+        {
+          mode: sp.macd_div_mode || effectiveConfig?.macd_div_mode || 'all',
+          pivotWindow: Number(sp.macd_div_pivot_window ?? effectiveConfig?.macd_div_pivot_window ?? 3) || 3,
+          preferredSide: 'BOTH',
+        }
+      );
+    }
+
+    return {
+      indicators: {
+        overlays: baseIndicators.overlays,
+        oscillator: macdOsc,
+      },
+      activeDivConvPattern: resolvedPattern,
+    };
+  }, [showDivConv, candles, baseIndicators, effectiveConfig, macdPattern, cleanSymbol, interval, isHistorical]);
+
+  // Clean trade/snapshot price levels & directional markers (keyed on stable primitives, not volatile refs)
+  const markers = useMemo(
+    () => buildTradeChartMarkers({ trade, opp, candles }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      candles,
+      trade?.id,
+      trade?.direction,
+      trade?.side,
+      trade?.entry_price,
+      trade?.exit_price,
+      trade?.current_sl,
+      trade?.sl_price,
+      trade?.sl,
+      trade?.initial_sl,
+      trade?.tp_price,
+      trade?.tp,
+      trade?.pnl,
+      trade?.exit_reason,
+      entryTs,
+      exitTs,
+      isSnapshot,
+      snapTs,
+      opp?.direction,
+      opp?.sl_price,
+      opp?.tp_price,
+      opp?.signal_triggered,
+    ]
+  );
+
+  const computeDefaultRange = useCallback((list, pinList) => {
+    const n = list.length;
+    if (n === 0) return { start: 0, end: 0 };
+    if (n <= 75) return { start: 0, end: n - 1 };
+
+    const pinIndices = (pinList || [])
+      .map((p) => p.index)
+      .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < n);
+
+    if (pinIndices.length > 0) {
+      const minPin = Math.min(...pinIndices);
+      const maxPin = Math.max(...pinIndices);
+      const span = maxPin - minPin + 1;
+      const desired = Math.min(n, Math.max(68, span + 32));
+      const padRight = Math.max(10, Math.round((desired - span) * 0.35));
+      let end = Math.min(n - 1, maxPin + padRight);
+      let start = Math.max(0, end - desired + 1);
+      end = Math.min(n - 1, start + desired - 1);
+      return { start, end };
+    }
+
+    return { start: Math.max(0, n - 75), end: n - 1 };
+  }, []);
+
+  // Only reset pan/zoom when the actual candle dataset identity changes (NEVER on live tick updates!)
+  const datasetIdentity =
+    rawCandles.length > 0
+      ? `${cleanSymbol}|${interval}|${rawCandles.length}|${rawCandles[0].time}|${rawCandles[rawCandles.length - 1].time}`
+      : `${cleanSymbol}|${interval}|0`;
+
+  const markersPinsRef = useRef(markers.pins);
+  markersPinsRef.current = markers.pins;
+  const rawCandlesRef = useRef(rawCandles);
+  rawCandlesRef.current = rawCandles;
+
+  useEffect(() => {
+    setViewRange(computeDefaultRange(rawCandlesRef.current, markersPinsRef.current));
+    hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
+  }, [datasetIdentity, computeDefaultRange]);
+
+  // Observe container width for crisp HiDPI rendering
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.floor(el.getBoundingClientRect().width);
+      if (w > 0) setContainerWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const updateHeight = useCallback((nextPx) => {
+    const clamped = Math.max(MIN_CHART_HEIGHT, Math.min(MAX_CHART_HEIGHT, Math.round(nextPx)));
+    setChartHeight(clamped);
+    try {
+      localStorage.setItem(HEIGHT_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Bottom drag-resize handle
+  const handleResizeStart = useCallback(
+    (e) => {
+      e.preventDefault();
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      resizeRef.current = { active: true, startY: clientY, startHeight: chartHeight };
+      setIsResizing(true);
+
+      const onMove = (ev) => {
+        if (!resizeRef.current.active) return;
+        const y = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        const delta = y - resizeRef.current.startY;
+        const clamped = Math.max(
+          MIN_CHART_HEIGHT,
+          Math.min(MAX_CHART_HEIGHT, Math.round(resizeRef.current.startHeight + delta))
+        );
+        setChartHeight(clamped);
+      };
+
+      const onUp = () => {
+        if (!resizeRef.current.active) return;
+        resizeRef.current.active = false;
+        setIsResizing(false);
+        setChartHeight((curr) => {
+          try {
+            localStorage.setItem(HEIGHT_STORAGE_KEY, String(curr));
+          } catch {
+            // ignore
+          }
+          return curr;
+        });
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        window.removeEventListener('touchmove', onMove);
+        window.removeEventListener('touchend', onUp);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      window.addEventListener('touchmove', onMove, { passive: true });
+      window.addEventListener('touchend', onUp);
+    },
+    [chartHeight]
+  );
+
+  const handleZoom = useCallback(
+    (factor, anchorIdxOverride = null) => {
+      const n = candles.length;
+      if (n < 10) return;
+      setViewRange((prev) => {
+        const curSpan = Math.max(12, prev.end - prev.start + 1);
+        const nextSpan = Math.max(16, Math.min(n, Math.round(curSpan * factor)));
+        const anchor =
+          anchorIdxOverride !== null
+            ? anchorIdxOverride
+            : hoverStateRef.current.active && hoverStateRef.current.idx >= 0
+              ? hoverStateRef.current.idx
+              : Math.round((prev.start + prev.end) / 2);
+        const ratio = (anchor - prev.start) / Math.max(1, curSpan - 1);
+        let start = Math.round(anchor - ratio * (nextSpan - 1));
+        let end = start + nextSpan - 1;
+        if (end >= n) {
+          end = n - 1;
+          start = Math.max(0, end - nextSpan + 1);
+        }
+        if (start < 0) {
+          start = 0;
+          end = Math.min(n - 1, nextSpan - 1);
+        }
+        return { start, end };
+      });
+    },
+    [candles.length]
+  );
+
+  const handleResetView = useCallback(() => {
+    setViewRange(computeDefaultRange(candles, markers.pins));
+  }, [candles, markers.pins, computeDefaultRange]);
+
+  const hasOscillator = Boolean(indicators.oscillator && showOscillator);
+
+  // Plot geometry: generous all-around breathing room (stats & indicators sit in their own header band above canvas)
+  const layout = useMemo(() => {
+    const padLeft = containerWidth < 460 ? 12 : 16;
+    const padRight = containerWidth < 460 ? 60 : 72;
+    const padTop = 18;
+    const padBottom = 26;
+    const oscGap = hasOscillator ? 14 : 0;
+    const oscHeight = hasOscillator ? Math.max(48, Math.min(76, Math.round(chartHeight * 0.22))) : 0;
+    const plotW = Math.max(80, containerWidth - padLeft - padRight);
+    const priceH = Math.max(90, chartHeight - padTop - padBottom - oscGap - oscHeight);
+    const oscTop = padTop + priceH + oscGap;
+    return { padLeft, padRight, padTop, padBottom, plotW, priceH, oscTop, oscHeight };
+  }, [containerWidth, chartHeight, hasOscillator]);
+
+  // Direct DOM updater for 60fps Binance top-of-chart OHLCV + Indicator stats overlay (0 React re-renders)
+  const updateStatsOverlayDOM = useCallback(
+    (idx) => {
+      const targetIdx = idx >= 0 && idx < candles.length ? idx : candles.length - 1;
+      const c = targetIdx >= 0 ? candles[targetIdx] : null;
+      if (!c) return;
+
+      const isUp = c.close >= c.open;
+      const toneClass = isUp ? 'text-[#0ecb81]' : 'text-[#f6465d]';
+      const chgPct = c.open > 0 ? ((c.close - c.open) / c.open) * 100 : 0;
+      const ampPct = c.low > 0 ? ((c.high - c.low) / c.low) * 100 : 0;
+
+      if (statTimeRef.current) statTimeRef.current.textContent = formatFullKlineTime(c.time);
+      if (statORef.current) {
+        statORef.current.textContent = formatPricePrecise(c.open);
+        statORef.current.className = toneClass;
+      }
+      if (statHRef.current) {
+        statHRef.current.textContent = formatPricePrecise(c.high);
+        statHRef.current.className = toneClass;
+      }
+      if (statLRef.current) {
+        statLRef.current.textContent = formatPricePrecise(c.low);
+        statLRef.current.className = toneClass;
+      }
+      if (statCRef.current) {
+        statCRef.current.textContent = formatPricePrecise(c.close);
+        statCRef.current.className = toneClass;
+      }
+      if (statChgRef.current) {
+        statChgRef.current.textContent = `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
+        statChgRef.current.className = toneClass;
+      }
+      if (statAmpRef.current) {
+        statAmpRef.current.textContent = `${ampPct.toFixed(2)}%`;
+      }
+      if (statVolRef.current) {
+        statVolRef.current.textContent = formatCompactVolume(c.volume);
+      }
+
+      // Update hovered indicator values
+      for (let i = 0; i < indicators.overlays.length; i++) {
+        const ov = indicators.overlays[i];
+        const el = indValRefs.current.get(ov.id);
+        if (!el) continue;
+        if (ov.type === 'bollinger') {
+          const u = ov.upper?.[targetIdx];
+          const m = ov.middle?.[targetIdx];
+          const l = ov.lower?.[targetIdx];
+          el.textContent =
+            Number.isFinite(u) && Number.isFinite(m) && Number.isFinite(l)
+              ? `UP ${formatPricePrecise(u)} · MB ${formatPricePrecise(m)} · DN ${formatPricePrecise(l)}`
+              : '—';
+        } else if (ov.type === 'donchian') {
+          const u = ov.upper?.[targetIdx];
+          const l = ov.lower?.[targetIdx];
+          el.textContent =
+            Number.isFinite(u) && Number.isFinite(l)
+              ? `H ${formatPricePrecise(u)} · L ${formatPricePrecise(l)}`
+              : '—';
+        } else if (ov.type === 'supertrend') {
+          const v = ov.values?.[targetIdx];
+          el.textContent = Number.isFinite(v) ? formatPricePrecise(v) : '—';
+        } else {
+          const v = ov.series?.[targetIdx];
+          el.textContent = Number.isFinite(v) ? formatPricePrecise(v) : '—';
+        }
+      }
+
+      if (oscValRef.current && indicators.oscillator) {
+        const osc = indicators.oscillator;
+        if (osc.type === 'rsi') {
+          const v = osc.series?.[targetIdx];
+          oscValRef.current.textContent = Number.isFinite(v) ? v.toFixed(1) : '—';
+        } else if (osc.type === 'macd') {
+          const m = osc.macdLine?.[targetIdx];
+          const s = osc.signalLine?.[targetIdx];
+          const h = osc.histogram?.[targetIdx];
+          oscValRef.current.textContent =
+            Number.isFinite(m) && Number.isFinite(s)
+              ? `DIF ${m.toFixed(3)} · DEA ${s.toFixed(3)} · H ${(h || 0).toFixed(3)}`
+              : '—';
+        }
+      }
+    },
+    [candles, indicators]
+  );
+
+  // Paint lightweight 60fps Overlay Layer (Crosshair + exact Y Price Pill + exact X Time Pill)
+  const paintOverlay = useCallback(() => {
+    const canvas = overlayCanvasRef.current;
+    const sc = scaleRef.current;
+    if (!canvas || !sc || containerWidth <= 0) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.floor(containerWidth * dpr);
+    const targetH = Math.floor(chartHeight * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, containerWidth, chartHeight);
+
+    const hv = hoverStateRef.current;
+    if (!hv.active || hv.idx < sc.start || hv.idx > sc.end) {
+      ctx.restore();
+      return;
+    }
+
+    const { padLeft, padRight, padTop, plotW, priceH, oscTop, oscHeight, pMin, pMax, start, slotW } = sc;
+    const c = candles[hv.idx];
+    if (!c) {
+      ctx.restore();
+      return;
+    }
+
+    const bottomY = hasOscillator ? oscTop + oscHeight : padTop + priceH;
+    const cx = Math.round(padLeft + (hv.idx - start + 0.5) * slotW) + 0.5;
+    const clampedY = Math.max(padTop, Math.min(padTop + priceH, hv.y));
+    const cy = Math.round(clampedY) + 0.5;
+
+    // 1. Crisp Binance dashed vertical & horizontal crosshair lines
+    ctx.strokeStyle = BINANCE_CROSSHAIR;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(cx, padTop);
+    ctx.lineTo(cx, bottomY);
+    if (hv.y >= padTop && hv.y <= padTop + priceH) {
+      ctx.moveTo(padLeft, cy);
+      ctx.lineTo(padLeft + plotW, cy);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 2. Highlight dot on candle close
+    const closeY = padTop + ((pMax - c.close) / Math.max(1e-12, pMax - pMin)) * priceH;
+    ctx.fillStyle = c.close >= c.open ? BINANCE_UP : BINANCE_DOWN;
+    ctx.beginPath();
+    ctx.arc(cx, closeY, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3. Binance Right-Axis Cursor Price Pill
+    if (hv.y >= padTop && hv.y <= padTop + priceH) {
+      const hoverPrice = pMax - ((clampedY - padTop) / priceH) * (pMax - pMin);
+      const pillX = padLeft + plotW + 1;
+      const pillW = padRight - 2;
+      const pillH = 17;
+      ctx.fillStyle = '#2b3139';
+      ctx.strokeStyle = '#474d57';
+      ctx.lineWidth = 1;
+      drawRoundedRect(ctx, pillX, cy - pillH / 2, pillW, pillH, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#eaecef';
+      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(formatPricePrecise(hoverPrice), pillX + 4, cy + 0.5);
+    }
+
+    // 4. Binance Bottom-Axis Cursor Time Pill
+    const timeStr = formatFullKlineTime(c.time).slice(5); // MM/DD HH:MM
+    ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const tw = ctx.measureText(timeStr).width + 12;
+    const tx = Math.max(padLeft, Math.min(padLeft + plotW - tw, cx - tw / 2));
+    const ty = bottomY + 3;
+    ctx.fillStyle = '#2b3139';
+    ctx.strokeStyle = '#474d57';
+    ctx.lineWidth = 1;
+    drawRoundedRect(ctx, tx, ty, tw, 16, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#eaecef';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(timeStr, tx + tw / 2, ty + 8.5);
+
+    ctx.restore();
+  }, [candles, containerWidth, chartHeight, hasOscillator]);
+
+  // Paint Base Canvas Layer (Grid, Volume, Indicators, Candles, Last Price Line, Markers, Oscillator)
+  useEffect(() => {
+    const canvas = baseCanvasRef.current;
+    if (!canvas || containerWidth <= 0 || candles.length === 0) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(containerWidth * dpr);
+    canvas.height = Math.floor(chartHeight * dpr);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = BINANCE_BG;
+    ctx.fillRect(0, 0, containerWidth, chartHeight);
+
+    const { padLeft, padRight, padTop, plotW, priceH, oscTop, oscHeight } = layout;
+    const n = candles.length;
+    const start = Math.max(0, Math.min(viewRange.start, n - 1));
+    const end = Math.max(start, Math.min(viewRange.end, n - 1));
+    const visCount = Math.max(1, end - start + 1);
+    // Reserve smooth Binance-style right-side whitespace between the last candle and the right price axis
+    // (fades out cleanly 1 bar at a time as the user pans left into history — zero jump)
+    const rightPadBars = Math.max(4, Math.min(8, Math.round(visCount * 0.09)));
+    const rightGapSlots = Math.max(0, rightPadBars - (n - 1 - end));
+    const slotW = plotW / (visCount + rightGapSlots);
+    const bodyW = Math.max(2, Math.min(13, Math.floor(slotW * 0.68)));
+
+    let minP = Infinity;
+    let maxP = -Infinity;
+    let maxVol = 0;
+
+    for (let i = start; i <= end; i++) {
+      const c = candles[i];
+      if (c.low < minP) minP = c.low;
+      if (c.high > maxP) maxP = c.high;
+      if (c.volume > maxVol) maxVol = c.volume;
+    }
+
+    const activeOverlays = indicators.overlays.filter((ov) => !disabledOverlays[ov.id]);
+    for (let o = 0; o < activeOverlays.length; o++) {
+      const ov = activeOverlays[o];
+      const seriesList =
+        ov.type === 'bollinger' || ov.type === 'donchian'
+          ? [ov.upper, ov.lower]
+          : ov.type === 'supertrend'
+            ? [ov.values]
+            : [ov.series];
+      for (let s = 0; s < seriesList.length; s++) {
+        const arr = seriesList[s];
+        if (!arr) continue;
+        for (let i = start; i <= end; i++) {
+          const v = arr[i];
+          if (v !== null && v !== undefined && Number.isFinite(v)) {
+            if (v < minP) minP = v;
+            if (v > maxP) maxP = v;
+          }
+        }
+      }
+    }
+
+    const midCandle = (minP + maxP) / 2;
+    if (showMarkers && markers.levels.length > 0 && Number.isFinite(midCandle) && midCandle > 0) {
+      for (let i = 0; i < markers.levels.length; i++) {
+        const lp = markers.levels[i].price;
+        if (Math.abs(lp - midCandle) / midCandle <= 0.18) {
+          if (lp < minP) minP = lp;
+          if (lp > maxP) maxP = lp;
+        }
+      }
+    }
+
+    if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
+      const ref = Number.isFinite(minP) && minP > 0 ? minP : 100;
+      minP = ref * 0.99;
+      maxP = ref * 1.01;
+    }
+
+    const pricePad = (maxP - minP) * 0.14;
+    const pMin = minP - pricePad;
+    const pMax = maxP + pricePad;
+    const pRange = Math.max(1e-12, pMax - pMin);
+
+    // Save scale projection for zero-overhead 60fps overlay crosshair
+    scaleRef.current = {
+      padLeft,
+      padRight,
+      padTop,
+      plotW,
+      priceH,
+      oscTop,
+      oscHeight,
+      pMin,
+      pMax,
+      start,
+      end,
+      slotW,
+    };
+
+    const xOf = (idx) => padLeft + (idx - start + 0.5) * slotW;
+    const yOf = (val) => padTop + ((pMax - val) / pRange) * priceH;
+
+    // 1. Subtle right-axis divider & Binance grid
+    const axisX = Math.round(padLeft + plotW) + 0.5;
+    const bottomY = hasOscillator ? oscTop + oscHeight : padTop + priceH;
+    ctx.strokeStyle = 'rgba(132, 142, 156, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(axisX, 0);
+    ctx.lineTo(axisX, bottomY);
+    ctx.moveTo(padLeft, Math.round(bottomY) + 0.5);
+    ctx.lineTo(containerWidth, Math.round(bottomY) + 0.5);
+    ctx.stroke();
+
+    const gridRows = priceH < 180 ? 4 : 5;
+    ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textBaseline = 'middle';
+
+    for (let g = 0; g <= gridRows; g++) {
+      const frac = g / gridRows;
+      const y = Math.round(padTop + frac * priceH) + 0.5;
+      const priceVal = pMax - frac * pRange;
+
+      ctx.strokeStyle = BINANCE_GRID;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, y);
+      ctx.lineTo(padLeft + plotW, y);
+      ctx.stroke();
+
+      ctx.fillStyle = BINANCE_AXIS_TEXT;
+      ctx.textAlign = 'left';
+      ctx.fillText(formatPricePrecise(priceVal), padLeft + plotW + 6, y);
+    }
+
+    // 2. Vertical time grid & bottom ticks
+    const xTicks = Math.max(3, Math.min(7, Math.floor(plotW / 92)));
+    const tickStep = Math.max(1, Math.floor(visCount / xTicks));
+    const timeAxisY = bottomY + 12;
+
+    for (let idx = start; idx <= end; idx += tickStep) {
+      const x = Math.round(xOf(idx)) + 0.5;
+      ctx.strokeStyle = 'rgba(132, 142, 156, 0.06)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padTop);
+      ctx.lineTo(x, bottomY);
+      ctx.stroke();
+
+      ctx.fillStyle = BINANCE_AXIS_TEXT;
+      ctx.textAlign = 'center';
+      ctx.fillText(formatAxisTime(candles[idx].time, interval), x, timeAxisY);
+    }
+
+    // 3. Subtle Entry <-> Exit shaded P&L band for closed trades
+    if (showMarkers) {
+      const entryPin = markers.pins.find((p) => p.kind === 'entry');
+      const exitPin = markers.pins.find((p) => p.kind === 'exit');
+      if (entryPin && exitPin) {
+        const i1 = Math.max(start, Math.min(entryPin.index, exitPin.index));
+        const i2 = Math.min(end, Math.max(entryPin.index, exitPin.index));
+        if (i2 >= i1) {
+          const x1 = xOf(i1) - slotW * 0.35;
+          const x2 = xOf(i2) + slotW * 0.35;
+          const y1 = Math.max(padTop, Math.min(padTop + priceH, yOf(entryPin.price)));
+          const y2 = Math.max(padTop, Math.min(padTop + priceH, yOf(exitPin.price)));
+          const isWin = Number(trade?.pnl || 0) >= 0;
+          ctx.fillStyle = isWin ? 'rgba(14, 203, 129, 0.07)' : 'rgba(246, 70, 93, 0.07)';
+          ctx.fillRect(x1, Math.min(y1, y2), Math.max(4, x2 - x1), Math.max(2, Math.abs(y2 - y1)));
+        }
+      }
+    }
+
+    // 4. Subtle Volume Histogram (bottom 15% of price pane)
+    if (maxVol > 0) {
+      const volMaxH = Math.max(14, priceH * 0.15);
+      const volBaseY = padTop + priceH;
+      for (let i = start; i <= end; i++) {
+        const c = candles[i];
+        const vh = (c.volume / maxVol) * volMaxH;
+        const x = xOf(i);
+        ctx.fillStyle = c.close >= c.open ? 'rgba(14, 203, 129, 0.2)' : 'rgba(246, 70, 93, 0.2)';
+        ctx.fillRect(x - bodyW / 2, volBaseY - vh, bodyW, vh);
+      }
+    }
+
+    // 5. Strategy Indicator Overlays (clipped to price pane)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padLeft, padTop, plotW, priceH);
+    ctx.clip();
+
+    const drawLine = (arr, color, width = 1.35, dashed = false) => {
+      if (!arr) return;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.setLineDash(dashed ? [4, 3] : []);
+      ctx.beginPath();
+      let started = false;
+      for (let i = start; i <= end; i++) {
+        const v = arr[i];
+        if (v === null || v === undefined || !Number.isFinite(v)) {
+          started = false;
+          continue;
+        }
+        const x = xOf(i);
+        const y = yOf(v);
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+
+    for (let o = 0; o < activeOverlays.length; o++) {
+      const ov = activeOverlays[o];
+      if (ov.type === 'bollinger') {
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.05)';
+        ctx.beginPath();
+        let firstIdx = -1;
+        let lastIdx = -1;
+        for (let i = start; i <= end; i++) {
+          if (ov.upper[i] !== null && ov.lower[i] !== null) {
+            if (firstIdx === -1) {
+              firstIdx = i;
+              ctx.moveTo(xOf(i), yOf(ov.upper[i]));
+            } else {
+              ctx.lineTo(xOf(i), yOf(ov.upper[i]));
+            }
+            lastIdx = i;
+          }
+        }
+        if (firstIdx !== -1) {
+          for (let i = lastIdx; i >= firstIdx; i--) {
+            if (ov.lower[i] !== null) ctx.lineTo(xOf(i), yOf(ov.lower[i]));
+          }
+          ctx.closePath();
+          ctx.fill();
+        }
+        drawLine(ov.upper, 'rgba(168, 85, 247, 0.7)', 1.1, false);
+        drawLine(ov.middle, 'rgba(168, 85, 247, 0.45)', 1.0, true);
+        drawLine(ov.lower, 'rgba(168, 85, 247, 0.7)', 1.1, false);
+      } else if (ov.type === 'donchian') {
+        drawLine(ov.upper, 'rgba(56, 189, 248, 0.65)', 1.1, true);
+        drawLine(ov.lower, 'rgba(56, 189, 248, 0.65)', 1.1, true);
+      } else if (ov.type === 'supertrend') {
+        ctx.lineWidth = 1.6;
+        for (let i = Math.max(start + 1, 1); i <= end; i++) {
+          const prevV = ov.values[i - 1];
+          const currV = ov.values[i];
+          if (prevV === null || currV === null || ov.dirs[i] !== ov.dirs[i - 1]) continue;
+          ctx.strokeStyle = ov.dirs[i] >= 0 ? BINANCE_UP : BINANCE_DOWN;
+          ctx.beginPath();
+          ctx.moveTo(xOf(i - 1), yOf(prevV));
+          ctx.lineTo(xOf(i), yOf(currV));
+          ctx.stroke();
+        }
+      } else {
+        drawLine(ov.series, ov.color || '#f0b90b', 1.35, ov.type === 'vwap');
+      }
+    }
+
+    // 6. Binance Candlesticks (crisp 1px wicks + solid flat bodies)
+    for (let i = start; i <= end; i++) {
+      const c = candles[i];
+      const x = Math.round(xOf(i)) + 0.5;
+      const isUp = c.close >= c.open;
+      const color = isUp ? BINANCE_UP : BINANCE_DOWN;
+
+      const yHigh = yOf(c.high);
+      const yLow = yOf(c.low);
+      const yOpen = yOf(c.open);
+      const yClose = yOf(c.close);
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, yHigh);
+      ctx.lineTo(x, yLow);
+      ctx.stroke();
+
+      const top = Math.min(yOpen, yClose);
+      const bh = Math.max(1.5, Math.abs(yClose - yOpen));
+      ctx.fillStyle = color;
+      ctx.fillRect(x - bodyW / 2, top, bodyW, bh);
+    }
+
+    ctx.restore(); // unclip price pane
+
+    // 7. Binance Latest Close Dotted Price Line + Right-Axis Badge
+    const lastBar = candles[end];
+    if (lastBar) {
+      const ly = Math.round(yOf(lastBar.close)) + 0.5;
+      const lastColor = lastBar.close >= lastBar.open ? BINANCE_UP : BINANCE_DOWN;
+      if (ly >= padTop && ly <= padTop + priceH) {
+        ctx.save();
+        ctx.strokeStyle = lastColor;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(padLeft, ly);
+        ctx.lineTo(padLeft + plotW, ly);
+        ctx.stroke();
+        ctx.restore();
+
+        const bx = padLeft + plotW + 1;
+        const bw = padRight - 2;
+        ctx.fillStyle = lastColor;
+        drawRoundedRect(ctx, bx, ly - 8, bw, 16, 2);
+        ctx.fill();
+        ctx.fillStyle = '#0b0e11';
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(formatPricePrecise(lastBar.close), bx + 4, ly + 0.5);
+      }
+    }
+
+    // 8. Trade Level Lines (Entry / Exit / SL / TP) + Anti-Overlap Right-Axis Tags
+    if (showMarkers && markers.levels.length > 0) {
+      const placedBadgeYs = [];
+      if (lastBar) placedBadgeYs.push(yOf(lastBar.close));
+      const sortedLevels = [...markers.levels].sort((a, b) => b.price - a.price);
+
+      for (let i = 0; i < sortedLevels.length; i++) {
+        const lv = sortedLevels[i];
+        const rawY = yOf(lv.price);
+        if (rawY < padTop - 4 || rawY > padTop + priceH + 4) continue;
+        const y = Math.round(rawY) + 0.5;
+
+        ctx.save();
+        ctx.strokeStyle = lv.color;
+        ctx.globalAlpha = lv.subtle ? 0.5 : 0.85;
+        ctx.lineWidth = lv.subtle ? 1 : 1.15;
+        if (lv.dashed) ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padLeft, y);
+        ctx.lineTo(padLeft + plotW, y);
+        ctx.stroke();
+        ctx.restore();
+
+        let badgeY = rawY;
+        for (let p = 0; p < placedBadgeYs.length; p++) {
+          if (Math.abs(badgeY - placedBadgeYs[p]) < 16) {
+            badgeY = placedBadgeYs[p] + 16;
+          }
+        }
+        badgeY = Math.max(padTop + 8, Math.min(padTop + priceH - 8, badgeY));
+        placedBadgeYs.push(badgeY);
+
+        const badgeX = padLeft + plotW + 1;
+        const badgeW = padRight - 2;
+        ctx.fillStyle = lv.color;
+        ctx.globalAlpha = lv.subtle ? 0.8 : 0.96;
+        drawRoundedRect(ctx, badgeX, badgeY - 7, badgeW, 14, 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        ctx.fillStyle = lv.color === '#f8fafc' ? '#0b0e11' : '#ffffff';
+        ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lv.label, badgeX + 4, badgeY + 0.5);
+      }
+
+      // 9. Clean Binance-style Candle-Pinned Directional Markers
+      for (let i = 0; i < markers.pins.length; i++) {
+        const pin = markers.pins[i];
+        if (pin.index < start || pin.index > end) continue;
+        const c = candles[pin.index];
+        const x = xOf(pin.index);
+        const isEntry = pin.kind === 'entry';
+        const isExit = pin.kind === 'exit';
+        const placeBelow = isEntry ? pin.isLong : isExit ? !pin.isLong : pin.isLong;
+
+        const anchorY = placeBelow
+          ? Math.min(padTop + priceH - 16, yOf(c.low) + 8)
+          : Math.max(padTop + 14, yOf(c.high) - 8);
+
+        ctx.fillStyle = pin.color;
+        ctx.beginPath();
+        if (isExit) {
+          ctx.arc(x, anchorY, 3.8, 0, Math.PI * 2);
+        } else if (placeBelow) {
+          ctx.moveTo(x, anchorY - 4.5);
+          ctx.lineTo(x - 4, anchorY + 3.5);
+          ctx.lineTo(x + 4, anchorY + 3.5);
+          ctx.closePath();
+        } else {
+          ctx.moveTo(x, anchorY + 4.5);
+          ctx.lineTo(x - 4, anchorY - 3.5);
+          ctx.lineTo(x + 4, anchorY - 3.5);
+          ctx.closePath();
+        }
+        ctx.fill();
+
+        const tagY = placeBelow ? anchorY + 11 : anchorY - 11;
+        ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const txtW = ctx.measureText(pin.label).width;
+        const boxW = txtW + 8;
+        const boxH = 13;
+        const boxX = Math.max(padLeft + 2, Math.min(padLeft + plotW - boxW - 2, x - boxW / 2));
+
+        ctx.fillStyle = 'rgba(11, 14, 17, 0.9)';
+        ctx.strokeStyle = pin.color;
+        ctx.lineWidth = 1;
+        drawRoundedRect(ctx, boxX, tagY - boxH / 2, boxW, boxH, 2.5);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = pin.color;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pin.label, boxX + boxW / 2, tagY + 0.5);
+      }
+    }
+
+    // 9b. On-Demand MACD Divergence / Convergence P1 -> P2 Overlay on Price Pane
+    if (showDivConv && activeDivConvPattern?.pivot1 && activeDivConvPattern?.pivot2) {
+      const pat = activeDivConvPattern;
+      const i1 = pat.pivot1.index;
+      const i2 = pat.pivot2.index;
+      if (i1 >= 0 && i2 >= 0 && i1 < candles.length && i2 < candles.length && (i2 >= start && i1 <= end)) {
+        const patColor =
+          pat.category === 'convergence'
+            ? '#a855f7'
+            : pat.direction === 'LONG'
+              ? BINANCE_UP
+              : BINANCE_DOWN;
+        const x1 = xOf(i1);
+        const y1 = yOf(pat.pivot1.price);
+        const x2 = xOf(i2);
+        const y2 = yOf(pat.pivot2.price);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padLeft, padTop, plotW, priceH);
+        ctx.clip();
+
+        ctx.strokeStyle = patColor;
+        ctx.lineWidth = 1.75;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Crisp pivot anchor dots + P1/P2 micro-labels
+        const drawPivotNode = (px, py, tag) => {
+          ctx.fillStyle = '#0b0e11';
+          ctx.strokeStyle = patColor;
+          ctx.lineWidth = 1.75;
+          ctx.beginPath();
+          ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          const offsetY = pat.direction === 'LONG' ? 11 : -11;
+          ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillStyle = patColor;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tag, px, Math.max(padTop + 8, Math.min(padTop + priceH - 8, py + offsetY)));
+        };
+        drawPivotNode(x1, y1, 'P1');
+        drawPivotNode(x2, y2, `P2 · ${pat.score}`);
+        ctx.restore();
+      }
+    }
+
+    // 10. Optional Single Oscillator Sub-Pane (RSI or MACD)
+    if (hasOscillator && indicators.oscillator) {
+      const osc = indicators.oscillator;
+
+      ctx.strokeStyle = 'rgba(132, 142, 156, 0.2)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, oscTop - 4.5);
+      ctx.lineTo(padLeft + plotW, oscTop - 4.5);
+      ctx.stroke();
+
+      ctx.fillStyle = BINANCE_AXIS_TEXT;
+      ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(osc.label, padLeft + 4, oscTop + 1);
+
+      if (osc.type === 'rsi') {
+        const yOsc = (v) => oscTop + ((100 - Math.max(0, Math.min(100, v))) / 100) * oscHeight;
+        const ob = osc.overbought ?? 70;
+        const os = osc.oversold ?? 30;
+        [ob, 50, os].forEach((lvl) => {
+          const ly = Math.round(yOsc(lvl)) + 0.5;
+          ctx.strokeStyle = lvl === 50 ? 'rgba(132, 142, 156, 0.1)' : 'rgba(132, 142, 156, 0.2)';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(padLeft, ly);
+          ctx.lineTo(padLeft + plotW, ly);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (lvl !== 50) {
+            ctx.fillStyle = BINANCE_AXIS_TEXT;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(lvl), padLeft + plotW + 6, ly);
+          }
+        });
+
+        ctx.strokeStyle = '#a855f7';
+        ctx.lineWidth = 1.35;
+        ctx.beginPath();
+        let started = false;
+        for (let i = start; i <= end; i++) {
+          const v = osc.series[i];
+          if (v === null || v === undefined) continue;
+          const x = xOf(i);
+          const y = yOsc(v);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+      } else if (osc.type === 'macd') {
+        let maxAbs = 0;
+        for (let i = start; i <= end; i++) {
+          const a = Math.abs(osc.macdLine[i] || 0);
+          const b = Math.abs(osc.signalLine[i] || 0);
+          const h = Math.abs(osc.histogram[i] || 0);
+          if (a > maxAbs) maxAbs = a;
+          if (b > maxAbs) maxAbs = b;
+          if (h > maxAbs) maxAbs = h;
+        }
+        const bound = Math.max(1e-9, maxAbs * 1.15);
+        const zeroY = oscTop + oscHeight / 2;
+        const yMacd = (v) => zeroY - (v / bound) * (oscHeight / 2 - 4);
+
+        ctx.strokeStyle = 'rgba(132, 142, 156, 0.18)';
+        ctx.beginPath();
+        ctx.moveTo(padLeft, Math.round(zeroY) + 0.5);
+        ctx.lineTo(padLeft + plotW, Math.round(zeroY) + 0.5);
+        ctx.stroke();
+
+        for (let i = start; i <= end; i++) {
+          const h = osc.histogram[i];
+          if (h === null || h === undefined) continue;
+          const x = xOf(i);
+          const yh = yMacd(h);
+          ctx.fillStyle = h >= 0 ? 'rgba(14, 203, 129, 0.45)' : 'rgba(246, 70, 93, 0.45)';
+          ctx.fillRect(x - bodyW / 2, Math.min(zeroY, yh), bodyW, Math.max(1, Math.abs(yh - zeroY)));
+        }
+
+        const drawOscLine = (arr, color) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          let started = false;
+          for (let i = start; i <= end; i++) {
+            const v = arr[i];
+            if (v === null || v === undefined) continue;
+            const x = xOf(i);
+            const y = yMacd(v);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else {
+              ctx.lineTo(x, y);
+            }
+          }
+          ctx.stroke();
+        };
+        drawOscLine(osc.macdLine, '#f0b90b');
+        drawOscLine(osc.signalLine, '#e040fb');
+
+        // 10b. Mirror P1 -> P2 Divergence / Convergence Line Directly on MACD Sub-Pane
+        if (showDivConv && activeDivConvPattern?.pivot1 && activeDivConvPattern?.pivot2) {
+          const pat = activeDivConvPattern;
+          const i1 = pat.pivot1.index;
+          const i2 = pat.pivot2.index;
+          const m1 = Number.isFinite(osc.macdLine[i1]) ? osc.macdLine[i1] : pat.pivot1.macd;
+          const m2 = Number.isFinite(osc.macdLine[i2]) ? osc.macdLine[i2] : pat.pivot2.macd;
+          if (Number.isFinite(m1) && Number.isFinite(m2) && i2 >= start && i1 <= end) {
+            const patColor =
+              pat.category === 'convergence'
+                ? '#a855f7'
+                : pat.direction === 'LONG'
+                  ? BINANCE_UP
+                  : BINANCE_DOWN;
+            const x1 = xOf(i1);
+            const y1 = yMacd(m1);
+            const x2 = xOf(i2);
+            const y2 = yMacd(m2);
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(padLeft, oscTop, plotW, oscHeight);
+            ctx.clip();
+
+            ctx.strokeStyle = patColor;
+            ctx.lineWidth = 1.75;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            [
+              [x1, y1],
+              [x2, y2],
+            ].forEach(([px, py]) => {
+              ctx.fillStyle = '#0b0e11';
+              ctx.strokeStyle = patColor;
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(px, py, 3, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            });
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    ctx.restore();
+
+    // Sync top stats overlay & crosshair overlay after base repaint
+    updateStatsOverlayDOM(hoverStateRef.current.active ? hoverStateRef.current.idx : candles.length - 1);
+    paintOverlay();
+  }, [
+    candles,
+    containerWidth,
+    chartHeight,
+    layout,
+    viewRange,
+    indicators,
+    disabledOverlays,
+    showMarkers,
+    showDivConv,
+    activeDivConvPattern,
+    markers,
+    hasOscillator,
+    interval,
+    trade?.pnl,
+    updateStatsOverlayDOM,
+    paintOverlay,
+  ]);
+
+  // Sync imperative top stats overlay immediately when candles, indicators, or oscillator pane mount/change
+  useEffect(() => {
+    if (candles.length === 0) return;
+    const hv = hoverStateRef.current;
+    updateStatsOverlayDOM(hv.active ? hv.idx : candles.length - 1);
+  }, [candles, indicators, showDivConv, showOscillator, updateStatsOverlayDOM]);
+
+  // Cancel pending RAF on unmount
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+    };
+  }, []);
+
+  // Schedule 60fps overlay repaint + direct DOM stats overlay update
+  const scheduleHoverFrame = useCallback(() => {
+    if (rafIdRef.current) return;
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = 0;
+      const hv = hoverStateRef.current;
+      updateStatsOverlayDOM(hv.active ? hv.idx : candles.length - 1);
+      paintOverlay();
+    });
+  }, [candles.length, updateStatsOverlayDOM, paintOverlay]);
+
+  const candlesLenRef = useRef(candles.length);
+  candlesLenRef.current = candles.length;
+  const handleZoomRef = useRef(handleZoom);
+  handleZoomRef.current = handleZoom;
+  const handleResetViewRef = useRef(handleResetView);
+  handleResetViewRef.current = handleResetView;
+  const scheduleHoverFrameRef = useRef(scheduleHoverFrame);
+  scheduleHoverFrameRef.current = scheduleHoverFrame;
+
+  const handleMouseDown = useCallback((e) => {
+    if (candlesLenRef.current === 0) return;
+    const sc = scaleRef.current;
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      origStart: viewRangeRef.current.start,
+      origEnd: viewRangeRef.current.end,
+      origSlotW: Math.max(2, sc?.slotW || 8),
+    };
+  }, []);
+
+  const handleMouseMove = useCallback(
+    (e) => {
+      const sc = scaleRef.current;
+      const canvas = overlayCanvasRef.current;
+      const n = candlesLenRef.current;
+      if (!sc || !canvas || n === 0) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const localX = e.clientX - rect.left;
+      const localY = e.clientY - rect.top;
+
+      if (dragRef.current.active) {
+        const dx = e.clientX - dragRef.current.startX;
+        const barsDelta = Math.round(-dx / Math.max(2, dragRef.current.origSlotW));
+        let nextStart = dragRef.current.origStart + barsDelta;
+        let nextEnd = dragRef.current.origEnd + barsDelta;
+        if (nextStart < 0) {
+          nextEnd -= nextStart;
+          nextStart = 0;
+        }
+        if (nextEnd >= n) {
+          nextStart -= nextEnd - (n - 1);
+          nextEnd = n - 1;
+        }
+        nextStart = Math.max(0, nextStart);
+        setViewRange({ start: nextStart, end: Math.min(n - 1, nextEnd) });
+      }
+
+      const relX = localX - sc.padLeft;
+      if (relX >= 0 && relX <= sc.plotW && localY >= 0 && localY <= chartHeight) {
+        const idx = Math.max(
+          sc.start,
+          Math.min(sc.end, sc.start + Math.floor(relX / Math.max(0.5, sc.slotW)))
+        );
+        hoverStateRef.current = { active: true, idx, x: localX, y: localY };
+      } else {
+        hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
+      }
+      scheduleHoverFrame();
+    },
+    [chartHeight, scheduleHoverFrame]
+  );
+
+  const handleMouseUp = useCallback(() => {
+    dragRef.current.active = false;
+  }, []);
+
+  const handleMouseLeave = useCallback(() => {
+    dragRef.current.active = false;
+    hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
+    scheduleHoverFrame();
+  }, [scheduleHoverFrame]);
+
+  // Native non-passive Touch (1-finger pan, 2-finger pinch-to-zoom, tap/hold crosshair, double-tap zoom)
+  // & Wheel/Trackpad (pinch zoom, Shift+scroll zoom, 2-finger horizontal pan) gesture engine
+  const hasCanvasMounted = !(loading && candles.length === 0) && !(error && candles.length === 0);
+  useEffect(() => {
+    const canvas = overlayCanvasRef.current;
+    if (!canvas || !hasCanvasMounted) return undefined;
+
+    const getTouchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const setHoverAtClientPoint = (clientX, clientY) => {
+      const sc = scaleRef.current;
+      if (!sc) return -1;
+      const rect = canvas.getBoundingClientRect();
+      const localX = clientX - rect.left;
+      const localY = clientY - rect.top;
+      const relX = localX - sc.padLeft;
+      if (relX >= 0 && relX <= sc.plotW && localY >= 0 && localY <= chartHeight) {
+        const idx = Math.max(
+          sc.start,
+          Math.min(sc.end, sc.start + Math.floor(relX / Math.max(0.5, sc.slotW)))
+        );
+        hoverStateRef.current = { active: true, idx, x: localX, y: localY };
+        scheduleHoverFrameRef.current();
+        return idx;
+      }
+      return -1;
+    };
+
+    const startPinch = (t1, t2) => {
+      const sc = scaleRef.current;
+      const rect = canvas.getBoundingClientRect();
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const dist = Math.max(12, getTouchDist(t1, t2));
+      const relMid = sc ? (midX - rect.left - sc.padLeft) / Math.max(1, sc.plotW) : 0.5;
+      const g = touchGestureRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+      g.mode = 'pinch';
+      g.pinchStartDist = dist;
+      g.pinchStartMidX = midX;
+      g.pinchAnchorRatio = Math.max(0, Math.min(1, relMid));
+      g.origStart = viewRangeRef.current.start;
+      g.origEnd = viewRangeRef.current.end;
+      g.origSlotW = Math.max(2, sc?.slotW || 8);
+      hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
+      scheduleHoverFrameRef.current();
+    };
+
+    const onTouchStart = (e) => {
+      const n = candlesLenRef.current;
+      if (n === 0) return;
+      const g = touchGestureRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+        startPinch(e.touches[0], e.touches[1]);
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        const sc = scaleRef.current;
+        g.mode = 'undecided';
+        g.startX = t.clientX;
+        g.startY = t.clientY;
+        g.origStart = viewRangeRef.current.start;
+        g.origEnd = viewRangeRef.current.end;
+        g.origSlotW = Math.max(2, sc?.slotW || 8);
+
+        // Press-and-hold (260ms) enters smooth crosshair inspection scrub on mobile
+        g.holdTimer = window.setTimeout(() => {
+          g.holdTimer = 0;
+          if (g.mode === 'undecided') {
+            g.mode = 'crosshair';
+            setHoverAtClientPoint(g.startX, g.startY);
+          }
+        }, 260);
+      }
+    };
+
+    const onTouchMove = (e) => {
+      const n = candlesLenRef.current;
+      const sc = scaleRef.current;
+      if (n === 0 || !sc) return;
+      const g = touchGestureRef.current;
+
+      // 2-Finger Pinch-to-Zoom + Simultaneous Midpoint Pan
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        if (g.mode !== 'pinch') {
+          startPinch(t1, t2);
+          return;
+        }
+        const currDist = Math.max(12, getTouchDist(t1, t2));
+        const currMidX = (t1.clientX + t2.clientX) / 2;
+        const origSpan = Math.max(12, g.origEnd - g.origStart + 1);
+        const zoomFactor = g.pinchStartDist / currDist;
+        const nextSpan = Math.max(14, Math.min(n, Math.round(origSpan * zoomFactor)));
+        const anchorIdx = g.origStart + g.pinchAnchorRatio * (origSpan - 1);
+        const midPanBars = -(currMidX - g.pinchStartMidX) / Math.max(2, g.origSlotW);
+
+        let nextStart = Math.round(anchorIdx - g.pinchAnchorRatio * (nextSpan - 1) + midPanBars);
+        let nextEnd = nextStart + nextSpan - 1;
+        if (nextEnd >= n) {
+          nextEnd = n - 1;
+          nextStart = Math.max(0, nextEnd - nextSpan + 1);
+        }
+        if (nextStart < 0) {
+          nextStart = 0;
+          nextEnd = Math.min(n - 1, nextSpan - 1);
+        }
+        setViewRange({ start: nextStart, end: nextEnd });
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        const dx = t.clientX - g.startX;
+        const dy = t.clientY - g.startY;
+
+        if (g.mode === 'crosshair') {
+          e.preventDefault();
+          setHoverAtClientPoint(t.clientX, t.clientY);
+          return;
+        }
+
+        if (g.mode === 'undecided') {
+          if (Math.hypot(dx, dy) < 6) return;
+          if (g.holdTimer) {
+            clearTimeout(g.holdTimer);
+            g.holdTimer = 0;
+          }
+          // Favor horizontal chart pan; yield cleanly to native vertical page scroll
+          if (Math.abs(dx) >= Math.abs(dy) * 0.75) {
+            g.mode = 'pan';
+            hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
+            scheduleHoverFrameRef.current();
+          } else {
+            g.mode = 'scroll';
+            return;
+          }
+        }
+
+        if (g.mode === 'pan') {
+          e.preventDefault();
+          const barsDelta = Math.round(-dx / Math.max(2, g.origSlotW));
+          let nextStart = g.origStart + barsDelta;
+          let nextEnd = g.origEnd + barsDelta;
+          if (nextStart < 0) {
+            nextEnd -= nextStart;
+            nextStart = 0;
+          }
+          if (nextEnd >= n) {
+            nextStart -= nextEnd - (n - 1);
+            nextEnd = n - 1;
+          }
+          nextStart = Math.max(0, nextStart);
+          setViewRange({ start: nextStart, end: Math.min(n - 1, nextEnd) });
+        }
+      }
+    };
+
+    const onTouchEnd = (e) => {
+      const g = touchGestureRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+
+      // Smooth handoff when lifting 1 finger from a 2-finger pinch (zero jump)
+      if (g.mode === 'pinch' && e.touches.length === 1) {
+        const t = e.touches[0];
+        const sc = scaleRef.current;
+        g.mode = 'pan';
+        g.startX = t.clientX;
+        g.startY = t.clientY;
+        g.origStart = viewRangeRef.current.start;
+        g.origEnd = viewRangeRef.current.end;
+        g.origSlotW = Math.max(2, sc?.slotW || 8);
+        return;
+      }
+
+      if (e.touches.length === 0) {
+        if (g.mode === 'undecided' && e.changedTouches.length > 0) {
+          const t = e.changedTouches[0];
+          const now = Date.now();
+          const tappedIdx = setHoverAtClientPoint(t.clientX, t.clientY);
+          if (now - g.lastTapTs < 300) {
+            // Double-tap toggles zoom in / reset
+            g.lastTapTs = 0;
+            const curSpan = viewRangeRef.current.end - viewRangeRef.current.start + 1;
+            const n = candlesLenRef.current;
+            if (curSpan < Math.min(n, 48)) {
+              handleResetViewRef.current();
+            } else {
+              handleZoomRef.current(0.68, tappedIdx >= 0 ? tappedIdx : null);
+            }
+          } else {
+            g.lastTapTs = now;
+          }
+        }
+        g.mode = 'idle';
+      }
+    };
+
+    const onWheel = (e) => {
+      const n = candlesLenRef.current;
+      const sc = scaleRef.current;
+      if (n < 10 || !sc) return;
+
+      // Trackpad pinch (ctrlKey/metaKey) or Shift+Scroll -> cursor-anchored zoom
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const relX = e.clientX - rect.left - sc.padLeft;
+        const anchorIdx =
+          relX >= 0 && relX <= sc.plotW
+            ? Math.max(sc.start, Math.min(sc.end, sc.start + Math.floor(relX / Math.max(0.5, sc.slotW))))
+            : null;
+        const zoomStep = e.deltaY > 0 ? 1.15 : 0.87;
+        handleZoomRef.current(zoomStep, anchorIdx);
+        return;
+      }
+
+      // Horizontal 2-finger trackpad scroll -> smooth horizontal pan
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 1.5) {
+        e.preventDefault();
+        const barsDelta = Math.sign(e.deltaX) * Math.max(1, Math.round(Math.abs(e.deltaX) / Math.max(4, sc.slotW)));
+        setViewRange((prev) => {
+          let nextStart = prev.start + barsDelta;
+          let nextEnd = prev.end + barsDelta;
+          if (nextStart < 0) {
+            nextEnd -= nextStart;
+            nextStart = 0;
+          }
+          if (nextEnd >= n) {
+            nextStart -= nextEnd - (n - 1);
+            nextEnd = n - 1;
+          }
+          return { start: Math.max(0, nextStart), end: Math.min(n - 1, nextEnd) };
+        });
+      }
+    };
+
+    canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: false });
+    canvas.addEventListener('touchend', onTouchEnd, { passive: true });
+    canvas.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+
+    return () => {
+      const g = touchGestureRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+      canvas.removeEventListener('touchstart', onTouchStart);
+      canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('touchend', onTouchEnd);
+      canvas.removeEventListener('touchcancel', onTouchEnd);
+      canvas.removeEventListener('wheel', onWheel);
+    };
+  }, [hasCanvasMounted, chartHeight]);
+
+  return (
+    <div
+      className={cn(
+        'rounded-xl border border-[#2b3139] bg-[#0b0e11] overflow-hidden shadow-md select-none min-w-0',
+        className
+      )}
+      data-testid="trade-candlestick-chart"
+    >
+      {/* Compact Binance-style Header Toolbar */}
+      <div className="px-2.5 sm:px-3 py-1.5 border-b border-[#1e2329] bg-[#161a1e] flex items-center justify-between gap-2 flex-wrap min-w-0">
+        <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1 sm:flex-initial">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <CandlestickChart size={14} className="text-[#f0b90b] shrink-0" />
+            <span className="font-mono font-bold text-xs text-[#eaecef] tracking-tight truncate">
+              {cleanSymbol || 'Chart'}
+            </span>
+            {contextLabel && (
+              <span className="hidden sm:inline text-[10px] font-mono text-[#848e9c] truncate">
+                · {contextLabel}
+              </span>
+            )}
+            <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 ml-1">
+              {QUICK_INTERVALS.map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setIntervalState(tf)}
+                  className={cn(
+                    'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+                    interval === tf
+                      ? 'bg-[#2b3139] text-[#f0b90b]'
+                      : 'text-[#848e9c] hover:text-[#eaecef]'
+                  )}
+                >
+                  {tf}
+                </button>
+              ))}
+            </div>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="sm:hidden p-1 rounded-md border border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139] transition-colors cursor-pointer shrink-0"
+              aria-label="Close chart"
+              title="Hide chart"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+
+        {/* Right Controls: Markers · Div/Conv · Height Presets · Zoom · Refresh · Close */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowMarkers((v) => !v)}
+            className={cn(
+              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+              showMarkers
+                ? 'bg-[#f0b90b]/12 border-[#f0b90b]/40 text-[#f0b90b]'
+                : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef]'
+            )}
+            title="Toggle Entry / Exit / SL / TP markers"
+            aria-pressed={showMarkers}
+          >
+            {showMarkers ? <Eye size={11} /> : <EyeOff size={11} />}
+            <span>Markers</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowDivConv((v) => {
+                const next = !v;
+                if (next) setShowOscillator(true);
+                return next;
+              });
+            }}
+            data-testid="chart-div-conv-toggle"
+            className={cn(
+              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+              showDivConv
+                ? 'bg-purple-500/15 border-purple-400/50 text-purple-300'
+                : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef]'
+            )}
+            title="Visualize MACD Divergence & Convergence P1→P2 lines on Price and MACD panes"
+            aria-pressed={showDivConv}
+          >
+            <GitCompareArrows size={11} />
+            <span>Div/Conv</span>
+          </button>
+
+          <div
+            className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5"
+            role="group"
+            aria-label="Chart height"
+          >
+            {HEIGHT_PRESETS.map((preset) => {
+              const isSelected = Math.abs(chartHeight - preset.px) <= 18;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => updateHeight(preset.px)}
+                  className={cn(
+                    'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+                    isSelected
+                      ? 'bg-[#2b3139] text-[#eaecef]'
+                      : 'text-[#848e9c] hover:text-[#eaecef]'
+                  )}
+                  title={`Set chart height to ${preset.px}px`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5">
+            <button
+              type="button"
+              onClick={() => handleZoom(0.75)}
+              className="p-1 text-[#848e9c] hover:text-[#eaecef] rounded cursor-pointer"
+              title="Zoom in"
+              aria-label="Zoom in"
+            >
+              <ZoomIn size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleZoom(1.33)}
+              className="p-1 text-[#848e9c] hover:text-[#eaecef] rounded cursor-pointer"
+              title="Zoom out"
+              aria-label="Zoom out"
+            >
+              <ZoomOut size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={handleResetView}
+              className="p-1 text-[#848e9c] hover:text-[#eaecef] rounded cursor-pointer"
+              title="Reset zoom"
+              aria-label="Reset zoom"
+            >
+              <RotateCcw size={11} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              className="p-1 text-[#848e9c] hover:text-[#eaecef] rounded cursor-pointer"
+              title="Refresh candles"
+              aria-label="Refresh candles"
+            >
+              <RefreshCw size={11} className={cn(loading && 'animate-spin')} />
+            </button>
+          </div>
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="hidden sm:inline-flex p-1 rounded-md border border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139] transition-colors cursor-pointer"
+              aria-label="Close chart"
+              title="Hide chart"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Dedicated Non-Overlapping Binance OHLCV + Strategy Indicator Stats Band (never overlaps top candles!) */}
+      {candles.length > 0 && (
+        <div
+          className="px-2.5 sm:px-3 py-1.5 border-b border-[#1e2329]/80 bg-[#0b0e11] flex flex-col gap-1 text-[10px] leading-tight font-mono tabular-nums"
+          data-testid="kline-stats-overlay"
+        >
+          {/* Row 1: Timestamp · Open · High · Low · Close · Change · Amplitude · Vol
+              IMPORTANT: Ref-driven elements MUST stay childless in JSX so 60fps .textContent updates
+              never detach React-managed text nodes (prevents NotFoundError: insertBefore on live ticks). */}
+          <div className="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap">
+            <span ref={statTimeRef} className="text-[#848e9c]" />
+            <span className="text-[#848e9c]">
+              {'Open '}
+              <strong ref={statORef} />
+            </span>
+            <span className="text-[#848e9c]">
+              {'High '}
+              <strong ref={statHRef} />
+            </span>
+            <span className="text-[#848e9c]">
+              {'Low '}
+              <strong ref={statLRef} />
+            </span>
+            <span className="text-[#848e9c]">
+              {'Close '}
+              <strong ref={statCRef} />
+            </span>
+            <span className="text-[#848e9c]">
+              {'CHG '}
+              <strong ref={statChgRef} />
+            </span>
+            <span className="hidden sm:inline text-[#848e9c]">
+              {'AMP '}
+              <strong ref={statAmpRef} className="text-[#eaecef]" />
+            </span>
+            <span className="hidden md:inline text-[#848e9c]">
+              {'Vol '}
+              <strong ref={statVolRef} className="text-[#eaecef]" />
+            </span>
+          </div>
+
+          {/* Row 2: Strategy Indicator Values (clickable legend toggles) */}
+          <div className="flex items-center gap-x-2 gap-y-1 flex-wrap" data-testid="chart-indicators-legend">
+            {indicators.overlays.map((ov) => {
+              const enabled = !disabledOverlays[ov.id];
+              return (
+                <button
+                  key={ov.id}
+                  type="button"
+                  onClick={() =>
+                    setDisabledOverlays((prev) => ({ ...prev, [ov.id]: !prev[ov.id] }))
+                  }
+                  className={cn(
+                    'inline-flex items-center gap-1 text-[9.5px] font-mono transition-opacity cursor-pointer bg-[#161a1e]/75 px-1.5 py-0.5 rounded border border-[#2b3139]/70',
+                    enabled ? 'opacity-100' : 'opacity-40 line-through'
+                  )}
+                  title={`Click to toggle ${ov.label}`}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: ov.color }}
+                  />
+                  <span style={{ color: ov.color }}>{ov.label}:</span>
+                  <span
+                    ref={(node) => {
+                      if (node) indValRefs.current.set(ov.id, node);
+                      else indValRefs.current.delete(ov.id);
+                    }}
+                    className="text-[#eaecef]/90"
+                  />
+                </button>
+              );
+            })}
+            {indicators.oscillator && (
+              <button
+                type="button"
+                onClick={() => setShowOscillator((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1 text-[9.5px] font-mono transition-opacity cursor-pointer bg-[#161a1e]/75 px-1.5 py-0.5 rounded border border-[#2b3139]/70',
+                  showOscillator ? 'opacity-100' : 'opacity-40 line-through'
+                )}
+                title={`Click to toggle ${indicators.oscillator.label} sub-pane`}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-purple-400 shrink-0" />
+                <span className="text-purple-400">{indicators.oscillator.label}:</span>
+                <span ref={oscValRef} className="text-[#eaecef]/90" />
+              </button>
+            )}
+            {showDivConv && (
+              activeDivConvPattern ? (
+                <span
+                  data-testid="chart-div-conv-badge"
+                  title={activeDivConvPattern.description}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-[#161a1e]/85 border',
+                    activeDivConvPattern.category === 'convergence'
+                      ? 'border-purple-400/40 text-purple-300'
+                      : activeDivConvPattern.direction === 'LONG'
+                        ? 'border-[#0ecb81]/40 text-[#0ecb81]'
+                        : 'border-[#f6465d]/40 text-[#f6465d]'
+                  )}
+                >
+                  <strong className="font-bold">
+                    {activeDivConvPattern.shortLabel} · {activeDivConvPattern.score}
+                  </strong>
+                  {activeDivConvPattern.breakdown && (
+                    <span className="hidden sm:inline text-[#848e9c]">
+                      S{activeDivConvPattern.breakdown.slope} C{activeDivConvPattern.breakdown.confirmation} F{activeDivConvPattern.breakdown.freshness} P{activeDivConvPattern.breakdown.spacing}
+                    </span>
+                  )}
+                </span>
+              ) : (
+                <span
+                  data-testid="chart-div-conv-empty"
+                  className="inline-flex items-center text-[9.5px] font-mono text-[#848e9c] bg-[#161a1e]/65 px-1.5 py-0.5 rounded"
+                >
+                  No active Div/Conv ({interval})
+                </span>
+              )
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Dual-Canvas Chart Viewport with Generous All-Around Space */}
+      <div className="px-1.5 sm:px-2 py-1 bg-[#0b0e11]">
+        <div
+          ref={containerRef}
+          className="relative w-full bg-[#0b0e11]"
+          style={{ height: `${chartHeight}px` }}
+        >
+          {loading && candles.length === 0 ? (
+            <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs font-mono text-[#848e9c]">
+              <Loader2 size={15} className="animate-spin text-[#f0b90b]" />
+              <span>Loading {cleanSymbol} {interval} candles…</span>
+            </div>
+          ) : error && candles.length === 0 ? (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs font-mono text-[#848e9c] px-4 text-center">
+              <AlertCircle size={16} className="text-[#f0b90b]" />
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => setRefreshTick((t) => t + 1)}
+                className="px-2.5 py-1 rounded-md border border-[#2b3139] text-[#eaecef] hover:border-[#f0b90b]/60 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Layer 1: Static Candles, Indicators, Volume & Markers */}
+              <canvas
+                ref={baseCanvasRef}
+                className="block absolute inset-0 w-full h-full pointer-events-none"
+                style={{ width: '100%', height: `${chartHeight}px` }}
+              />
+              {/* Layer 2: 60fps RAF Crosshair + Axis Price/Time Pills + Native Touch Pan/Pinch Gestures */}
+              <canvas
+                ref={overlayCanvasRef}
+                className="block absolute inset-0 w-full h-full cursor-crosshair touch-pan-y"
+                style={{ width: '100%', height: `${chartHeight}px` }}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                onMouseLeave={handleMouseLeave}
+                onDoubleClick={handleResetView}
+                aria-label={`${cleanSymbol} ${interval} candlestick chart`}
+              />
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Smooth Height Drag-Resize Handle */}
+      <div
+        onMouseDown={handleResizeStart}
+        onTouchStart={handleResizeStart}
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Drag to resize chart height"
+        title="Drag vertically to customize chart height"
+        className={cn(
+          'px-3 py-1 border-t border-[#1e2329] bg-[#161a1e] flex items-center justify-between text-[9.5px] font-mono text-[#848e9c] cursor-ns-resize transition-colors hover:bg-[#1e2329]',
+          isResizing && 'bg-[#f0b90b]/15 text-[#f0b90b]'
+        )}
+      >
+        <span className="truncate">
+          {candles.length} bars · {source || 'cache'} · Drag pan · Pinch / Shift+Scroll zoom
+        </span>
+        <span className="inline-flex items-center gap-1 shrink-0 ml-2">
+          <GripHorizontal size={12} />
+          <span className="tabular-nums">{chartHeight}px</span>
+        </span>
+      </div>
+    </div>
+  );
+});
+
+export default TradeCandlestickChart;

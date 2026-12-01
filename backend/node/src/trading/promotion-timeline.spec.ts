@@ -161,5 +161,35 @@ describe('Promotion & Demotion Timeline Backend', () => {
       const badActionErrors = await validate(badActionDto);
       expect(badActionErrors.length).toBeGreaterThan(0);
     });
+
+    it('accepts valid config_change payloads with whitelisted changes and preserves STRATEGY_CONFIG_CHANGE', async () => {
+      expect(PROMOTION_AUDIT_ACTIONS).toContain('STRATEGY_CONFIG_CHANGE');
+
+      const cfgDto = plainToInstance(CreatePromotionEventDto, {
+        action: 'config_change',
+        strategy_label: 'EMA14 5m 3R',
+        mode: 'live',
+        note: 'SL Pct 1.5% -> 2.0% · Scan Interval 5m -> 15m',
+        categories: ['risk', 'signals'],
+        changes: [
+          { field: 'sl_pct', label: 'SL Pct', category: 'risk', before: '1.5%', after: '2.0%' },
+          { field: 'scan_interval', label: 'Scan Interval', category: 'signals', before: '5m', after: '15m' },
+        ],
+        source: 'config_modal',
+      });
+      const cfgErrors = await validate(cfgDto, { whitelist: true, forbidNonWhitelisted: true });
+      expect(cfgErrors).toHaveLength(0);
+
+      const badDiffDto = plainToInstance(CreatePromotionEventDto, {
+        action: 'config_change',
+        strategy_label: 'EMA14 5m 3R',
+        mode: 'live',
+        changes: [
+          { field: 'sl_pct', label: 'SL', category: 'invalid_category', before: '1%', after: '<script>x</script>' },
+        ],
+      });
+      const badDiffErrors = await validate(badDiffDto);
+      expect(badDiffErrors.length).toBeGreaterThan(0);
+    });
   });
 });

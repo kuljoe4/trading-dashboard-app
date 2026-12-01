@@ -8,11 +8,13 @@ import {
   History,
   PauseCircle,
   LineChart,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { cn } from './ui/primitives';
 import { MotionSegmentedPill } from './ui/SmoothMotion';
 import { fmtUSD, pnlClass } from '../lib/theme';
 import { formatRiskPct } from '../utils/strategyPromotion';
+import { CONFIG_CATEGORY_META } from '../utils/configDiff';
 import {
   buildPromotionTimelineModel,
   formatDurationDays,
@@ -33,6 +35,13 @@ const formatPF = (val) => {
   return n.toFixed(2);
 };
 
+const formatSignedDelta = (val, suffix = '', digits = 1) => {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return null;
+  if (Math.abs(n) < 0.05) return `0${suffix}`;
+  return `${n > 0 ? '+' : ''}${n.toFixed(digits)}${suffix}`;
+};
+
 export const PromotionTimelinePanel = ({
   events = [],
   trades = [],
@@ -45,7 +54,7 @@ export const PromotionTimelinePanel = ({
   onSelectEvent = null,
   onJumpToChart = null,
 }) => {
-  const [actionFilter, setActionFilter] = useState('all'); // 'all' | 'promote' | 'demote'
+  const [actionFilter, setActionFilter] = useState('all'); // 'all' | 'promote' | 'demote' | 'config_change'
   const [strategyFilter, setStrategyFilter] = useState('all');
   const [expandedId, setExpandedId] = useState(selectedEventId || null);
   const [hoveredSegId, setHoveredSegId] = useState(null);
@@ -53,7 +62,7 @@ export const PromotionTimelinePanel = ({
 
   const normalizedMode = String(mode || 'paper').toLowerCase();
 
-  // Compute model in a single memoized pass (zero work on unrelated ticker/WS renders)
+  // Compute unified evolution model in a single memoized pass (zero work on unrelated ticker/WS renders)
   const model = useMemo(
     () =>
       buildPromotionTimelineModel({
@@ -130,7 +139,7 @@ export const PromotionTimelinePanel = ({
         data-testid="promotion-timeline-loading"
         className="flex flex-col gap-2.5 animate-pulse"
         aria-busy="true"
-        aria-label="Loading promotion timeline"
+        aria-label="Loading strategy evolution timeline"
       >
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {[0, 1, 2, 3].map((idx) => (
@@ -157,10 +166,10 @@ export const PromotionTimelinePanel = ({
           <History size={16} className="text-dim shrink-0 mt-0.5" />
           <div className="min-w-0">
             <div className="text-xs font-semibold text-text">
-              No promotions or demotions recorded yet
+              No promotions, demotions, or config changes recorded yet
             </div>
             <p className="text-[11px] text-dim mt-0.5 leading-relaxed">
-              Every 2× promotion or 0.5× demotion logs its exact timestamp, risk step, 7D trigger stats, tier dwell duration, and post-change performance automatically.
+              Every 2× promotion, 0.5× demotion, and strategy parameter update logs its timestamp, exact diff, dwell duration, and before/after performance automatically.
             </p>
           </div>
         </div>
@@ -177,6 +186,15 @@ export const PromotionTimelinePanel = ({
     );
   }
 
+  const filterEmptyLabel =
+    actionFilter === 'promote'
+      ? 'promotions'
+      : actionFilter === 'demote'
+        ? 'demotions'
+        : actionFilter === 'config_change'
+          ? 'config edits'
+          : 'events';
+
   return (
     <div
       data-testid="promotion-timeline-panel"
@@ -185,17 +203,23 @@ export const PromotionTimelinePanel = ({
       {/* 1. Single-Elevation 4-Metric Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 rounded-xl border border-border/45 bg-surface/40 divide-y sm:divide-y-0 divide-x divide-border/35 overflow-hidden">
         <div className="px-3 py-2 min-w-0 flex flex-col justify-between">
-          <span className="text-[10px] font-medium text-dim truncate">Risk Changes</span>
-          <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums">
+          <span className="text-[10px] font-medium text-dim truncate">Strategy Changes</span>
+          <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums flex-wrap">
             <span className="text-sm font-bold text-text">{summary.totalChanges}</span>
             <span className="text-[11px] text-green font-semibold">{summary.promotionsCount}↑</span>
             <span aria-hidden="true" className="text-dim/40 text-[10px]">·</span>
             <span className="text-[11px] text-amber font-semibold">{summary.demotionsCount}↓</span>
+            {summary.configChangesCount > 0 && (
+              <>
+                <span aria-hidden="true" className="text-dim/40 text-[10px]">·</span>
+                <span className="text-[11px] text-accent font-semibold">{summary.configChangesCount} cfg</span>
+              </>
+            )}
           </div>
         </div>
 
         <div className="px-3 py-2 min-w-0 flex flex-col justify-between">
-          <span className="text-[10px] font-medium text-dim truncate">Current Tier Length</span>
+          <span className="text-[10px] font-medium text-dim truncate">Current Epoch Length</span>
           <div className="flex items-baseline gap-1.5 mt-0.5 font-mono tabular-nums min-w-0">
             <span className="text-sm font-bold text-text whitespace-nowrap">
               {summary.activeTierDurationLabel || '—'}
@@ -278,7 +302,7 @@ export const PromotionTimelinePanel = ({
           {/* Horizontal proportional segments */}
           <div
             role="list"
-            aria-label={`Risk tier dwell timeline for ${activeStrategyTimeline.strategyLabel}`}
+            aria-label={`Strategy evolution dwell timeline for ${activeStrategyTimeline.strategyLabel}`}
             className="flex items-stretch gap-1 h-7 w-full rounded-lg overflow-hidden bg-background/60 p-0.5 border border-border/35"
           >
             {activeStrategyTimeline.segments.map((seg) => {
@@ -290,7 +314,9 @@ export const PromotionTimelinePanel = ({
                   ? 'bg-green/20 hover:bg-green/30 text-green border-green/35'
                   : seg.kind === 'demote'
                     ? 'bg-amber/20 hover:bg-amber/30 text-amber border-amber/35'
-                    : 'bg-surface/80 hover:bg-surface text-dim border-border/45';
+                    : seg.kind === 'config_change'
+                      ? 'bg-accent/20 hover:bg-accent/30 text-accent border-accent/40'
+                      : 'bg-surface/80 hover:bg-surface text-dim border-border/45';
 
               return (
                 <button
@@ -307,7 +333,7 @@ export const PromotionTimelinePanel = ({
                       handleToggleEvent(seg.eventId);
                     }
                   }}
-                  title={`${seg.label} (${seg.riskLabel}) · ${seg.durationLabel}`}
+                  title={`${seg.label} (${seg.diffSummary || seg.riskLabel}) · ${seg.durationLabel}`}
                   className={cn(
                     'min-w-[20px] rounded-md border px-1.5 flex items-center justify-center gap-1 text-[10px] font-mono tabular-nums font-semibold transition-colors overflow-hidden cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                     colorCls,
@@ -337,13 +363,17 @@ export const PromotionTimelinePanel = ({
                         ? 'text-green'
                         : inspectedSegment.kind === 'demote'
                           ? 'text-amber'
-                          : 'text-text'
+                          : inspectedSegment.kind === 'config_change'
+                            ? 'text-accent'
+                            : 'text-text'
                     )}
                   >
                     {inspectedSegment.label}
                   </span>
                   <span aria-hidden="true" className="opacity-40">·</span>
-                  <span className="text-text font-semibold">{inspectedSegment.riskLabel}</span>
+                  <span className="text-text font-semibold truncate max-w-[240px]">
+                    {inspectedSegment.diffSummary || inspectedSegment.riskLabel}
+                  </span>
                   <span aria-hidden="true" className="opacity-40">·</span>
                   <span>
                     {inspectedSegment.isCurrent ? 'Active' : 'Held'} {inspectedSegment.durationLabel}
@@ -365,7 +395,7 @@ export const PromotionTimelinePanel = ({
                 </div>
               </>
             ) : (
-              <span>Hover or select a segment to inspect tier duration and outcome</span>
+              <span>Hover or select a segment to inspect epoch duration and outcome</span>
             )}
           </div>
         </div>
@@ -378,10 +408,12 @@ export const PromotionTimelinePanel = ({
             { id: 'all', label: `All (${summary.totalChanges})` },
             { id: 'promote', label: `Promoted (${summary.promotionsCount})` },
             { id: 'demote', label: `Demoted (${summary.demotionsCount})` },
+            { id: 'config_change', label: `Config (${summary.configChangesCount})` },
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
+              data-testid={`timeline-filter-${tab.id}`}
               onClick={() => setActionFilter(tab.id)}
               aria-pressed={actionFilter === tab.id}
               className={cn(
@@ -422,7 +454,7 @@ export const PromotionTimelinePanel = ({
       {/* 4. Chronological Timeline Rail */}
       {visibleEvents.length === 0 ? (
         <div className="rounded-xl border border-border/40 bg-surface/30 px-3 py-4 text-center text-xs text-dim">
-          No {actionFilter === 'promote' ? 'promotions' : 'demotions'} match this filter.
+          No {filterEmptyLabel} match this filter.
         </div>
       ) : (
         <ol
@@ -431,10 +463,14 @@ export const PromotionTimelinePanel = ({
         >
           {visibleEvents.map((ev, idx) => {
             const isDemote = ev.action === 'demote';
+            const isConfig = ev.action === 'config_change';
             const isOpen = expandedId === ev.id;
             const isLast = idx === visibleEvents.length - 1;
             const m = ev.metrics || {};
             const post = ev.postOutcome;
+            const prior = ev.priorOutcome;
+            const deltas = ev.deltas || {};
+            const wrDeltaStr = formatSignedDelta(deltas.winRateDelta, '%', 0);
 
             return (
               <li key={ev.id} className="min-w-0">
@@ -454,12 +490,20 @@ export const PromotionTimelinePanel = ({
                     <span
                       className={cn(
                         'w-5 h-5 rounded-full border flex items-center justify-center shrink-0',
-                        isDemote
-                          ? 'border-amber/40 bg-amber/12 text-amber'
-                          : 'border-green/40 bg-green/12 text-green'
+                        isConfig
+                          ? 'border-accent/45 bg-accent/15 text-accent'
+                          : isDemote
+                            ? 'border-amber/40 bg-amber/12 text-amber'
+                            : 'border-green/40 bg-green/12 text-green'
                       )}
                     >
-                      {isDemote ? <TrendingDown size={11} /> : <TrendingUp size={11} />}
+                      {isConfig ? (
+                        <SlidersHorizontal size={10} />
+                      ) : isDemote ? (
+                        <TrendingDown size={11} />
+                      ) : (
+                        <TrendingUp size={11} />
+                      )}
                     </span>
                     {!isLast && (
                       <span
@@ -471,39 +515,63 @@ export const PromotionTimelinePanel = ({
 
                   {/* Row content */}
                   <div className="min-w-0 flex-1 flex flex-col gap-1">
-                    {/* Line 1: Strategy, Action, Risk Step, Exact Timestamp */}
+                    {/* Line 1: Strategy, Action, Step/Diff Summary, Exact Timestamp */}
                     <div className="flex items-start justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0 text-xs">
                         <span className="font-bold text-text truncate max-w-[180px] sm:max-w-[240px]">
                           {ev.strategyLabel}
                         </span>
                         <span aria-hidden="true" className="text-dim/40">·</span>
-                        <span
-                          className={cn(
-                            'font-semibold whitespace-nowrap',
-                            isDemote ? 'text-amber' : 'text-green'
-                          )}
-                        >
-                          {isDemote ? 'Demoted 0.5×' : 'Promoted 2×'}
-                        </span>
-                        <span aria-hidden="true" className="text-dim/40">·</span>
-                        <span className="font-mono tabular-nums text-[11px] inline-flex items-center gap-1 whitespace-nowrap">
-                          <span className="text-dim">{formatRiskPct(ev.prevRiskPerTrade)}</span>
-                          <ArrowRight size={10} className={isDemote ? 'text-amber' : 'text-accent'} />
-                          <span className={cn('font-semibold', isDemote ? 'text-amber' : 'text-accent')}>
-                            {formatRiskPct(ev.nextRiskPerTrade)}
-                          </span>
-                          <span className="text-dim/75">
-                            ({formatRiskPct(ev.prevMaxTotalRisk)}→{formatRiskPct(ev.nextMaxTotalRisk)} cap)
-                          </span>
-                        </span>
-                        {ev.pausedStrategy && (
+                        {isConfig ? (
                           <>
-                            <span aria-hidden="true" className="text-dim/40">·</span>
-                            <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-amber whitespace-nowrap">
-                              <PauseCircle size={11} />
-                              Paused
+                            <span className="font-semibold text-accent whitespace-nowrap">
+                              Config Edit{ev.editCount > 1 ? ` (${ev.editCount} edits)` : ''}
                             </span>
+                            {ev.categories.length > 0 && (
+                              <>
+                                <span aria-hidden="true" className="text-dim/40">·</span>
+                                <span className="text-[11px] text-dim whitespace-nowrap">
+                                  {ev.categories
+                                    .map((c) => CONFIG_CATEGORY_META[c]?.shortLabel || c)
+                                    .join(' · ')}
+                                </span>
+                              </>
+                            )}
+                            <span aria-hidden="true" className="text-dim/40">·</span>
+                            <span className="font-mono tabular-nums text-[11px] text-text/90 truncate max-w-[260px] sm:max-w-[380px]">
+                              {ev.diffSummary || ev.note}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span
+                              className={cn(
+                                'font-semibold whitespace-nowrap',
+                                isDemote ? 'text-amber' : 'text-green'
+                              )}
+                            >
+                              {isDemote ? 'Demoted 0.5×' : 'Promoted 2×'}
+                            </span>
+                            <span aria-hidden="true" className="text-dim/40">·</span>
+                            <span className="font-mono tabular-nums text-[11px] inline-flex items-center gap-1 whitespace-nowrap">
+                              <span className="text-dim">{formatRiskPct(ev.prevRiskPerTrade)}</span>
+                              <ArrowRight size={10} className={isDemote ? 'text-amber' : 'text-accent'} />
+                              <span className={cn('font-semibold', isDemote ? 'text-amber' : 'text-accent')}>
+                                {formatRiskPct(ev.nextRiskPerTrade)}
+                              </span>
+                              <span className="text-dim/75">
+                                ({formatRiskPct(ev.prevMaxTotalRisk)}→{formatRiskPct(ev.nextMaxTotalRisk)} cap)
+                              </span>
+                            </span>
+                            {ev.pausedStrategy && (
+                              <>
+                                <span aria-hidden="true" className="text-dim/40">·</span>
+                                <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-amber whitespace-nowrap">
+                                  <PauseCircle size={11} />
+                                  Paused
+                                </span>
+                              </>
+                            )}
                           </>
                         )}
                       </div>
@@ -526,7 +594,7 @@ export const PromotionTimelinePanel = ({
                       </div>
                     </div>
 
-                    {/* Line 2: Tier Duration / Length + 7D Trigger Snapshot + Post-Change Outcome */}
+                    {/* Line 2: Epoch Duration / Prior Gap + Trigger/Prior Context + Post-Change Outcome & Delta */}
                     <div className="flex items-center justify-between gap-x-3 gap-y-1 flex-wrap text-[11px] font-mono tabular-nums text-dim">
                       <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap">
                         <span className={cn('font-semibold', ev.isCurrentTier ? 'text-text' : 'text-dim')}>
@@ -538,7 +606,7 @@ export const PromotionTimelinePanel = ({
                             <span>after {ev.prevTierDurationLabel}</span>
                           </>
                         )}
-                        {m.netPnl !== null && (
+                        {!isConfig && m.netPnl !== null && (
                           <>
                             <span aria-hidden="true" className="opacity-40">·</span>
                             <span className="text-dim/80">{ev.windowDays}D:</span>
@@ -552,6 +620,17 @@ export const PromotionTimelinePanel = ({
                             {m.tradesCount !== null && <span>{m.tradesCount}t</span>}
                           </>
                         )}
+                        {isConfig && prior && prior.tradesCount > 0 && (
+                          <>
+                            <span aria-hidden="true" className="opacity-40">·</span>
+                            <span className="text-dim/80">Prior:</span>
+                            <span className={cn('font-semibold', pnlClass(prior.netPnl))}>
+                              {formatSignedUSD(prior.netPnl)}
+                            </span>
+                            {prior.winRate !== null && <span>{prior.winRate.toFixed(0)}%</span>}
+                            <span>({prior.tradesCount}t)</span>
+                          </>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -562,11 +641,25 @@ export const PromotionTimelinePanel = ({
                               {formatSignedUSD(post.netPnl)}
                             </span>
                             {post.winRate !== null && <span>{post.winRate.toFixed(0)}%</span>}
-                            <span>({post.tradesCount}t)</span>
+                            {wrDeltaStr && (
+                              <span
+                                className={cn(
+                                  'font-semibold',
+                                  deltas.winRateDelta > 0
+                                    ? 'text-green'
+                                    : deltas.winRateDelta < 0
+                                      ? 'text-red'
+                                      : 'text-dim'
+                                )}
+                              >
+                                ({wrDeltaStr} WR)
+                              </span>
+                            )}
+                            <span>{post.tradesCount}t</span>
                           </>
                         ) : (
                           <span className="text-dim/65">
-                            {ev.isCurrentTier ? 'Awaiting post-change trades' : '0 trades in tier'}
+                            {ev.isCurrentTier ? 'Awaiting post-change trades' : '0 trades in epoch'}
                           </span>
                         )}
                       </div>
@@ -578,69 +671,115 @@ export const PromotionTimelinePanel = ({
                 {isOpen && (
                   <div
                     data-testid={`promotion-timeline-detail-${idx}`}
-                    className="px-3 pb-3 pt-2 pl-10 bg-background/40 border-t border-border/30 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]"
+                    className="px-3 pb-3 pt-2.5 pl-10 bg-background/40 border-t border-border/30 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]"
                   >
-                    {/* Left: Trigger Metrics Snapshot at Change */}
-                    <div className="flex flex-col gap-1.5 min-w-0">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-dim">
-                        Decision Snapshot ({ev.windowDays}D Window · Step #{ev.stepIndex}/{ev.totalStrategySteps})
+                    {/* Left Column: Config Diff Table (for config_change) OR Decision Snapshot (for promote/demote) */}
+                    {isConfig ? (
+                      <div className="flex flex-col gap-1.5 min-w-0">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-dim">
+                          Parameter Changes ({ev.changes.length} field{ev.changes.length === 1 ? '' : 's'} · Step #{ev.stepIndex}/{ev.totalStrategySteps})
+                        </div>
+                        {ev.changes.length > 0 ? (
+                          <div className="rounded-lg border border-border/35 bg-surface/40 divide-y divide-border/25 overflow-hidden">
+                            {ev.changes.map((c) => (
+                              <div
+                                key={c.field}
+                                className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-medium text-text truncate">{c.label}</span>
+                                  <span aria-hidden="true" className="text-dim/35">·</span>
+                                  <span className="text-[10px] text-dim shrink-0">
+                                    {CONFIG_CATEGORY_META[c.category]?.shortLabel || c.category}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1 font-mono tabular-nums shrink-0">
+                                  <span className="text-dim max-w-[90px] truncate">{c.before}</span>
+                                  <ArrowRight size={10} className="text-accent shrink-0" />
+                                  <span className="text-text font-semibold max-w-[100px] truncate">{c.after}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-dim">{ev.note || 'Strategy parameters updated'}</div>
+                        )}
+                        {(ev.appliedTargets.length > 0 || ev.editCount > 1) && (
+                          <div className="text-[10.5px] text-dim pt-1 flex items-center gap-1.5 flex-wrap">
+                            {ev.appliedTargets.length > 0 && (
+                              <span>Scope: {ev.appliedTargets.join(', ')}</span>
+                            )}
+                            {ev.appliedTargets.length > 0 && ev.editCount > 1 && (
+                              <span aria-hidden="true" className="opacity-40">·</span>
+                            )}
+                            {ev.editCount > 1 && (
+                              <span>Coalesced from {ev.editCount} saves within 10m</span>
+                            )}
+                          </div>
+                        )}
                       </div>
-                      <dl className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono tabular-nums">
-                        <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Net P&amp;L</dt>
-                          <dd className={cn('font-semibold', m.netPnl !== null ? pnlClass(m.netPnl) : 'text-dim')}>
-                            {m.netPnl !== null ? formatSignedUSD(m.netPnl) : '—'}
-                          </dd>
+                    ) : (
+                      <div className="flex flex-col gap-1.5 min-w-0">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-dim">
+                          Decision Snapshot ({ev.windowDays}D Window · Step #{ev.stepIndex}/{ev.totalStrategySteps})
                         </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Win Rate</dt>
-                          <dd className="text-text font-semibold">
-                            {m.winRate !== null
-                              ? `${m.winRate.toFixed(1)}%${m.wins !== null && m.losses !== null ? ` (${m.wins}W/${m.losses}L)` : ''}`
-                              : '—'}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Profit Factor</dt>
-                          <dd className="text-text font-semibold">{formatPF(m.profitFactor)}</dd>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Avg R</dt>
-                          <dd className="text-text font-semibold">
-                            {m.avgR !== null ? `${m.avgR >= 0 ? '+' : ''}${m.avgR.toFixed(2)}R` : '—'}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Scale vs Init</dt>
-                          <dd className="text-text font-semibold">{ev.cumulativeScale}×</dd>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Slots</dt>
-                          <dd className="text-text font-semibold">
-                            {ev.prevConcurrentSlots !== null && ev.nextConcurrentSlots !== null
-                              ? `${ev.prevConcurrentSlots} → ${ev.nextConcurrentSlots}`
-                              : '—'}
-                          </dd>
-                        </div>
-                      </dl>
-                      {(ev.appliedTargets.length > 0 || ev.note) && (
-                        <div className="text-[10.5px] text-dim pt-1 border-t border-border/25 flex items-center gap-1.5 flex-wrap">
-                          {ev.appliedTargets.length > 0 && (
-                            <span>Applied: {ev.appliedTargets.join(', ')}</span>
-                          )}
-                          {ev.appliedTargets.length > 0 && ev.note && (
-                            <span aria-hidden="true" className="opacity-40">·</span>
-                          )}
-                          {ev.note && <span>{ev.note}</span>}
-                        </div>
-                      )}
-                    </div>
+                        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono tabular-nums">
+                          <div className="flex justify-between gap-2">
+                            <dt className="font-sans text-dim">Net P&amp;L</dt>
+                            <dd className={cn('font-semibold', m.netPnl !== null ? pnlClass(m.netPnl) : 'text-dim')}>
+                              {m.netPnl !== null ? formatSignedUSD(m.netPnl) : '—'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="font-sans text-dim">Win Rate</dt>
+                            <dd className="text-text font-semibold">
+                              {m.winRate !== null
+                                ? `${m.winRate.toFixed(1)}%${m.wins !== null && m.losses !== null ? ` (${m.wins}W/${m.losses}L)` : ''}`
+                                : '—'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="font-sans text-dim">Profit Factor</dt>
+                            <dd className="text-text font-semibold">{formatPF(m.profitFactor)}</dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="font-sans text-dim">Avg R</dt>
+                            <dd className="text-text font-semibold">
+                              {m.avgR !== null ? `${m.avgR >= 0 ? '+' : ''}${m.avgR.toFixed(2)}R` : '—'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="font-sans text-dim">Scale vs Init</dt>
+                            <dd className="text-text font-semibold">{ev.cumulativeScale}×</dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="font-sans text-dim">Slots</dt>
+                            <dd className="text-text font-semibold">
+                              {ev.prevConcurrentSlots !== null && ev.nextConcurrentSlots !== null
+                                ? `${ev.prevConcurrentSlots} → ${ev.nextConcurrentSlots}`
+                                : '—'}
+                            </dd>
+                          </div>
+                        </dl>
+                        {(ev.appliedTargets.length > 0 || ev.note) && (
+                          <div className="text-[10.5px] text-dim pt-1 border-t border-border/25 flex items-center gap-1.5 flex-wrap">
+                            {ev.appliedTargets.length > 0 && (
+                              <span>Applied: {ev.appliedTargets.join(', ')}</span>
+                            )}
+                            {ev.appliedTargets.length > 0 && ev.note && (
+                              <span aria-hidden="true" className="opacity-40">·</span>
+                            )}
+                            {ev.note && <span>{ev.note}</span>}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-                    {/* Right: Exact Tier Span & Post-Change Outcome */}
+                    {/* Right Column: Exact Epoch Span + Before vs. After Performance Comparison */}
                     <div className="flex flex-col gap-1.5 min-w-0 sm:border-l sm:border-border/30 sm:pl-3">
                       <div className="flex items-center justify-between gap-2">
                         <div className="text-[10px] font-semibold uppercase tracking-wider text-dim">
-                          Tier Interval &amp; Post-Change Performance
+                          Before vs. After Performance
                         </div>
                         {typeof onJumpToChart === 'function' && (
                           <button
@@ -656,19 +795,19 @@ export const PromotionTimelinePanel = ({
                       </div>
                       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono tabular-nums">
                         <div className="col-span-2 flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Timestamp Span</dt>
+                          <dt className="font-sans text-dim">Epoch Span</dt>
                           <dd className="text-text font-semibold text-right">
                             {ev.timestampParts.fullDateTimeLabel} → {ev.isCurrentTier ? 'Present' : ev.tierEndParts?.fullDateTimeLabel}
                           </dd>
                         </div>
                         <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Tier Length</dt>
+                          <dt className="font-sans text-dim">Epoch Length</dt>
                           <dd className="text-text font-semibold">
                             {ev.tierDurationLabel} ({ev.tierDays.toFixed(1)}d)
                           </dd>
                         </div>
                         <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Prior Gap</dt>
+                          <dt className="font-sans text-dim">Prior Length</dt>
                           <dd className="text-text font-semibold">
                             {ev.prevTierDurationLabel || 'Initial'}
                           </dd>
@@ -686,15 +825,16 @@ export const PromotionTimelinePanel = ({
                           </dd>
                         </div>
                         <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Post WR / Trades</dt>
+                          <dt className="font-sans text-dim">Win Rate</dt>
                           <dd className="text-text font-semibold">
-                            {post.tradesCount > 0
-                              ? `${post.winRate.toFixed(0)}% (${post.wins}W/${post.losses}L)`
-                              : '0 trades'}
+                            {post.tradesCount > 0 ? `${post.winRate.toFixed(0)}%` : '—'}
+                            {prior && prior.tradesCount > 0 && prior.winRate !== null && (
+                              <span className="text-dim font-normal"> vs {prior.winRate.toFixed(0)}%</span>
+                            )}
                           </dd>
                         </div>
                         <div className="flex justify-between gap-2">
-                          <dt className="font-sans text-dim">Post PF / Avg R</dt>
+                          <dt className="font-sans text-dim">PF · Avg R</dt>
                           <dd className="text-text font-semibold">
                             {post.tradesCount > 0
                               ? `${formatPF(post.profitFactor)} · ${post.avgR !== null ? `${post.avgR >= 0 ? '+' : ''}${post.avgR.toFixed(2)}R` : '—'}`

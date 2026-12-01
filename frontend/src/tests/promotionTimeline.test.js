@@ -12,7 +12,28 @@ import {
   mergePromotionEvents,
   buildPromotionTimelineModel,
   mapPromotionEventsToEquityCurve,
+  clusterEquityCurveMarkers,
 } from '../utils/promotionTimeline.js';
+import {
+  computeStrategyConfigDiffs,
+  formatConfigDiffSummary,
+  coalesceConfigChangePair,
+} from '../utils/configDiff.js';
+import {
+  resolveChartIntervalForStrategy,
+  computeEMA,
+  computeSMA,
+  computeBollinger,
+  computeVWAP,
+  computeDonchian,
+  computeSupertrend,
+  computeRSI,
+  computeMACD,
+  extractStrategyIndicatorSpecs,
+  computeCandlestickIndicators,
+  buildTradeChartMarkers,
+  findNearestCandleIndex,
+} from '../utils/candlestickIndicators.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -334,4 +355,308 @@ describe('Promotion & Demotion Timeline Engine', () => {
     assert.equal(markers[1].durationLabel, '5d');
     assert.equal(markers[1].isCurrentTier, true);
   });
+
+  test('configDiff strips secrets, diffs whitelisted strategy parameters, and coalesces rapid edits', () => {
+    const prev = {
+      strategy_label: 'EMA14 5m 3R',
+      risk_pct_per_trade: 0.5,
+      tp_ratio: 2.0,
+      scan_interval: '5m',
+      enabled_signals: ['ema_close'],
+      api_key: 'SECRET_SHOULD_NEVER_APPEAR',
+      api_secret: 'TOP_SECRET',
+    };
+    const next = {
+      strategy_label: 'EMA14 5m 3R',
+      risk_pct_per_trade: 1.0,
+      tp_ratio: 3.0,
+      scan_interval: '15m',
+      enabled_signals: ['ema_close', 'supertrend'],
+      api_key: 'NEW_SECRET',
+      api_secret: 'NEW_TOP_SECRET',
+    };
+
+    const payloads = computeStrategyConfigDiffs(prev, next, { mode: 'paper', source: 'config_modal' });
+    assert.equal(payloads.length, 1);
+    const result = payloads[0];
+    assert.equal(result.action, 'config_change');
+    assert.ok(result.changes.length >= 3);
+    assert.ok(!result.changes.some((d) => /secret|api_key/i.test(d.field)), 'Must never diff secret keys');
+    assert.ok(result.categories.includes('risk'));
+    assert.ok(result.categories.includes('signals'));
+
+    const summary = formatConfigDiffSummary(result.changes);
+    assert.ok(summary.length > 0 && summary.length <= 240);
+
+    // Coalesce rapid edit that reverts sl_pct back to original (1.5% -> 2.2% -> 1.5% drops net-zero change!)
+    const coalesced = coalesceConfigChangePair(
+      {
+        changes: [{ field: 'sl_pct', label: 'SL %', category: 'risk', before: '1.5%', after: '2.2%' }],
+        categories: ['risk'],
+      },
+      {
+        changes: [
+          { field: 'sl_pct', label: 'SL %', category: 'risk', before: '2.2%', after: '1.5%' },
+          { field: 'tp_ratio', label: 'TP Ratio', category: 'risk', before: '2R', after: '3R' },
+        ],
+        categories: ['risk'],
+      }
+    );
+    assert.equal(coalesced.changes.length, 1);
+    assert.equal(coalesced.changes[0].field, 'tp_ratio');
+    assert.equal(coalesced.editCount, 2);
+  });
+
+  test('buildPromotionTimelineModel coalesces rapid config_change edits and computes before/after deltas & marker clusters', () => {
+    const nowTs = Date.UTC(2026, 10, 30, 12, 0, 0);
+    const evTs = nowTs - 3 * MS_DAY;
+    const events = [
+      {
+        id: 'cfg-1',
+        action: 'config_change',
+        strategy_label: 'EMA14 5m 3R',
+        mode: 'paper',
+        timestamp: evTs,
+        changes: [{ field: 'sl_pct', label: 'SL %', category: 'risk', before: '1.5%', after: '2%' }],
+        categories: ['risk'],
+      },
+      // Rapid second edit within 10 minutes -> must coalesce into a single timeline event
+      {
+        id: 'cfg-2',
+        action: 'config_change',
+        strategy_label: 'EMA14 5m 3R',
+        mode: 'paper',
+        timestamp: evTs + 4 * 60_000,
+        changes: [{ field: 'tp_ratio', label: 'TP Ratio', category: 'risk', before: '2R', after: '3R' }],
+        categories: ['risk'],
+      },
+    ];
+    const trades = [
+      { id: 'b1', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'EMA14 5m 3R', pnl: -50, rr: -1.0, exit_ts: evTs - 2 * MS_DAY },
+      { id: 'a1', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'EMA14 5m 3R', pnl: 150, rr: 3.0, exit_ts: evTs + 1 * MS_DAY },
+    ];
+
+    const model = buildPromotionTimelineModel({ events, trades, mode: 'paper', nowTs });
+    assert.equal(model.summary.configChangesCount, 1);
+    assert.equal(model.events.length, 1);
+    assert.equal(model.events[0].changes.length, 2);
+    assert.equal(model.events[0].priorOutcome.netPnl, -50);
+    assert.equal(model.events[0].postOutcome.netPnl, 150);
+    assert.equal(model.events[0].deltas.winRateDelta, 100);
+
+    // Marker clustering merges markers within 2.6% x-distance
+    const clusters = clusterEquityCurveMarkers(
+      [
+        { id: 'c1', x: 40.0, y: 50 },
+        { id: 'c2', x: 41.2, y: 48 },
+        { id: 'c3', x: 80.0, y: 20 },
+      ],
+      2.6
+    );
+    assert.equal(clusters.length, 2);
+    assert.equal(clusters[0].items.length, 2);
+    assert.equal(clusters[1].items.length, 1);
+  });
+
+  test('Calendar PnL modal, Fullscreen Overlay, AuthOverlay, and DecisionLog escape ancestor containment', () => {
+    const analyticsSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/Analytics.jsx'), 'utf-8');
+    const authSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/AuthOverlay.jsx'), 'utf-8');
+    const decisionLogSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/DecisionLog.jsx'), 'utf-8');
+
+    assert.ok(analyticsSrc.includes('<Dialog.Portal>') && analyticsSrc.includes('calendar-day-detail-modal'), 'StrategyCalendarPnL modal must portal via Radix Dialog.Portal');
+    assert.ok(analyticsSrc.includes('createPortal('), 'StrategyPerformanceOverlayChart fullscreen overlay must portal to document.body');
+    assert.ok(authSrc.includes('createPortal('), 'AuthOverlay must portal to document.body');
+    assert.ok(decisionLogSrc.includes('z-[10130]'), 'DecisionLog modal must stack above drawers');
+  });
+
+  test('candlestickIndicators computes O(N) indicators, extracts strategy-only specs, and builds clean markers', () => {
+    const baseTs = Date.UTC(2026, 10, 30, 0, 0, 0);
+    const candles = Array.from({ length: 60 }, (_, i) => {
+      const open = 100 + Math.sin(i / 4) * 3 + i * 0.15;
+      const close = open + (i % 2 === 0 ? 0.8 : -0.5);
+      return {
+        time: baseTs + i * 15 * 60_000,
+        open,
+        high: Math.max(open, close) + 0.6,
+        low: Math.min(open, close) - 0.6,
+        close,
+        volume: 1000 + i * 25,
+      };
+    });
+    const closes = candles.map((c) => c.close);
+
+    assert.equal(computeEMA(closes, 9).length, 60);
+    assert.ok(Number.isFinite(computeEMA(closes, 9)[59]));
+    assert.ok(Number.isFinite(computeSMA(closes, 20)[59]));
+
+    const bb = computeBollinger(closes, 20, 2);
+    assert.ok(bb.upper[59] > bb.middle[59] && bb.middle[59] > bb.lower[59]);
+
+    const vwap = computeVWAP(candles);
+    assert.ok(Number.isFinite(vwap[59]));
+
+    const donchian = computeDonchian(candles, 14);
+    assert.ok(donchian.upper[59] >= donchian.lower[59]);
+
+    const st = computeSupertrend(candles, 10, 3);
+    assert.ok(Number.isFinite(st.values[59]) && (st.dirs[59] === 1 || st.dirs[59] === -1));
+
+    const rsi = computeRSI(closes, 14);
+    assert.ok(rsi[59] >= 0 && rsi[59] <= 100);
+
+    const macd = computeMACD(closes, 12, 26, 9);
+    assert.ok(Number.isFinite(macd.macdLine[59]) && Number.isFinite(macd.signalLine[59]));
+
+    const strategyConfig = {
+      scan_interval: '5m',
+      enabled_signals: ['ema_cross', 'supertrend', 'rsi_divergence'],
+      signal_params: { ema_fast: 9, ema_slow: 21, supertrend_period: 10, rsi_period: 14 },
+    };
+    assert.equal(resolveChartIntervalForStrategy(strategyConfig), '5m');
+
+    const specs = extractStrategyIndicatorSpecs(strategyConfig);
+    assert.ok(specs.overlays.some((o) => o.type === 'ema' && o.period === 9));
+    assert.ok(specs.overlays.some((o) => o.type === 'supertrend'));
+    assert.equal(specs.oscillator?.type, 'rsi');
+
+    const computed = computeCandlestickIndicators(candles, strategyConfig);
+    assert.equal(computed.overlays.length, specs.overlays.length);
+    assert.equal(computed.oscillator?.type, 'rsi');
+
+    const nearest = findNearestCandleIndex(candles, candles[25].time + 1000);
+    assert.equal(nearest, 25);
+
+    const markers = buildTradeChartMarkers({
+      trade: {
+        direction: 'LONG',
+        entry_price: candles[20].close,
+        exit_price: candles[45].close,
+        sl_price: candles[20].close * 0.98,
+        tp_price: candles[20].close * 1.04,
+        entry_ts: candles[20].time,
+        exit_ts: candles[45].time,
+        pnl: 85,
+        exit_reason: 'TP_HIT',
+      },
+      candles,
+    });
+    assert.equal(markers.pins.length, 2);
+    assert.equal(markers.pins[0].kind, 'entry');
+    assert.equal(markers.pins[1].kind, 'exit');
+    assert.ok(markers.levels.some((l) => l.id === 'entry'));
+    assert.ok(markers.levels.some((l) => l.id === 'sl'));
+    assert.ok(markers.levels.some((l) => l.id === 'tp'));
+
+    // Verify lazy-loading & Binance stats overlay contracts in TradeCandlestickChart & hosts
+    const chartSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/TradeCandlestickChart.jsx'), 'utf-8');
+    const detailSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/trade/TradeDetailContent.jsx'), 'utf-8');
+    const stratViewSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'views/StrategyDetailView.jsx'), 'utf-8');
+    assert.ok(chartSrc.includes('kline-stats-overlay'), 'TradeCandlestickChart must render top-of-chart Binance kline stats overlay');
+    assert.ok(chartSrc.includes('HEIGHT_PRESETS') && chartSrc.includes('handleResizeStart'), 'TradeCandlestickChart must support height presets and drag resize');
+    assert.ok(detailSrc.includes('LazyTradeCandlestickChart') && detailSrc.includes('{showChart &&'), 'TradeDetailContent must strictly lazy-load TradeCandlestickChart on click');
+    assert.ok(stratViewSrc.includes('LazyTradeCandlestickChart') && stratViewSrc.includes('{showInspectChart &&'), 'StrategyDetailView must strictly lazy-load TradeCandlestickChart on click');
+  });
+
+  test('detects MACD divergence/convergence cleanly and preserves non-blinking chart & lazy ranker contracts', async () => {
+    const { detectMacdDivConvPattern, computeMACD, extractStrategyIndicatorSpecs } = await import(
+      '../utils/candlestickIndicators.js'
+    );
+
+    // 1. Verify macd_divergence activates MACD oscillator sub-pane
+    const specs = extractStrategyIndicatorSpecs({ enabled_signals: ['macd_divergence'] });
+    assert.equal(specs.oscillator?.type, 'macd');
+
+    // 2. Verify Bullish Regular Divergence detection & bounded score
+    const closes = [];
+    for (let i = 0; i < 36; i++) closes.push(100);
+    closes.push(99, 97, 94.5, 92, 90, 88.5, 87, 86);
+    closes.push(88, 90.5, 92.5, 94, 95, 95.5, 94.8, 93.5, 92);
+    closes.push(90.8, 89.2, 87.8, 86.2, 84.8, 86.4, 88.2, 89.8, 91.2);
+    const candles = closes.map((close, idx) => {
+      const open = idx === 0 ? close : closes[idx - 1];
+      return {
+        time: 1_700_000_000_000 + idx * 900_000,
+        open,
+        high: Math.max(open, close) * 1.004,
+        low: Math.min(open, close) * 0.996,
+        close,
+        volume: 1200,
+      };
+    });
+    const macd = computeMACD(closes, 12, 26, 9);
+    const pat = detectMacdDivConvPattern(candles, macd, { mode: 'regular', pivotWindow: 3, preferredSide: 'LONG' });
+    assert.ok(pat, 'Should detect bullish regular divergence');
+    assert.equal(pat.pattern, 'bullish_regular');
+    assert.ok(pat.score >= 45 && pat.score <= 100);
+    assert.ok(pat.pivot2.price < pat.pivot1.price && pat.pivot2.macd > pat.pivot1.macd);
+
+    // 3. Regression guard for blinking / infinite-loading chart bug:
+    //    - Must unwrap Axios res.data envelope
+    //    - Must NOT put volatile trade/opp/anchorPrice objects in kline fetch effect deps
+    const chartSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/TradeCandlestickChart.jsx'), 'utf-8');
+    assert.ok(chartSrc.includes('res?.data'), 'TradeCandlestickChart must unwrap Axios res.data envelope');
+    assert.ok(chartSrc.includes('anchorPriceRef'), 'TradeCandlestickChart must keep anchorPrice in a ref so ticks never abort kline fetches');
+    assert.ok(!chartSrc.includes('[cleanSymbol, interval, windowMeta, refreshTick]'), 'TradeCandlestickChart fetch effect must not depend on volatile windowMeta object');
+    assert.ok(chartSrc.includes('chart-div-conv-toggle'), 'TradeCandlestickChart must expose on-demand Div/Conv toggle');
+
+    // 4. Verify MacdDivConvRankPanel is strictly lazy-loaded in ScannerOverlay & StrategyDetailView
+    const scannerSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/ScannerOverlay.jsx'), 'utf-8');
+    const stratViewSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'views/StrategyDetailView.jsx'), 'utf-8');
+    assert.ok(scannerSrc.includes('LazyMacdDivConvRankPanel') && scannerSrc.includes('{showMacdRanks &&'), 'ScannerOverlay must strictly lazy-load MacdDivConvRankPanel');
+    assert.ok(stratViewSrc.includes('LazyMacdDivConvRankPanel') && stratViewSrc.includes('{showMacdRanks &&'), 'StrategyDetailView must strictly lazy-load MacdDivConvRankPanel');
+  });
+
+  test('prevents insertBefore DOM reconciliation crashes, reserves right-axis whitespace, and extracts real strategy indicators', async () => {
+    const { extractStrategyIndicatorSpecs } = await import('../utils/candlestickIndicators.js');
+
+    // 1. Real engine signals (ema_dual, ema_close, ma, supertrend, macd_pbc, breakout_hl) extract exact configured periods
+    const dualAndSt = extractStrategyIndicatorSpecs({
+      enabled_signals: ['ema_dual', 'supertrend', 'breakout_hl'],
+      exit_signals: ['ema_close', 'macd_fade'],
+      scan_lookback: 5,
+      signal_params: {
+        entry_ema_fast: 8,
+        entry_ema_slow: 34,
+        exit_ema_period: 13,
+        supertrend_period: 14,
+        supertrend_multiplier: 2.5,
+        macd_fast: 8,
+        macd_slow: 21,
+        macd_signal: 5,
+      },
+    });
+    assert.ok(dualAndSt.overlays.some((o) => o.type === 'ema' && o.period === 8), 'Should extract entry_ema_fast 8');
+    assert.ok(dualAndSt.overlays.some((o) => o.type === 'ema' && o.period === 34), 'Should extract entry_ema_slow 34');
+    assert.ok(dualAndSt.overlays.some((o) => o.type === 'ema' && o.period === 13), 'Should extract exit_ema_period 13');
+    assert.ok(dualAndSt.overlays.some((o) => o.type === 'supertrend' && o.period === 14 && o.mult === 2.5), 'Should extract Supertrend (14, 2.5)');
+    assert.ok(dualAndSt.overlays.some((o) => o.type === 'donchian' && o.period === 5), 'Should extract breakout_hl H/L (5)');
+    assert.equal(dualAndSt.oscillator?.type, 'macd');
+    assert.equal(dualAndSt.oscillator?.fast, 8);
+
+    const pbcAndMa = extractStrategyIndicatorSpecs({
+      enabled_signals: ['ma', 'macd_pbc'],
+      signal_params: { ma_period: 25, macd_pbc_trend_ema: 55 },
+    });
+    assert.ok(pbcAndMa.overlays.some((o) => o.type === 'sma' && o.period === 25), 'Should extract MA 25');
+    assert.ok(pbcAndMa.overlays.some((o) => o.type === 'ema' && o.period === 55), 'Should extract MACD PBC trend EMA 55');
+    assert.equal(pbcAndMa.oscillator?.type, 'macd');
+
+    // 2. Regression guard: imperative .textContent stat refs MUST stay childless in JSX to prevent NotFoundError: insertBefore
+    const chartSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/TradeCandlestickChart.jsx'), 'utf-8');
+    assert.ok(chartSrc.includes('<strong ref={statChgRef} />'), 'statChgRef must be childless in JSX so textContent never detaches React text nodes');
+    assert.ok(chartSrc.includes('<strong ref={statAmpRef}'), 'statAmpRef must be childless in JSX');
+    assert.ok(chartSrc.includes('<span ref={oscValRef} className="text-[#eaecef]/90" />'), 'oscValRef must be childless in JSX');
+    assert.ok(!chartSrc.includes('{lastChgPct >= 0'), 'Must not render React text children inside ref-mutated statChgRef');
+
+    // 3. Right-side whitespace margin, zero-overlap top stats band & mobile touch pan/pinch gestures
+    assert.ok(chartSrc.includes('rightGapSlots') && chartSrc.includes('visCount + rightGapSlots'), 'Chart must reserve right-axis whitespace gap');
+    assert.ok(chartSrc.includes('chart-indicators-legend'), 'Chart must display clickable strategy indicator legend');
+    assert.ok(!chartSrc.includes('absolute top-1 left-2 right-[72px]'), 'Stats & indicators band must sit above the canvas, never overlapping top candles');
+    assert.ok(
+      chartSrc.includes('pinchStartDist') &&
+        chartSrc.includes("addEventListener('touchmove', onTouchMove, { passive: false })"),
+      'Chart must support non-passive mobile 1-finger pan and 2-finger pinch-to-zoom gestures'
+    );
+  });
 });
+

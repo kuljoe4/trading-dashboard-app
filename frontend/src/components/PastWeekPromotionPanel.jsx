@@ -77,12 +77,13 @@ export const PastWeekPromotionPanel = ({
   const normalizedMode = String(mode || 'paper').toLowerCase();
   const modeLabel = MODE_LABELS[normalizedMode] || normalizedMode.toUpperCase();
 
-  // Lightweight O(E) header cue for recorded promotions/demotions in this mode
+  // Lightweight O(E) header cue for recorded promotions, demotions & config changes in this mode
   const timelineCue = useMemo(() => {
     const safeList = Array.isArray(promotionEvents) ? promotionEvents : [];
     let count = 0;
     let promotes = 0;
     let demotes = 0;
+    let configs = 0;
     let latestTs = 0;
     for (let i = 0; i < safeList.length; i++) {
       const ev = normalizePromotionEvent(safeList[i]);
@@ -90,6 +91,7 @@ export const PastWeekPromotionPanel = ({
       if (normalizedMode !== 'all' && ev.mode !== normalizedMode) continue;
       count += 1;
       if (ev.action === 'demote') demotes += 1;
+      else if (ev.action === 'config_change') configs += 1;
       else promotes += 1;
       if (ev.timestamp > latestTs) latestTs = ev.timestamp;
     }
@@ -97,6 +99,7 @@ export const PastWeekPromotionPanel = ({
       count,
       promotes,
       demotes,
+      configs,
       lastAgeLabel: latestTs > 0 ? formatRelativeAge(latestTs) : null,
     };
   }, [promotionEvents, normalizedMode]);
@@ -543,7 +546,7 @@ export const PastWeekPromotionPanel = ({
               <>
                 <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
                 <span className="text-[11px] font-mono tabular-nums text-dim hidden sm:inline">
-                  Last change {timelineCue.lastAgeLabel} ({timelineCue.promotes}↑ {timelineCue.demotes}↓)
+                  Last change {timelineCue.lastAgeLabel} ({timelineCue.promotes}↑ {timelineCue.demotes}↓{timelineCue.configs > 0 ? ` ${timelineCue.configs} cfg` : ''})
                 </span>
               </>
             )}

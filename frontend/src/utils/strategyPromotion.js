@@ -268,22 +268,27 @@ export function resolveStrategyTargetConfig({
 }
 
 /**
- * Aggregates closed, valid trades over the past N days (default 7 days) per strategy label,
- * attaching resolved strategy configs, SL/TP descriptors, and doubled-risk promotion plans.
+ * Aggregates closed, valid trades over the past N days (default 7 days, configurable 1–90d)
+ * per strategy label, attaching resolved strategy configs, SL/TP descriptors, doubled/halved
+ * risk plans, review cycle maturity (before first change or after last change), and upcoming
+ * trend forecast if the current trajectory continues.
  */
 export function aggregatePastWeekStrategies({
   trades = [],
   sessions = [],
   activeConfig = {},
   presets = [],
+  promotionEvents = [],
   mode = 'paper',
   windowDays = PAST_WEEK_WINDOW_DAYS,
   nowTs = Date.now(),
 } = {}) {
   const safeTrades = Array.isArray(trades) ? trades : [];
   const safeSessions = Array.isArray(sessions) ? sessions : [];
+  const safeEvents = Array.isArray(promotionEvents) ? promotionEvents : [];
   const modeFilter = mode && mode !== 'all' ? String(mode).toLowerCase() : null;
-  const windowMs = Math.max(1, Number(windowDays) || PAST_WEEK_WINDOW_DAYS) * 24 * 60 * 60 * 1000;
+  const resolvedWindowDays = clamp(Math.round(Number(windowDays) || PAST_WEEK_WINDOW_DAYS), 1, 90);
+  const windowMs = resolvedWindowDays * 24 * 60 * 60 * 1000;
   const windowStartMs = nowTs - windowMs;
 
   const sessionMap = new Map();
@@ -292,7 +297,26 @@ export function aggregatePastWeekStrategies({
     if (s?.id) sessionMap.set(s.id, s);
   }
 
+  // O(E) lookup for latest promote/demote/config_change event per strategy in this mode
+  const lastChangeByLabel = new Map();
+  for (let i = 0; i < safeEvents.length; i++) {
+    const ev = safeEvents[i];
+    if (!ev || typeof ev !== 'object') continue;
+    const evAction = ev.action;
+    if (evAction !== 'promote' && evAction !== 'demote' && evAction !== 'config_change') continue;
+    const evMode = String(ev.mode || 'paper').toLowerCase();
+    if (modeFilter && evMode !== modeFilter) continue;
+    const evTs = Number(ev.timestamp ?? (ev.created_at ? Date.parse(ev.created_at) : NaN));
+    if (!Number.isFinite(evTs) || evTs <= 0 || evTs > nowTs + 60_000) continue;
+    const evLabel = String(ev.strategy_label || ev.strategyLabel || 'Momentum Strategy').trim().toLowerCase();
+    const prev = lastChangeByLabel.get(evLabel);
+    if (!prev || evTs > prev.timestamp) {
+      lastChangeByLabel.set(evLabel, { timestamp: evTs, action: evAction });
+    }
+  }
+
   const buckets = new Map();
+  const earliestTradeByLabel = new Map();
   let total7dPnl = 0;
   let total7dTrades = 0;
 
@@ -301,7 +325,7 @@ export function aggregatePastWeekStrategies({
     if (!isClosedValidTrade(t, modeFilter)) continue;
 
     const exitMs = getTradeExitMs(t);
-    if (!exitMs || exitMs < windowStartMs) continue;
+    if (!exitMs) continue;
 
     const session = sessionMap.get(t.sessionId || t.session_id);
     const label = String(
@@ -313,6 +337,16 @@ export function aggregatePastWeekStrategies({
       session?.config?.strategy_label ||
       'Momentum Strategy'
     ).trim() || 'Momentum Strategy';
+    const normLabel = label.toLowerCase();
+
+    const entryMsRaw = Number(t.entry_ts_ms || (t.entry_ts ? Date.parse(t.entry_ts) : 0));
+    const activityMs = Number.isFinite(entryMsRaw) && entryMsRaw > 0 && entryMsRaw < exitMs ? entryMsRaw : exitMs;
+    const prevEarliest = earliestTradeByLabel.get(normLabel);
+    if (!prevEarliest || activityMs < prevEarliest) {
+      earliestTradeByLabel.set(normLabel, activityMs);
+    }
+
+    if (exitMs < windowStartMs) continue;
 
     const pnl = Number(t.pnl || 0);
     if (!Number.isFinite(pnl)) continue;
@@ -321,6 +355,7 @@ export function aggregatePastWeekStrategies({
     if (!entry) {
       entry = {
         strategyLabel: label,
+        normLabel,
         tradesCount: 0,
         wins: 0,
         losses: 0,
@@ -331,6 +366,12 @@ export function aggregatePastWeekStrategies({
         rrSum: 0,
         rrCount: 0,
         lastTradeTs: 0,
+        postChangeTradesCount: 0,
+        postChangeWins: 0,
+        postChangeLosses: 0,
+        postChangeNetPnl: 0,
+        postChangeGrossProfit: 0,
+        postChangeGrossLoss: 0,
         trades: [],
       };
       buckets.set(label, entry);
@@ -346,6 +387,19 @@ export function aggregatePastWeekStrategies({
       entry.grossLoss += Math.abs(pnl);
     } else {
       entry.scratches += 1;
+    }
+
+    const lastChange = lastChangeByLabel.get(normLabel);
+    if (lastChange && exitMs > lastChange.timestamp) {
+      entry.postChangeTradesCount += 1;
+      entry.postChangeNetPnl += pnl;
+      if (pnl > 0) {
+        entry.postChangeWins += 1;
+        entry.postChangeGrossProfit += pnl;
+      } else if (pnl < 0) {
+        entry.postChangeLosses += 1;
+        entry.postChangeGrossLoss += Math.abs(pnl);
+      }
     }
 
     const rrVal = Number(t.exit_rr ?? t.rr);
@@ -388,6 +442,58 @@ export function aggregatePastWeekStrategies({
     const qualifiesForDemotion = entry.netPnl < 0;
     const recommendedAction = qualifiesForPromotion ? 'promote' : qualifiesForDemotion ? 'demote' : 'hold';
 
+    // Review Cycle maturity (before first change OR after last change) & upcoming forecast
+    const lastChange = lastChangeByLabel.get(entry.normLabel) || null;
+    const firstTradeTs = earliestTradeByLabel.get(entry.normLabel) || 0;
+    const hasPostChangeWindow = Boolean(lastChange && lastChange.timestamp > windowStartMs);
+    const anchorType = lastChange ? 'last_change' : 'first_trade';
+    const anchorTs = lastChange ? lastChange.timestamp : firstTradeTs;
+    const elapsedMs = anchorTs > 0 ? Math.max(0, nowTs - anchorTs) : 0;
+    const remainingMs = anchorTs > 0 ? Math.max(0, windowMs - elapsedMs) : windowMs;
+    const isCycleComplete = anchorTs > 0 && remainingMs <= 0;
+    const progressPct = anchorTs > 0 ? clamp(Math.round((elapsedMs / windowMs) * 100), 0, 100) : 0;
+
+    // For active post-change cycles, project upcoming action from post-change trades when available
+    const cycleTradesCount = hasPostChangeWindow ? entry.postChangeTradesCount : entry.tradesCount;
+    const cycleNetPnl = hasPostChangeWindow ? entry.postChangeNetPnl : entry.netPnl;
+    const cycleWinRate = hasPostChangeWindow
+      ? (entry.postChangeTradesCount > 0 ? (entry.postChangeWins / entry.postChangeTradesCount) * 100 : 0)
+      : winRate;
+    const cycleProfitFactor = hasPostChangeWindow
+      ? (entry.postChangeGrossLoss > 0
+          ? entry.postChangeGrossProfit / entry.postChangeGrossLoss
+          : (entry.postChangeGrossProfit > 0 ? 99.99 : 0))
+      : profitFactor;
+
+    let projectedAction = 'hold';
+    if (hasPostChangeWindow && entry.postChangeTradesCount === 0) {
+      projectedAction = 'collecting';
+    } else if (cycleNetPnl > 0) {
+      projectedAction = 'promote';
+    } else if (cycleNetPnl < 0) {
+      projectedAction = 'demote';
+    }
+
+    const cycleStatus = {
+      windowDays: resolvedWindowDays,
+      requiredMs: windowMs,
+      anchorType,
+      anchorTs,
+      lastChangeTs: lastChange?.timestamp || null,
+      lastChangeAction: lastChange?.action || null,
+      firstTradeTs: firstTradeTs || null,
+      elapsedMs,
+      remainingMs,
+      isCycleComplete,
+      progressPct,
+      hasPostChangeWindow,
+      cycleTradesCount,
+      cycleNetPnl,
+      cycleWinRate,
+      cycleProfitFactor,
+      projectedAction,
+    };
+
     strategies.push({
       strategyLabel: entry.strategyLabel,
       tradesCount: entry.tradesCount,
@@ -412,6 +518,7 @@ export function aggregatePastWeekStrategies({
       demoteRiskPlan,
       slDesc,
       tpDesc,
+      cycleStatus,
       windowTrades: entry.trades,
     });
   }
@@ -429,12 +536,18 @@ export function aggregatePastWeekStrategies({
     rank: idx + 1,
   }));
 
+  const readyCount = ranked.filter((s) => s.cycleStatus?.isCycleComplete).length;
+  const upcomingCount = ranked.length - readyCount;
+
   return {
     strategies: ranked,
     summary: {
+      windowDays: resolvedWindowDays,
       totalStrategies: ranked.length,
       profitableCount: ranked.filter((s) => s.qualifiesForPromotion).length,
       underperformingCount: ranked.filter((s) => s.qualifiesForDemotion).length,
+      readyCount,
+      upcomingCount,
       total7dPnl,
       total7dTrades,
       windowStartMs,

@@ -2222,6 +2222,7 @@ export const HistoryView = () => {
       riskPlan: explicitPlan = null,
       pauseStrategy = false,
       slAdjustment = null,
+      windowDays,
       updateActive = false,
       activateIfInactive = false,
       activationMode = 'variant',
@@ -2307,6 +2308,7 @@ export const HistoryView = () => {
             appliedTargets: actionsTaken,
             pauseStrategy,
             slAdjustment,
+            windowDays,
             source: 'history',
           })
         ).catch(() => {})
@@ -2316,7 +2318,9 @@ export const HistoryView = () => {
       addAlert?.({
         level: 'success',
         title: isDemote
-          ? 'Strategy Demoted (0.5× Risk)'
+          ? slAdjustment?.hasChange
+            ? `Strategy Demoted (0.5× Risk + ${slAdjustment.scale}× SL)`
+            : 'Strategy Demoted (0.5× Risk)'
           : slAdjustment?.hasChange
             ? `Strategy Promoted (2× Risk + ${slAdjustment.scale}× SL)`
             : 'Strategy Promoted (2× Risk)',

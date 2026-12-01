@@ -7,6 +7,7 @@ import {
   applySlAdjustmentToConfig,
 } from '../utils/slSensitivity.js';
 import {
+  aggregatePastWeekStrategies,
   buildActiveConfigPromotionUpdate,
   buildPromotedPresetPayload,
 } from '../utils/strategyPromotion.js';
@@ -166,7 +167,7 @@ test('computeSlAdjustmentPlan clamps bounds safely and applySlAdjustmentToConfig
   assert.equal(sanitized.api_key, 'keep');
 });
 
-test('promotion builders apply optional slAdjustment cleanly across active config, preset, and timeline event', () => {
+test('promotion and demotion builders apply optional slAdjustment cleanly across active config, preset, and timeline event', () => {
   const slPlan = computeSlAdjustmentPlan({ sl_type: 'pct', sl_distance_pct: 1.2 }, 0.5);
 
   const activeRes = buildActiveConfigPromotionUpdate({
@@ -187,26 +188,159 @@ test('promotion builders apply optional slAdjustment cleanly across active confi
   assert.equal(activeRes.patch.max_total_risk_pct, 8);
   assert.equal(activeRes.patch.sl_distance_pct, 0.6);
 
-  const presetRes = buildPromotedPresetPayload({
-    fallbackConfig: {
-      strategy_label: 'Alpha',
-      risk_pct_per_trade: 1,
-      max_total_risk_pct: 4,
+  // Demotion with SL tightening applies 0.5x risk AND 0.5x SL atomically
+  const demoteActive = buildActiveConfigPromotionUpdate({
+    activeConfig: {
+      strategy_label: 'Beta',
+      risk_pct_per_trade: 2,
+      max_total_risk_pct: 8,
       sl_type: 'pct',
       sl_distance_pct: 1.2,
     },
-    strategyLabel: 'Alpha',
-    action: 'promote',
+    strategyLabel: 'Beta',
+    action: 'demote',
     slAdjustment: slPlan,
   });
+  assert.equal(demoteActive.appliedAs, 'base');
+  assert.equal(demoteActive.patch.risk_pct_per_trade, 1);
+  assert.equal(demoteActive.patch.max_total_risk_pct, 4);
+  assert.equal(demoteActive.patch.sl_distance_pct, 0.6);
+
+  const presetRes = buildPromotedPresetPayload({
+    fallbackConfig: {
+      strategy_label: 'Beta',
+      risk_pct_per_trade: 2,
+      max_total_risk_pct: 8,
+      sl_type: 'pct',
+      sl_distance_pct: 1.2,
+    },
+    strategyLabel: 'Beta',
+    action: 'demote',
+    slAdjustment: slPlan,
+  });
+  assert.equal(presetRes.payload.risk_pct_per_trade, 1);
+  assert.equal(presetRes.payload.max_total_risk_pct, 4);
   assert.equal(presetRes.payload.sl_distance_pct, 0.6);
 
-  const eventPayload = buildPromotionEventPayload({
-    item: { strategyLabel: 'Alpha', qualifiesForPromotion: true, netPnl: 120, winRate: 60, profitFactor: 2.1, tradesCount: 12 },
-    action: 'promote',
+  const demoteEvent = buildPromotionEventPayload({
+    item: { strategyLabel: 'Beta', qualifiesForPromotion: false, qualifiesForDemotion: true, netPnl: -60, winRate: 35, profitFactor: 0.65, tradesCount: 12 },
+    action: 'demote',
     slAdjustment: slPlan,
+    windowDays: 14,
     mode: 'paper',
   });
-  assert.ok(eventPayload.note.includes('SL 0.5×'));
-  assert.ok(eventPayload.note.includes('1.2% → 0.6%'));
+  assert.equal(demoteEvent.action, 'demote');
+  assert.equal(demoteEvent.window_days, 14);
+  assert.ok(demoteEvent.note.includes('14D underperformer cut'));
+  assert.ok(demoteEvent.note.includes('SL 0.5×'));
+  assert.ok(demoteEvent.note.includes('1.2% → 0.6%'));
 });
+
+test('aggregatePastWeekStrategies tracks review cycle maturity before first change and after last change with upcoming forecast', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const nowTs = Date.UTC(2026, 11, 15, 12, 0, 0);
+
+  const trades = [
+    // Strategy A: first trade 3 days ago (mid-cycle for 7D, no prior change), profitable -> projected promote
+    makeTrade({
+      strategy_label: 'Young Winner',
+      paper_mode: true,
+      pnl: 45,
+      entry_ts: new Date(nowTs - 3 * DAY_MS).toISOString(),
+      exit_ts: new Date(nowTs - 2 * DAY_MS).toISOString(),
+    }),
+    // Strategy B: first trade 10 days ago (old enough), promoted 2 days ago, NO trades since change -> collecting
+    makeTrade({
+      strategy_label: 'Cooldown Collecting',
+      paper_mode: true,
+      pnl: 80,
+      entry_ts: new Date(nowTs - 10 * DAY_MS).toISOString(),
+      exit_ts: new Date(nowTs - 3 * DAY_MS).toISOString(),
+    }),
+    // Strategy C: promoted 2 days ago, has post-change losing trade -> post-change trend projects demote even if 7D total is positive
+    makeTrade({
+      strategy_label: 'Post-Change Slip',
+      paper_mode: true,
+      pnl: 100,
+      entry_ts: new Date(nowTs - 5 * DAY_MS).toISOString(),
+      exit_ts: new Date(nowTs - 4 * DAY_MS).toISOString(),
+    }),
+    makeTrade({
+      strategy_label: 'Post-Change Slip',
+      paper_mode: true,
+      pnl: -25,
+      entry_ts: new Date(nowTs - 1 * DAY_MS).toISOString(),
+      exit_ts: new Date(nowTs - 12 * 60 * 60 * 1000).toISOString(),
+    }),
+    // Strategy D: first trade 9 days ago, no recent change -> cycle complete (ready)
+    makeTrade({
+      strategy_label: 'Mature Leader',
+      paper_mode: true,
+      pnl: 150,
+      entry_ts: new Date(nowTs - 9 * DAY_MS).toISOString(),
+      exit_ts: new Date(nowTs - 1 * DAY_MS).toISOString(),
+    }),
+  ];
+
+  const promotionEvents = [
+    {
+      action: 'promote',
+      strategy_label: 'Cooldown Collecting',
+      mode: 'paper',
+      timestamp: nowTs - 2 * DAY_MS,
+    },
+    {
+      action: 'promote',
+      strategy_label: 'Post-Change Slip',
+      mode: 'paper',
+      timestamp: nowTs - 2 * DAY_MS,
+    },
+  ];
+
+  const { strategies, summary } = aggregatePastWeekStrategies({
+    trades,
+    promotionEvents,
+    mode: 'paper',
+    windowDays: 7,
+    nowTs,
+  });
+
+  assert.equal(summary.windowDays, 7);
+  assert.equal(summary.readyCount, 1);
+  assert.equal(summary.upcomingCount, 3);
+
+  const byName = new Map(strategies.map((s) => [s.strategyLabel, s]));
+
+  const young = byName.get('Young Winner');
+  assert.equal(young.cycleStatus.anchorType, 'first_trade');
+  assert.equal(young.cycleStatus.isCycleComplete, false);
+  assert.equal(young.cycleStatus.remainingMs, 4 * DAY_MS);
+  assert.equal(young.cycleStatus.projectedAction, 'promote');
+
+  const collecting = byName.get('Cooldown Collecting');
+  assert.equal(collecting.cycleStatus.anchorType, 'last_change');
+  assert.equal(collecting.cycleStatus.hasPostChangeWindow, true);
+  assert.equal(collecting.cycleStatus.cycleTradesCount, 0);
+  assert.equal(collecting.cycleStatus.isCycleComplete, false);
+  assert.equal(collecting.cycleStatus.remainingMs, 5 * DAY_MS);
+  assert.equal(collecting.cycleStatus.projectedAction, 'collecting');
+
+  const slip = byName.get('Post-Change Slip');
+  assert.equal(slip.cycleStatus.anchorType, 'last_change');
+  assert.equal(slip.cycleStatus.cycleTradesCount, 1);
+  assert.equal(slip.cycleStatus.cycleNetPnl, -25);
+  assert.equal(slip.cycleStatus.projectedAction, 'demote');
+
+  const mature = byName.get('Mature Leader');
+  assert.equal(mature.cycleStatus.isCycleComplete, true);
+  assert.equal(mature.cycleStatus.remainingMs, 0);
+  assert.equal(mature.cycleStatus.progressPct, 100);
+  assert.equal(mature.cycleStatus.projectedAction, 'promote');
+
+  // Clamping out-of-range custom windowDays safely to [1, 90]
+  const clampedHigh = aggregatePastWeekStrategies({ trades, mode: 'paper', windowDays: 999, nowTs });
+  assert.equal(clampedHigh.summary.windowDays, 90);
+  const clampedLow = aggregatePastWeekStrategies({ trades, mode: 'paper', windowDays: -5, nowTs });
+  assert.equal(clampedLow.summary.windowDays, 1);
+});
+

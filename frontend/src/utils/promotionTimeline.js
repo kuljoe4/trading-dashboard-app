@@ -256,10 +256,11 @@ export function buildPromotionEventPayload({
     (resolvedAction === 'promote' && item && !item.qualifiesForPromotion) ||
     (resolvedAction === 'demote' && item && item.qualifiesForPromotion);
 
+  const resolvedWindowDays = Math.min(90, Math.max(1, Math.round(Number(windowDays) || PAST_WEEK_WINDOW_DAYS)));
   const noteParts = [];
   if (isOverride) noteParts.push('Manual override');
-  else if (resolvedAction === 'promote') noteParts.push('7D profitable leader');
-  else noteParts.push('7D underperformer cut');
+  else if (resolvedAction === 'promote') noteParts.push(`${resolvedWindowDays}D profitable leader`);
+  else noteParts.push(`${resolvedWindowDays}D underperformer cut`);
   if (resolvedAction === 'demote' && pauseStrategy) noteParts.push('Strategy paused');
   if (slAdjustment?.hasChange && slAdjustment?.summary) {
     const cleanSlNote = String(slAdjustment.summary).replace(/[<>]/g, '').trim().slice(0, 96);
@@ -288,7 +289,7 @@ export function buildPromotionEventPayload({
       ? appliedTargets.filter(Boolean).slice(0, 6).map((t) => String(t).slice(0, 40))
       : [],
     source: source === 'presets_modal' || source === 'manual' ? source : 'history',
-    window_days: Number(windowDays) || PAST_WEEK_WINDOW_DAYS,
+    window_days: resolvedWindowDays,
     note: noteParts.join(' · ').slice(0, 240),
     ...(item
       ? {

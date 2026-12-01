@@ -5329,6 +5329,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       riskPlan: explicitPlan = null,
       pauseStrategy = false,
       slAdjustment = null,
+      windowDays,
       updateActive = false,
       activateIfInactive = false,
       activationMode = 'variant',
@@ -5464,6 +5465,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             appliedTargets: actionsTaken,
             pauseStrategy,
             slAdjustment,
+            windowDays,
             source: 'presets_modal',
           })
         ).catch(() => {});
@@ -5473,7 +5475,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       addAlert({
         level: 'success',
         title: isDemote
-          ? 'Strategy Demoted (0.5× Risk)'
+          ? slAdjustment?.hasChange
+            ? `Strategy Demoted (0.5× Risk + ${slAdjustment.scale}× SL)`
+            : 'Strategy Demoted (0.5× Risk)'
           : slAdjustment?.hasChange
             ? `Strategy Promoted (2× Risk + ${slAdjustment.scale}× SL)`
             : 'Strategy Promoted (2× Risk)',

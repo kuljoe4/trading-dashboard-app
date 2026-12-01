@@ -12,6 +12,7 @@ import {
   Layers,
   Check,
   History,
+  Clock,
 } from 'lucide-react';
 import { cn, Btn } from './ui/primitives';
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion';
@@ -23,9 +24,19 @@ import {
   formatRiskPct,
   PAST_WEEK_WINDOW_DAYS,
 } from '../utils/strategyPromotion';
-import { formatRelativeAge, normalizePromotionEvent } from '../utils/promotionTimeline';
+import {
+  formatDurationCompact,
+  formatDurationDays,
+  formatRelativeAge,
+  normalizePromotionEvent,
+} from '../utils/promotionTimeline';
 import { isClosedValidTrade } from '../utils/periodicPerformance';
 import { analyzeSlSensitivityAndDuration } from '../utils/slSensitivity';
+
+const REVIEW_CYCLE_PRESETS = [3, 7, 14, 30];
+
+const clampWindowDays = (val) =>
+  Math.min(90, Math.max(1, Math.round(Number(val) || PAST_WEEK_WINDOW_DAYS)));
 
 const MODE_LABELS = {
   paper: 'Paper',
@@ -43,6 +54,44 @@ const getRoleDescriptor = (item) => {
   }
   if (flags.hasPreset) return { label: 'Preset', cls: 'text-green font-medium' };
   return { label: 'Session', cls: 'text-dim' };
+};
+
+const getUpcomingForecast = (cycleStatus, slRec = null) => {
+  const slSuffix =
+    slRec?.favorable && slRec?.canApplyToConfig
+      ? ` + ${slRec.recommendedScale}× SL`
+      : '';
+  const proj = cycleStatus?.projectedAction || 'hold';
+  if (proj === 'collecting') {
+    return {
+      text: 'Awaiting post-change trades',
+      shortText: 'Awaiting post-change trades',
+      toneClass: 'text-dim',
+      barClass: 'bg-accent/55',
+    };
+  }
+  if (proj === 'promote') {
+    return {
+      text: `If trend holds → Promote 2×${slSuffix}`,
+      shortText: `On track: Promote 2×${slSuffix}`,
+      toneClass: 'text-green',
+      barClass: 'bg-green/75',
+    };
+  }
+  if (proj === 'demote') {
+    return {
+      text: `If trend holds → Demote 0.5×${slSuffix}`,
+      shortText: `Trending: Demote 0.5×${slSuffix}`,
+      toneClass: 'text-amber',
+      barClass: 'bg-amber/75',
+    };
+  }
+  return {
+    text: 'If trend holds → Hold (flat)',
+    shortText: 'On track: Hold',
+    toneClass: 'text-dim',
+    barClass: 'bg-accent/55',
+  };
 };
 
 export const PastWeekPromotionPanel = ({
@@ -66,6 +115,15 @@ export const PastWeekPromotionPanel = ({
   className = '',
 }) => {
   const [isExpanded, setIsExpanded] = usePersistedFilter(storageKey, defaultExpanded);
+  const [reviewWindowDays, setReviewWindowDays] = usePersistedFilter(
+    `${storageKey}_window_days`,
+    PAST_WEEK_WINDOW_DAYS
+  );
+  const [waitFullCycle, setWaitFullCycle] = usePersistedFilter(
+    `${storageKey}_wait_full_cycle`,
+    true
+  );
+  const [customDaysInput, setCustomDaysInput] = useState('');
   const [activeTab, setActiveTab] = useState('review'); // 'review' | 'timeline'
   const [reviewFilter, setReviewFilter] = useState('all'); // 'all' | 'winners' | 'underperformers'
   const [confirmState, setConfirmState] = useState(null); // { item, action: 'promote' | 'demote' }
@@ -76,6 +134,29 @@ export const PastWeekPromotionPanel = ({
   const [savePresetOpt, setSavePresetOpt] = useState(true);
   const [includeSlChangeOpt, setIncludeSlChangeOpt] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const safeWindowDays = clampWindowDays(reviewWindowDays);
+  const isCustomWindow = !REVIEW_CYCLE_PRESETS.includes(safeWindowDays);
+
+  useEffect(() => {
+    setCustomDaysInput(isCustomWindow ? String(safeWindowDays) : '');
+  }, [safeWindowDays, isCustomWindow]);
+
+  const commitCustomDays = (rawValue) => {
+    const trimmed = String(rawValue ?? '').trim();
+    if (!trimmed) {
+      setCustomDaysInput(isCustomWindow ? String(safeWindowDays) : '');
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setCustomDaysInput(isCustomWindow ? String(safeWindowDays) : '');
+      return;
+    }
+    const clamped = clampWindowDays(parsed);
+    setReviewWindowDays(clamped);
+    setCustomDaysInput(REVIEW_CYCLE_PRESETS.includes(clamped) ? '' : String(clamped));
+  };
 
   const normalizedMode = String(mode || 'paper').toLowerCase();
   const modeLabel = MODE_LABELS[normalizedMode] || normalizedMode.toUpperCase();
@@ -125,10 +206,11 @@ export const PastWeekPromotionPanel = ({
         sessions,
         activeConfig,
         presets,
+        promotionEvents,
         mode: normalizedMode,
-        windowDays: PAST_WEEK_WINDOW_DAYS,
+        windowDays: safeWindowDays,
       }),
-    [trades, sessions, activeConfig, presets, normalizedMode]
+    [trades, sessions, activeConfig, presets, promotionEvents, normalizedMode, safeWindowDays]
   );
 
   // Lazily compute per-strategy SL sensitivity ONLY when panel is expanded or a confirm dialog is open (zero idle CPU)
@@ -217,9 +299,8 @@ export const PastWeekPromotionPanel = ({
     const shouldUpdateActive = isActive ? updateActiveOpt : activateInactiveOpt;
     if (!shouldUpdateActive && !savePresetOpt) return;
 
-    const slAnalysis = !isDemote ? slSensitivityByStrategy.get(item.strategyLabel) : null;
+    const slAnalysis = slSensitivityByStrategy.get(item.strategyLabel);
     const selectedSlAdjustment =
-      !isDemote &&
       includeSlChangeOpt &&
       slAnalysis?.recommendation?.favorable &&
       slAnalysis?.recommendation?.canApplyToConfig
@@ -233,6 +314,7 @@ export const PastWeekPromotionPanel = ({
         riskPlan: activePlan,
         pauseStrategy: isDemote && isActive && updateActiveOpt && pauseStrategyOpt,
         slAdjustment: selectedSlAdjustment,
+        windowDays: safeWindowDays,
         updateActive: shouldUpdateActive,
         activateIfInactive: !isActive && activateInactiveOpt,
         activationMode,
@@ -251,16 +333,17 @@ export const PastWeekPromotionPanel = ({
     const confirmItem = confirmState.item;
     const isDemote = confirmState.action === 'demote';
     const activePlan = isDemote ? confirmItem.demoteRiskPlan : confirmItem.riskPlan;
-    const { locationFlags } = confirmItem;
+    const { locationFlags, cycleStatus } = confirmItem;
     const isActive = Boolean(locationFlags?.isActive);
     const matchesActiveMode = Boolean(locationFlags?.matchesActiveMode);
     const canActivateWhileIdleOrMatching = !sessionActive || matchesActiveMode;
     const willTouchActive = isActive ? updateActiveOpt : activateInactiveOpt;
     const nothingSelected = !willTouchActive && !savePresetOpt;
     const isLiveTarget = locationFlags?.targetMode === 'live' || locationFlags?.activeConfigMode === 'live';
-    const confirmSlAnalysis = !isDemote ? slSensitivityByStrategy.get(confirmItem.strategyLabel) : null;
+    const confirmSlAnalysis = slSensitivityByStrategy.get(confirmItem.strategyLabel);
     const confirmSlRec = confirmSlAnalysis?.recommendation || null;
-    const hasFavorableSl = Boolean(!isDemote && confirmSlRec?.favorable && confirmSlRec?.canApplyToConfig && confirmSlRec?.slPlan);
+    const hasFavorableSl = Boolean(confirmSlRec?.favorable && confirmSlRec?.canApplyToConfig && confirmSlRec?.slPlan);
+    const isEarlyOverride = Boolean(waitFullCycle && cycleStatus && !cycleStatus.isCycleComplete);
 
     return (
       <Dialog.Root
@@ -300,8 +383,8 @@ export const PastWeekPromotionPanel = ({
                       </Dialog.Title>
                       <Dialog.Description className="text-[11px] text-dim mt-0.5 leading-snug">
                         {isDemote
-                          ? `Halve risk per trade and strategy risk allocation (0.5×) based on past 7-day results (${modeLabel}).`
-                          : `Double risk per trade and strategy risk allocation (2×) based on past 7-day results (${modeLabel}).`}
+                          ? `Halve risk per trade and strategy risk allocation (0.5×) based on past ${safeWindowDays}-day results (${modeLabel}).`
+                          : `Double risk per trade and strategy risk allocation (2×) based on past ${safeWindowDays}-day results (${modeLabel}).`}
                       </Dialog.Description>
                     </div>
                     <Dialog.Close asChild disabled={submitting}>
@@ -409,12 +492,29 @@ export const PastWeekPromotionPanel = ({
                     </label>
                   )}
 
-                  {/* Safety / Cap Notices */}
+                  {/* Safety / Cycle / Cap Notices */}
+                  {isEarlyOverride && (
+                    <div
+                      data-testid="early-cycle-override-notice"
+                      className="rounded-xl border border-amber/35 bg-amber/8 px-3 py-2 flex items-start gap-2 text-[11px] text-amber leading-snug"
+                    >
+                      <Clock size={14} className="shrink-0 mt-0.5" />
+                      <span>
+                        <strong className="font-mono tabular-nums">
+                          {formatDurationCompact(cycleStatus.remainingMs)}
+                        </strong>{' '}
+                        remaining in the {safeWindowDays}-day review cycle (
+                        {cycleStatus.anchorType === 'last_change' ? 'since last change' : 'since first trade'}
+                        ). Confirm only to override early.
+                      </span>
+                    </div>
+                  )}
+
                   {!isDemote && !confirmItem.qualifiesForPromotion && (
                     <div className="rounded-xl border border-amber/35 bg-amber/8 px-3 py-2 flex items-start gap-2 text-[11px] text-amber leading-snug">
                       <AlertTriangle size={14} className="shrink-0 mt-0.5" />
                       <span>
-                        Past 7-day net P&amp;L is not positive ({fmtUSD(confirmItem.netPnl)}). Confirm only if you intentionally want to double this strategy&apos;s risk limits.
+                        Past {safeWindowDays}-day net P&amp;L is not positive ({fmtUSD(confirmItem.netPnl)}). Confirm only if you intentionally want to double this strategy&apos;s risk limits.
                       </span>
                     </div>
                   )}
@@ -423,7 +523,7 @@ export const PastWeekPromotionPanel = ({
                     <div className="rounded-xl border border-amber/35 bg-amber/8 px-3 py-2 flex items-start gap-2 text-[11px] text-amber leading-snug">
                       <AlertTriangle size={14} className="shrink-0 mt-0.5" />
                       <span>
-                        Past 7-day net P&amp;L is positive (+{fmtUSD(confirmItem.netPnl)}). Confirm only if you intentionally want to halve this strategy&apos;s risk limits.
+                        Past {safeWindowDays}-day net P&amp;L is positive (+{fmtUSD(confirmItem.netPnl)}). Confirm only if you intentionally want to halve this strategy&apos;s risk limits.
                       </span>
                     </div>
                   )}
@@ -609,7 +709,9 @@ export const PastWeekPromotionPanel = ({
                       <Check size={14} />
                       <span>
                         {isDemote
-                          ? 'Apply 0.5× Risk'
+                          ? hasFavorableSl && includeSlChangeOpt
+                            ? `Apply 0.5× Risk + ${confirmSlRec.recommendedScale}× SL`
+                            : 'Apply 0.5× Risk'
                           : hasFavorableSl && includeSlChangeOpt
                             ? `Apply 2× Risk + ${confirmSlRec.recommendedScale}× SL`
                             : 'Apply 2× Risk'}
@@ -625,25 +727,27 @@ export const PastWeekPromotionPanel = ({
     );
   };
 
-  // Empty 7D state: quiet summary bar that still unlocks the Promotion & Demotion Timeline
+  // Empty review window state: quiet summary bar with quick cycle switcher + Timeline access
   if (strategies.length === 0) {
     const showEmptyTimeline = isExpanded && activeTab === 'timeline';
     return (
       <section
         data-testid="past-week-promotion-panel"
-        aria-label="Past 7 Days Strategy Promotion and Demotion"
+        aria-label={`Past ${safeWindowDays} Days Strategy Promotion and Demotion`}
         className={cn(
           'rounded-2xl border border-border/45 bg-surface/35 overflow-hidden transition-colors',
           className
         )}
       >
-        <div className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+        <div className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs flex-wrap">
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <TrendingUp size={14} className="text-dim shrink-0" />
-            <span className="font-semibold text-text truncate">Past 7 Days Risk Review</span>
+            <span className="font-semibold text-text truncate">
+              Past {safeWindowDays} Days Risk Review
+            </span>
             <span aria-hidden="true" className="text-dim/40">·</span>
             <span className="text-[11px] text-dim truncate">
-              No closed {modeLabel.toLowerCase()} trades in the last 7 days
+              No closed {modeLabel.toLowerCase()} trades in the last {safeWindowDays} days
             </span>
             {timelineCue.count > 0 && timelineCue.lastAgeLabel && (
               <>
@@ -654,27 +758,51 @@ export const PastWeekPromotionPanel = ({
               </>
             )}
           </div>
-          <button
-            type="button"
-            data-testid="toggle-promotion-timeline-btn"
-            aria-expanded={showEmptyTimeline}
-            onClick={() => {
-              if (showEmptyTimeline) {
-                setIsExpanded(false);
-              } else {
-                openTimelineTab();
-              }
-            }}
-            className={cn(
-              'min-h-[34px] sm:min-h-[28px] px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-              showEmptyTimeline
-                ? 'bg-accent/15 border-accent/40 text-accent'
-                : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
-            )}
-          >
-            <History size={12} className="shrink-0" />
-            <span>Timeline{timelineCue.count > 0 ? ` (${timelineCue.count})` : ''}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div
+              role="group"
+              aria-label="Review cycle window"
+              className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50"
+            >
+              {REVIEW_CYCLE_PRESETS.map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => setReviewWindowDays(days)}
+                  aria-pressed={safeWindowDays === days}
+                  className={cn(
+                    'min-h-[26px] px-1.5 rounded-md text-[10.5px] font-mono tabular-nums font-semibold transition-colors cursor-pointer',
+                    safeWindowDays === days
+                      ? 'bg-accent/15 text-accent'
+                      : 'text-dim hover:text-text'
+                  )}
+                >
+                  {days}D
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-testid="toggle-promotion-timeline-btn"
+              aria-expanded={showEmptyTimeline}
+              onClick={() => {
+                if (showEmptyTimeline) {
+                  setIsExpanded(false);
+                } else {
+                  openTimelineTab();
+                }
+              }}
+              className={cn(
+                'min-h-[34px] sm:min-h-[28px] px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                showEmptyTimeline
+                  ? 'bg-accent/15 border-accent/40 text-accent'
+                  : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
+              )}
+            >
+              <History size={12} className="shrink-0" />
+              <span>Timeline{timelineCue.count > 0 ? ` (${timelineCue.count})` : ''}</span>
+            </button>
+          </div>
         </div>
 
         <SmoothCollapse isOpen={showEmptyTimeline}>
@@ -700,18 +828,39 @@ export const PastWeekPromotionPanel = ({
     );
   }
 
-  // Collapsed headline candidate: #1 winner if any exist, otherwise deepest drag for immediate demotion
-  const featuredItem = (topStrategy && !topStrategy.qualifiesForPromotion && worstUnderperformer)
-    ? worstUnderperformer
-    : topStrategy;
-  const featuredIsDemote = Boolean(featuredItem?.qualifiesForDemotion && !featuredItem?.qualifiesForPromotion);
+  // Collapsed headline candidate: when waitFullCycle is on and any strategy has completed its cycle,
+  // prioritize the #1 ready winner (or worst ready drag); otherwise surface the top leader/drag with its upcoming countdown.
+  const readyStrategies = waitFullCycle
+    ? strategies.filter((s) => s.cycleStatus?.isCycleComplete)
+    : [];
+  const featuredItem = (() => {
+    if (waitFullCycle && readyStrategies.length > 0) {
+      const topReadyWinner = readyStrategies.find((s) => s.qualifiesForPromotion);
+      if (topReadyWinner) return topReadyWinner;
+      for (let i = readyStrategies.length - 1; i >= 0; i--) {
+        if (readyStrategies[i].qualifiesForDemotion) return readyStrategies[i];
+      }
+      return readyStrategies[0];
+    }
+    return topStrategy && !topStrategy.qualifiesForPromotion && worstUnderperformer
+      ? worstUnderperformer
+      : topStrategy;
+  })();
+
+  const featuredCycle = featuredItem?.cycleStatus || null;
+  const featuredIsMidCycle = Boolean(featuredCycle && !featuredCycle.isCycleComplete);
+  const featuredIsEarlyGated = Boolean(waitFullCycle && featuredIsMidCycle);
+  const featuredIsDemote = Boolean(
+    featuredItem?.qualifiesForDemotion && !featuredItem?.qualifiesForPromotion
+  );
   const featuredPlan = featuredIsDemote ? featuredItem?.demoteRiskPlan : featuredItem?.riskPlan;
   const featuredAtBound = featuredIsDemote ? featuredPlan?.isAtMinCap : featuredPlan?.isAtMaxCap;
+  const featuredForecast = featuredCycle ? getUpcomingForecast(featuredCycle) : null;
 
   return (
     <section
       data-testid="past-week-promotion-panel"
-      aria-label="Past 7 Days Strategy Promotion and Demotion"
+      aria-label={`Past ${safeWindowDays} Days Strategy Promotion and Demotion`}
       className={cn(
         'rounded-2xl border border-border/55 bg-surface/45 transition-colors overflow-hidden',
         className
@@ -726,10 +875,15 @@ export const PastWeekPromotionPanel = ({
               : <TrendingUp size={15} className="text-green shrink-0" />}
             <div className="min-w-0 flex-1 flex flex-col">
               <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                <span className="font-bold text-text tracking-tight">Past 7 Days Risk Review</span>
+                <span className="font-bold text-text tracking-tight">
+                  Past {safeWindowDays} Days Risk Review
+                </span>
                 <span aria-hidden="true" className="text-dim/40">·</span>
                 <span className="font-mono text-[11px] text-dim tabular-nums">
                   {modeLabel} · {summary.profitableCount} up · {summary.underperformingCount} down
+                  {waitFullCycle && typeof summary.readyCount === 'number'
+                    ? ` · ${summary.readyCount} ready${summary.upcomingCount > 0 ? ` · ${summary.upcomingCount} upcoming` : ''}`
+                    : ''}
                   {timelineCue.count > 0 && timelineCue.lastAgeLabel
                     ? ` · Last ${timelineCue.lastAgeLabel}`
                     : ''}
@@ -756,6 +910,20 @@ export const PastWeekPromotionPanel = ({
                   <span className="text-dim/75">
                     ({formatRiskPct(featuredPlan.currentMaxTotalRisk)}→{formatRiskPct(featuredPlan.nextMaxTotalRisk)} cap)
                   </span>
+                  {featuredIsMidCycle && featuredForecast && (
+                    <>
+                      <span aria-hidden="true" className="opacity-40">·</span>
+                      <span
+                        data-testid="collapsed-upcoming-forecast"
+                        className={cn('font-semibold', featuredForecast.toneClass)}
+                      >
+                        {featuredForecast.shortText}
+                      </span>
+                      <span className="text-dim">
+                        ({formatDurationCompact(featuredCycle.remainingMs)} left)
+                      </span>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -768,15 +936,24 @@ export const PastWeekPromotionPanel = ({
                 data-testid={featuredIsDemote ? 'demote-featured-strategy-btn' : 'promote-top-strategy-btn'}
                 disabled={featuredAtBound || isBusy}
                 onClick={() => openConfirmModal(featuredItem, featuredIsDemote ? 'demote' : 'promote')}
+                title={
+                  featuredIsEarlyGated && featuredCycle
+                    ? `${formatDurationCompact(featuredCycle.remainingMs)} left in ${safeWindowDays}d cycle — click to override early`
+                    : undefined
+                }
                 className={cn(
                   'min-h-[38px] sm:min-h-[32px] px-3 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                   featuredAtBound
                     ? 'bg-background/40 border-border/50 text-dim cursor-not-allowed'
-                    : featuredIsDemote
-                      ? 'bg-amber/15 border-amber/40 text-amber hover:bg-amber/25'
-                      : featuredItem.qualifiesForPromotion
-                        ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
-                        : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
+                    : featuredIsEarlyGated
+                      ? featuredIsDemote
+                        ? 'bg-background/70 border-amber/30 text-amber/90 hover:bg-amber/15'
+                        : 'bg-background/70 border-border/70 text-dim hover:text-text hover:border-green/40'
+                      : featuredIsDemote
+                        ? 'bg-amber/15 border-amber/40 text-amber hover:bg-amber/25'
+                        : featuredItem.qualifiesForPromotion
+                          ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
+                          : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
                 )}
               >
                 <span>
@@ -784,7 +961,9 @@ export const PastWeekPromotionPanel = ({
                     ? (featuredIsDemote ? 'Demoting...' : 'Promoting...')
                     : featuredAtBound
                       ? (featuredIsDemote ? 'At Min Floor' : 'At 100% Cap')
-                      : (featuredIsDemote ? 'Demote 0.5×' : 'Promote 2×')}
+                      : featuredIsEarlyGated
+                        ? (featuredIsDemote ? 'Early 0.5×' : 'Early 2×')
+                        : (featuredIsDemote ? 'Demote 0.5×' : 'Promote 2×')}
                 </span>
               </button>
             )}
@@ -803,7 +982,11 @@ export const PastWeekPromotionPanel = ({
                     : 'bg-amber/10 border-amber/35 text-amber hover:bg-amber/20'
                 )}
               >
-                <span>Demote 0.5×</span>
+                <span>
+                  {waitFullCycle && worstUnderperformer.cycleStatus && !worstUnderperformer.cycleStatus.isCycleComplete
+                    ? 'Early 0.5×'
+                    : 'Demote 0.5×'}
+                </span>
               </button>
             )}
 
@@ -845,7 +1028,7 @@ export const PastWeekPromotionPanel = ({
         </div>
       </div>
 
-      {/* Expanded Content: Segmented 7D Review vs Promotion & Demotion Timeline */}
+      {/* Expanded Content: Segmented Review vs Promotion & Demotion Timeline */}
       <SmoothCollapse isOpen={isExpanded}>
         <div className="px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2 border-t border-border/35 flex flex-col gap-2.5 bg-background/20">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -855,7 +1038,7 @@ export const PastWeekPromotionPanel = ({
               className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-background/55 border border-border/50"
             >
               {[
-                { id: 'review', label: `7D Review (${strategies.length})` },
+                { id: 'review', label: `${safeWindowDays}D Review (${strategies.length})` },
                 { id: 'timeline', label: `Timeline (${timelineCue.count})` },
               ].map((tab) => (
                 <button
@@ -916,6 +1099,77 @@ export const PastWeekPromotionPanel = ({
             )}
           </div>
 
+          {activeTab === 'review' && (
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5 text-[11px]">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-dim font-medium">Review cycle</span>
+                <div
+                  role="group"
+                  aria-label="Review cycle duration"
+                  className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50"
+                >
+                  {REVIEW_CYCLE_PRESETS.map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      data-testid={`review-cycle-preset-${days}d`}
+                      aria-pressed={safeWindowDays === days}
+                      onClick={() => setReviewWindowDays(days)}
+                      className={cn(
+                        'min-h-[26px] px-2 rounded-md text-[11px] font-mono tabular-nums font-semibold transition-colors cursor-pointer',
+                        safeWindowDays === days
+                          ? 'bg-accent/15 text-accent'
+                          : 'text-dim hover:text-text'
+                      )}
+                    >
+                      {days}D
+                    </button>
+                  ))}
+                </div>
+                <label className="inline-flex items-center gap-1 px-2 min-h-[28px] rounded-lg bg-background/55 border border-border/50 focus-within:border-accent/50 transition-colors">
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    inputMode="numeric"
+                    data-testid="review-cycle-custom-input"
+                    aria-label="Custom review cycle days (1 to 90)"
+                    placeholder="Custom"
+                    value={customDaysInput}
+                    onChange={(e) => setCustomDaysInput(e.target.value)}
+                    onBlur={(e) => commitCustomDays(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitCustomDays(e.currentTarget.value);
+                      }
+                    }}
+                    className="w-12 bg-transparent text-[11px] font-mono tabular-nums text-text placeholder:text-dim/70 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  />
+                  <span className="text-[10.5px] font-mono text-dim">d</span>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-dim hover:text-text cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    data-testid="wait-full-cycle-toggle"
+                    checked={Boolean(waitFullCycle)}
+                    onChange={(e) => setWaitFullCycle(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded border-border accent-accent cursor-pointer"
+                  />
+                  <span>Wait full {safeWindowDays}d cycle</span>
+                </label>
+                <span className="font-mono tabular-nums text-[10.5px] text-dim">
+                  Ready <strong className="text-text">{summary.readyCount ?? 0}</strong>
+                  <span aria-hidden="true" className="mx-1 opacity-40">·</span>
+                  Upcoming <strong className="text-text">{summary.upcomingCount ?? 0}</strong>
+                </span>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'timeline' ? (
             isExpanded && (
               <PromotionTimelinePanel
@@ -942,6 +1196,11 @@ export const PastWeekPromotionPanel = ({
               const isScalingThis = promotingLabel === item.strategyLabel;
               const primaryAtBound = primaryIsDemote ? primaryPlan.isAtMinCap : primaryPlan.isAtMaxCap;
               const secondaryAtBound = primaryIsDemote ? secondaryPlan.isAtMaxCap : secondaryPlan.isAtMinCap;
+              const slRec = slSensitivityByStrategy.get(item.strategyLabel)?.recommendation || null;
+              const cycleStatus = item.cycleStatus || null;
+              const isMidCycle = Boolean(cycleStatus && !cycleStatus.isCycleComplete);
+              const isEarlyGated = Boolean(waitFullCycle && isMidCycle);
+              const forecast = cycleStatus ? getUpcomingForecast(cycleStatus, slRec) : null;
 
               return (
                 <div
@@ -1013,6 +1272,60 @@ export const PastWeekPromotionPanel = ({
                     </div>
                   </div>
 
+                  {/* Cycle Progress & Upcoming Action Forecast */}
+                  {cycleStatus && forecast && (
+                    <div
+                      data-testid={`cycle-forecast-${item.rank}`}
+                      className="flex flex-col gap-1 pt-1.5 border-t border-border/25 text-[10.5px] font-mono tabular-nums"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1 text-dim min-w-0">
+                          <Clock
+                            size={11}
+                            className={cn('shrink-0', isMidCycle ? 'text-dim' : 'text-green')}
+                          />
+                          {isMidCycle ? (
+                            <span className="truncate">
+                              {formatDurationDays(cycleStatus.elapsedMs)} / {safeWindowDays}d{' '}
+                              <span className="text-dim/75">
+                                ({cycleStatus.anchorType === 'last_change' ? 'since change' : 'since start'})
+                              </span>{' '}
+                              · {formatDurationCompact(cycleStatus.remainingMs)} left
+                            </span>
+                          ) : (
+                            <span className="text-green font-semibold">
+                              Ready · {safeWindowDays}d cycle complete
+                            </span>
+                          )}
+                        </span>
+                        <span className={cn('font-semibold whitespace-nowrap', forecast.toneClass)}>
+                          {isMidCycle
+                            ? forecast.text
+                            : primaryIsDemote
+                              ? `Action due: Demote 0.5×${slRec?.favorable && slRec?.canApplyToConfig ? ` + ${slRec.recommendedScale}× SL` : ''}`
+                              : item.qualifiesForPromotion
+                                ? `Action due: Promote 2×${slRec?.favorable && slRec?.canApplyToConfig ? ` + ${slRec.recommendedScale}× SL` : ''}`
+                                : 'Action due: Hold'}
+                        </span>
+                      </div>
+                      {isMidCycle && (
+                        <div
+                          className="h-1 w-full rounded-full bg-background/80 overflow-hidden"
+                          role="progressbar"
+                          aria-valuenow={cycleStatus.progressPct}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-label={`${safeWindowDays}-day review cycle progress`}
+                        >
+                          <div
+                            className={cn('h-full rounded-full transition-[width] duration-300', forecast.barClass)}
+                            style={{ width: `${Math.max(4, cycleStatus.progressPct)}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Action Footer */}
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/30">
                     <span className="text-[10.5px] text-dim truncate">
@@ -1021,19 +1334,13 @@ export const PastWeekPromotionPanel = ({
                           Avg {item.avgR >= 0 ? '+' : ''}{item.avgR.toFixed(2)}R
                         </span>
                       ) : (
-                        <span>7D window</span>
+                        <span>{safeWindowDays}D window</span>
                       )}
-                      {(() => {
-                        const slRec = !primaryIsDemote ? slSensitivityByStrategy.get(item.strategyLabel)?.recommendation : null;
-                        if (slRec?.favorable && slRec?.canApplyToConfig && slRec?.bestScenario) {
-                          return (
-                            <span className="font-mono tabular-nums text-green font-medium">
-                              {' '}· {slRec.recommendedScale}× SL +{slRec.bestScenario.deltaPfPct.toFixed(0)}% PF
-                            </span>
-                          );
-                        }
-                        return null;
-                      })()}
+                      {slRec?.favorable && slRec?.canApplyToConfig && slRec?.bestScenario && (
+                        <span className="font-mono tabular-nums text-green font-medium">
+                          {' '}· {slRec.recommendedScale}× SL +{slRec.bestScenario.deltaPfPct.toFixed(0)}% PF
+                        </span>
+                      )}
                       {!primaryIsDemote && primaryPlan.hardCapWarning && ' · Exceeds hardening cap'}
                     </span>
 
@@ -1061,15 +1368,24 @@ export const PastWeekPromotionPanel = ({
                         data-testid={primaryIsDemote ? `demote-card-btn-${item.rank}` : `promote-card-btn-${item.rank}`}
                         disabled={primaryAtBound || isBusy}
                         onClick={() => openConfirmModal(item, primaryIsDemote ? 'demote' : 'promote')}
+                        title={
+                          isEarlyGated && cycleStatus
+                            ? `${formatDurationCompact(cycleStatus.remainingMs)} remaining in ${safeWindowDays}d cycle — click to override early`
+                            : undefined
+                        }
                         className={cn(
                           'min-h-[38px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                           primaryAtBound
                             ? 'bg-background/40 border-border/50 text-dim cursor-not-allowed'
-                            : primaryIsDemote
-                              ? 'bg-amber/15 border-amber/40 text-amber hover:bg-amber/25'
-                              : item.qualifiesForPromotion
-                                ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
-                                : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
+                            : isEarlyGated
+                              ? primaryIsDemote
+                                ? 'bg-background/70 border-amber/30 text-amber/90 hover:bg-amber/15'
+                                : 'bg-background/70 border-border/70 text-dim hover:text-text hover:border-green/40'
+                              : primaryIsDemote
+                                ? 'bg-amber/15 border-amber/40 text-amber hover:bg-amber/25'
+                                : item.qualifiesForPromotion
+                                  ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
+                                  : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
                         )}
                       >
                         {!primaryAtBound && <Layers size={12} className="shrink-0" />}
@@ -1078,7 +1394,9 @@ export const PastWeekPromotionPanel = ({
                             ? (primaryIsDemote ? 'Demoting...' : 'Promoting...')
                             : primaryAtBound
                               ? (primaryIsDemote ? 'At Min Floor' : 'At 100% Cap')
-                              : (primaryIsDemote ? 'Demote 0.5× Risk' : 'Promote 2× Risk')}
+                              : isEarlyGated
+                                ? (primaryIsDemote ? 'Early 0.5× Risk' : 'Early 2× Risk')
+                                : (primaryIsDemote ? 'Demote 0.5× Risk' : 'Promote 2× Risk')}
                         </span>
                       </button>
                     </div>

@@ -95,10 +95,13 @@ export const CONFIG_DIFF_CATALOG = [
   { field: 'enabled', label: 'Strategy Enabled', category: 'risk', format: fmtBool, boolean: true },
 
   // Exits & SL/TP
+  { field: 'sl_type', label: 'SL Type', category: 'exit', format: fmtUpper },
   { field: 'sl_mode', label: 'SL Mode', category: 'exit', format: fmtUpper },
+  { field: 'sl_distance_pct', label: 'Stop Loss %', category: 'exit', format: fmtPct, numeric: true },
   { field: 'sl_pct', label: 'Stop Loss %', category: 'exit', format: fmtPct, numeric: true },
   { field: 'sl_min_pct', label: 'Min SL %', category: 'exit', format: fmtPct, numeric: true },
   { field: 'sl_max_pct', label: 'Max SL %', category: 'exit', format: fmtPct, numeric: true },
+  { field: 'trailing_stop_distance_pct', label: 'Trailing SL %', category: 'exit', format: fmtPct, numeric: true },
   { field: 'sl_lookback_bars', label: 'SL Lookback Bars', category: 'exit', format: fmtNum, numeric: true },
   { field: 'sl_buffer_pct', label: 'SL Buffer %', category: 'exit', format: fmtPct, numeric: true },
   { field: 'tp_mode', label: 'TP Mode', category: 'exit', format: fmtUpper },

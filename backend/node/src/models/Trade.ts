@@ -27,6 +27,10 @@ export class Trade {
 
   min_rr_achieved?: number = 0;
 
+  time_to_mae_ms?: number | null;
+
+  time_to_mfe_ms?: number | null;
+
   exit_rr?: number = 0;
 
   rr_sequence_index: number = -1;

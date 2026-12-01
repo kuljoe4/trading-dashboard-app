@@ -101,11 +101,19 @@ export class PositionTrackerService {
     const liveRr = reward / risk;
     if (!Number.isFinite(liveRr)) return;
 
+    const entryMs = trade.entry_ts ? new Date(trade.entry_ts).getTime() : 0;
+    const elapsedMs = entryMs > 0 && Number.isFinite(entryMs)
+      ? Math.min(365 * 86400_000, Math.max(0, Date.now() - entryMs))
+      : null;
+
     const tradeKey = trade.id || trade.symbol;
     const oldMaxRr = Number(trade.max_rr_achieved || 0);
     if (liveRr > oldMaxRr) {
       const nextMaxRr = roundEight(liveRr);
       trade.max_rr_achieved = nextMaxRr;
+      if (elapsedMs !== null) {
+        trade.time_to_mfe_ms = elapsedMs;
+      }
       const lastEmitted = this.lastEmittedMaxRr.get(tradeKey) ?? oldMaxRr;
       if (nextMaxRr - lastEmitted >= 0.1) {
         this.emitTradeUpdated(trade);
@@ -119,6 +127,9 @@ export class PositionTrackerService {
       liveRr < trade.min_rr_achieved
     ) {
       trade.min_rr_achieved = roundEight(liveRr);
+      if (elapsedMs !== null) {
+        trade.time_to_mae_ms = elapsedMs;
+      }
     }
 
     this.hydratePeakRrSwitchState(trade, config);

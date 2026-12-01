@@ -54,6 +54,8 @@ export interface TradeSerializationDto {
   est_pnl_source?: string;
   exit_rr?: number;
   min_rr_achieved?: number;
+  time_to_mae_ms?: number | null;
+  time_to_mfe_ms?: number | null;
   rr_sequence_index?: number;
   exit_estimation?: any;
   _delta?: boolean;
@@ -97,6 +99,8 @@ export interface TickTradeDto {
   est_pnl_source?: string;
   exit_rr?: number;
   min_rr_achieved?: number;
+  time_to_mae_ms?: number | null;
+  time_to_mfe_ms?: number | null;
   rr_sequence_index?: number;
   _thin: boolean;
   _sl_len: number;

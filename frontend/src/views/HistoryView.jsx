@@ -22,6 +22,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { History as HistoryIcon, ArrowLeftRight, TrendingUp, TrendingDown, Clock, ShieldCheck, LayoutDashboard, Settings as SettingsIcon, ChevronRight, ChevronDown, ChevronUp, Zap, BarChart3, LineChart, Target, Trash2, Search, XCircle, Info, AlertTriangle, Layers, Eye, EyeOff, Copy, CheckCircle2, X, Loader2, SlidersHorizontal, RotateCcw } from 'lucide-react'
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
+const SlSensitivityPanel = lazyWithRetry(() => import('../components/SlSensitivityPanel').then(m => ({ default: m.SlSensitivityPanel })))
 
 // Zero-CLS Shimmer Skeleton Loader for analytics charts (no spinner jump)
 export const ChartSkeleton = ({ height = 180 }) => (
@@ -2220,6 +2221,7 @@ export const HistoryView = () => {
       action = 'promote',
       riskPlan: explicitPlan = null,
       pauseStrategy = false,
+      slAdjustment = null,
       updateActive = false,
       activateIfInactive = false,
       activationMode = 'variant',
@@ -2240,6 +2242,7 @@ export const HistoryView = () => {
           riskPlan: activePlan,
           action: resolvedAction,
           pauseStrategy,
+          slAdjustment,
           fallbackConfig: effectiveConfig,
           activateIfInactive,
           activationMode,
@@ -2280,6 +2283,7 @@ export const HistoryView = () => {
           strategyLabel: targetLabel,
           riskPlan: activePlan,
           action: resolvedAction,
+          slAdjustment,
         })
         const res = await presetsAPI.save(name, payload, { overwrite: true })
         const savedPreset = res?.data?.preset || res?.data
@@ -2302,15 +2306,21 @@ export const HistoryView = () => {
             mode: lifetimeMode,
             appliedTargets: actionsTaken,
             pauseStrategy,
+            slAdjustment,
             source: 'history',
           })
         ).catch(() => {})
       }
 
+      const slNote = slAdjustment?.hasChange ? ` · ${slAdjustment.summary}` : ''
       addAlert?.({
         level: 'success',
-        title: isDemote ? 'Strategy Demoted (0.5× Risk)' : 'Strategy Promoted (2× Risk)',
-        message: `"${targetLabel}" scaled to ${formatRiskPct(activePlan.nextRiskPerTrade)}/trade · ${formatRiskPct(activePlan.nextMaxTotalRisk)} max (${actionsTaken.join(' & ')}).`,
+        title: isDemote
+          ? 'Strategy Demoted (0.5× Risk)'
+          : slAdjustment?.hasChange
+            ? `Strategy Promoted (2× Risk + ${slAdjustment.scale}× SL)`
+            : 'Strategy Promoted (2× Risk)',
+        message: `"${targetLabel}" scaled to ${formatRiskPct(activePlan.nextRiskPerTrade)}/trade · ${formatRiskPct(activePlan.nextMaxTotalRisk)} max${slNote} (${actionsTaken.join(' & ')}).`,
       })
       return true
     } catch (err) {
@@ -3461,6 +3471,14 @@ export const HistoryView = () => {
                     </React.Suspense>
                   </div>
                 </div>
+
+                {/* 3.4 SL Sensitivity & Hold Duration vs. Profit Factor (lazy-loaded on demand) */}
+                <React.Suspense fallback={<ChartSkeleton height={240} />}>
+                  <SlSensitivityPanel
+                    trades={modeTrades}
+                    strategyConfig={config}
+                  />
+                </React.Suspense>
 
                 {/* 3.5 Strategy Calendar PnL */}
                 <div>

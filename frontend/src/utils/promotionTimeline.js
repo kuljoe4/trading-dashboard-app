@@ -241,6 +241,7 @@ export function buildPromotionEventPayload({
   mode = 'paper',
   appliedTargets = [],
   pauseStrategy = false,
+  slAdjustment = null,
   source = 'history',
   windowDays = PAST_WEEK_WINDOW_DAYS,
   nowTs = Date.now(),
@@ -260,6 +261,10 @@ export function buildPromotionEventPayload({
   else if (resolvedAction === 'promote') noteParts.push('7D profitable leader');
   else noteParts.push('7D underperformer cut');
   if (resolvedAction === 'demote' && pauseStrategy) noteParts.push('Strategy paused');
+  if (slAdjustment?.hasChange && slAdjustment?.summary) {
+    const cleanSlNote = String(slAdjustment.summary).replace(/[<>]/g, '').trim().slice(0, 96);
+    if (cleanSlNote) noteParts.push(`SL ${slAdjustment.scale}× (${cleanSlNote})`);
+  }
 
   const safeNum = (v, fallback = undefined) => {
     const n = Number(v);

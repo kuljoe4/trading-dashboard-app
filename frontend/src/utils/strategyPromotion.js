@@ -2,6 +2,7 @@ import { CONFIG_LIMITS } from '../constants/configLimits.js';
 import { resolveStrategyConfig } from './strategyConfig.js';
 import { isClosedValidTrade, getTradeExitMs } from './periodicPerformance.js';
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from './strategySummary.js';
+import { applySlAdjustmentToConfig } from './slSensitivity.js';
 
 export const PAST_WEEK_WINDOW_DAYS = 7;
 
@@ -411,6 +412,7 @@ export function aggregatePastWeekStrategies({
       demoteRiskPlan,
       slDesc,
       tpDesc,
+      windowTrades: entry.trades,
     });
   }
 
@@ -441,13 +443,14 @@ export function aggregatePastWeekStrategies({
   };
 }
 
-export function applyRiskPlanToConfig(cfg = {}, riskPlan, action = 'promote') {
+export function applyRiskPlanToConfig(cfg = {}, riskPlan, action = 'promote', slAdjustment = null) {
   const plan = riskPlan || (action === 'demote' ? computeHalvedRiskPlan(cfg) : computeDoubledRiskPlan(cfg));
-  return {
+  const withRisk = {
     ...(cfg && typeof cfg === 'object' ? cfg : {}),
     risk_pct_per_trade: plan.nextRiskPerTrade,
     max_total_risk_pct: plan.nextMaxTotalRisk,
   };
+  return slAdjustment ? applySlAdjustmentToConfig(withRisk, slAdjustment) : withRisk;
 }
 
 export function applyDoubledRiskToConfig(cfg = {}, riskPlan) {
@@ -490,6 +493,7 @@ export function buildActiveConfigPromotionUpdate({
   fallbackConfig = null,
   activateIfInactive = false,
   activationMode = 'variant', // 'variant' | 'base'
+  slAdjustment = null,
 } = {}) {
   const resolvedAction = action === 'demote' ? 'demote' : 'promote';
   const label = String(strategyLabel || '').trim() || 'Momentum Strategy';
@@ -511,10 +515,22 @@ export function buildActiveConfigPromotionUpdate({
     resolvedAction === 'demote' && pauseStrategy && isBaseMatch
   );
 
+  const sanitizedSlPatch = slAdjustment?.updates
+    ? (() => {
+        const applied = applySlAdjustmentToConfig({}, slAdjustment);
+        const out = {};
+        for (const k of ['sl_distance_pct', 'sl_min_pct', 'sl_max_pct', 'trailing_stop_distance_pct']) {
+          if (Object.prototype.hasOwnProperty.call(applied, k)) out[k] = applied[k];
+        }
+        return out;
+      })()
+    : null;
+
   if (isBaseMatch) {
     const patch = {
       risk_pct_per_trade: plan.nextRiskPerTrade,
       max_total_risk_pct: plan.nextMaxTotalRisk,
+      ...(sanitizedSlPatch || {}),
       ...(nextPausedStrategies ? { paused_strategies: nextPausedStrategies } : {}),
     };
     return {
@@ -538,7 +554,7 @@ export function buildActiveConfigPromotionUpdate({
     const resolvedVariantBase = resolveStrategyConfig(activeConfig, currentVariants[variantIdx]);
     const nextVariant = {
       ...currentVariants[variantIdx],
-      ...applyRiskPlanToConfig(resolvedVariantBase, plan, resolvedAction),
+      ...applyRiskPlanToConfig(resolvedVariantBase, plan, resolvedAction, slAdjustment),
       strategy_label: matchedVariantLabel,
       strategy_variants: [],
     };
@@ -575,7 +591,8 @@ export function buildActiveConfigPromotionUpdate({
   const scaledStandalone = applyRiskPlanToConfig(
     sanitizeStandaloneConfig(source, label),
     plan,
-    resolvedAction
+    resolvedAction,
+    slAdjustment
   );
 
   if (activationMode === 'base') {
@@ -635,6 +652,7 @@ export function buildPromotedPresetPayload({
   strategyLabel,
   riskPlan,
   action = 'promote',
+  slAdjustment = null,
 } = {}) {
   const resolvedAction = action === 'demote' ? 'demote' : 'promote';
   const label = String(preset?.name || strategyLabel || fallbackConfig?.strategy_label || 'Promoted Strategy').trim();
@@ -647,7 +665,7 @@ export function buildPromotedPresetPayload({
       : computeDoubledRiskPlan(baseSource)
   );
 
-  const nextPayload = applyRiskPlanToConfig(baseSource, plan, resolvedAction);
+  const nextPayload = applyRiskPlanToConfig(baseSource, plan, resolvedAction, slAdjustment);
   delete nextPayload.paused;
   delete nextPayload.paused_strategies;
   delete nextPayload.__flattened;

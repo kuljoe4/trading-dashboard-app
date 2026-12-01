@@ -287,6 +287,8 @@ export class EngineBroadcasterService {
       exit_estimation: exitEst,
       exit_rr: trade.exit_rr !== undefined ? roundTo(trade.exit_rr, 4) : undefined,
       min_rr_achieved: trade.min_rr_achieved !== undefined ? roundTo(trade.min_rr_achieved, 4) : undefined,
+      time_to_mae_ms: trade.time_to_mae_ms ?? null,
+      time_to_mfe_ms: trade.time_to_mfe_ms ?? null,
       strategy_label: trade.strategy_label || this.getStrategyLabel(trade.strategy_config || config),
       strategy_config: trade.strategy_config,
       entry_signal_snapshot: trade.entry_signal_snapshot,

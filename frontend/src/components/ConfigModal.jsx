@@ -5328,6 +5328,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       action = 'promote',
       riskPlan: explicitPlan = null,
       pauseStrategy = false,
+      slAdjustment = null,
       updateActive = false,
       activateIfInactive = false,
       activationMode = 'variant',
@@ -5349,6 +5350,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           riskPlan: activePlan,
           action: resolvedAction,
           pauseStrategy,
+          slAdjustment,
           fallbackConfig: effectiveConfig,
           activateIfInactive,
           activationMode,
@@ -5382,6 +5384,13 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               if (activeResult.appliedAs === 'variant' && activeResult.variantIndex === editingVariantIdx) {
                 next.risk_pct_per_trade = activePlan.nextRiskPerTrade;
                 next.max_total_risk_pct = activePlan.nextMaxTotalRisk;
+                if (slAdjustment?.updates) {
+                  for (const slKey of ['sl_distance_pct', 'sl_min_pct', 'sl_max_pct', 'trailing_stop_distance_pct']) {
+                    if (Object.prototype.hasOwnProperty.call(slAdjustment.updates, slKey)) {
+                      next[slKey] = slAdjustment.updates[slKey];
+                    }
+                  }
+                }
               }
               return next;
             });
@@ -5428,6 +5437,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           strategyLabel: targetLabel,
           riskPlan: activePlan,
           action: resolvedAction,
+          slAdjustment,
         });
         const res = await presetsAPI.save(name, payload, { overwrite: true });
         if (res?.data) {
@@ -5453,15 +5463,21 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             mode: promotionPanelMode,
             appliedTargets: actionsTaken,
             pauseStrategy,
+            slAdjustment,
             source: 'presets_modal',
           })
         ).catch(() => {});
       }
 
+      const slNote = slAdjustment?.hasChange ? ` · ${slAdjustment.summary}` : '';
       addAlert({
         level: 'success',
-        title: isDemote ? 'Strategy Demoted (0.5× Risk)' : 'Strategy Promoted (2× Risk)',
-        message: `"${targetLabel}" scaled to ${formatRiskPct(activePlan.nextRiskPerTrade)}/trade · ${formatRiskPct(activePlan.nextMaxTotalRisk)} max (${actionsTaken.join(' & ')}).`,
+        title: isDemote
+          ? 'Strategy Demoted (0.5× Risk)'
+          : slAdjustment?.hasChange
+            ? `Strategy Promoted (2× Risk + ${slAdjustment.scale}× SL)`
+            : 'Strategy Promoted (2× Risk)',
+        message: `"${targetLabel}" scaled to ${formatRiskPct(activePlan.nextRiskPerTrade)}/trade · ${formatRiskPct(activePlan.nextMaxTotalRisk)} max${slNote} (${actionsTaken.join(' & ')}).`,
       });
       return true;
     } catch (err) {

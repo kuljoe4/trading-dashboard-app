@@ -24,6 +24,8 @@ import {
   PAST_WEEK_WINDOW_DAYS,
 } from '../utils/strategyPromotion';
 import { formatRelativeAge, normalizePromotionEvent } from '../utils/promotionTimeline';
+import { isClosedValidTrade } from '../utils/periodicPerformance';
+import { analyzeSlSensitivityAndDuration } from '../utils/slSensitivity';
 
 const MODE_LABELS = {
   paper: 'Paper',
@@ -72,6 +74,7 @@ export const PastWeekPromotionPanel = ({
   const [activateInactiveOpt, setActivateInactiveOpt] = useState(false);
   const [activationMode, setActivationMode] = useState('variant');
   const [savePresetOpt, setSavePresetOpt] = useState(true);
+  const [includeSlChangeOpt, setIncludeSlChangeOpt] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const normalizedMode = String(mode || 'paper').toLowerCase();
@@ -128,6 +131,39 @@ export const PastWeekPromotionPanel = ({
     [trades, sessions, activeConfig, presets, normalizedMode]
   );
 
+  // Lazily compute per-strategy SL sensitivity ONLY when panel is expanded or a confirm dialog is open (zero idle CPU)
+  const slSensitivityByStrategy = useMemo(() => {
+    const map = new Map();
+    if ((!isExpanded && !confirmState?.item) || strategies.length === 0) return map;
+
+    const modeFilter = normalizedMode !== 'all' ? normalizedMode : null;
+    const tradesByStrategy = new Map();
+    const safeTrades = Array.isArray(trades) ? trades : [];
+    for (let i = 0; i < safeTrades.length; i++) {
+      const t = safeTrades[i];
+      if (!isClosedValidTrade(t, modeFilter)) continue;
+      const lbl = String(t.strategy_label || t.strategyLabel || t.strategy_config?.strategy_label || 'Momentum Strategy').trim() || 'Momentum Strategy';
+      let bucket = tradesByStrategy.get(lbl);
+      if (!bucket) {
+        bucket = [];
+        tradesByStrategy.set(lbl, bucket);
+      }
+      bucket.push(t);
+    }
+
+    for (let i = 0; i < strategies.length; i++) {
+      const s = strategies[i];
+      const stratTrades = tradesByStrategy.get(s.strategyLabel) || s.windowTrades || [];
+      if (stratTrades.length > 0) {
+        map.set(
+          s.strategyLabel,
+          analyzeSlSensitivityAndDuration(stratTrades, s.effectiveConfig, { mode: 'scaled_tp' })
+        );
+      }
+    }
+    return map;
+  }, [isExpanded, confirmState, strategies, trades, normalizedMode]);
+
   // Sync sensible confirmation defaults whenever a strategy modal opens
   useEffect(() => {
     if (!confirmState?.item) return;
@@ -137,6 +173,7 @@ export const PastWeekPromotionPanel = ({
     setActivateInactiveOpt(false);
     setActivationMode('variant');
     setSavePresetOpt(true);
+    setIncludeSlChangeOpt(false);
   }, [confirmState]);
 
   const topStrategy = strategies[0] || null;
@@ -180,12 +217,22 @@ export const PastWeekPromotionPanel = ({
     const shouldUpdateActive = isActive ? updateActiveOpt : activateInactiveOpt;
     if (!shouldUpdateActive && !savePresetOpt) return;
 
+    const slAnalysis = !isDemote ? slSensitivityByStrategy.get(item.strategyLabel) : null;
+    const selectedSlAdjustment =
+      !isDemote &&
+      includeSlChangeOpt &&
+      slAnalysis?.recommendation?.favorable &&
+      slAnalysis?.recommendation?.canApplyToConfig
+        ? slAnalysis.recommendation.slPlan
+        : null;
+
     setSubmitting(true);
     try {
       const ok = await onPromoteStrategy(item, {
         action,
         riskPlan: activePlan,
         pauseStrategy: isDemote && isActive && updateActiveOpt && pauseStrategyOpt,
+        slAdjustment: selectedSlAdjustment,
         updateActive: shouldUpdateActive,
         activateIfInactive: !isActive && activateInactiveOpt,
         activationMode,
@@ -211,6 +258,9 @@ export const PastWeekPromotionPanel = ({
     const willTouchActive = isActive ? updateActiveOpt : activateInactiveOpt;
     const nothingSelected = !willTouchActive && !savePresetOpt;
     const isLiveTarget = locationFlags?.targetMode === 'live' || locationFlags?.activeConfigMode === 'live';
+    const confirmSlAnalysis = !isDemote ? slSensitivityByStrategy.get(confirmItem.strategyLabel) : null;
+    const confirmSlRec = confirmSlAnalysis?.recommendation || null;
+    const hasFavorableSl = Boolean(!isDemote && confirmSlRec?.favorable && confirmSlRec?.canApplyToConfig && confirmSlRec?.slPlan);
 
     return (
       <Dialog.Root
@@ -311,6 +361,53 @@ export const PastWeekPromotionPanel = ({
                       </span>
                     </div>
                   </div>
+
+                  {/* Optional Favorable SL Tightening Toggle (only surfaced when statistically favorable) */}
+                  {hasFavorableSl && (
+                    <label
+                      data-testid="promote-include-sl-change-toggle"
+                      className={cn(
+                        'flex items-start gap-2.5 p-3 rounded-xl border transition-colors cursor-pointer select-none',
+                        includeSlChangeOpt
+                          ? 'border-green/45 bg-green/[0.06]'
+                          : 'border-border/70 bg-background/45 hover:border-green/35'
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includeSlChangeOpt}
+                        onChange={(e) => setIncludeSlChangeOpt(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 rounded border-border accent-green cursor-pointer shrink-0"
+                      />
+                      <div className="flex flex-col min-w-0 gap-1 flex-1">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-xs font-semibold text-text">
+                            Also tighten SL ({confirmSlRec.recommendedScale}×)
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums font-semibold text-green">
+                            {confirmSlRec.slPlan.summary}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-dim flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            PF {confirmSlAnalysis.baseline.profitFactor.toFixed(2)} →{' '}
+                            <strong className="text-green">{confirmSlRec.bestScenario.profitFactor.toFixed(2)}</strong>
+                          </span>
+                          <span aria-hidden="true" className="opacity-40">·</span>
+                          <span>
+                            WR {confirmSlAnalysis.baseline.winRate.toFixed(0)}% →{' '}
+                            <strong className="text-text">{confirmSlRec.bestScenario.winRate.toFixed(0)}%</strong>
+                          </span>
+                          <span aria-hidden="true" className="opacity-40">·</span>
+                          <span>Fee {confirmSlRec.bestScenario.feeDragR.toFixed(2)}R</span>
+                        </div>
+                        <span className="text-[10.5px] text-dim leading-snug">
+                          Based on {confirmSlAnalysis.baseline.tradesCount} closed {modeLabel.toLowerCase()} trades
+                          {confirmSlRec.slPlan.clamped ? ' · clamped to 0.1% min floor' : ''}
+                        </span>
+                      </div>
+                    </label>
+                  )}
 
                   {/* Safety / Cap Notices */}
                   {!isDemote && !confirmItem.qualifiesForPromotion && (
@@ -510,7 +607,13 @@ export const PastWeekPromotionPanel = ({
                       )}
                     >
                       <Check size={14} />
-                      <span>{isDemote ? 'Apply 0.5× Risk' : 'Apply 2× Risk'}</span>
+                      <span>
+                        {isDemote
+                          ? 'Apply 0.5× Risk'
+                          : hasFavorableSl && includeSlChangeOpt
+                            ? `Apply 2× Risk + ${confirmSlRec.recommendedScale}× SL`
+                            : 'Apply 2× Risk'}
+                      </span>
                     </Btn>
                   </div>
                 </motion.div>
@@ -920,6 +1023,17 @@ export const PastWeekPromotionPanel = ({
                       ) : (
                         <span>7D window</span>
                       )}
+                      {(() => {
+                        const slRec = !primaryIsDemote ? slSensitivityByStrategy.get(item.strategyLabel)?.recommendation : null;
+                        if (slRec?.favorable && slRec?.canApplyToConfig && slRec?.bestScenario) {
+                          return (
+                            <span className="font-mono tabular-nums text-green font-medium">
+                              {' '}· {slRec.recommendedScale}× SL +{slRec.bestScenario.deltaPfPct.toFixed(0)}% PF
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
                       {!primaryIsDemote && primaryPlan.hardCapWarning && ' · Exceeds hardening cap'}
                     </span>
 

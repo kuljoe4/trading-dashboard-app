@@ -436,6 +436,8 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
             last_price: trade.last_price,
             max_rr_achieved: roundEight(Number(trade.max_rr_achieved || 0)),
             min_rr_achieved: roundEight(Number(trade.min_rr_achieved || 0)),
+            ...(trade.time_to_mae_ms !== undefined ? { time_to_mae_ms: trade.time_to_mae_ms } : {}),
+            ...(trade.time_to_mfe_ms !== undefined ? { time_to_mfe_ms: trade.time_to_mfe_ms } : {}),
             updated_at: new Date(),
           });
         } else {
@@ -3360,6 +3362,8 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
           "trade.current_sl",
           "trade.max_rr_achieved",
           "trade.min_rr_achieved",
+          "trade.time_to_mae_ms",
+          "trade.time_to_mfe_ms",
           "trade.exit_rr",
           "trade.entry_ts",
           "trade.tp",
@@ -3464,6 +3468,8 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         "current_sl",
         "max_rr_achieved",
         "min_rr_achieved",
+        "time_to_mae_ms",
+        "time_to_mfe_ms",
         "exit_rr",
         "entry_ts",
         "tp",
@@ -3568,7 +3574,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
 
     const trades = await this.tradeRepository.find({
       select: [
-        "id", "pnl", "exit_ts", "status", "max_rr_achieved", "min_rr_achieved", "exit_rr",
+        "id", "pnl", "exit_ts", "status", "max_rr_achieved", "min_rr_achieved", "time_to_mae_ms", "time_to_mfe_ms", "exit_rr",
         "is_reconciliation", "initial_risk_usdt", "risk_usdt", "entry_price", "current_sl", "initial_sl", "qty"
       ],
       where: {
@@ -4118,6 +4124,8 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         "trade.status",
         "trade.max_rr_achieved",
         "trade.min_rr_achieved",
+        "trade.time_to_mae_ms",
+        "trade.time_to_mfe_ms",
         "trade.exit_rr",
         "trade.is_reconciliation",
         "trade.initial_risk_usdt",

@@ -33,6 +33,24 @@ export class TradeEntity {
   @Column('decimal', { precision: 20, scale: 8, default: 0 })
   min_rr_achieved: number;
 
+  @Column('bigint', {
+    nullable: true,
+    transformer: {
+      to: (value: number | null | undefined) => (value === undefined ? null : value),
+      from: (value: string | number | null) => (value !== null && value !== undefined ? parseInt(String(value), 10) : null),
+    },
+  })
+  time_to_mae_ms: number | null;
+
+  @Column('bigint', {
+    nullable: true,
+    transformer: {
+      to: (value: number | null | undefined) => (value === undefined ? null : value),
+      from: (value: string | number | null) => (value !== null && value !== undefined ? parseInt(String(value), 10) : null),
+    },
+  })
+  time_to_mfe_ms: number | null;
+
   @Column('decimal', { precision: 20, scale: 8, default: 0 })
   exit_rr: number;
 

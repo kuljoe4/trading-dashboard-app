@@ -1,0 +1,482 @@
+import React, { useMemo, useState } from 'react';
+import { SlidersHorizontal, Clock, Info, CheckCircle2, AlertTriangle, ShieldCheck } from 'lucide-react';
+import { cn, Tooltip } from './ui/primitives';
+import {
+  analyzeSlSensitivityAndDuration,
+  formatHoldDuration,
+} from '../utils/slSensitivity';
+
+const getTradeStrategyLabel = (t) =>
+  String(t?.strategy_label || t?.strategyLabel || t?.strategy_config?.strategy_label || 'Momentum Strategy').trim() ||
+  'Momentum Strategy';
+
+const fmtDelta = (val, suffix = '', digits = 1) => {
+  const n = Number(val);
+  if (!Number.isFinite(n) || Math.abs(n) < 0.005) return '0';
+  return `${n > 0 ? '+' : ''}${n.toFixed(digits)}${suffix}`;
+};
+
+export const SlSensitivityPanel = ({
+  trades = [],
+  strategyConfig = {},
+  strategyConfigsByLabel = null,
+  className = '',
+}) => {
+  const [simMode, setSimMode] = useState('scaled_tp'); // 'scaled_tp' | 'fixed_exit'
+  const [selectedStrategy, setSelectedStrategy] = useState('ALL');
+
+  // Extract distinct strategy labels in O(N) for optional per-strategy slicing
+  const strategyOptions = useMemo(() => {
+    const counts = new Map();
+    const list = Array.isArray(trades) ? trades : [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (!t || t.status === 'OPEN' || t.status === 'ENTRY_FAILED') continue;
+      const lbl = getTradeStrategyLabel(t);
+      counts.set(lbl, (counts.get(lbl) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, count]) => ({ label, count }));
+  }, [trades]);
+
+  const effectiveSelectedStrategy = useMemo(() => {
+    if (selectedStrategy === 'ALL') return 'ALL';
+    return strategyOptions.some((o) => o.label === selectedStrategy) ? selectedStrategy : 'ALL';
+  }, [selectedStrategy, strategyOptions]);
+
+  const scopedTrades = useMemo(() => {
+    if (effectiveSelectedStrategy === 'ALL') return trades;
+    const list = Array.isArray(trades) ? trades : [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t && getTradeStrategyLabel(t) === effectiveSelectedStrategy) out.push(t);
+    }
+    return out;
+  }, [trades, effectiveSelectedStrategy]);
+
+  const activeStrategyCfg = useMemo(() => {
+    if (
+      effectiveSelectedStrategy !== 'ALL' &&
+      strategyConfigsByLabel &&
+      strategyConfigsByLabel[effectiveSelectedStrategy]
+    ) {
+      return strategyConfigsByLabel[effectiveSelectedStrategy];
+    }
+    return strategyConfig || {};
+  }, [effectiveSelectedStrategy, strategyConfigsByLabel, strategyConfig]);
+
+  const analysis = useMemo(
+    () => analyzeSlSensitivityAndDuration(scopedTrades, activeStrategyCfg, { mode: simMode }),
+    [scopedTrades, activeStrategyCfg, simMode]
+  );
+
+  const { baseline, scenarios, durationBuckets, durationEdgeInsight, recommendation } = analysis;
+  const maxBucketPf = useMemo(() => {
+    let m = 2.0;
+    for (let i = 0; i < durationBuckets.length; i++) {
+      const pf = durationBuckets[i].count > 0 ? Math.min(durationBuckets[i].profitFactor, 5) : 0;
+      if (pf > m) m = pf;
+    }
+    return m;
+  }, [durationBuckets]);
+
+  if (baseline.tradesCount === 0) {
+    return (
+      <section
+        data-testid="sl-sensitivity-panel"
+        aria-label="Stop Loss Sensitivity and Hold Duration Analysis"
+        className={cn('bg-surface border border-border rounded-2xl p-4 sm:p-5', className)}
+      >
+        <div className="flex items-center gap-2 text-text">
+          <SlidersHorizontal size={15} className="text-accent shrink-0" />
+          <h4 className="text-xs sm:text-sm font-bold tracking-tight">SL Sensitivity &amp; Trade Duration Edge</h4>
+        </div>
+        <p className="text-xs text-dim mt-1.5">
+          Close trades with initial stop-loss levels to evaluate whether tightening SL distance improves Win Rate, Profit Factor, and fee-adjusted expectancy.
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      data-testid="sl-sensitivity-panel"
+      aria-label="Stop Loss Sensitivity and Hold Duration Analysis"
+      className={cn('bg-surface border border-border rounded-2xl overflow-hidden', className)}
+    >
+      {/* Header Bar */}
+      <div className="px-4 py-3.5 sm:px-5 border-b border-border/50 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <SlidersHorizontal size={15} className="text-accent shrink-0" />
+            <h4 className="text-xs sm:text-sm font-bold tracking-tight text-text">
+              SL Sensitivity &amp; Duration vs. Profit Factor
+            </h4>
+            <Tooltip
+              content="Simulates scaling initial Stop Loss distance at constant dollar risk (position size scales by 1/k, including proportional round-trip fee drag). Exact MAE/MFE timestamps disambiguate intraday path order; older trades use conservative SL-first assumptions."
+            >
+              <span className="text-dim hover:text-text cursor-help inline-flex items-center">
+                <Info size={13} />
+              </span>
+            </Tooltip>
+          </div>
+          <div className="text-[11px] font-mono tabular-nums text-dim mt-0.5 flex items-center gap-1.5 flex-wrap">
+            <span>{baseline.tradesCount} closed trades</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>Avg Winner MAE {baseline.avgWinnerMaeR.toFixed(2)}R</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>Base Fee Drag {baseline.feeDragR.toFixed(2)}R</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>
+              {baseline.exactPathCount > 0
+                ? `${baseline.exactPathCount}/${baseline.tradesCount} exact path`
+                : 'Conservative path order'}
+            </span>
+          </div>
+        </div>
+
+        {/* Controls: Strategy Slice + Simulation Mode */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {strategyOptions.length > 1 && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-dim">
+              <span className="sr-only">Filter SL analysis by strategy</span>
+              <select
+                value={effectiveSelectedStrategy}
+                onChange={(e) => setSelectedStrategy(e.target.value)}
+                aria-label="Filter SL sensitivity by strategy"
+                className="min-h-[32px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer max-w-[190px]"
+              >
+                <option value="ALL">All Strategies ({trades.length})</option>
+                {strategyOptions.map((opt) => (
+                  <option key={opt.label} value={opt.label}>
+                    {opt.label} ({opt.count})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <div
+            role="group"
+            aria-label="Stop loss simulation target mode"
+            className="inline-flex items-center p-0.5 rounded-lg bg-background/65 border border-border/60"
+          >
+            <Tooltip content="Keeps your R-multiple target (e.g. 2R), so TP price moves closer along with SL. Tests whether tighter stops lift Win Rate and Profit Factor.">
+              <button
+                type="button"
+                onClick={() => setSimMode('scaled_tp')}
+                aria-pressed={simMode === 'scaled_tp'}
+                className={cn(
+                  'min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                  simMode === 'scaled_tp'
+                    ? 'bg-accent/15 text-accent'
+                    : 'text-dim hover:text-text'
+                )}
+              >
+                Same R-Target
+              </button>
+            </Tooltip>
+            <Tooltip content="Keeps original exit prices unchanged while only tightening SL. Tests how many winners survive early noise without getting clipped.">
+              <button
+                type="button"
+                onClick={() => setSimMode('fixed_exit')}
+                aria-pressed={simMode === 'fixed_exit'}
+                className={cn(
+                  'min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                  simMode === 'fixed_exit'
+                    ? 'bg-accent/15 text-accent'
+                    : 'text-dim hover:text-text'
+                )}
+              >
+                Fixed Exit Price
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+      </div>
+
+      {/* Main 2-Column Analytical Grid */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-border/50">
+        {/* Left: Counterfactual SL Scale Table */}
+        <div className="xl:col-span-7 p-4 sm:p-5 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-dim">
+              Counterfactual SL Scaling (Fee-Adjusted)
+            </span>
+            <span className="text-[11px] text-dim font-mono tabular-nums">
+              {simMode === 'scaled_tp' ? 'Target scales with SL' : 'Exit price fixed'}
+            </span>
+          </div>
+
+          <div className="overflow-x-auto -mx-1 px-1">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-border/50 text-[10.5px] font-semibold text-dim">
+                  <th className="py-2 pr-3">SL Scale</th>
+                  <th className="py-2 px-2 text-right">Win Rate</th>
+                  <th className="py-2 px-2 text-right">Profit Factor</th>
+                  <th className="py-2 px-2 text-right">
+                    <Tooltip content="Expected net R-multiple per trade after subtracting scaled fee drag (fees scale by 1/k at constant dollar risk).">
+                      <span className="inline-flex items-center gap-1 cursor-help">
+                        Net Avg R
+                        <Info size={10} className="opacity-60" />
+                      </span>
+                    </Tooltip>
+                  </th>
+                  <th className="py-2 px-2 text-right">Fee Drag</th>
+                  <th className="py-2 pl-2 text-right">
+                    <Tooltip content="Winners clipped by tighter SL vs. trades converted to winners by closer R-target.">
+                      <span className="inline-flex items-center gap-1 cursor-help">
+                        Impact
+                        <Info size={10} className="opacity-60" />
+                      </span>
+                    </Tooltip>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/30 font-mono tabular-nums text-xs">
+                {scenarios.map((row) => {
+                  const isRecommended =
+                    recommendation.favorable && recommendation.recommendedScale === row.scale;
+                  const pfUp = !row.isBaseline && row.deltaPfPct > 5;
+                  const pfDown = !row.isBaseline && row.deltaPfPct < -5;
+                  const avgRUp = !row.isBaseline && row.deltaAvgR > 0.02;
+                  const avgRDown = !row.isBaseline && row.deltaAvgR < -0.02;
+
+                  return (
+                    <tr
+                      key={row.scale}
+                      className={cn(
+                        'transition-colors',
+                        isRecommended
+                          ? 'bg-green/[0.06]'
+                          : row.isBaseline
+                            ? 'bg-background/45'
+                            : 'hover:bg-background/30'
+                      )}
+                    >
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={cn(
+                              'font-semibold',
+                              isRecommended
+                                ? 'text-green'
+                                : row.isBaseline
+                                  ? 'text-text'
+                                  : 'text-text/90'
+                            )}
+                          >
+                            {row.scale.toFixed(row.scale === 0.65 || row.scale === 0.75 || row.scale === 1.25 ? 2 : 1)}×
+                          </span>
+                          {row.isBaseline && (
+                            <span className="text-[10px] font-sans text-dim">Current</span>
+                          )}
+                          {isRecommended && (
+                            <span className="text-[10px] font-sans font-semibold text-green inline-flex items-center gap-0.5">
+                              <CheckCircle2 size={11} />
+                              Favorable
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                        <span className="text-text font-semibold">{row.winRate.toFixed(1)}%</span>
+                        {!row.isBaseline && (
+                          <span
+                            className={cn(
+                              'ml-1.5 text-[10.5px]',
+                              row.deltaWinRate > 0.5
+                                ? 'text-green'
+                                : row.deltaWinRate < -0.5
+                                  ? 'text-red'
+                                  : 'text-dim'
+                            )}
+                          >
+                            {fmtDelta(row.deltaWinRate, '%', 1)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                        <span
+                          className={cn(
+                            'font-semibold',
+                            pfUp ? 'text-green' : pfDown ? 'text-red' : 'text-text'
+                          )}
+                        >
+                          {row.profitFactor.toFixed(2)}
+                        </span>
+                        {!row.isBaseline && (
+                          <span
+                            className={cn(
+                              'ml-1.5 text-[10.5px]',
+                              pfUp ? 'text-green' : pfDown ? 'text-red' : 'text-dim'
+                            )}
+                          >
+                            {fmtDelta(row.deltaPfPct, '%', 0)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                        <span
+                          className={cn(
+                            'font-semibold',
+                            avgRUp ? 'text-green' : avgRDown ? 'text-red' : 'text-text'
+                          )}
+                        >
+                          {row.avgR >= 0 ? '+' : ''}
+                          {row.avgR.toFixed(2)}R
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2 text-right whitespace-nowrap text-dim">
+                        {row.feeDragR.toFixed(2)}R
+                      </td>
+                      <td className="py-2.5 pl-2 text-right whitespace-nowrap text-[11px] font-sans">
+                        {row.isBaseline ? (
+                          <span className="text-dim">Baseline</span>
+                        ) : row.scale > 1 ? (
+                          <span className="text-dim">Conservative</span>
+                        ) : (
+                          <span className="font-mono tabular-nums text-dim">
+                            {row.convertedWinnersCount > 0 && (
+                              <span className="text-green">+{row.convertedWinnersCount}W</span>
+                            )}
+                            {row.convertedWinnersCount > 0 && row.clippedWinnersCount > 0 && ' · '}
+                            {row.clippedWinnersCount > 0 && (
+                              <span className="text-amber">-{row.clippedWinnersCount} clip</span>
+                            )}
+                            {row.convertedWinnersCount === 0 && row.clippedWinnersCount === 0 && '0 shift'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Verdict Footer */}
+          <div className="pt-2.5 border-t border-border/40 flex items-start gap-2 text-xs leading-snug">
+            {recommendation.favorable ? (
+              <ShieldCheck size={15} className="text-green shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle size={15} className="text-amber shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0">
+              <div className={cn('font-semibold', recommendation.favorable ? 'text-green' : 'text-text')}>
+                {recommendation.headline}
+              </div>
+              <p className="text-[11px] text-dim mt-0.5">{recommendation.detail}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Trade Duration vs. Profit Factor */}
+        <div className="xl:col-span-5 p-4 sm:p-5 flex flex-col gap-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-dim inline-flex items-center gap-1.5">
+              <Clock size={12} className="text-accent" />
+              Hold Length vs. Profit Factor
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-dim">
+              Avg {formatHoldDuration(baseline.avgDurationMs)}
+            </span>
+          </div>
+
+          {/* Compact Median Win vs. Median Loss Hold Strip */}
+          <div className="grid grid-cols-3 gap-2 py-2 border-y border-border/40 font-mono tabular-nums">
+            <div className="flex flex-col">
+              <span className="text-[10px] font-sans text-dim">Median Win Hold</span>
+              <span className="text-xs font-bold text-green mt-0.5">
+                {formatHoldDuration(baseline.medianWinDurationMs)}
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <span className="text-[10px] font-sans text-dim">Median Loss Hold</span>
+              <span className="text-xs font-bold text-red mt-0.5">
+                {formatHoldDuration(baseline.medianLossDurationMs)}
+              </span>
+            </div>
+            <div className="flex flex-col text-right">
+              <span className="text-[10px] font-sans text-dim">
+                {baseline.avgTimeToMfeMs !== null ? 'Avg Time → MFE' : 'Avg MFE'}
+              </span>
+              <span className="text-xs font-bold text-text mt-0.5">
+                {baseline.avgTimeToMfeMs !== null
+                  ? formatHoldDuration(baseline.avgTimeToMfeMs)
+                  : `+${baseline.avgMfeR.toFixed(2)}R`}
+              </span>
+            </div>
+          </div>
+
+          {/* Duration Bucket Horizontal Progression Bars */}
+          <div className="flex flex-col gap-2.5">
+            {durationBuckets.map((b) => {
+              const clampedPf = b.count > 0 ? Math.min(b.profitFactor, maxBucketPf) : 0;
+              const widthPct = maxBucketPf > 0 ? Math.max(b.count > 0 ? 6 : 0, (clampedPf / maxBucketPf) * 100) : 0;
+              const isStrong = b.count > 0 && b.profitFactor >= 1.5;
+              const isWeak = b.count > 0 && b.profitFactor < 1.0;
+
+              return (
+                <div
+                  key={b.id}
+                  className={cn('flex flex-col gap-1', b.count === 0 && 'opacity-45')}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-text font-semibold w-14 shrink-0">{b.label}</span>
+                      <span className="text-dim text-[10.5px]">{b.count}t</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                      <span className="text-dim">{b.count > 0 ? `${b.winRate.toFixed(0)}% WR` : '—'}</span>
+                      <span aria-hidden="true" className="text-dim/40">·</span>
+                      <span
+                        className={cn(
+                          'font-bold w-12 text-right',
+                          isStrong ? 'text-green' : isWeak ? 'text-red' : 'text-text'
+                        )}
+                      >
+                        {b.count > 0 ? `${b.profitFactor.toFixed(2)} PF` : '—'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-background/80 overflow-hidden">
+                    <div
+                      style={{ width: `${widthPct}%` }}
+                      className={cn(
+                        'h-full rounded-full transition-all duration-300',
+                        isStrong ? 'bg-green' : isWeak ? 'bg-red/80' : 'bg-accent/80'
+                      )}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Duration Edge Insight */}
+          {durationEdgeInsight && (
+            <div className="pt-2.5 border-t border-border/40 text-xs leading-snug">
+              <div
+                className={cn(
+                  'font-semibold',
+                  durationEdgeInsight.tone === 'amber'
+                    ? 'text-amber'
+                    : durationEdgeInsight.tone === 'green'
+                      ? 'text-green'
+                      : 'text-text'
+                )}
+              >
+                {durationEdgeInsight.headline}
+              </div>
+              <p className="text-[11px] text-dim mt-0.5">{durationEdgeInsight.detail}</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+};

@@ -28,14 +28,22 @@ export const StrategySelectorDropdown = React.memo(({
   const dropdownRef = useRef(null);
 
   useEffect(() => {
-    const handleClickOutside = (e) => {
+    if (!isOpen) return;
+    const handlePointerDown = (e) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
         setIsOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen]);
 
   const activeStrategy = useMemo(() => {
     return allStrategies.find(s => s.label === effectiveStrategyLabel) || allStrategies[0] || {
@@ -54,12 +62,12 @@ export const StrategySelectorDropdown = React.memo(({
   const activeIsPaused = (pausedStrategies || []).includes(activeStrategy.label);
 
   return (
-    <div className="relative min-w-0 shrink" ref={dropdownRef}>
+    <div className="sm:relative min-w-0 flex-1 sm:flex-initial shrink" ref={dropdownRef}>
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         className={cn(
-          "h-8 sm:h-7 max-w-full min-w-0 overflow-hidden flex items-center gap-1 sm:gap-1.5 px-2 rounded-lg text-[11px] font-bold transition-all border outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shadow-xs select-none",
+          "h-8 sm:h-7 w-full sm:w-auto max-w-full min-w-0 overflow-hidden flex items-center gap-1 sm:gap-1.5 px-2 rounded-lg text-[11px] font-bold transition-all border outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shadow-xs select-none",
           isOpen
             ? "bg-accent/20 border-accent text-accent"
             : "bg-surface/90 border-border/80 text-text hover:border-accent/50 hover:bg-surface"
@@ -101,7 +109,7 @@ export const StrategySelectorDropdown = React.memo(({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.98 }}
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="absolute left-0 top-full mt-1.5 w-[min(340px,calc(100vw-32px))] sm:w-[360px] bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 overflow-hidden p-1.5 flex flex-col gap-1"
+            className="absolute inset-x-2.5 sm:inset-x-auto sm:left-0 top-full mt-1.5 sm:w-[360px] bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 overflow-hidden p-1.5 flex flex-col gap-1"
             role="listbox"
           >
             <div className="px-2 py-1 text-[8.5px] font-black uppercase tracking-wider text-dim border-b border-border/20 flex items-center justify-between gap-2">
@@ -185,15 +193,16 @@ export const StrategySelectorDropdown = React.memo(({
 StrategySelectorDropdown.displayName = 'StrategySelectorDropdown';
 
 const DISCOVERY_MODES = [
-  { id: 'all', label: 'All', color: 'accent', shortLabel: 'All', desc: 'All scanned symbols' },
-  { id: 'volume', label: 'Top Volume', color: 'green', shortLabel: 'Volume', desc: 'Top 15 by 24h volume' },
-  { id: 'change_pct', label: 'Top Gainers', color: 'purple', shortLabel: 'Gainers', desc: 'Top 15 signed gainers' },
-  { id: 'losers', label: 'Top Losers', color: 'amber', shortLabel: 'Losers', desc: 'Top 15 signed losers' }
+  { id: 'all', label: 'All', color: 'accent', shortLabel: 'All', desc: 'All scanned pairs (view only)' },
+  { id: 'volume', label: 'Top Volume', color: 'green', shortLabel: 'Volume', desc: 'Sort by highest 24h volume' },
+  { id: 'change_pct', label: 'Top Gainers', color: 'purple', shortLabel: 'Gainers', desc: 'Positive movers (+%), high to low' },
+  { id: 'losers', label: 'Top Losers', color: 'amber', shortLabel: 'Losers', desc: 'Negative movers (-%), low to high' }
 ];
 
 export const DiscoveryModeDropdown = React.memo(({
   discoveryMode,
   onSelectDiscoveryMode,
+  filterCounts,
   isPureStatic,
   strategyConfig,
   effectiveStrategyLabel,
@@ -205,26 +214,29 @@ export const DiscoveryModeDropdown = React.memo(({
   const dropdownRef = useRef(null);
 
   useEffect(() => {
-    const handleClickOutside = (e) => {
+    if (!isOpen) return;
+    const handlePointerDown = (e) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
         setIsOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen]);
 
   const normalizedMode = discoveryMode === 'pct_change' ? 'change_pct' : discoveryMode === 'loss_pct' ? 'losers' : discoveryMode;
   const activeOption = DISCOVERY_MODES.find(m => m.id === normalizedMode) || DISCOVERY_MODES[0];
-
-  const buttonLabel = isPureStatic
-    ? (strategyConfig?.watchlist_max_symbols === 1 && strategyConfig?.symbols?.length === 1
-      ? `Solo: ${strategyConfig.symbols[0].replace('USDT', '')}`
-      : `Static (${strategyConfig?.symbols?.length || 0})`)
-    : activeOption.shortLabel;
+  const buttonLabel = activeOption.shortLabel;
 
   return (
-    <div className="relative shrink-0" ref={dropdownRef}>
+    <div className="sm:relative shrink-0" ref={dropdownRef}>
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
@@ -232,17 +244,17 @@ export const DiscoveryModeDropdown = React.memo(({
           "h-8 sm:h-7 flex items-center gap-1 px-1.5 sm:px-2 rounded-lg text-[10.5px] font-mono font-bold transition-all border outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer shadow-xs select-none whitespace-nowrap",
           isOpen
             ? "bg-accent/20 border-accent text-accent"
-            : isPureStatic
-            ? "bg-accent/10 border-accent/40 text-accent"
             : normalizedMode !== 'all'
             ? "bg-accent/15 border-accent/40 text-accent"
+            : isPureStatic
+            ? "bg-accent/10 border-accent/40 text-accent"
             : "bg-surface/90 border-border/80 text-dim hover:text-text hover:border-accent/50"
         )}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
-        aria-label={`Discovery Filter Menu: ${buttonLabel}`}
+        aria-label={`View Filter Menu: ${buttonLabel}`}
       >
-        {isPureStatic ? <Shield size={10} className="text-accent shrink-0" /> : <Filter size={10} className="text-accent shrink-0" />}
+        {isPureStatic && normalizedMode === 'all' ? <Shield size={10} className="text-accent shrink-0" /> : <Filter size={10} className="text-accent shrink-0" />}
         <span className="truncate max-w-[64px] sm:max-w-[110px]">{buttonLabel}</span>
         <ChevronDown size={11} className={cn("text-dim transition-transform duration-200 shrink-0", isOpen && "rotate-180 text-accent")} />
       </button>
@@ -254,12 +266,12 @@ export const DiscoveryModeDropdown = React.memo(({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.98 }}
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="absolute right-0 top-full mt-1.5 w-56 max-w-[calc(100vw-24px)] bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 overflow-hidden p-1.5 flex flex-col gap-1 text-left"
+            className="absolute inset-x-2.5 sm:inset-x-auto sm:left-0 top-full mt-1.5 sm:w-64 bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 overflow-hidden p-1.5 flex flex-col gap-1 text-left"
             role="listbox"
           >
-            <div className="px-2 py-1 text-[8px] font-black uppercase tracking-wider text-dim border-b border-border/20 flex items-center justify-between">
-              <span>Discovery Mode</span>
-              <span className="text-[7.5px] text-accent font-mono truncate max-w-[95px]">{effectiveStrategyLabel}</span>
+            <div className="px-2 py-1 text-[8px] font-black uppercase tracking-wider text-dim border-b border-border/20 flex items-center justify-between gap-2">
+              <span className="whitespace-nowrap shrink-0">View Filter · Read-Only</span>
+              <span className="text-[7.5px] text-accent font-mono truncate min-w-0">{effectiveStrategyLabel}</span>
             </div>
 
             {isPureStatic && (
@@ -282,7 +294,8 @@ export const DiscoveryModeDropdown = React.memo(({
             )}
 
             {DISCOVERY_MODES.map(m => {
-              const isSelected = !isPureStatic && (normalizedMode === m.id || discoveryMode === m.id);
+              const isSelected = normalizedMode === m.id || discoveryMode === m.id;
+              const matchCount = filterCounts?.[m.id];
               return (
                 <button
                   key={m.id}
@@ -294,7 +307,7 @@ export const DiscoveryModeDropdown = React.memo(({
                     setIsOpen(false);
                   }}
                   className={cn(
-                    "w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer",
+                    "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer",
                     isSelected
                       ? "bg-accent/15 border border-accent/40 text-accent"
                       : "hover:bg-white/5 border border-transparent text-dim hover:text-text"
@@ -306,7 +319,17 @@ export const DiscoveryModeDropdown = React.memo(({
                     </span>
                     <span className="text-[8px] text-dim/70 font-mono">{m.desc}</span>
                   </div>
-                  {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {typeof matchCount === 'number' && (
+                      <span className={cn(
+                        "text-[9px] font-mono tabular-nums",
+                        isSelected ? "text-accent font-bold" : "text-dim/70"
+                      )}>
+                        {matchCount}
+                      </span>
+                    )}
+                    {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />}
+                  </div>
                 </button>
               );
             })}
@@ -346,14 +369,22 @@ export const StrategyWatchlistPicker = React.memo(({ symbol, effectiveStrategyLa
   const removeFromWatchlist = useTradingStore(state => state.removeFromWatchlist);
 
   useEffect(() => {
-    const handleClickOutside = (e) => {
+    if (!isOpen) return;
+    const handlePointerDown = (e) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
         setIsOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen]);
 
   const variants = useMemo(() => {
     return Array.isArray(config.strategy_variants) ? config.strategy_variants : [];
@@ -376,7 +407,7 @@ export const StrategyWatchlistPicker = React.memo(({ symbol, effectiveStrategyLa
   const isInActive = activeSymbols.includes(symbol);
 
   return (
-    <div className={cn("relative inline-flex items-center shrink-0 align-middle", isOpen ? "z-40" : "z-0")} ref={dropdownRef}>
+    <div className={cn("sm:relative inline-flex items-center shrink-0 align-middle", isOpen ? "z-40" : "z-0")} ref={dropdownRef}>
       <button
         type="button"
         onClick={(e) => {
@@ -421,7 +452,7 @@ export const StrategyWatchlistPicker = React.memo(({ symbol, effectiveStrategyLa
             initial={{ opacity: 0, scale: 0.95, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: -4 }}
-            className="absolute right-0 top-full mt-1 w-56 bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 p-1.5 flex flex-col gap-1 text-left"
+            className="absolute inset-x-2.5 sm:inset-x-auto sm:left-0 top-full mt-1 sm:w-60 max-h-56 overflow-y-auto overscroll-contain no-scrollbar bg-surface/95 backdrop-blur-xl border border-border/80 rounded-xl shadow-2xl z-50 p-1.5 flex flex-col gap-1 text-left"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-2 py-1 text-[8px] font-black uppercase tracking-wider text-dim border-b border-border/30 flex justify-between">
@@ -617,7 +648,7 @@ const ScannerRow = React.memo(({ opp, i, config, isInPosition, isMonitored, effe
   const status = getStatus();
 
   return (
-    <div className="flex flex-col border-b border-border/40 w-full max-w-full min-w-0">
+    <div className="relative focus-within:z-30 flex flex-col border-b border-border/40 w-full max-w-full min-w-0">
       <div
         role="row"
         tabIndex={0}
@@ -632,7 +663,7 @@ const ScannerRow = React.memo(({ opp, i, config, isInPosition, isMonitored, effe
           {(i + 1).toString().padStart(2, '0')}
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1 md:flex-none overflow-hidden">
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1 md:flex-none">
           <span className="text-[11.5px] md:text-[12.5px] font-bold font-mono truncate min-w-0">
             {opp.symbol.replace("USDT", "")}
           </span>
@@ -876,23 +907,20 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
     return (hasExplicitSymbols && isNoAutoRotate) || isGlobalOff;
   }, [strategyConfig]);
 
+  // Read-only view filter: never mutates live strategy discovery_mode config.
+  // Aligns sortBy immediately so Volume, Gainers, and Losers visibly take effect even on <=15 pair watchlists.
   const handleSelectDiscoveryMode = React.useCallback((modeId) => {
     setDiscoveryMode(modeId);
-    if (modeId === 'all') return;
-    const targetMode = modeId === 'losers' ? 'loss_pct' : modeId === 'pct_change' ? 'change_pct' : modeId;
-    if (isVariant) {
-      const updatedVariants = (config?.strategy_variants || []).map(v =>
-        v.strategy_label === effectiveStrategyLabel ? { ...v, discovery_mode: targetMode } : v
-      );
-      if (typeof patchConfig === 'function') {
-        patchConfig({ strategy_variants: updatedVariants });
-      }
+    if (modeId === 'volume') {
+      setSortBy('vol_desc');
+    } else if (modeId === 'change_pct' || modeId === 'pct_change') {
+      setSortBy('pct_desc');
+    } else if (modeId === 'losers' || modeId === 'loss_pct') {
+      setSortBy('pct_asc');
     } else {
-      if (typeof patchConfig === 'function') {
-        patchConfig({ discovery_mode: targetMode });
-      }
+      setSortBy('score');
     }
-  }, [config, effectiveStrategyLabel, isVariant, patchConfig]);
+  }, []);
 
   const handleEnableDiscovery = React.useCallback(() => {
     if (isVariant) {
@@ -954,18 +982,19 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
 
     results = filtered;
 
-    // 4. Apply Discovery Mode Slicing (Top 15)
+    // 4. Apply Read-Only View Filter & Slicing (Top 15)
     if (discoveryMode === 'volume') {
       results = results
         .sort((a, b) => (a.volume_rank || 999) - (b.volume_rank || 999))
         .slice(0, 15);
     } else if (discoveryMode === 'pct_change' || discoveryMode === 'change_pct') {
-      const side = String(strategyConfig?.entry_side || 'both').toLowerCase();
       results = results
-        .sort((a, b) => side === 'short' ? (a.pct || 0) - (b.pct || 0) : (b.pct || 0) - (a.pct || 0))
+        .filter(r => (r.pct || 0) > 0)
+        .sort((a, b) => (b.pct || 0) - (a.pct || 0))
         .slice(0, 15);
     } else if (discoveryMode === 'losers' || discoveryMode === 'loss_pct') {
       results = results
+        .filter(r => (r.pct || 0) < 0)
         .sort((a, b) => (a.pct || 0) - (b.pct || 0))
         .slice(0, 15);
     } else if (discoveryMode === 'abs_change_pct') {
@@ -1017,11 +1046,33 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
     return set;
   }, [strategyConfig?.single_symbol_configs]);
 
+  // O(N) live counts for each read-only filter option
+  const filterCounts = useMemo(() => {
+    const list = Array.isArray(strategyScannerResults) ? strategyScannerResults : [];
+    let gainers = 0;
+    let losers = 0;
+    let total = 0;
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      if (!r) continue;
+      total += 1;
+      const pct = Number(r.pct || 0);
+      if (pct > 0) gainers += 1;
+      else if (pct < 0) losers += 1;
+    }
+    return {
+      all: total,
+      volume: Math.min(total, 15),
+      change_pct: Math.min(gainers, 15),
+      losers: Math.min(losers, 15),
+    };
+  }, [strategyScannerResults]);
+
   return (
     <div className="flex flex-col flex-1 h-full min-h-0 w-full max-w-full min-w-0 bg-surface text-text overflow-hidden">
-      {/* ==================== FIXED ROW 1: STRATEGY SWITCHER, DISCOVERY MENU DROPDOWN, COUNTER & CLOSE ==================== */}
+      {/* ==================== FIXED ROW 1: STRATEGY SWITCHER, VIEW FILTER DROPDOWN, COUNTER & CLOSE ==================== */}
       <div className="px-2 sm:px-3 py-1 border-b border-border bg-surface flex items-center justify-between gap-1 sm:gap-2 shrink-0 min-h-[42px] sm:h-[38px] sm:min-h-[38px] relative z-30 w-full max-w-full min-w-0">
-        {/* Left: Status Dot, Title, Strategy Switcher Dropdown & Discovery Mode Dropdown */}
+        {/* Left: Status Dot, Title, Strategy Switcher Dropdown & View Filter Dropdown */}
         <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1">
           <div className="relative flex items-center justify-center w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0">
             <PulseDot color={showResumingFeedback ? "bg-accent" : hibernating ? (hibernationMode === 'light' ? "bg-accent" : "bg-amber") : scannerPaused ? "bg-red" : "bg-green"} />
@@ -1044,10 +1095,11 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             />
           )}
 
-          {/* Discovery Mode Dropdown Menu (Consolidated from old Row 2 into Row 1) */}
+          {/* Read-Only View Filter Dropdown Menu */}
           <DiscoveryModeDropdown
             discoveryMode={discoveryMode}
             onSelectDiscoveryMode={handleSelectDiscoveryMode}
+            filterCounts={filterCounts}
             isPureStatic={isPureStatic}
             strategyConfig={strategyConfig}
             effectiveStrategyLabel={effectiveStrategyLabel}
@@ -1092,8 +1144,11 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             </div>
           )}
 
-          {/* Aligned Candidate Counter Badge */}
-          <div className="h-6 flex items-center text-[9px] font-mono text-dim font-bold px-1.5 rounded-md bg-background/60 border border-border/50 whitespace-nowrap shrink-0 tabular-nums">
+          {/* Aligned Candidate Counter Badge (hidden on narrow mobile when gated so strategy name stays legible) */}
+          <div className={cn(
+            "h-6 items-center text-[9px] font-mono text-dim font-bold px-1.5 rounded-md bg-background/60 border border-border/50 whitespace-nowrap shrink-0 tabular-nums",
+            isStrategyGated ? "hidden sm:flex" : "flex"
+          )}>
             <span className="text-text font-black">{filteredResults.length}</span>
             <span className="text-dim/60 ml-0.5">/{strategyScannerResults.length}</span>
           </div>
@@ -1364,12 +1419,19 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
               <Activity size={20} />
             </div>
             <div className="text-[12px] text-dim font-bold uppercase tracking-widest">No matching symbols</div>
-            <p className="text-[10.5px] text-dim/60 mt-1">No candidates match current discovery criteria.</p>
+            <p className="text-[10.5px] text-dim/60 mt-1">
+              {discoveryMode === 'change_pct' || discoveryMode === 'pct_change'
+                ? 'No positive gainers in the current scan results.'
+                : discoveryMode === 'losers' || discoveryMode === 'loss_pct'
+                ? 'No negative losers in the current scan results.'
+                : 'No candidates match the current view filter.'}
+            </p>
             <button
               type="button"
               onClick={() => {
                 setRangeFilter('all');
                 setDiscoveryMode('all');
+                setSortBy('score');
               }}
               className="mt-4 px-5 py-1.5 bg-accent/10 border border-accent/20 text-accent rounded-lg text-[10px] font-black uppercase tracking-widest hover:bg-accent/20 transition-all active:scale-95 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
             >

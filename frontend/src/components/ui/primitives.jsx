@@ -729,7 +729,7 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
       {showDropdown && (
         <>
           <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.stopPropagation(); setShowDropdown(false); }} />
-          <div className="absolute top-full mt-1.5 right-0 bg-surface/98 border border-border/80 shadow-2xl rounded-2xl p-3 w-80 max-w-[calc(100vw-1.5rem)] max-h-64 overflow-y-auto no-scrollbar z-50 animate-in fade-in slide-in-from-top-2 pointer-events-auto">
+          <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:top-full sm:mt-1.5 sm:right-0 bg-surface/98 border border-border/80 shadow-2xl rounded-2xl p-3 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-64 overflow-y-auto no-scrollbar z-50 animate-in fade-in slide-in-from-top-2 pointer-events-auto">
             <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-border/30">
               <span className="text-[9px] font-black uppercase tracking-widest text-dim">Recent Alerts ({alerts.length})</span>
               <button

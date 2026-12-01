@@ -160,5 +160,79 @@ describe('MomentumScannerService', () => {
     const result = (service as any).scanSymbol('SOLUSDT', '5m', config, false)
     expect(result).toBeNull()
   })
+
+  it('scans explicit static symbols (e.g. DJTUSDT) even when global_scanner_enabled is false and pins LONG direction during a red candle', () => {
+    const redHourlyCandles = [
+      { time: 1, open: 4.82, high: 4.86, low: 4.78, close: 4.81, volume: 1000 },
+      { time: 2, open: 4.81, high: 4.83, low: 4.76, close: 4.795, volume: 1200 },
+    ]
+    klineStore.getRawCandles.mockReturnValue(redHourlyCandles)
+    tickerCache.getTicker.mockReturnValue({ price: 4.795, volume_24h: 6280000 })
+
+    const config: any = {
+      strategy_label: 'DJT 5 9 ema MACD 5m',
+      global_scanner_enabled: false,
+      symbols: ['DJTUSDT'],
+      scan_interval: '1h',
+      scan_lookback: 1,
+      scan_pct_threshold: 0,
+      entry_side: 'long',
+    }
+
+    const results = service.scan(config)
+    expect(results).toHaveLength(1)
+    expect(results[0].symbol).toBe('DJTUSDT')
+    expect(results[0].direction).toBe('LONG')
+    expect(results[0].price).toBeCloseTo(4.795)
+    expect(results[0].momentum).toBeLessThan(0)
+  })
+
+  it('returns empty results when global_scanner_enabled is false and symbols is empty', () => {
+    const config: any = {
+      global_scanner_enabled: false,
+      symbols: [],
+      watchlist_size: 10,
+    }
+    const results = service.scan(config)
+    expect(results).toEqual([])
+  })
+
+  it('supports 2-character USDT base assets (e.g. OPUSDT) and triggers refreshExchangeInfoIfMissing for explicit symbols lacking filters', () => {
+    const candles = [
+      { time: 1, open: 1.0, high: 1.05, low: 0.99, close: 1.0, volume: 100 },
+      { time: 2, open: 1.0, high: 1.06, low: 1.0, close: 1.04, volume: 100 },
+    ]
+    klineStore.getRawCandles.mockReturnValue(candles)
+    tickerCache.getTicker.mockReturnValue({ price: 1.04, volume_24h: 1000000 })
+
+    const refreshSpy = jest.fn()
+    const customFeed = {
+      getSymbolFilters: jest.fn((sym: string) => (sym === 'OPUSDT' ? { filters: [] } : undefined)),
+      resolveInterval: jest.fn((val: string) => val || '1h'),
+      refreshExchangeInfoIfMissing: refreshSpy,
+    }
+    const customScanner = new MomentumScannerService(klineStore, tickerCache, customFeed as any)
+
+    const opResults = customScanner.scan({
+      global_scanner_enabled: false,
+      symbols: ['OPUSDT'],
+      scan_interval: '1h',
+      scan_lookback: 1,
+      scan_pct_threshold: 0,
+    } as any)
+    expect(opResults).toHaveLength(1)
+    expect(opResults[0].symbol).toBe('OPUSDT')
+
+    const missingResults = customScanner.scan({
+      global_scanner_enabled: false,
+      symbols: ['NEWTRADFIUSDT'],
+      scan_interval: '1h',
+      scan_lookback: 1,
+      scan_pct_threshold: 0,
+    } as any)
+    expect(missingResults).toEqual([])
+    expect(refreshSpy).toHaveBeenCalledWith('NEWTRADFIUSDT')
+  })
 })
+
 

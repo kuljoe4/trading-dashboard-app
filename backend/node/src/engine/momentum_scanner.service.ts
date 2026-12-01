@@ -176,19 +176,25 @@ export class MomentumScannerService {
       // BOLT: Collect all unique symbols and their configs before execution to avoid redundant scans.
       const tasks = new Map<string, ScanTask>();
 
-      // Global Scan Collection
-      if (config.global_scanner_enabled !== false) {
-        const offset = config.watchlist_offset || 0;
-        const watchlistSize = config.watchlist_size || 10;
+      // 1a. Explicit Static Watchlist Collection
+      // Always honor explicit static symbols regardless of global_scanner_enabled,
+      // because Static scope sets global_scanner_enabled=false to disable global discovery
+      // while scanning strictly the pinned symbols in config.symbols.
+      const offset = config.watchlist_offset || 0;
+      const watchlistSize = config.watchlist_size || 10;
+      const hasStaticSymbols = Array.isArray(config.symbols) && config.symbols.length > 0;
 
-        if (config.symbols && config.symbols.length > 0) {
-          const syms = config.symbols;
-          for (let i = 0; i < syms.length; i++) {
-            if (syms[i] && syms[i].toUpperCase().endsWith('USDT') && !activeExcluded.has(syms[i])) {
-              tasks.set(syms[i], { config, volume_rank: offset + i + 1, is_explicit_symbol: true });
-            }
+      if (hasStaticSymbols) {
+        const syms = config.symbols!;
+        for (let i = 0; i < syms.length; i++) {
+          const rawSym = typeof syms[i] === 'string' ? syms[i].trim().toUpperCase() : '';
+          if (rawSym && rawSym.endsWith('USDT') && !activeExcluded.has(rawSym) && !activeExcluded.has(syms[i])) {
+            tasks.set(rawSym, { config, volume_rank: offset + i + 1, is_explicit_symbol: true });
           }
-        } else if (config.smart_watchlist_enabled) {
+        }
+      } else if (config.global_scanner_enabled !== false) {
+        // 1b. Global Dynamic Discovery Collection
+        if (config.smart_watchlist_enabled) {
           // BOLT OPTIMIZATION: Single-pass loop filtering & zero-allocation candidate accumulation.
           // Replaces functional array allocation chains (.filter().sort().slice().forEach()) in high-frequency scanner passes.
           const sensitivity = config.smart_watchlist_sensitivity || 0.7;
@@ -332,7 +338,8 @@ export class MomentumScannerService {
     isExplicitSymbol = false,
   ): { opp: Opportunity, candles: Candle[] } | null {
     // Enforce valid USDT quote asset pairing to prevent USDS-M non-USDT errors (-2019/-2010)
-    if (!symbol || typeof symbol !== 'string' || !/^[A-Z0-9_-]{3,24}USDT$/i.test(symbol)) {
+    // Allow 2-24 char base assets (e.g. OPUSDT, AIUSDT, DJTUSDT, 1000PEPEUSDT)
+    if (!symbol || typeof symbol !== 'string' || !/^[A-Z0-9_-]{2,24}USDT$/i.test(symbol)) {
       return null;
     }
 
@@ -340,6 +347,9 @@ export class MomentumScannerService {
     // before performing any calculations.
     const filters = this.marketFeed.getSymbolFilters(symbol);
     if (!filters) {
+      if (isExplicitSymbol && typeof (this.marketFeed as any)?.refreshExchangeInfoIfMissing === 'function') {
+        (this.marketFeed as any).refreshExchangeInfoIfMissing(symbol);
+      }
       this.recordPreFilterReason(symbol, 'missing_filters', `missing exchange symbol filters`, undefined, undefined, config.strategy_label);
       return null;
     }
@@ -374,7 +384,8 @@ export class MomentumScannerService {
       }
       if (isExplicitSymbol || isSoloLeader || (Array.isArray(config.symbols) && config.symbols.includes(symbol))) {
         const tickerData = this.tickerCache.getTicker(symbol);
-        const displayPrice = tickerData?.price || livePrice || 0;
+        const lastCandleClose = candles.length > 0 ? candles[candles.length - 1].close : 0;
+        const displayPrice = tickerData?.price || livePrice || (this.isValidPrice(lastCandleClose) ? lastCandleClose : 0);
         if (displayPrice > 0) {
           return {
             opp: {
@@ -442,10 +453,11 @@ export class MomentumScannerService {
       return null;
     }
 
-    // Determine direction based on momentum, or pin to configured entry_side for solo leaders / zero-threshold directional discovery
+    // Determine direction based on momentum, or pin to configured entry_side for explicit static symbols,
+    // solo leaders, or zero-threshold directional discovery
     const pinToAllowedSide =
       (allowedSide === 'long' || allowedSide === 'short') &&
-      (isSoloLeader || (isDirectionalDiscovery && threshold <= 0));
+      (isExplicitSymbol || isSoloLeader || (isDirectionalDiscovery && threshold <= 0));
     const direction: 'LONG' | 'SHORT' = pinToAllowedSide
       ? (allowedSide === 'short' ? 'SHORT' : 'LONG')
       : (momentumPct >= 0 ? 'LONG' : 'SHORT');

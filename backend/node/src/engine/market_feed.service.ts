@@ -46,6 +46,7 @@ export class MarketFeedService {
   private static cachedRateLimit = 0;
   private static lastExchangeInfoFetch = 0;
   private static lastExchangeInfoBase = '';
+  private static lastForcedExchangeInfoRefresh = 0;
   private exchangeInfo: Map<string, any> = MarketFeedService.cachedExchangeInfo;
   private activeWatchlist: Map<string, Set<string>> = new Map();
   private subscriptionTasks: any[] = [];
@@ -105,6 +106,8 @@ export class MarketFeedService {
 
   private getWatchlistConfigSignature(config: SessionConfig, activeSymbolList: string[]): string {
     return JSON.stringify({
+      global: config.global_scanner_enabled,
+      symbols: config.symbols || [],
       smart: config.smart_watchlist_enabled,
       size: config.watchlist_size,
       offset: config.watchlist_offset,
@@ -115,6 +118,7 @@ export class MarketFeedService {
       active: activeSymbolList.sort(),
       variants: (config.strategy_variants || []).map((v: any) => ({
         enabled: v?.enabled,
+        global_scanner_enabled: v?.global_scanner_enabled,
         symbols: v?.symbols,
         scan_interval: v?.scan_interval,
         discovery_mode: v?.discovery_mode,
@@ -239,7 +243,7 @@ export class MarketFeedService {
     }
   }
 
-  public async fetchExchangeInfo(restBase: string = ENGINE_CONSTANTS.BINANCE_REST_BASE) {
+  public async fetchExchangeInfo(restBase: string = ENGINE_CONSTANTS.BINANCE_REST_BASE, forceRefresh = false) {
     const now = Date.now();
     // BOLT: Static caching of exchange info for 1 hour to prevent redundant heavy calls (Weight 40) across session restarts
     // RESEARCH-02: Increase TTL to 12 hours for metadata that rarely changes, further reducing weight usage.
@@ -247,7 +251,7 @@ export class MarketFeedService {
 
     // RESEARCH-02: DB-First Metadata Loading (v2 includes TradFi/Overnight futures alongside Crypto)
     const CACHE_SCHEMA_VERSION = 2;
-    if (MarketFeedService.cachedExchangeInfo.size === 0) {
+    if (!forceRefresh && MarketFeedService.cachedExchangeInfo.size === 0) {
       try {
         const settings = await this.settingsRepository.createQueryBuilder('settings')
           .where('settings.id = :id', { id: 'default' })
@@ -282,7 +286,7 @@ export class MarketFeedService {
       }
     }
 
-    if (MarketFeedService.cachedExchangeInfo.size > 0 && MarketFeedService.lastExchangeInfoBase === restBase && now - MarketFeedService.lastExchangeInfoFetch < CACHE_TTL) {
+    if (!forceRefresh && MarketFeedService.cachedExchangeInfo.size > 0 && MarketFeedService.lastExchangeInfoBase === restBase && now - MarketFeedService.lastExchangeInfoFetch < CACHE_TTL) {
       this.exchangeInfo = MarketFeedService.cachedExchangeInfo;
       if (MarketFeedService.cachedRateLimit > 0) {
         this.sessionState.updateRateLimit(this.sessionState.binanceRateLimit.used_1m, MarketFeedService.cachedRateLimit);
@@ -411,6 +415,23 @@ export class MarketFeedService {
   }
 
   getSymbolFilters(symbol: string) { return this.exchangeInfo.get(symbol); }
+
+  /**
+   * Triggers a rate-limited (10m cooldown) background refresh of exchangeInfo when an explicit
+   * user-pinned symbol (e.g. a newly listed TradFi perpetual like DJTUSDT) is missing from the
+   * 12h cached metadata.
+   */
+  public refreshExchangeInfoIfMissing(symbol: string) {
+    if (!symbol || this.exchangeInfo.has(symbol)) return;
+    if (this.sessionState?.isBanned?.()) return;
+    const now = Date.now();
+    if (now - MarketFeedService.lastForcedExchangeInfoRefresh < 10 * 60 * 1000) return;
+    MarketFeedService.lastForcedExchangeInfoRefresh = now;
+    this.logger.log(`[MarketFeed] Explicit symbol ${symbol} missing from cached exchangeInfo; refreshing exchange metadata...`);
+    this.fetchExchangeInfo(this.currentRestBase || ENGINE_CONSTANTS.BINANCE_REST_BASE, true).catch((err) => {
+      this.logger.warn(`[MarketFeed] On-demand exchangeInfo refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
 
   /**
    * Returns the full cached Binance USDS-M Futures symbol catalog enriched with
@@ -961,12 +982,26 @@ export class MarketFeedService {
       const activeTrades = this.sessionState.activeTrades || [];
       const activeSymbolList = activeTrades.map(t => t.symbol);
 
+      const baseSymbols = Array.isArray(config.symbols) ? config.symbols : [];
       const strategyConfigs: SessionConfig[] = [config];
       if (config.strategy_variants) {
         for (const v of config.strategy_variants) {
           if ((v as any).enabled !== false) {
+            const hasVariantSymbols = Array.isArray(v.symbols);
+            const hasVariantScannerOverride =
+              v.watchlist_size !== undefined ||
+              v.watchlist_offset !== undefined ||
+              v.discovery_mode !== undefined ||
+              v.scan_interval !== undefined ||
+              v.global_scanner_enabled !== undefined ||
+              v.smart_watchlist_enabled !== undefined ||
+              v.smart_watchlist_sensitivity !== undefined;
+            const variantSymbols = hasVariantSymbols
+              ? v.symbols
+              : (hasVariantScannerOverride ? [] : baseSymbols);
             strategyConfigs.push({
               ...resolveStrategyConfig(config, v),
+              symbols: variantSymbols,
               strategy_label: v.strategy_label,
               strategy_variants: [], // prevent infinite recursion
             });
@@ -1019,17 +1054,17 @@ export class MarketFeedService {
         scMtfMap.set(sc, this.collectStrategyMtfIntervals(sc));
       }
 
-      if (config.global_scanner_enabled !== false && !suppressScanner) {
-        let symbols: string[];
+      if (!suppressScanner) {
+        let baseDiscoveredSymbols: string[] = [];
         const activeExcludedSet = new Set<string>(activeSymbolList);
         if (config.excluded_symbols && Array.isArray(config.excluded_symbols)) {
           config.excluded_symbols.forEach(s => activeExcludedSet.add(s));
         }
         const combinedExcluded = Array.from(activeExcludedSet);
+        const rootHasStatic = Boolean(Array.isArray(config.symbols) && config.symbols.length > 0);
+        const rootUsesDynamicDiscovery = config.global_scanner_enabled !== false && !rootHasStatic;
 
-        if (config.symbols && config.symbols.length > 0) {
-          symbols = config.symbols.filter(s => !activeSymbolList.includes(s));
-        } else {
+        if (rootUsesDynamicDiscovery) {
           const signature = this.getWatchlistConfigSignature(config, activeSymbolList);
           const now = Date.now();
           const isChangeDiscovery =
@@ -1043,7 +1078,7 @@ export class MarketFeedService {
             now - this.discoveredSymbolsCache.timestamp < CACHE_TTL_MS &&
             this.discoveredSymbolsCache.signature === signature
           ) {
-            symbols = this.discoveredSymbolsCache.symbols;
+            baseDiscoveredSymbols = this.discoveredSymbolsCache.symbols;
           } else {
             // BOLT: Smart Watchlist Logic - Event driven discovery without extra REST calls.
             // If enabled, we expand the candidate pool from !miniTicker updates.
@@ -1072,7 +1107,7 @@ export class MarketFeedService {
                 .sort((a, b) => b.volume_24h - a.volume_24h)
                 .slice(0, watchlistSize);
 
-              symbols = smartCandidates.map(t => t.symbol);
+              baseDiscoveredSymbols = smartCandidates.map(t => t.symbol);
 
               // Ensure we also include the standard top volume or change-pct symbols to avoid missing established liquidity
               const discoveryMode = config.discovery_mode || 'volume';
@@ -1083,7 +1118,7 @@ export class MarketFeedService {
                     : await this.tickerCache.topByVolume(leaderCount, combinedExcluded);
               const volumeSymbols = topSymbols.map(t => t.symbol);
 
-              symbols = Array.from(new Set([...symbols, ...volumeSymbols])).filter(s => !activeExcludedSet.has(s));
+              baseDiscoveredSymbols = Array.from(new Set([...baseDiscoveredSymbols, ...volumeSymbols])).filter(s => !activeExcludedSet.has(s));
             } else {
               const discoveryMode = config.discovery_mode || 'volume';
               const feedWatchlistSize = isChangeDiscovery ? Math.max(watchlistSize, 3) : watchlistSize;
@@ -1093,38 +1128,50 @@ export class MarketFeedService {
                     : await this.tickerCache.topByVolume(feedWatchlistSize + offset, combinedExcluded);
               const slicedTop = top.slice(offset);
 
-              // COMPLIANCE: Filter by getSymbolFilters() to exclude non-crypto symbols (Gold, Equities)
-              // that appear in miniTicker stream but are not tradable by the bot.
-              symbols = slicedTop
+              // COMPLIANCE: Filter by getSymbolFilters() to exclude symbols
+              // that appear in miniTicker stream but are not tradable on the current exchange env.
+              baseDiscoveredSymbols = slicedTop
                 .map((t: any) => t.symbol)
                 .filter(s => this.getSymbolFilters(s) !== undefined && !activeExcludedSet.has(s));
             }
 
             // Save to cache
             this.discoveredSymbolsCache = {
-              symbols,
+              symbols: baseDiscoveredSymbols,
               timestamp: now,
               signature,
             };
           }
         }
 
-        // 1. Add discovery & static symbols ONLY for unpaused & non-gated (unless light hibernation or knife bypass) strategies
+        // 1. Add static & discovery symbols per strategy (ONLY for unpaused & non-gated strategies)
+        // Explicit static symbols (sc.symbols) are ALWAYS subscribed regardless of global_scanner_enabled,
+        // because Static scope sets global_scanner_enabled=false to disable global discovery.
         for (const sc of strategyConfigs) {
           const scLabel = sc.strategy_label || 'Momentum Strategy';
           if (isStrategyPausedFn(scLabel)) continue;
           if (hibMode !== 'light' && isStrategyGatedFn(scLabel) && !canStrategyBypassKnifeFn(sc, scLabel)) continue;
 
-          let scSymbols = symbols;
-          const rootHasStatic = Boolean(config.symbols && config.symbols.length > 0);
-          if (sc !== config) {
-            if (sc.symbols && sc.symbols.length > 0) {
-              scSymbols = sc.symbols.filter(s => !activeSymbolList.includes(s));
-            } else {
-              const scExcludedSet = new Set<string>(activeExcludedSet);
-              if (sc.excluded_symbols && Array.isArray(sc.excluded_symbols)) {
-                sc.excluded_symbols.forEach(s => scExcludedSet.add(s));
+          const scExcludedSet = new Set<string>(activeExcludedSet);
+          if (sc.excluded_symbols && Array.isArray(sc.excluded_symbols)) {
+            sc.excluded_symbols.forEach(s => scExcludedSet.add(s));
+          }
+
+          let scSymbols: string[] = [];
+          const hasScStatic = Array.isArray(sc.symbols) && sc.symbols.length > 0;
+          if (hasScStatic) {
+            scSymbols = sc.symbols!
+              .map(s => (typeof s === 'string' ? s.trim().toUpperCase() : ''))
+              .filter(s => s && s.endsWith('USDT') && !activeSymbolList.includes(s) && !scExcludedSet.has(s));
+            for (const sym of scSymbols) {
+              if (this.getSymbolFilters(sym) === undefined) {
+                this.refreshExchangeInfoIfMissing(sym);
               }
+            }
+          } else if (sc.global_scanner_enabled !== false) {
+            if (sc === config) {
+              scSymbols = baseDiscoveredSymbols;
+            } else {
               const scCombinedExcluded = Array.from(scExcludedSet);
               const effectiveDiscoveryMode = sc.discovery_mode || config.discovery_mode || 'volume';
               const effectiveWatchlistSize = sc.watchlist_size || config.watchlist_size || 50;
@@ -1168,7 +1215,7 @@ export class MarketFeedService {
                   ...smartCandidates,
                   ...scTop.map((t: any) => t.symbol).filter(s => this.getSymbolFilters(s) !== undefined && !scExcludedSet.has(s)),
                 ]));
-              } else if (rootHasStatic || isDifferentDiscovery || isDifferentSize || isDifferentOffset || isDifferentSmart || hasVariantExclusions || isScChangeDiscovery) {
+              } else if (!rootUsesDynamicDiscovery || isDifferentDiscovery || isDifferentSize || isDifferentOffset || isDifferentSmart || hasVariantExclusions || isScChangeDiscovery) {
                 const scOffset = sc.watchlist_offset || 0;
                 const scTop = effectiveDiscoveryMode === 'change_pct'
                   ? await this.tickerCache.topByChangePct(feedVariantSize + scOffset, scCombinedExcluded)
@@ -1181,9 +1228,12 @@ export class MarketFeedService {
                   .slice(scOffset)
                   .map((t: any) => t.symbol)
                   .filter(s => this.getSymbolFilters(s) !== undefined && !scExcludedSet.has(s));
+              } else {
+                scSymbols = baseDiscoveredSymbols;
               }
             }
           }
+
           const globalInterval = this.resolveInterval(sc.scan_interval || '1m', sc) || '1m';
           const scMtf = scMtfMap.get(sc);
           for (const s of scSymbols) {
@@ -1205,9 +1255,9 @@ export class MarketFeedService {
           if (sc.single_symbol_configs) {
             for (const ssc of sc.single_symbol_configs) {
               if (!ssc.enabled) continue;
-              // COMPLIANCE: Extend non-crypto filtering to manual monitors
               if (this.getSymbolFilters(ssc.symbol) === undefined) {
-                this.logger.warn(`Filtering out non-crypto symbol from manual monitor: ${ssc.symbol}`);
+                this.refreshExchangeInfoIfMissing(ssc.symbol);
+                this.logger.warn(`Filtering out unindexed symbol from manual monitor: ${ssc.symbol}`);
                 continue;
               }
               if (!newWatchlist.has(ssc.symbol)) newWatchlist.set(ssc.symbol, new Set());
@@ -1216,33 +1266,6 @@ export class MarketFeedService {
               const resolvedInt = this.resolveInterval(interval, sc) || interval;
               symSet.add(resolvedInt);
 
-              if (ssc.use_custom_config && ssc.custom_config?.sl_lookback_timeframe) {
-                const customSlInterval = this.resolveInterval(ssc.custom_config.sl_lookback_timeframe, sc);
-                if (customSlInterval) symSet.add(customSlInterval);
-              }
-              if (scMtf) {
-                for (const mtfTf of scMtf) symSet.add(mtfTf);
-              }
-            }
-          }
-        }
-      }
-
-      // Include explicit single-symbol monitors when global_scanner_enabled === false
-      if (!config.global_scanner_enabled && !suppressScanner) {
-        for (const sc of strategyConfigs) {
-          const scLabel = sc.strategy_label || 'Momentum Strategy';
-          if (isStrategyPausedFn(scLabel)) continue;
-          if (hibMode !== 'light' && isStrategyGatedFn(scLabel) && !canStrategyBypassKnifeFn(sc, scLabel)) continue;
-          const scMtf = scMtfMap.get(sc);
-          if (sc.single_symbol_configs) {
-            for (const ssc of sc.single_symbol_configs) {
-              if (!ssc.enabled) continue;
-              if (this.getSymbolFilters(ssc.symbol) === undefined) continue;
-              if (!newWatchlist.has(ssc.symbol)) newWatchlist.set(ssc.symbol, new Set());
-              const symSet = newWatchlist.get(ssc.symbol)!;
-              const interval = ssc.use_custom_config && ssc.custom_config?.scan_interval ? ssc.custom_config.scan_interval : sc.scan_interval || '1m';
-              symSet.add(this.resolveInterval(interval, sc) || interval);
               if (ssc.use_custom_config && ssc.custom_config?.sl_lookback_timeframe) {
                 const customSlInterval = this.resolveInterval(ssc.custom_config.sl_lookback_timeframe, sc);
                 if (customSlInterval) symSet.add(customSlInterval);

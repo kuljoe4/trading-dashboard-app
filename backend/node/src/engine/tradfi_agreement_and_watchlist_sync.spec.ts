@@ -355,6 +355,83 @@ describe('TradFi Agreement Isolation & Watchlist Live Config Sync', () => {
         clearInterval((feed as any).watchlistInterval);
       }
     });
+
+    it('subscribes and collects MTF intervals for static symbols (e.g. DJTUSDT) even when global_scanner_enabled is false on base or variant', async () => {
+      const sessionState: any = {
+        paused: false,
+        hibernating: false,
+        gateState: 'ACTIVE',
+        activeTrades: [],
+        strategyGateStates: new Map(),
+        pausedStrategies: new Set(),
+        isGated: jest.fn().mockReturnValue(false),
+        isBanned: jest.fn().mockReturnValue(false),
+        isStrategyPaused: jest.fn().mockReturnValue(false),
+        binanceRateLimit: { used_1m: 0, limit: 2400 },
+        getBinanceRateLimit: jest.fn().mockReturnValue({ used_weight_1m: 0, weight_limit: 2400 }),
+      };
+
+      const feed = new MarketFeedService(
+        {
+          getCacheSize: jest.fn().mockReturnValue(2),
+          getLatestTickers: jest.fn().mockReturnValue([
+            { symbol: 'BTCUSDT', price: 95000, volume_24h: 1_000_000_000, open_24h: 94000 },
+            { symbol: 'DJTUSDT', price: 4.795, volume_24h: 6_280_000, open_24h: 4.048 },
+          ]),
+          topByVolume: jest.fn().mockReturnValue([{ symbol: 'BTCUSDT', price: 95000, volume_24h: 1_000_000_000 }]),
+        } as any,
+        {
+          getRawCandles: jest.fn().mockReturnValue([]),
+          isSynthesizedOnly: jest.fn().mockReturnValue(false),
+          pruneExcept: jest.fn(),
+        } as any,
+        sessionState,
+        { pruneCaches: jest.fn() } as any,
+        {} as any,
+        { emit: jest.fn() } as any,
+        {} as any,
+        {} as any,
+      );
+
+      (feed as any).exchangeInfo = new Map([
+        ['BTCUSDT', { symbol: 'BTCUSDT', assetClass: 'crypto' }],
+        ['DJTUSDT', { symbol: 'DJTUSDT', assetClass: 'tradfi', underlyingType: 'EQUITY' }],
+      ]);
+      jest.spyOn(feed as any, 'rebuildCombinedKlineStream').mockResolvedValue(undefined);
+      jest.spyOn(feed as any, 'processBackfillQueue').mockResolvedValue(undefined);
+
+      const cfg: any = {
+        strategy_label: 'Base Static Off',
+        global_scanner_enabled: false,
+        symbols: [],
+        scan_interval: '1h',
+        strategy_variants: [
+          {
+            strategy_label: 'DJT 5 9 ema MACD 5m',
+            enabled: true,
+            global_scanner_enabled: false,
+            symbols: ['DJTUSDT'],
+            scan_interval: '1h',
+            entry_side: 'long',
+            enabled_signals: ['ema_dual_cross', 'macd_impulse', 'ema_close'],
+            signal_timeframes: {
+              ema_dual_cross: '5m',
+              macd_impulse: '5m',
+              ema_close: '5m',
+            },
+            sl_type: 'lookback_low/high',
+            sl_lookback_timeframe: '5m',
+          },
+        ],
+      };
+
+      await (feed as any).executeWatchlistUpdate(cfg);
+      const wl: Map<string, Set<string>> = (feed as any).activeWatchlist;
+
+      expect(wl.has('DJTUSDT')).toBe(true);
+      expect(Array.from(wl.get('DJTUSDT') || []).sort()).toEqual(['1h', '5m']);
+      expect(wl.has('BTCUSDT')).toBe(false);
+    });
   });
 
   describe('ExecutionService preflight cooldown cap, log throttling & error summary', () => {

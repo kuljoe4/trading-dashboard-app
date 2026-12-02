@@ -151,6 +151,7 @@ export class SessionController {
     @Query("pivotWindow") pivotWindow?: string,
     @Query("limit") limit?: string,
     @Query("symbols") symbols?: string,
+    @Query("direction") direction?: string,
   ) {
     const ALLOWED_INTERVALS = new Set([
       "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d",
@@ -165,6 +166,13 @@ export class SessionController {
     if (!ALLOWED_MODES.has(cleanMode)) {
       throw new BadRequestException("Invalid MACD pattern mode");
     }
+
+    const dirRaw = String(direction || "all").trim().toLowerCase();
+    const ALLOWED_DIRS = new Set(["all", "both", "long", "short"]);
+    if (!ALLOWED_DIRS.has(dirRaw)) {
+      throw new BadRequestException("Invalid direction parameter (must be all, long, or short)");
+    }
+    const cleanDirection = dirRaw === "long" ? "LONG" : dirRaw === "short" ? "SHORT" : "all";
 
     const parsedMinScore = minScore !== undefined && minScore !== "" ? Number(minScore) : 50;
     if (!Number.isFinite(parsedMinScore) || parsedMinScore < 0 || parsedMinScore > 100) {
@@ -202,6 +210,7 @@ export class SessionController {
     return this.sessionService.getMacdRanksOnDemand({
       interval: cleanInterval,
       mode: cleanMode,
+      direction: cleanDirection,
       minScore: Math.round(parsedMinScore),
       pivotWindow: Math.floor(parsedPivot),
       limit: boundedLimit,

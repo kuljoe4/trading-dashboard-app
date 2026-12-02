@@ -663,6 +663,7 @@ export function buildStrategyNarrative({
   recentSkipEvent = null,
   closedTrades = [],
   nowMs = Date.now(),
+  otherStrategyTrade = null,
   formatTimeAgo,
   formatClockTime,
 }) {
@@ -712,6 +713,19 @@ export function buildStrategyNarrative({
   }
 
   const hasCand = bestOpp && bestOpp.symbol && bestOpp.symbol !== '---';
+  if (otherStrategyTrade && (!hasCand || otherStrategyTrade.symbol === bestOpp.symbol)) {
+    const holder = otherStrategyTrade.strategy_label || 'another strategy';
+    const holderDir = String(otherStrategyTrade.direction || 'OPEN').toUpperCase();
+    return {
+      tone: 'warning',
+      headline: `${otherStrategyTrade.symbol} held by ${holder} (${holderDir})`,
+      detail: hasCand
+        ? `Live signals continue evaluating (${firedCount}/${signalsCount} fired), but new entries on ${otherStrategyTrade.symbol} pause until that position closes.`
+        : `Another strategy holds an open ${holderDir} position on ${otherStrategyTrade.symbol}; new entries pause until it closes.`,
+      when: lastScanTs ? `Last scan ${formatTimeAgo(lastScanTs)}` : `Live ${streamAgeSec}s`,
+    };
+  }
+
   const focusedAwNarrative = hasCand ? evaluateAntiWhipsawStatus(bestOpp.symbol, strategyConfig, closedTrades, nowMs) : null;
   if (hasCand && focusedAwNarrative?.locked) {
     return {
@@ -781,14 +795,25 @@ export function buildStrategyNarrative({
     };
   }
 
+  const isMacdWatchlist =
+    strategyConfig.discovery_mode === 'macd_div_conv' ||
+    Boolean(strategyConfig.macd_watchlist_ranking_enabled);
+  const macdTf = (strategyConfig.macd_watchlist_interval && strategyConfig.macd_watchlist_interval !== 'default')
+    ? strategyConfig.macd_watchlist_interval
+    : (strategyConfig.scan_interval || '15m');
+
   return {
     tone: recentSkipEvent ? 'warning' : 'neutral',
     headline: isStaticWatchlist
-      ? `Monitoring ${staticSymbols.length} static symbol${staticSymbols.length === 1 ? '' : 's'} on ${strategyConfig.scan_interval || '5m'}`
-      : `Scanning top ${strategyConfig.watchlist_size || 15} pairs by ${strategyConfig.discovery_mode || 'volume'} on ${strategyConfig.scan_interval || '5m'}`,
+      ? `Monitoring ${staticSymbols.length} static symbol${staticSymbols.length === 1 ? '' : 's'} on ${strategyConfig.scan_interval || '5m'}${isMacdWatchlist ? ` · MACD Div/Conv (${macdTf})` : ''}`
+      : strategyConfig.discovery_mode === 'macd_div_conv'
+        ? `Ranking top ${strategyConfig.watchlist_size || 15} pairs by MACD Div/Conv (${macdTf})`
+        : `Scanning top ${strategyConfig.watchlist_size || 15} pairs by ${strategyConfig.discovery_mode || 'volume'} on ${strategyConfig.scan_interval || '5m'}`,
     detail: recentSkipEvent
       ? `Last candidate ${recentSkipEvent.symbol} skipped: ${recentSkipEvent.shortReason}`
-      : `Waiting for ±${strategyConfig.scan_pct_threshold ?? 2.0}% velocity expansion before running ${signalsCount} entry signal${signalsCount === 1 ? '' : 's'}.`,
+      : isMacdWatchlist
+        ? `Ranking by MACD Div/Conv score >= ${strategyConfig.macd_watchlist_min_score ?? 55}${strategyConfig.macd_watchlist_follow_direction !== false ? ' & following ranked pattern direction' : ''} before running ${signalsCount} entry signal${signalsCount === 1 ? '' : 's'}.`
+        : `Waiting for ±${strategyConfig.scan_pct_threshold ?? 2.0}% velocity expansion before running ${signalsCount} entry signal${signalsCount === 1 ? '' : 's'}.`,
     when: recentSkipEvent?.timestamp
       ? `Skipped ${formatTimeAgo(recentSkipEvent.timestamp)}`
       : (lastScanTs ? `Last scan ${formatTimeAgo(lastScanTs)}` : `Live ${streamAgeSec}s`),
@@ -932,3 +957,22 @@ export function formatDecisionLogsForCopy(
     2,
   );
 }
+
+/**
+ * Determines whether a cached Stage 3 skip/cooldown log entry is still active.
+ * Prevents stale blocks from sticking forever when oppLastUpdate is missing/0
+ * or after an explicit cooldown duration has expired.
+ */
+export function isStage3BlockActive(block, nowCheck, oppLastUpdate) {
+  if (!block || !block.logTs) return false;
+  const now = Number(nowCheck) > 0 ? Number(nowCheck) : Date.now();
+  const expiresAt = Number(block.expiresAt || 0);
+  if (expiresAt > 0 && now < expiresAt) return true;
+  if (block.hasExplicitDuration) return false;
+  const oppTs = Number(oppLastUpdate || 0);
+  if (oppTs > 0 && now - block.logTs <= 120_000 && block.logTs >= oppTs - 15_000) {
+    return true;
+  }
+  return false;
+}
+

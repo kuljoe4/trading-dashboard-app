@@ -432,6 +432,90 @@ describe('TradFi Agreement Isolation & Watchlist Live Config Sync', () => {
       expect(Array.from(wl.get('DJTUSDT') || []).sort()).toEqual(['1h', '5m']);
       expect(wl.has('BTCUSDT')).toBe(false);
     });
+
+    it('retains static variant scan/MTF intervals for DJTUSDT even while another strategy holds an open trade on DJTUSDT with a different timeframe', async () => {
+      const sessionState: any = {
+        paused: false,
+        hibernating: false,
+        gateState: 'ACTIVE',
+        activeTrades: [
+          {
+            symbol: 'DJTUSDT',
+            direction: 'SHORT',
+            strategy_label: 'Other DJT Short Strategy',
+            strategy_config: {
+              scan_interval: '15m',
+              exit_signals: [],
+            },
+          },
+        ],
+        strategyGateStates: new Map(),
+        pausedStrategies: new Set(),
+        isGated: jest.fn().mockReturnValue(false),
+        isBanned: jest.fn().mockReturnValue(false),
+        isStrategyPaused: jest.fn().mockReturnValue(false),
+        binanceRateLimit: { used_1m: 0, limit: 2400 },
+        getBinanceRateLimit: jest.fn().mockReturnValue({ used_weight_1m: 0, weight_limit: 2400 }),
+      };
+
+      const feed = new MarketFeedService(
+        {
+          getCacheSize: jest.fn().mockReturnValue(1),
+          getLatestTickers: jest.fn().mockReturnValue([
+            { symbol: 'DJTUSDT', price: 4.659, volume_24h: 6_280_000, open_24h: 4.62 },
+          ]),
+          topByVolume: jest.fn().mockReturnValue([]),
+        } as any,
+        {
+          getRawCandles: jest.fn().mockReturnValue([]),
+          isSynthesizedOnly: jest.fn().mockReturnValue(false),
+          pruneExcept: jest.fn(),
+        } as any,
+        sessionState,
+        { pruneCaches: jest.fn(), getRequiredWarmup: jest.fn().mockReturnValue(20) } as any,
+        {} as any,
+        { emit: jest.fn() } as any,
+        {} as any,
+        {} as any,
+      );
+
+      (feed as any).exchangeInfo = new Map([
+        ['DJTUSDT', { symbol: 'DJTUSDT', assetClass: 'tradfi', underlyingType: 'EQUITY' }],
+      ]);
+      jest.spyOn(feed as any, 'rebuildCombinedKlineStream').mockResolvedValue(undefined);
+      jest.spyOn(feed as any, 'processBackfillQueue').mockResolvedValue(undefined);
+
+      const cfg: any = {
+        strategy_label: 'Other DJT Short Strategy',
+        global_scanner_enabled: false,
+        symbols: ['DJTUSDT'],
+        scan_interval: '15m',
+        strategy_variants: [
+          {
+            strategy_label: 'DJT 5 9 ema MACD 5m',
+            enabled: true,
+            global_scanner_enabled: false,
+            symbols: ['DJTUSDT'],
+            scan_interval: '1h',
+            entry_side: 'long',
+            enabled_signals: ['macd_impulse', 'ema_close', 'ema_dual'],
+            signal_timeframes: {
+              macd_impulse: '5m',
+              ema_close: '5m',
+              ema_dual: '1h',
+            },
+            sl_type: 'lookback_low/high',
+            sl_lookback_timeframe: '5m',
+          },
+        ],
+      };
+
+      await (feed as any).executeWatchlistUpdate(cfg);
+      const wl: Map<string, Set<string>> = (feed as any).activeWatchlist;
+
+      expect(wl.has('DJTUSDT')).toBe(true);
+      expect(Array.from(wl.get('DJTUSDT') || []).sort()).toEqual(['15m', '1h', '1m', '5m']);
+    });
   });
 
   describe('ExecutionService preflight cooldown cap, log throttling & error summary', () => {

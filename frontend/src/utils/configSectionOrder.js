@@ -2,7 +2,7 @@ export const CONFIG_SECTION_ORDER_STORAGE_KEY = 'config_section_order_v1';
 
 export const TAB_SECTION_DEFAULTS = {
   summary: ['summary_env', 'summary_scan', 'summary_entry', 'summary_exit', 'summary_risk'],
-  scan: ['scan_general', 'scan_htf_cross', 'scan_global', 'scan_watchlist', 'scan_exclusion'],
+  scan: ['scan_general', 'scan_htf_cross', 'scan_macd_ranking', 'scan_global', 'scan_watchlist', 'scan_exclusion'],
   strategy: ['strategy_entry', 'strategy_params', 'strategy_exit', 'strategy_whipsaw', 'strategy_knife', 'strategy_timeframes'],
   risk: ['risk_guards', 'risk_martingale', 'risk_sl', 'risk_tp', 'risk_temporal'],
   env: ['adv_env', 'adv_capital'],

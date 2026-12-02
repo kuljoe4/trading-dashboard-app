@@ -233,6 +233,36 @@ describe('MomentumScannerService', () => {
     expect(missingResults).toEqual([])
     expect(refreshSpy).toHaveBeenCalledWith('NEWTRADFIUSDT')
   })
+
+  it('keeps explicit static symbols scanned when held by another strategy in excludedSymbols, while honoring config.excluded_symbols', () => {
+    const candles = [
+      { time: 1, open: 4.66, high: 4.68, low: 4.64, close: 4.659, volume: 200 },
+      { time: 2, open: 4.659, high: 4.67, low: 4.65, close: 4.662, volume: 180 },
+    ]
+    klineStore.getRawCandles.mockReturnValue(candles)
+    tickerCache.getTicker.mockReturnValue({ price: 4.662, volume_24h: 6280000 })
+
+    const staticCfg: any = {
+      strategy_label: 'DJT 5 9 ema MACD 5m',
+      global_scanner_enabled: false,
+      symbols: ['DJTUSDT'],
+      scan_interval: '1h',
+      scan_lookback: 1,
+      scan_pct_threshold: 0,
+      entry_side: 'long',
+    }
+
+    // Another strategy holds DJTUSDT SHORT, so TradingSessionService passes ['DJTUSDT'] as excludedSymbols
+    const results = service.scan(staticCfg, ['DJTUSDT'])
+    expect(results).toHaveLength(1)
+    expect(results[0].symbol).toBe('DJTUSDT')
+    expect(results[0].direction).toBe('LONG')
+
+    // User-configured config.excluded_symbols must still exclude the symbol
+    const userExcludedResults = service.scan({ ...staticCfg, excluded_symbols: ['DJTUSDT'] }, ['DJTUSDT'])
+    expect(userExcludedResults).toEqual([])
+  })
 })
+
 
 

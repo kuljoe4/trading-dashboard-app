@@ -856,6 +856,13 @@ const defaultConfig = {
   watchlist_size: CONFIG_LIMITS.WATCHLIST_DEFAULT,
   watchlist_offset: 0,
   discovery_mode: 'abs_change_pct',
+  macd_watchlist_ranking_enabled: false,
+  macd_watchlist_interval: 'default',
+  macd_watchlist_mode: 'all',
+  macd_watchlist_min_score: 55,
+  macd_watchlist_pivot_window: 3,
+  macd_watchlist_follow_direction: true,
+  macd_watchlist_require_pattern: false,
   enabled_signals: ['momentum_pct'],
   signal_logic: 'all',
   required_signals: [],
@@ -2514,6 +2521,63 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     const activeSymbols = new Set((st.activeTrades || []).map(t => t.symbol));
     const minScore = targetConfig?.watchlist_min_score || 70;
     const rotateMode = targetConfig?.watchlist_rotate_mode || 'score';
+
+    if (rotateMode === 'macd_div_conv') {
+      const macdIntervalRaw = targetConfig?.macd_watchlist_interval ?? st.config?.macd_watchlist_interval ?? 'default';
+      const macdInterval = (!macdIntervalRaw || macdIntervalRaw === 'default')
+        ? (targetConfig?.scan_interval || st.config?.scan_interval || '15m')
+        : macdIntervalRaw;
+      const macdMode = targetConfig?.macd_watchlist_mode ?? st.config?.macd_watchlist_mode ?? 'all';
+      const macdMinScore = Number(targetConfig?.macd_watchlist_min_score ?? st.config?.macd_watchlist_min_score ?? 55);
+      const macdPivotWindow = Number(targetConfig?.macd_watchlist_pivot_window ?? st.config?.macd_watchlist_pivot_window ?? 3);
+      const entrySideRaw = String(targetConfig?.entry_side ?? st.config?.entry_side ?? 'both').toLowerCase();
+      const directionParam = entrySideRaw === 'long' ? 'LONG' : entrySideRaw === 'short' ? 'SHORT' : 'all';
+
+      let macdCandidate = null;
+      try {
+        const res = await sessionAPI.getMacdRanks({
+          interval: macdInterval,
+          mode: macdMode,
+          direction: directionParam,
+          minScore: macdMinScore,
+          pivotWindow: macdPivotWindow,
+          limit: 30,
+        });
+        const ranks = Array.isArray(res?.data?.ranks) ? res.data.ranks : [];
+        macdCandidate = ranks.find(
+          (r) => r?.symbol && !currentSymbols.has(r.symbol) && !activeSymbols.has(r.symbol)
+        ) || null;
+      } catch {
+        macdCandidate = null;
+      }
+
+      if (!macdCandidate) {
+        const fallback = scannerOpps.find(
+          (o) => o?.macd_pattern && !currentSymbols.has(o.symbol) && !activeSymbols.has(o.symbol)
+        );
+        if (fallback) {
+          macdCandidate = { symbol: fallback.symbol, ...fallback.macd_pattern };
+        }
+      }
+
+      if (!macdCandidate) {
+        get().addAlert({
+          level: 'info',
+          title: 'No MACD Pattern Candidate',
+          message: `No external symbols currently match MACD Div/Conv (${macdInterval}, score >= ${macdMinScore}).`
+        });
+        return false;
+      }
+
+      await st.addToWatchlist(macdCandidate.symbol, variantIdx >= 0 ? targetStrategyLabel : null);
+      get().addAlert({
+        level: 'success',
+        title: 'Rotated via MACD Div/Conv',
+        message: `Promoted ${macdCandidate.symbol} (${macdCandidate.shortLabel || macdCandidate.pattern} · ${macdCandidate.direction} · ${macdCandidate.score}/100) into ${labelKey}.`
+      });
+      return true;
+    }
+
     const preferFresh = (targetConfig?.htf_ema_cross_prefer_fresh ?? st.config?.htf_ema_cross_prefer_fresh) !== false;
     const freshnessFilter = targetConfig?.watchlist_htf_freshness_filter ?? st.config?.watchlist_htf_freshness_filter ?? (preferFresh ? 'non_stale' : 'all');
     const directionFilter = targetConfig?.watchlist_htf_direction_filter ?? st.config?.watchlist_htf_direction_filter ?? 'all';

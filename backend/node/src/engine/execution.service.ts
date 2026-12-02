@@ -1,4 +1,4 @@
-import { resolveStrategyConfig } from './strategyConfig';
+import { resolveStrategyConfig, strategyOwnsStaticSymbol } from './strategyConfig';
 import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
 import { Trade } from '../models/Trade';
 import { SessionConfig } from '../models/SessionConfig';
@@ -331,7 +331,14 @@ export class ExecutionService {
     return 0;
   }
 
-  async processEntries(opportunities: any[], config: SessionConfig, strategyLabel: string, onTradeUpdate?: (t: Trade, b: number) => Promise<void>, globalSlGuardOverride?: number) {
+  async processEntries(
+    opportunities: any[],
+    config: SessionConfig,
+    strategyLabel: string,
+    onTradeUpdate?: (t: Trade, b: number) => Promise<void>,
+    globalSlGuardOverride?: number,
+    reservedStaticSymbols?: Set<string>,
+  ) {
     const symbolConfigs = config.single_symbol_configs;
     const symbolConfigMap = (symbolConfigs && symbolConfigs.length > 0) ? new Map(symbolConfigs.map(sc => [sc.symbol, sc])) : null;
     const balance = this.sessionState.getBalance(config.paper_mode ?? true);
@@ -408,6 +415,20 @@ export class ExecutionService {
               ...resolveStrategyConfig(symbolConfig, variant),
             } as SessionConfig;
           }
+        }
+
+        const normOppSym = typeof opp.symbol === 'string' ? opp.symbol.trim().toUpperCase() : '';
+        if (
+          reservedStaticSymbols &&
+          reservedStaticSymbols.size > 0 &&
+          normOppSym &&
+          reservedStaticSymbols.has(normOppSym) &&
+          !strategyOwnsStaticSymbol(resolvedConfig, normOppSym)
+        ) {
+          this.logger.debug(
+            `${opp.symbol} (${currentStrategyLabel}): Entry skipped — symbol is reserved by another strategy's static watchlist.`,
+          );
+          continue;
         }
 
         const scopedCooldownKey = `${mode}:${currentStrategyLabel}:${opp.symbol}`;

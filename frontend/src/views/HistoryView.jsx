@@ -7,7 +7,16 @@ import { getExpectancyStatus, getSharpeStatus, getSortinoStatus, getRrRecommenda
 import { sessionAPI, presetsAPI } from '../api/client'
 import { useTradingStore, normalizeTrade } from '../store/trading'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
-import { resolveAdaptiveHistoryTradeLimit, resolveAdaptiveSessionLimit, filterHistorySessions, getNextAdaptiveTradeStep } from '../utils/periodicPerformance'
+import {
+  resolveAdaptiveHistoryTradeLimit,
+  resolveAdaptiveSessionLimit,
+  filterHistorySessions,
+  getNextAdaptiveTradeStep,
+  SESSION_LIMIT_PRESETS,
+  SESSION_LIMIT_MIN,
+  SESSION_LIMIT_MAX,
+  sanitizeCustomSessionLimit,
+} from '../utils/periodicPerformance'
 import { SectionLabel, StatCard, cn, PaperBadge, Tooltip, CopyButton, ViewHeader, Btn } from '../components/ui/primitives'
 import { SmoothHeightContainer, SmoothSwap, SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion'
 import { ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawerSkeleton } from '../components/ui/Skeletons'
@@ -1255,7 +1264,7 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
 RrWinRateCalculator.displayName = 'RrWinRateCalculator';
 
 // Premium Glassmorphic SessionGroup with Controlled Toggle, glows, and stacked win/loss distribution sparkline
-const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspectTrade }) => {
+const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspectTrade, onInspectSlSensitivity }) => {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [showAllTrades, setShowAllTrades] = useState(false);
   const [sessionStrategyFilter, setSessionStrategyFilter] = useState('ALL');
@@ -1717,6 +1726,23 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                         >
                           All ({trades.length})
                         </button>
+                        {onInspectSlSensitivity && trades.length > 0 && (
+                          <Tooltip content={
+                            sessionStrategyFilter !== 'ALL'
+                              ? `Analyze SL Sensitivity & Duration vs. Profit Factor for this session (${sessionStrategyFilter})`
+                              : 'Analyze SL Sensitivity & Duration vs. Profit Factor for this session'
+                          }>
+                            <button
+                              type="button"
+                              onClick={() => onInspectSlSensitivity(session.id, sessionStrategyFilter)}
+                              className="min-h-[36px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-accent hover:bg-accent/10 border border-accent/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1"
+                              aria-label="Inspect SL sensitivity and duration for this session"
+                            >
+                              <SlidersHorizontal size={12} />
+                              <span>SL &amp; Duration</span>
+                            </button>
+                          </Tooltip>
+                        )}
                         {hasSessionFilter && (
                           <button
                             type="button"
@@ -2350,8 +2376,17 @@ export const HistoryView = () => {
     const saved = localStorage.getItem('history_session_limit')
     if (!saved) return 'AUTO'
     if (saved === 'AUTO' || saved === 'ALL') return saved
-    return Number(saved) || 'AUTO'
-  }) // 'AUTO', 20, 50, 100, 'ALL'
+    return sanitizeCustomSessionLimit(saved) || 'AUTO'
+  }) // 'AUTO', 20, 50, 100, 'ALL', or custom integer 1..500
+  const [customSessionLimitInput, setCustomSessionLimitInput] = useState(() => {
+    const saved = localStorage.getItem('history_session_limit')
+    if (!saved || saved === 'AUTO' || saved === 'ALL') return ''
+    const num = sanitizeCustomSessionLimit(saved)
+    return num !== null && !SESSION_LIMIT_PRESETS.includes(num) ? String(num) : ''
+  })
+  const [slSessionId, setSlSessionId] = useState('ALL')
+  const [slStrategyLabel, setSlStrategyLabel] = useState('ALL')
+  const slSensitivityRef = React.useRef(null)
   const [sortBy, setSortBy] = useState(() => localStorage.getItem('history_sort_by') || 'time') // 'time', 'pnl', 'winrate'
   const [loading, setLoading] = useState(true)
   const isFirstRender = React.useRef(true)
@@ -2405,13 +2440,46 @@ export const HistoryView = () => {
     localStorage.setItem('history_trade_limit', String(val));
   };
 
-  const handleSessionLimitChange = (val) => {
-    setSessionLimit(val);
-    localStorage.setItem('history_session_limit', String(val));
-    if (typeof val === 'number' && val > visibleSessions) {
-      setVisibleSessions(val);
+  const handleSessionLimitChange = React.useCallback((val) => {
+    const normalized =
+      val === 'AUTO' || val === 'ALL'
+        ? val
+        : sanitizeCustomSessionLimit(val) ?? 'AUTO';
+    setSessionLimit(normalized);
+    localStorage.setItem('history_session_limit', String(normalized));
+    if (typeof normalized === 'number') {
+      if (!SESSION_LIMIT_PRESETS.includes(normalized)) {
+        setCustomSessionLimitInput(String(normalized));
+      } else {
+        setCustomSessionLimitInput('');
+      }
+      setVisibleSessions((prev) => (normalized > prev ? Math.min(normalized, 50) : prev));
+    } else {
+      setCustomSessionLimitInput('');
     }
-  };
+  }, []);
+
+  const commitCustomSessionLimitInput = React.useCallback((rawValue) => {
+    const trimmed = String(rawValue ?? '').trim();
+    if (!trimmed) {
+      if (typeof sessionLimit === 'number' && !SESSION_LIMIT_PRESETS.includes(sessionLimit)) {
+        handleSessionLimitChange('AUTO');
+      } else {
+        setCustomSessionLimitInput('');
+      }
+      return;
+    }
+    const clamped = sanitizeCustomSessionLimit(trimmed);
+    if (clamped !== null) {
+      handleSessionLimitChange(clamped);
+    } else {
+      setCustomSessionLimitInput(
+        typeof sessionLimit === 'number' && !SESSION_LIMIT_PRESETS.includes(sessionLimit)
+          ? String(sessionLimit)
+          : ''
+      );
+    }
+  }, [sessionLimit, handleSessionLimitChange]);
 
   const handleSortByChange = (val) => {
     setSortBy(val);
@@ -2609,8 +2677,8 @@ export const HistoryView = () => {
   }, [sessionList, tradeHistory]);
 
 
-  const { sessionsToRender, filteredSessionsCount, hiddenEmptyCount, modeMatchedSessionsCount } = useMemo(() => {
-    const { visibleSessions: filteredVisible, modeMatchedSessions, hiddenEmptyCount: emptyCount } = filterHistorySessions({
+  const { sessionsToRender, filteredSessionsCount, hiddenEmptyCount, modeMatchedSessionsCount, eligibleSessions } = useMemo(() => {
+    const { visibleSessions: filteredVisible, modeMatchedSessions: matchedForMode, hiddenEmptyCount: emptyCount } = filterHistorySessions({
       sessions: allSessionsWithTrades,
       lifetimeMode,
       search,
@@ -2651,9 +2719,46 @@ export const HistoryView = () => {
       sessionsToRender: filtered.slice(0, Math.min(visibleSessions, sessionCap)),
       filteredSessionsCount: sessionCap,
       hiddenEmptyCount: emptyCount,
-      modeMatchedSessionsCount: modeMatchedSessions.length,
+      modeMatchedSessionsCount: matchedForMode.length,
+      eligibleSessions: filtered,
     };
   }, [allSessionsWithTrades, visibleSessions, sessionLimit, lifetimeMode, search, sortBy, hideEmptySessions]);
+
+  const strategyConfigsByLabel = useMemo(() => {
+    const map = {};
+    if (config && typeof config === 'object') {
+      const baseLbl = String(config.strategy_label || 'Momentum Strategy').trim() || 'Momentum Strategy';
+      map[baseLbl] = config;
+      const variants = Array.isArray(config.strategy_variants) ? config.strategy_variants : [];
+      for (let i = 0; i < variants.length; i++) {
+        const v = variants[i];
+        if (!v) continue;
+        const vLbl = String(v.strategy_label || '').trim();
+        if (!vLbl) continue;
+        map[vLbl] = {
+          ...config,
+          ...v,
+          signal_params: { ...(config.signal_params || {}), ...(v.signal_params || {}) },
+          signal_timeframes: { ...(config.signal_timeframes || {}), ...(v.signal_timeframes || {}) },
+        };
+      }
+    }
+    return map;
+  }, [config]);
+
+  const handleInspectSessionSlSensitivity = React.useCallback((sid, stratLabel = 'ALL') => {
+    setSlSessionId(sid || 'ALL');
+    setSlStrategyLabel(stratLabel || 'ALL');
+    if (!analyticsExpanded) {
+      setAnalyticsExpanded(true);
+      try {
+        localStorage.setItem('history_analytics_expanded', 'true');
+      } catch (_) {}
+    }
+    requestAnimationFrame(() => {
+      slSensitivityRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+  }, [analyticsExpanded]);
 
   const nextTradeStepInfo = useMemo(() => {
     const currentLoaded = Array.isArray(tradeHistory) ? tradeHistory.length : 0;
@@ -2797,11 +2902,15 @@ export const HistoryView = () => {
     if (isFirstRender.current) return;
     const nextSessionLimit = resolvedSessionLimitInfo.limit;
     const sessKey = `${sessionLimit}:${lifetimeMode}`;
-    if (lastSessionFetchRef.current.key !== sessKey || nextSessionLimit > lastSessionFetchRef.current.limit) {
-      lastSessionFetchRef.current = { key: sessKey, limit: nextSessionLimit };
+    const needsMoreLoaded = nextSessionLimit > (sessionList?.length || 0);
+    if (
+      (lastSessionFetchRef.current.key !== sessKey && (needsMoreLoaded || lastSessionFetchRef.current.limit < nextSessionLimit || !sessionList?.length)) ||
+      nextSessionLimit > lastSessionFetchRef.current.limit
+    ) {
+      lastSessionFetchRef.current = { key: sessKey, limit: Math.max(lastSessionFetchRef.current.limit, nextSessionLimit) };
       fetchSessions(nextSessionLimit);
     }
-  }, [fetchSessions, sessionLimit, lifetimeMode, resolvedSessionLimitInfo.limit]);
+  }, [fetchSessions, sessionLimit, lifetimeMode, resolvedSessionLimitInfo.limit, sessionList?.length]);
 
   // Fetch only lightweight analytics on subsequent mode toggles
   useEffect(() => {
@@ -2901,6 +3010,8 @@ export const HistoryView = () => {
             handleSortByChange('time');
             handleTradeLimitChange('AUTO');
             handleSessionLimitChange('AUTO');
+            setSlSessionId('ALL');
+            setSlStrategyLabel('ALL');
             if (!hideEmptySessions) {
               setHideEmptySessions(true);
               localStorage.setItem('history_hide_empty_sessions', 'true');
@@ -2919,6 +3030,8 @@ export const HistoryView = () => {
                       type="button"
                       onClick={() => {
                         setLifetimeMode(m);
+                        setSlSessionId('ALL');
+                        setSlStrategyLabel('ALL');
                         localStorage.setItem('history_trade_mode', m);
                       }}
                       aria-pressed={lifetimeMode === m}
@@ -3142,11 +3255,11 @@ export const HistoryView = () => {
                         </div>
                       </div>
 
-                      {/* Adaptive Session Limit Selector */}
+                      {/* Adaptive Session Limit Selector + Custom Numeric Input */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 bg-background/60 border border-border/40 rounded-xl">
                         <span className="text-[11px] text-dim font-semibold px-1 shrink-0">Session Limit</span>
-                        <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 w-full sm:w-auto">
-                          {['AUTO', 20, 50, 100, 'ALL'].map(sl => (
+                        <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto sm:justify-end">
+                          {SESSION_LIMIT_PRESETS.map(sl => (
                             <button
                               key={String(sl)}
                               type="button"
@@ -3168,6 +3281,58 @@ export const HistoryView = () => {
                               </span>
                             </button>
                           ))}
+                          {(() => {
+                            const isCustomSessionLimit =
+                              typeof sessionLimit === 'number' && !SESSION_LIMIT_PRESETS.includes(sessionLimit);
+                            return (
+                              <div
+                                className={cn(
+                                  "inline-flex items-center gap-1 px-2 min-h-[38px] sm:min-h-[30px] rounded-lg border transition-colors shrink-0",
+                                  isCustomSessionLimit
+                                    ? "bg-accent/15 border-accent/45 text-accent"
+                                    : "bg-surface/50 border-border/50 text-dim focus-within:border-accent/60"
+                                )}
+                                title={`Enter a custom session count (${SESSION_LIMIT_MIN}–${SESSION_LIMIT_MAX})`}
+                              >
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  pattern="[0-9]*"
+                                  data-testid="history-session-limit-custom-input"
+                                  value={customSessionLimitInput}
+                                  onChange={(e) => {
+                                    const cleaned = e.target.value.replace(/[^0-9]/g, '').slice(0, 3);
+                                    setCustomSessionLimitInput(cleaned);
+                                  }}
+                                  onBlur={() => commitCustomSessionLimitInput(customSessionLimitInput)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitCustomSessionLimitInput(customSessionLimitInput);
+                                      e.currentTarget.blur();
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      setCustomSessionLimitInput(isCustomSessionLimit ? String(sessionLimit) : '');
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  placeholder="Custom"
+                                  aria-label="Custom session history limit"
+                                  className="w-12 bg-transparent text-[11px] font-mono tabular-nums font-bold text-text placeholder:text-dim/60 focus:outline-none text-center"
+                                />
+                                {isCustomSessionLimit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSessionLimitChange('AUTO')}
+                                    aria-label="Reset custom session limit"
+                                    className="text-dim hover:text-text p-0.5 rounded cursor-pointer"
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -3477,12 +3642,22 @@ export const HistoryView = () => {
                 </div>
 
                 {/* 3.4 SL Sensitivity & Hold Duration vs. Profit Factor (lazy-loaded on demand) */}
-                <React.Suspense fallback={<ChartSkeleton height={240} />}>
-                  <SlSensitivityPanel
-                    trades={modeTrades}
-                    strategyConfig={config}
-                  />
-                </React.Suspense>
+                <div ref={slSensitivityRef}>
+                  <React.Suspense fallback={<ChartSkeleton height={240} />}>
+                    <SlSensitivityPanel
+                      trades={modeTrades}
+                      sessions={eligibleSessions}
+                      strategyConfig={config}
+                      strategyConfigsByLabel={strategyConfigsByLabel}
+                      selectedSessionId={slSessionId}
+                      onSelectedSessionChange={setSlSessionId}
+                      selectedStrategy={slStrategyLabel}
+                      onSelectedStrategyChange={setSlStrategyLabel}
+                      sessionLimit={sessionLimit}
+                      onSessionLimitChange={handleSessionLimitChange}
+                    />
+                  </React.Suspense>
+                </div>
 
                 {/* 3.5 Strategy Calendar PnL */}
                 <div>
@@ -3901,6 +4076,7 @@ export const HistoryView = () => {
                         expanded={expandedSessionIds.has(s.id)}
                         onToggle={handleToggleSession}
                         onInspectTrade={handleInspectTrade}
+                        onInspectSlSensitivity={handleInspectSessionSlSensitivity}
                       />
                     </motion.div>
                   ))
@@ -3908,7 +4084,7 @@ export const HistoryView = () => {
 
                 {(() => {
                   const targetModeTotal = resolvedSessionLimitInfo.isKnown
-                    ? (sessionLimit === 'AUTO'
+                    ? (sessionLimit === 'AUTO' || sessionLimit === 'ALL'
                         ? (resolvedSessionLimitInfo.modeCount ?? filteredSessionsCount)
                         : Math.min(Number(sessionLimit) || filteredSessionsCount, resolvedSessionLimitInfo.modeCount ?? Infinity))
                     : filteredSessionsCount;

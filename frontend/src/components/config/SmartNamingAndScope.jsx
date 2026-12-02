@@ -267,6 +267,10 @@ export const WatchlistScopeSelector = React.memo(({
     setField('discovery_mode', preset.discovery_mode);
     setField('entry_side', preset.entry_side);
     setField('watchlist_offset', preset.watchlist_offset);
+    if (preset.discovery_mode === 'macd_div_conv') {
+      setField('macd_watchlist_ranking_enabled', true);
+      setField('macd_watchlist_follow_direction', true);
+    }
   };
 
   const soloPresets = [
@@ -296,9 +300,9 @@ export const WatchlistScopeSelector = React.memo(({
     },
     {
       id: 'runner_up_2',
-      label: `#2 ${discoveryMode === 'loss_pct' ? 'Loser' : 'Gainer'} (Offset 1)`,
-      discovery_mode: discoveryMode === 'loss_pct' ? 'loss_pct' : 'change_pct',
-      entry_side: discoveryMode === 'loss_pct' ? 'short' : 'long',
+      label: `#2 ${discoveryMode === 'loss_pct' ? 'Loser' : discoveryMode === 'macd_div_conv' ? 'MACD Div' : 'Gainer'} (Offset 1)`,
+      discovery_mode: discoveryMode === 'loss_pct' ? 'loss_pct' : discoveryMode === 'macd_div_conv' ? 'macd_div_conv' : 'change_pct',
+      entry_side: discoveryMode === 'loss_pct' ? 'short' : discoveryMode === 'macd_div_conv' ? 'both' : 'long',
       watchlist_offset: 1,
       active: scope.mode === 'dynamic_solo' && watchlistOffset === 1,
     },
@@ -313,7 +317,21 @@ export const WatchlistScopeSelector = React.memo(({
         discoveryMode === 'abs_change_pct' &&
         watchlistOffset === 0,
     },
+    {
+      id: 'macd_div_conv_1',
+      label: '#1 MACD Div/Conv · Pattern Dir',
+      discovery_mode: 'macd_div_conv',
+      entry_side: 'both',
+      watchlist_offset: 0,
+      active:
+        scope.mode === 'dynamic_solo' &&
+        discoveryMode === 'macd_div_conv' &&
+        watchlistOffset === 0,
+    },
   ];
+
+  const isMacdWatchlistActive = discoveryMode === 'macd_div_conv' || Boolean(cfg?.macd_watchlist_ranking_enabled);
+  const macdFollowDir = cfg?.macd_watchlist_follow_direction !== false;
 
   const multiCount = watchlistSize > 1 ? watchlistSize : 15;
 
@@ -400,7 +418,7 @@ export const WatchlistScopeSelector = React.memo(({
               15s Leaderboard Refresh · Pullback Pinning · Top-3 Kline Pre-Warm
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full min-w-0">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 w-full min-w-0">
             {soloPresets.map((p) => (
               <button
                 key={p.id}
@@ -442,6 +460,68 @@ export const WatchlistScopeSelector = React.memo(({
           </div>
         </div>
       )}
+
+      {/* Quick MACD Div/Conv Pattern Ranking & Entry Direction Bar (Dynamic + Static) */}
+      <div className="pt-2 border-t border-border/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] min-w-0">
+        <div className="min-w-0">
+          <span className="font-semibold text-text/90">
+            MACD Div/Conv Watchlist ({scope.isStatic ? 'Static' : 'Dynamic'})
+          </span>
+          <span className="text-[10.5px] text-dim block sm:inline sm:ml-1.5">
+            {isMacdWatchlistActive
+              ? (macdFollowDir
+                ? 'Active · Ranked by pattern score & following pattern LONG/SHORT direction'
+                : 'Active · Ranked by pattern score')
+              : 'Rank pairs by MACD Divergence/Convergence & follow ranked pattern direction'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              if (scope.isStatic) {
+                const next = !cfg?.macd_watchlist_ranking_enabled;
+                setField('macd_watchlist_ranking_enabled', next);
+                if (next && cfg?.macd_watchlist_follow_direction === undefined) {
+                  setField('macd_watchlist_follow_direction', true);
+                }
+              } else {
+                const next = !isMacdWatchlistActive;
+                setField('macd_watchlist_ranking_enabled', next);
+                if (next) {
+                  setField('discovery_mode', 'macd_div_conv');
+                  setField('macd_watchlist_follow_direction', true);
+                } else if (discoveryMode === 'macd_div_conv') {
+                  setField('discovery_mode', 'volume');
+                }
+              }
+            }}
+            className={cn(
+              'px-2.5 py-1 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
+              isMacdWatchlistActive
+                ? 'bg-accent/15 border-accent/50 text-accent'
+                : 'bg-surface/60 border-border/60 text-dim hover:text-text',
+            )}
+          >
+            {isMacdWatchlistActive ? 'MACD Div/Conv: ON' : 'Use MACD Div/Conv'}
+          </button>
+          {isMacdWatchlistActive && (
+            <button
+              type="button"
+              onClick={() => setField('macd_watchlist_follow_direction', !macdFollowDir)}
+              className={cn(
+                'px-2 py-1 rounded-md text-[10.5px] font-mono border transition-colors cursor-pointer whitespace-nowrap',
+                macdFollowDir
+                  ? 'bg-green/15 border-green/40 text-green font-semibold'
+                  : 'bg-surface/60 border-border/60 text-dim hover:text-text',
+              )}
+              title="Automatically enter LONG on bullish divergence/convergence or SHORT on bearish divergence/convergence (bounded by Entry Side)"
+            >
+              {macdFollowDir ? 'Follow Pattern Dir: ON' : 'Follow Pattern Dir: OFF'}
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 });

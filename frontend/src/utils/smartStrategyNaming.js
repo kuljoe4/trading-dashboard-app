@@ -74,28 +74,34 @@ export function getWatchlistScopeDescriptor(cfg = {}) {
   const discoveryMode = String(cfg.discovery_mode || 'volume').toLowerCase();
   const entrySide = String(cfg.entry_side || 'both').toLowerCase();
 
+  const macdRanked = discoveryMode === 'macd_div_conv' || Boolean(cfg.macd_watchlist_ranking_enabled);
+  const macdFollowDir = cfg.macd_watchlist_follow_direction !== false;
+
   if (isPureStatic) {
     const isSoloStatic = maxStatic === 1 || staticSymbols.length === 1;
     const coinLabel = staticSymbols[0] ? staticSymbols[0].replace(/USDT$/i, '') : '1 Pair';
+    const macdSuffix = macdRanked
+      ? (macdFollowDir ? ' · MACD Div/Conv (Pattern Dir)' : ' · MACD Div/Conv Ranked')
+      : '';
     if (isSoloStatic) {
       return {
         mode: 'static_solo',
         isSolo: true,
         isStatic: true,
-        badge: `Solo Static · ${coinLabel}`,
+        badge: `Solo Static · ${coinLabel}${macdRanked ? ' · MACD Dir' : ''}`,
         shortTag: staticSymbols[0] ? coinLabel : 'Solo',
         title: 'Single Pinned Symbol (Static Solo)',
-        subtitle: 'Monitors strictly 1 pinned pair without global market rotation.',
+        subtitle: `Monitors strictly 1 pinned pair without global market rotation${macdSuffix}.`,
       };
     }
     return {
       mode: 'static_multi',
       isSolo: false,
       isStatic: true,
-      badge: `Static Whitelist (${staticSymbols.length})`,
+      badge: `Static Whitelist (${staticSymbols.length})${macdRanked ? ' · MACD Div/Conv' : ''}`,
       shortTag: `Static ${staticSymbols.length}`,
       title: 'Static Watchlist Whitelist',
-      subtitle: `Monitors ${staticSymbols.length || 0} manually selected pairs.`,
+      subtitle: `Monitors ${staticSymbols.length || 0} manually selected pairs${macdSuffix}.`,
     };
   }
 
@@ -103,7 +109,10 @@ export function getWatchlistScopeDescriptor(cfg = {}) {
     const rankNum = watchlistOffset + 1;
     let leaderType = 'Volume Leader';
     let shortPrefix = rankNum === 1 ? 'Top' : `Top#${rankNum}`;
-    if (discoveryMode === 'loss_pct' || discoveryMode === 'losers' || (discoveryMode === 'change_pct' && entrySide === 'short')) {
+    if (discoveryMode === 'macd_div_conv') {
+      leaderType = `MACD Div/Conv #${rankNum}`;
+      shortPrefix = rankNum === 1 ? 'MacdDiv' : `Macd#${rankNum}`;
+    } else if (discoveryMode === 'loss_pct' || discoveryMode === 'losers' || (discoveryMode === 'change_pct' && entrySide === 'short')) {
       leaderType = `24h Loser #${rankNum}`;
       shortPrefix = rankNum === 1 ? 'Bottom' : `Btm#${rankNum}`;
     } else if (discoveryMode === 'change_pct') {
@@ -123,12 +132,15 @@ export function getWatchlistScopeDescriptor(cfg = {}) {
       badge: `Solo #${rankNum} · ${leaderType}`,
       shortTag: shortPrefix,
       title: `Single Watchlist Leader (${leaderType})`,
-      subtitle: 'Pinned 1-symbol scanner · 15s leaderboard refresh · Top-3 stream pre-warm.',
+      subtitle: discoveryMode === 'macd_div_conv'
+        ? 'Ranks liquid pairs by MACD Div/Conv score & enters in the ranked pattern direction.'
+        : 'Pinned 1-symbol scanner · 15s leaderboard refresh · Top-3 stream pre-warm.',
     };
   }
 
   let poolDesc = 'Volume';
-  if (discoveryMode === 'change_pct') poolDesc = 'Gainers';
+  if (discoveryMode === 'macd_div_conv') poolDesc = 'MACD Div/Conv';
+  else if (discoveryMode === 'change_pct') poolDesc = 'Gainers';
   else if (discoveryMode === 'loss_pct' || discoveryMode === 'losers') poolDesc = 'Losers';
   else if (discoveryMode === 'abs_change_pct') poolDesc = 'Movers';
 
@@ -139,7 +151,9 @@ export function getWatchlistScopeDescriptor(cfg = {}) {
     badge: `Multi-Pair · Top ${watchlistSize} ${poolDesc}`,
     shortTag: `Top ${watchlistSize}`,
     title: `Multi-Pair Dynamic Watchlist (${watchlistSize} Pairs)`,
-    subtitle: `Scans top ${watchlistSize} ${poolDesc.toLowerCase()} candidates concurrently.`,
+    subtitle: discoveryMode === 'macd_div_conv'
+      ? `Ranks top ${watchlistSize} pairs by MACD Div/Conv score${macdFollowDir ? ' & follows each pattern entry direction' : ''}.`
+      : `Scans top ${watchlistSize} ${poolDesc.toLowerCase()} candidates concurrently.`,
   };
 }
 
@@ -163,7 +177,9 @@ export function generateSmartStrategyName(cfg = {}, options = {}) {
     tokens.push(cfg.symbols[0].replace(/USDT$/i, ''));
   } else if (scope.mode === 'dynamic_solo') {
     const rankSuffix = scope.rankNum > 1 ? `${scope.rankNum}` : '';
-    if (discoveryMode === 'loss_pct' || discoveryMode === 'losers' || entrySide === 'short') {
+    if (discoveryMode === 'macd_div_conv') {
+      tokens.push(style === 'compact' ? `MacdDiv${rankSuffix}` : `MACD Div${rankSuffix ? ' #' + rankSuffix : ''}`);
+    } else if (discoveryMode === 'loss_pct' || discoveryMode === 'losers' || entrySide === 'short') {
       tokens.push(style === 'compact' ? `Btm${rankSuffix}` : `Bottom${rankSuffix ? ' ' + rankSuffix : ''}`);
     } else if (discoveryMode === 'change_pct' || entrySide === 'long') {
       tokens.push(`Top${rankSuffix}`);
@@ -173,7 +189,8 @@ export function generateSmartStrategyName(cfg = {}, options = {}) {
       tokens.push(`TopVol${rankSuffix}`);
     }
   } else if (scope.mode === 'dynamic_multi' && style === 'detailed') {
-    if (discoveryMode === 'change_pct') tokens.push(`Gain${cfg.watchlist_size || 15}`);
+    if (discoveryMode === 'macd_div_conv') tokens.push(`MacdDiv${cfg.watchlist_size || 15}`);
+    else if (discoveryMode === 'change_pct') tokens.push(`Gain${cfg.watchlist_size || 15}`);
     else if (discoveryMode === 'loss_pct') tokens.push(`Loss${cfg.watchlist_size || 15}`);
   }
 

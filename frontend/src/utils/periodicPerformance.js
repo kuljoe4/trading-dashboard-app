@@ -102,6 +102,19 @@ export function resolveAdaptiveHistoryTradeLimit(tradeLimitPref = 'AUTO', timeRa
   };
 }
 
+export const SESSION_LIMIT_PRESETS = Object.freeze(['AUTO', 20, 50, 100, 'ALL']);
+export const SESSION_LIMIT_MIN = 1;
+export const SESSION_LIMIT_MAX = 500;
+
+export function sanitizeCustomSessionLimit(raw) {
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  const parsed = Number(str);
+  if (!Number.isFinite(parsed) || parsed < SESSION_LIMIT_MIN) return null;
+  return Math.min(Math.max(Math.round(parsed), SESSION_LIMIT_MIN), SESSION_LIMIT_MAX);
+}
+
 export function resolveAdaptiveSessionLimit(sessionLimitPref = 'AUTO', sessionCounts = null, activeMode = 'paper', visibleCount = 10) {
   const countsValid = sessionCounts && typeof sessionCounts === 'object';
   const totalKnown = countsValid && Number.isFinite(Number(sessionCounts.total))
@@ -119,7 +132,7 @@ export function resolveAdaptiveSessionLimit(sessionLimitPref = 'AUTO', sessionCo
         ? totalKnown
         : Math.min(totalKnown, Math.max(visibleCount * 3, 40));
       return {
-        limit: Math.min(Math.max(target, 1), 500),
+        limit: Math.min(Math.max(target, SESSION_LIMIT_MIN), SESSION_LIMIT_MAX),
         modeCount: modeKnown,
         totalCount: totalKnown,
         isKnown: true,
@@ -127,7 +140,7 @@ export function resolveAdaptiveSessionLimit(sessionLimitPref = 'AUTO', sessionCo
       };
     }
     return {
-      limit: Math.min(Math.max(visibleCount * 3, 20), 500),
+      limit: Math.min(Math.max(visibleCount * 3, 20), SESSION_LIMIT_MAX),
       modeCount: null,
       totalCount: null,
       isKnown: false,
@@ -136,7 +149,9 @@ export function resolveAdaptiveSessionLimit(sessionLimitPref = 'AUTO', sessionCo
   }
 
   if (sessionLimitPref === 'ALL') {
-    const resolved = totalKnown !== null ? Math.min(Math.max(totalKnown, 1), 500) : 500;
+    const resolved = totalKnown !== null
+      ? Math.min(Math.max(totalKnown, SESSION_LIMIT_MIN), SESSION_LIMIT_MAX)
+      : SESSION_LIMIT_MAX;
     return {
       limit: resolved,
       modeCount: modeKnown,
@@ -146,8 +161,10 @@ export function resolveAdaptiveSessionLimit(sessionLimitPref = 'AUTO', sessionCo
     };
   }
 
-  const numericPref = Math.min(Math.max(Number(sessionLimitPref) || 20, 1), 500);
-  const resolved = totalKnown !== null ? Math.min(Math.max(totalKnown, 1), numericPref) : numericPref;
+  const numericPref = sanitizeCustomSessionLimit(sessionLimitPref) ?? 20;
+  const resolved = totalKnown !== null
+    ? Math.min(Math.max(totalKnown, SESSION_LIMIT_MIN), numericPref)
+    : numericPref;
   return {
     limit: resolved,
     modeCount: modeKnown,

@@ -2611,6 +2611,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   getMacdRanksOnDemand(params: {
     interval?: string;
     mode?: string;
+    direction?: string;
     minScore?: number;
     pivotWindow?: number;
     limit?: number;

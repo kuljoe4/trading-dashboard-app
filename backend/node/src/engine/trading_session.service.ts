@@ -1,4 +1,8 @@
-import { resolveStrategyConfig } from './strategyConfig';
+import {
+  resolveStrategyConfig,
+  collectReservedStaticSymbols,
+  buildEffectiveExcludedSymbols,
+} from './strategyConfig';
 import {
   Injectable,
   Logger,
@@ -282,6 +286,13 @@ export class TradingSessionService implements OnApplicationShutdown {
       htfr: config.htf_ema_cross_rr_weight,
       htfp: config.htf_ema_cross_prefer_fresh,
       htfmb: config.htf_ema_cross_max_bars,
+      mwe: config.macd_watchlist_ranking_enabled,
+      mwi: config.macd_watchlist_interval,
+      mwm: config.macd_watchlist_mode,
+      mwms: config.macd_watchlist_min_score,
+      mwpw: config.macd_watchlist_pivot_window,
+      mwfd: config.macd_watchlist_follow_direction,
+      mwrp: config.macd_watchlist_require_pattern,
       es: config.entry_side,
       ex: config.excluded_symbols,
       sym: config.symbols,
@@ -1338,6 +1349,7 @@ export class TradingSessionService implements OnApplicationShutdown {
       const start = performance.now();
       const strategyConfigs = this.getStrategyConfigs();
       const activePositionSymbols = this.positionTracker.getPositionSymbols();
+      const reservedStaticSymbols = collectReservedStaticSymbols(strategyConfigs);
       const opportunitiesBySignature = new Map<string, any[]>();
       const rankedOpportunitiesByConfig = new Map<SessionConfig, any[]>();
       let primaryOpportunities: any[] = [];
@@ -1360,8 +1372,10 @@ export class TradingSessionService implements OnApplicationShutdown {
         const label = sc.strategy_label || "Momentum Strategy";
         if (isPausedLabel(label) || this.isStrategyGatedForScan(sc, label, activeKnifeTradesCountForScan)) continue;
         const sig = this.scanSignature(sc);
-        if (!opportunitiesBySignature.has(sig))
-          opportunitiesBySignature.set(sig, this.momentumScanner.scan(sc, activePositionSymbols));
+        if (!opportunitiesBySignature.has(sig)) {
+          const excludedForSc = buildEffectiveExcludedSymbols(sc, activePositionSymbols, reservedStaticSymbols);
+          opportunitiesBySignature.set(sig, this.momentumScanner.scan(sc, excludedForSc));
+        }
         if (primaryOpportunities.length === 0)
           primaryOpportunities = opportunitiesBySignature.get(sig) || [];
       }
@@ -1522,7 +1536,8 @@ export class TradingSessionService implements OnApplicationShutdown {
             if (this.onTradeUpdate)
               await this.onTradeUpdate(t, this.getBalance());
           },
-          this.config?.total_sl_guard_usdt
+          this.config?.total_sl_guard_usdt,
+          reservedStaticSymbols
         );
       }
       this.monitoringService.setLoopStage("IDLE");

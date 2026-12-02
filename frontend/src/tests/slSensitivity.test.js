@@ -1,10 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import {
   analyzeSlSensitivityAndDuration,
   computeSlAdjustmentPlan,
   applySlAdjustmentToConfig,
+  filterSlSensitivityScope,
+  resolveSessionStrategyConfig,
 } from '../utils/slSensitivity.js';
 import {
   aggregatePastWeekStrategies,
@@ -343,4 +349,92 @@ test('aggregatePastWeekStrategies tracks review cycle maturity before first chan
   const clampedLow = aggregatePastWeekStrategies({ trades, mode: 'paper', windowDays: -5, nowTs });
   assert.equal(clampedLow.summary.windowDays, 1);
 });
+
+test('filterSlSensitivityScope filters per session, per session+strategy, and enforces custom maxSessions across SL sensitivity and duration buckets', () => {
+  const s1Cfg = {
+    strategy_label: 'Alpha',
+    sl_type: 'pct',
+    sl_distance_pct: 1.5,
+    strategy_variants: [
+      { strategy_label: 'Beta', sl_type: 'pct', sl_distance_pct: 0.8 },
+    ],
+  };
+  const s2Cfg = {
+    strategy_label: 'Gamma',
+    sl_type: 'pct',
+    sl_distance_pct: 2.2,
+  };
+  const sessions = [
+    { id: 'sess-1', startTimeMs: Date.UTC(2026, 11, 3, 10, 0), status: 'active', totalPnl: 30, config: s1Cfg },
+    { id: 'sess-2', startTimeMs: Date.UTC(2026, 11, 2, 10, 0), status: 'closed', endTime: '2026-12-02T15:00:00Z', totalPnl: -10, config: s2Cfg },
+    { id: 'sess-3', startTimeMs: Date.UTC(2026, 11, 1, 10, 0), status: 'closed', endTime: '2026-12-01T15:00:00Z', totalPnl: 50 },
+  ];
+
+  const trades = [
+    // Session 1: Alpha (2 fast wins, 5m) + Beta (1 slow loss, 45m)
+    makeTrade({ sessionId: 'sess-1', strategy_label: 'Alpha', pnl: 20, exit_rr: 2.0, durationMs: 5 * 60_000 }),
+    makeTrade({ sessionId: 'sess-1', strategy_label: 'Alpha', pnl: 20, exit_rr: 2.0, durationMs: 6 * 60_000 }),
+    makeTrade({ sessionId: 'sess-1', strategy_label: 'Beta', status: 'CLOSED_SL', pnl: -10, exit_rr: -1.0, min_rr_achieved: -1.0, max_rr_achieved: 0.1, durationMs: 45 * 60_000 }),
+    // Session 2: Gamma (1 loss)
+    makeTrade({ sessionId: 'sess-2', strategy_label: 'Gamma', status: 'CLOSED_SL', pnl: -10, exit_rr: -1.0, min_rr_achieved: -1.0, max_rr_achieved: 0.1, durationMs: 20 * 60_000 }),
+    // Session 3: Alpha (1 big win, excluded when maxSessions=2)
+    makeTrade({ sessionId: 'sess-3', strategy_label: 'Alpha', pnl: 50, exit_rr: 5.0, durationMs: 120 * 60_000 }),
+  ];
+
+  // 1. Custom maxSessions = 2 excludes sess-3 from both pool and session dropdown options
+  const capped = filterSlSensitivityScope({ trades, sessions, sessionId: 'ALL', strategyLabel: 'ALL', maxSessions: 2 });
+  assert.equal(capped.appliedSessionLimit, 2);
+  assert.deepEqual(capped.sessionOptions.map((o) => o.id), ['sess-1', 'sess-2']);
+  assert.equal(capped.scopedTrades.length, 4);
+
+  const cappedAnalysis = analyzeSlSensitivityAndDuration(capped.scopedTrades, {});
+  assert.equal(cappedAnalysis.baseline.tradesCount, 4);
+
+  // 2. Filter strictly per session (sess-1): strategy dropdown ONLY lists sess-1 strategies (Alpha, Beta — NOT Gamma)
+  const perSess = filterSlSensitivityScope({ trades, sessions, sessionId: 'sess-1', strategyLabel: 'ALL', maxSessions: 'AUTO' });
+  assert.equal(perSess.effectiveSessionId, 'sess-1');
+  assert.deepEqual(perSess.strategyOptions.map((o) => o.label), ['Alpha', 'Beta']);
+  assert.equal(perSess.scopedTrades.length, 3);
+
+  const sessAnalysis = analyzeSlSensitivityAndDuration(perSess.scopedTrades, {});
+  assert.equal(sessAnalysis.baseline.tradesCount, 3);
+
+  // 3. Filter per session AND strategy (sess-1 + Alpha)
+  const perSessStrat = filterSlSensitivityScope({ trades, sessions, sessionId: 'sess-1', strategyLabel: 'Alpha', maxSessions: 'AUTO' });
+  assert.equal(perSessStrat.effectiveSessionId, 'sess-1');
+  assert.equal(perSessStrat.effectiveStrategyLabel, 'Alpha');
+  assert.equal(perSessStrat.scopedTrades.length, 2);
+
+  const sessStratAnalysis = analyzeSlSensitivityAndDuration(perSessStrat.scopedTrades, {});
+  assert.equal(sessStratAnalysis.baseline.tradesCount, 2);
+  assert.equal(sessStratAnalysis.baseline.winRate, 100);
+  // Both Alpha trades are 5-6m -> concentrated in the 5–15m duration bucket (not 45m+)
+  const bucket5to15 = sessStratAnalysis.durationBuckets.find((b) => b.label === '5–15m');
+  assert.ok(bucket5to15, 'Should include 5–15m adaptive bucket');
+  assert.equal(bucket5to15.count, 2);
+  const bucket45Plus = sessStratAnalysis.durationBuckets.find((b) => b.label === '45m+');
+  assert.ok(bucket45Plus, 'Should include 45m+ adaptive bucket');
+  assert.equal(bucket45Plus.count, 0);
+
+  // 4. Selecting a strategy that doesn't exist in sess-1 gracefully falls back to ALL for that session
+  const mismatch = filterSlSensitivityScope({ trades, sessions, sessionId: 'sess-1', strategyLabel: 'Gamma', maxSessions: 'AUTO' });
+  assert.equal(mismatch.effectiveSessionId, 'sess-1');
+  assert.equal(mismatch.effectiveStrategyLabel, 'ALL');
+  assert.equal(mismatch.scopedTrades.length, 3);
+
+  // 5. resolveSessionStrategyConfig resolves variant config from selected session first
+  const betaCfg = resolveSessionStrategyConfig(perSess.selectedSession, 'Beta', null, { sl_distance_pct: 3 });
+  assert.equal(betaCfg.sl_distance_pct, 0.8);
+  const alphaCfg = resolveSessionStrategyConfig(perSess.selectedSession, 'Alpha', null, { sl_distance_pct: 3 });
+  assert.equal(alphaCfg.sl_distance_pct, 1.5);
+
+  // 6. Verify SlSensitivityPanel and HistoryView expose session/strategy/custom-limit controls
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const panelSrc = fs.readFileSync(path.join(__dirname, '../components/SlSensitivityPanel.jsx'), 'utf-8');
+  assert.ok(panelSrc.includes('data-testid="sl-sensitivity-session-select"'));
+  assert.ok(panelSrc.includes('data-testid="sl-sensitivity-strategy-select"'));
+  assert.ok(panelSrc.includes('data-testid="sl-sensitivity-session-limit-input"'));
+  assert.ok(panelSrc.includes('filterSlSensitivityScope'));
+});
+
 

@@ -377,6 +377,7 @@ const EDITOR_TABS = new Set(['summary', 'scan', 'strategy', 'risk', 'env']);
 const SECTION_LABELS = {
   scan_general: 'Scanner → General',
   scan_htf_cross: 'Scanner → HTF Cross',
+  scan_macd_ranking: 'Scanner → MACD Div/Conv',
   scan_global: 'Scanner → Global Scanner',
   scan_watchlist: 'Scanner → Watchlist',
   scan_exclusion: 'Scanner → Exclusions',
@@ -1249,6 +1250,240 @@ const SchedulerHtfQueue = React.memo(({
   );
 });
 SchedulerHtfQueue.displayName = 'SchedulerHtfQueue';
+
+const SchedulerMacdQueue = React.memo(({
+  symbols = [],
+  locked = false,
+  interval = 'default',
+  scanInterval = '15m',
+  mode = 'all',
+  minScore = 55,
+  pivotWindow = 3,
+  entrySide = 'both',
+  followDirection = true,
+  rankingEnabled = false,
+  onSetInterval,
+  onSetMode,
+  onSetMinScore,
+  onSetFollowDirection,
+  onSetRankingEnabled,
+  onPinSymbol,
+}) => {
+  const activeTrades = useTradingStore((state) => state.activeTrades || []);
+  const [ranks, setRanks] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [scannedCount, setScannedCount] = useState(0);
+
+  const effectiveInterval = (!interval || interval === 'default') ? (scanInterval || '15m') : interval;
+  const directionParam = entrySide === 'long' ? 'LONG' : entrySide === 'short' ? 'SHORT' : 'all';
+
+  const loadRanks = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await sessionAPI.getMacdRanks({
+        interval: effectiveInterval,
+        mode: mode || 'all',
+        direction: directionParam,
+        minScore: Number(minScore ?? 55),
+        pivotWindow: Number(pivotWindow ?? 3),
+        limit: 16,
+      });
+      setRanks(Array.isArray(res?.data?.ranks) ? res.data.ranks : []);
+      setScannedCount(Number(res?.data?.scannedCount || 0));
+    } catch {
+      setRanks([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [effectiveInterval, mode, directionParam, minScore, pivotWindow]);
+
+  useEffect(() => {
+    loadRanks();
+  }, [loadRanks]);
+
+  const currentSet = useMemo(() => new Set(Array.isArray(symbols) ? symbols : []), [symbols]);
+  const activeSet = useMemo(() => new Set(activeTrades.map((t) => t.symbol)), [activeTrades]);
+
+  const eligible = useMemo(
+    () => ranks.filter((r) => r?.symbol && !currentSet.has(r.symbol) && !activeSet.has(r.symbol)).slice(0, 6),
+    [ranks, currentSet, activeSet],
+  );
+
+  return (
+    <div className="rounded-xl border border-border/60 bg-background/40 p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <span className="text-xs font-semibold text-text">Scheduler MACD Div/Conv Queue</span>
+          <span className="text-[10.5px] text-muted block">
+            Ranks buffered symbols on {effectiveInterval} (0 API weight) &amp; promotes the #1 pattern match.
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10.5px] font-mono text-muted tabular-nums">
+            {loading ? 'Scanning…' : `${eligible.length} ready / ${scannedCount} scanned`}
+          </span>
+          <button
+            type="button"
+            onClick={loadRanks}
+            disabled={loading}
+            className="min-h-[28px] px-2 py-0.5 rounded-md border border-border/60 bg-surface/60 text-[10.5px] text-muted hover:text-text cursor-pointer disabled:opacity-45"
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="group" aria-label="Scheduler MACD pattern mode">
+        {[
+          { id: 'all', label: 'All Patterns' },
+          { id: 'regular', label: 'Regular Div' },
+          { id: 'hidden', label: 'Hidden Div' },
+          { id: 'convergence', label: 'Convergence' },
+        ].map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            disabled={locked}
+            aria-pressed={mode === opt.id}
+            onClick={() => onSetMode(opt.id)}
+            className={cn(
+              'min-h-[36px] sm:min-h-[28px] px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 flex items-center justify-center',
+              mode === opt.id
+                ? 'bg-accent/15 border-accent/40 text-accent font-semibold'
+                : 'bg-surface/40 border-border/50 text-muted hover:text-text',
+            )}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-5 gap-1" role="group" aria-label="Scheduler MACD timeframe">
+          {[
+            { id: 'default', label: `Scan (${scanInterval || '15m'})` },
+            { id: '5m', label: '5m' },
+            { id: '15m', label: '15m' },
+            { id: '1h', label: '1h' },
+            { id: '4h', label: '4h' },
+          ].map((tf) => (
+            <button
+              key={tf.id}
+              type="button"
+              disabled={locked}
+              aria-pressed={(interval || 'default') === tf.id}
+              onClick={() => onSetInterval(tf.id)}
+              className={cn(
+                'min-h-[34px] sm:min-h-[26px] px-1.5 py-1 rounded-md border text-[10.5px] font-mono transition-colors cursor-pointer disabled:opacity-45 flex items-center justify-center truncate',
+                (interval || 'default') === tf.id
+                  ? 'bg-accent/15 border-accent/40 text-accent font-semibold'
+                  : 'bg-surface/40 border-border/50 text-muted hover:text-text',
+              )}
+            >
+              {tf.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-4 gap-1" role="group" aria-label="Scheduler minimum MACD score">
+          {[
+            { id: 45, label: '45+' },
+            { id: 55, label: '55+' },
+            { id: 70, label: '70+' },
+            { id: 80, label: '80+' },
+          ].map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              disabled={locked}
+              aria-pressed={Number(minScore) === m.id}
+              onClick={() => onSetMinScore(m.id)}
+              className={cn(
+                'min-h-[34px] sm:min-h-[26px] px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums transition-colors cursor-pointer disabled:opacity-45 flex items-center justify-center',
+                Number(minScore) === m.id
+                  ? 'bg-accent/15 border-accent/40 text-accent font-semibold'
+                  : 'bg-surface/40 border-border/50 text-muted hover:text-text',
+              )}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+        <label className="inline-flex items-center gap-2 cursor-pointer text-text/90">
+          <input
+            type="checkbox"
+            checked={followDirection !== false}
+            onChange={(e) => {
+              onSetFollowDirection(e.target.checked);
+              if (e.target.checked && !rankingEnabled && onSetRankingEnabled) {
+                onSetRankingEnabled(true);
+              }
+            }}
+            className="rounded border-border bg-surface text-accent focus:ring-accent"
+          />
+          <span>Follow ranked pattern entry direction (Bullish → LONG, Bearish → SHORT)</span>
+        </label>
+      </div>
+
+      {eligible.length > 0 ? (
+        <div className="pt-1 space-y-1.5">
+          <div className="text-[10px] font-semibold text-muted uppercase tracking-wider">
+            Next Ranked MACD Div/Conv Candidates
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            {eligible.map((cand, idx) => {
+              const isLong = cand.direction === 'LONG';
+              const scoreVal = Math.round(Number(cand.score || 0));
+              const scoreTone = scoreVal >= 75 ? 'text-green' : scoreVal >= 60 ? 'text-accent' : 'text-amber';
+
+              return (
+                <div
+                  key={cand.symbol}
+                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-border/50 bg-surface/50 min-w-0"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10.5px] font-mono font-bold text-accent tabular-nums">#{idx + 1}</span>
+                      <span className="text-xs font-mono font-semibold text-text truncate">{cand.symbol.replace(/USDT$/, '')}</span>
+                      <span className={cn(
+                        'px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold',
+                        isLong ? 'bg-green/15 text-green' : 'bg-red/15 text-red',
+                      )}>
+                        {cand.direction}
+                      </span>
+                      <span className={cn('text-[11px] font-mono font-bold tabular-nums', scoreTone)}>
+                        {scoreVal}/100
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] font-mono text-muted truncate mt-0.5">
+                      {cand.shortLabel || cand.label} · {cand.barsAgo}b ago · {effectiveInterval}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={locked}
+                    onClick={() => onPinSymbol(cand.symbol)}
+                    className="min-h-[34px] sm:min-h-[26px] px-2.5 py-1 rounded-md border border-accent/35 bg-accent/12 text-accent text-[11px] font-medium hover:bg-accent/20 cursor-pointer shrink-0 disabled:opacity-45"
+                  >
+                    + Pin
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <p className="text-[11px] text-muted pt-0.5">
+          {loading ? 'Scanning buffered candles for MACD Div/Conv patterns…' : `No external buffered pairs currently match MACD Div/Conv on ${effectiveInterval} (score ≥ ${minScore}).`}
+        </p>
+      )}
+    </div>
+  );
+});
+SchedulerMacdQueue.displayName = 'SchedulerMacdQueue';
 
 const WatchlistDropdownInput = React.memo(({
   value = [],
@@ -3299,6 +3534,13 @@ const flattenConfig = (config) => {
       htf_ema_cross_prefer_fresh: config.htf_ema_cross_prefer_fresh !== false,
       htf_ema_cross_max_bars: config.htf_ema_cross_max_bars !== undefined ? config.htf_ema_cross_max_bars : 6,
       htf_ema_cross_catalog_enabled: !!config.htf_ema_cross_catalog_enabled,
+      macd_watchlist_ranking_enabled: !!config.macd_watchlist_ranking_enabled,
+      macd_watchlist_interval: config.macd_watchlist_interval || 'default',
+      macd_watchlist_mode: config.macd_watchlist_mode || 'all',
+      macd_watchlist_min_score: config.macd_watchlist_min_score !== undefined ? Number(config.macd_watchlist_min_score) : 55,
+      macd_watchlist_pivot_window: config.macd_watchlist_pivot_window !== undefined ? Number(config.macd_watchlist_pivot_window) : 3,
+      macd_watchlist_follow_direction: config.macd_watchlist_follow_direction !== false,
+      macd_watchlist_require_pattern: !!config.macd_watchlist_require_pattern,
     };
 
     // Dynamically map params without overwriting live UI edits on already-flattened configs
@@ -4785,7 +5027,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       'release_risk_est_pnl_min_usdt',
       'release_risk_est_pnl_min_rr',
       'scan_window_duration_sec', 'scan_check_interval_sec',
-      'martingale_multiplier', 'martingale_max_steps', 'martingale_reset_threshold_pct'
+      'martingale_multiplier', 'martingale_max_steps', 'martingale_reset_threshold_pct',
+      'macd_watchlist_min_score', 'macd_watchlist_pivot_window'
     ];
 
     numericFields.forEach(f => {
@@ -4814,6 +5057,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     c.htf_ema_cross_interval = c.htf_ema_cross_interval || '4h';
     c.htf_ema_cross_prefer_fresh = c.htf_ema_cross_prefer_fresh !== false;
     c.htf_ema_cross_catalog_enabled = !!c.htf_ema_cross_catalog_enabled;
+    c.macd_watchlist_ranking_enabled = !!c.macd_watchlist_ranking_enabled;
+    c.macd_watchlist_interval = c.macd_watchlist_interval || 'default';
+    c.macd_watchlist_mode = c.macd_watchlist_mode || 'all';
+    c.macd_watchlist_follow_direction = c.macd_watchlist_follow_direction !== false;
+    c.macd_watchlist_require_pattern = !!c.macd_watchlist_require_pattern;
 
     c.scanner_weights = {
       momentum: Number(cfg.scanner_weights_momentum || 0) / 100,
@@ -6672,6 +6920,95 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             </CollapsibleSection>
             ),
 
+            scan_macd_ranking: (
+            <CollapsibleSection
+              id="scan_macd_ranking"
+              icon={Activity}
+              title="MACD Div/Conv Watchlist Ranking"
+              subtitle="Dynamic & Static pattern ranking · automatically follows ranked pattern LONG/SHORT direction"
+              isOpen={openSectionId === 'scan_macd_ranking'}
+              onToggle={() => setOpenSectionId(openSectionId === 'scan_macd_ranking' ? null : 'scan_macd_ranking')}
+            >
+              <div className="flex flex-col gap-4">
+                <div className="p-3.5 bg-accent/5 border border-accent/20 rounded-2xl flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-accent/10 flex items-center justify-center text-accent shrink-0">
+                        <Activity size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold block truncate">Enable MACD Div/Conv Watchlist Ranking</span>
+                        <span className="text-[10.5px] text-muted block truncate">
+                          Works for both Dynamic Discovery and Static Watchlists (0 extra API weight)
+                        </span>
+                      </div>
+                    </div>
+                    <Toggle
+                      value={cfg.discovery_mode === 'macd_div_conv' || !!cfg.macd_watchlist_ranking_enabled}
+                      onChange={(v) => {
+                        setField('macd_watchlist_ranking_enabled', v);
+                        if (!v && cfg.discovery_mode === 'macd_div_conv') {
+                          setField('discovery_mode', 'volume');
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className={cn(
+                  "grid grid-cols-1 md:grid-cols-2 gap-4",
+                  !(cfg.discovery_mode === 'macd_div_conv' || cfg.macd_watchlist_ranking_enabled) && "opacity-45 pointer-events-none"
+                )}>
+                  {renderField('Pattern Timeframe', 'macd_watchlist_interval', 'text', [
+                    { value: 'default', label: `Strategy Scan TF (${cfg.scan_interval || '15m'})` },
+                    { value: '5m', label: '5m' },
+                    { value: '15m', label: '15m' },
+                    { value: '30m', label: '30m' },
+                    { value: '1h', label: '1h' },
+                    { value: '4h', label: '4h' },
+                    { value: '1d', label: '1d' },
+                  ])}
+                  {renderField('Pattern Family', 'macd_watchlist_mode', 'text', [
+                    { value: 'all', label: 'All (Regular + Hidden + Convergence)' },
+                    { value: 'both', label: 'Divergences Only (Regular + Hidden)' },
+                    { value: 'regular', label: 'Regular Divergence (Reversals)' },
+                    { value: 'hidden', label: 'Hidden Divergence (Continuations)' },
+                    { value: 'convergence', label: 'MACD Convergence (Coils)' },
+                  ])}
+                  {renderField('Min Pattern Score (0–100)', 'macd_watchlist_min_score', 'number', null, { min: 0, max: 100, step: 1 })}
+                  {renderField('Pivot Window (Bars)', 'macd_watchlist_pivot_window', 'number', null, { min: 2, max: 5, step: 1 })}
+                </div>
+
+                <div className={cn(
+                  "grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1",
+                  !(cfg.discovery_mode === 'macd_div_conv' || cfg.macd_watchlist_ranking_enabled) && "opacity-45 pointer-events-none"
+                )}>
+                  <div className="p-3 bg-background/50 border border-border/60 rounded-xl flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-text block">Follow Pattern Entry Direction</span>
+                      <span className="text-[11px] text-muted block">Bullish Div/Conv → LONG · Bearish Div/Conv → SHORT (respects Entry Side)</span>
+                    </div>
+                    <Toggle
+                      value={cfg.macd_watchlist_follow_direction !== false}
+                      onChange={(v) => setField('macd_watchlist_follow_direction', v)}
+                    />
+                  </div>
+
+                  <div className="p-3 bg-background/50 border border-border/60 rounded-xl flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-text block">Require Pattern (Static Gate)</span>
+                      <span className="text-[11px] text-muted block">Only evaluate pinned static pairs when a qualifying pattern is active</span>
+                    </div>
+                    <Toggle
+                      value={cfg.discovery_mode === 'macd_div_conv' || !!cfg.macd_watchlist_require_pattern}
+                      onChange={(v) => setField('macd_watchlist_require_pattern', v)}
+                    />
+                  </div>
+                </div>
+              </div>
+            </CollapsibleSection>
+            ),
+
             scan_global: (
             <CollapsibleSection
               id="scan_global"
@@ -6693,7 +7030,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 </div>
                 {expandedHelpMap.scan_global_toggle && (
                   <InfoDropdownBox>
-                    Choose whether this strategy scans the live Binance market dynamically (Top Volume, Gainers, Losers, or Solo #1 Mover) or restricts entries strictly to your Static Watchlist symbols.
+                    Choose whether this strategy scans the live Binance market dynamically (Top Volume, Gainers, Losers, Solo #1 Mover, or Ranked MACD Div/Conv Patterns) or restricts entries strictly to your Static Watchlist symbols.
                   </InfoDropdownBox>
                 )}
                 <WatchlistScopeSelector
@@ -6709,9 +7046,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   { value: 'volume', label: 'Top 24h Volume' },
                   { value: 'change_pct', label: 'Top 24h Gainers (%)' },
                   { value: 'loss_pct', label: 'Top 24h Losers (%)' },
-                  { value: 'abs_change_pct', label: 'Top Absolute Movement (Gainers & Losers)' }
+                  { value: 'abs_change_pct', label: 'Top Absolute Movement (Gainers & Losers)' },
+                  { value: 'macd_div_conv', label: 'MACD Div / Conv Patterns (Ranked · Pattern Dir)' }
                 ], {
-                  helpText: "Determines how candidate symbols are selected from Binance 24h market rankings: Top Volume (liquidity-focused), Top Gainers % (rising 24h momentum), Top Losers % (falling 24h momentum), or Top Absolute Movement (volatile movers)."
+                  helpText: "Determines how candidate symbols are selected from Binance market rankings: Top Volume, Top Gainers %, Top Losers %, Top Absolute Movement, or Ranked MACD Divergence/Convergence patterns (follows each ranked pattern's LONG/SHORT direction)."
                 })}
                 {renderField('% Threshold', 'scan_pct_threshold', 'number', null, { min: CONFIG_LIMITS.SCAN_PCT_THRESHOLD_MIN, step: 0.1 })}
                 {renderField('Watchlist size', 'watchlist_size', 'number', null, { min: CONFIG_LIMITS.WATCHLIST_MIN, max: CONFIG_LIMITS.WATCHLIST_MAX })}
@@ -6948,10 +7286,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
 
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                       <span className="text-[11px] text-muted">Rotation Priority</span>
-                      <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 bg-background/50 border border-border/50 p-0.5 rounded-lg w-full sm:w-auto shrink-0">
+                      <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 bg-background/50 border border-border/50 p-0.5 rounded-lg w-full sm:w-auto shrink-0">
                         {[
                           { id: 'score', label: 'Scanner Score' },
                           { id: 'htf_ema_cross', label: 'Fresh HTF Cross' },
+                          { id: 'macd_div_conv', label: 'MACD Div/Conv' },
                         ].map((opt) => {
                           const activeMode = cfg.watchlist_rotate_mode || 'score';
                           return (
@@ -6960,9 +7299,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                               type="button"
                               disabled={cfg.watchlist_locked}
                               aria-pressed={activeMode === opt.id}
-                              onClick={() => setField('watchlist_rotate_mode', opt.id)}
+                              onClick={() => {
+                                setField('watchlist_rotate_mode', opt.id);
+                                if (opt.id === 'macd_div_conv') {
+                                  setField('macd_watchlist_ranking_enabled', true);
+                                  if (cfg.macd_watchlist_follow_direction === undefined) {
+                                    setField('macd_watchlist_follow_direction', true);
+                                  }
+                                }
+                              }}
                               className={cn(
-                                "min-h-[38px] sm:min-h-[26px] px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 flex items-center justify-center",
+                                "min-h-[38px] sm:min-h-[26px] px-2 py-1 rounded-md text-[10.5px] sm:text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 flex items-center justify-center",
                                 activeMode === opt.id
                                   ? "bg-accent text-background font-semibold"
                                   : "text-muted hover:text-text"
@@ -6990,6 +7337,38 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     onSetFreshness={(val) => setField('watchlist_htf_freshness_filter', val)}
                     onSetDirection={(val) => setField('watchlist_htf_direction_filter', val)}
                     onSetMinScore={(val) => setField('watchlist_htf_min_score', val)}
+                    onPinSymbol={(sym) => {
+                      const clean = String(sym || '').trim().toUpperCase();
+                      if (!clean) return;
+                      const current = Array.isArray(cfg.symbols) ? cfg.symbols : [];
+                      if (current.includes(clean)) return;
+                      const limit = Number(cfg.watchlist_max_symbols || 0);
+                      if (limit > 0 && current.length >= limit) {
+                        setField('symbols', [...current.slice(0, Math.max(0, limit - 1)), clean]);
+                      } else {
+                        setField('symbols', [...current, clean]);
+                      }
+                    }}
+                  />
+                )}
+
+                {(cfg.watchlist_rotate_mode || 'score') === 'macd_div_conv' && (
+                  <SchedulerMacdQueue
+                    symbols={cfg.symbols || []}
+                    locked={!!cfg.watchlist_locked}
+                    interval={cfg.macd_watchlist_interval || 'default'}
+                    scanInterval={cfg.scan_interval || '15m'}
+                    mode={cfg.macd_watchlist_mode || 'all'}
+                    minScore={cfg.macd_watchlist_min_score !== undefined ? Number(cfg.macd_watchlist_min_score) : 55}
+                    pivotWindow={cfg.macd_watchlist_pivot_window !== undefined ? Number(cfg.macd_watchlist_pivot_window) : 3}
+                    entrySide={cfg.entry_side || 'both'}
+                    followDirection={cfg.macd_watchlist_follow_direction !== false}
+                    rankingEnabled={!!cfg.macd_watchlist_ranking_enabled}
+                    onSetInterval={(val) => setField('macd_watchlist_interval', val)}
+                    onSetMode={(val) => setField('macd_watchlist_mode', val)}
+                    onSetMinScore={(val) => setField('macd_watchlist_min_score', val)}
+                    onSetFollowDirection={(val) => setField('macd_watchlist_follow_direction', val)}
+                    onSetRankingEnabled={(val) => setField('macd_watchlist_ranking_enabled', val)}
                     onPinSymbol={(sym) => {
                       const clean = String(sym || '').trim().toUpperCase();
                       if (!clean) return;

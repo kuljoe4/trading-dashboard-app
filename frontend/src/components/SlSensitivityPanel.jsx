@@ -1,14 +1,17 @@
-import React, { useMemo, useState } from 'react';
-import { SlidersHorizontal, Clock, Info, CheckCircle2, AlertTriangle, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { SlidersHorizontal, Clock, Info, CheckCircle2, AlertTriangle, ShieldCheck, RotateCcw, X } from 'lucide-react';
 import { cn, Tooltip } from './ui/primitives';
 import {
   analyzeSlSensitivityAndDuration,
   formatHoldDuration,
+  filterSlSensitivityScope,
+  resolveSessionStrategyConfig,
 } from '../utils/slSensitivity';
-
-const getTradeStrategyLabel = (t) =>
-  String(t?.strategy_label || t?.strategyLabel || t?.strategy_config?.strategy_label || 'Momentum Strategy').trim() ||
-  'Momentum Strategy';
+import {
+  SESSION_LIMIT_MIN,
+  SESSION_LIMIT_MAX,
+  sanitizeCustomSessionLimit,
+} from '../utils/periodicPerformance';
 
 const fmtDelta = (val, suffix = '', digits = 1) => {
   const n = Number(val);
@@ -18,54 +21,110 @@ const fmtDelta = (val, suffix = '', digits = 1) => {
 
 export const SlSensitivityPanel = ({
   trades = [],
+  sessions = [],
   strategyConfig = {},
   strategyConfigsByLabel = null,
+  selectedSessionId: controlledSessionId,
+  onSelectedSessionChange,
+  selectedStrategy: controlledStrategy,
+  onSelectedStrategyChange,
+  sessionLimit: controlledSessionLimit,
+  onSessionLimitChange,
   className = '',
 }) => {
   const [simMode, setSimMode] = useState('scaled_tp'); // 'scaled_tp' | 'fixed_exit'
-  const [selectedStrategy, setSelectedStrategy] = useState('ALL');
+  const [uncontrolledSessionId, setUncontrolledSessionId] = useState('ALL');
+  const [uncontrolledStrategy, setUncontrolledStrategy] = useState('ALL');
+  const [uncontrolledSessionLimit, setUncontrolledSessionLimit] = useState('AUTO');
 
-  // Extract distinct strategy labels in O(N) for optional per-strategy slicing
-  const strategyOptions = useMemo(() => {
-    const counts = new Map();
-    const list = Array.isArray(trades) ? trades : [];
-    for (let i = 0; i < list.length; i++) {
-      const t = list[i];
-      if (!t || t.status === 'OPEN' || t.status === 'ENTRY_FAILED') continue;
-      const lbl = getTradeStrategyLabel(t);
-      counts.set(lbl, (counts.get(lbl) || 0) + 1);
+  const isSessionControlled = controlledSessionId !== undefined;
+  const isStrategyControlled = controlledStrategy !== undefined;
+  const isLimitControlled = controlledSessionLimit !== undefined;
+
+  const selectedSessionId = isSessionControlled ? controlledSessionId : uncontrolledSessionId;
+  const selectedStrategy = isStrategyControlled ? controlledStrategy : uncontrolledStrategy;
+  const activeSessionLimit = isLimitControlled ? controlledSessionLimit : uncontrolledSessionLimit;
+
+  const setSessionId = (nextVal) => {
+    const val = nextVal || 'ALL';
+    if (!isSessionControlled) setUncontrolledSessionId(val);
+    onSelectedSessionChange?.(val);
+  };
+
+  const setStrategy = (nextVal) => {
+    const val = nextVal || 'ALL';
+    if (!isStrategyControlled) setUncontrolledStrategy(val);
+    onSelectedStrategyChange?.(val);
+  };
+
+  const setSessionLimitVal = (nextVal) => {
+    if (!isLimitControlled) setUncontrolledSessionLimit(nextVal);
+    onSessionLimitChange?.(nextVal);
+  };
+
+  const isNumericLimit =
+    typeof activeSessionLimit === 'number' &&
+    Number.isFinite(activeSessionLimit) &&
+    activeSessionLimit >= SESSION_LIMIT_MIN;
+
+  const [customLimitDraft, setCustomLimitDraft] = useState(() =>
+    isNumericLimit ? String(activeSessionLimit) : ''
+  );
+
+  useEffect(() => {
+    setCustomLimitDraft(isNumericLimit ? String(activeSessionLimit) : '');
+  }, [activeSessionLimit, isNumericLimit]);
+
+  const commitCustomLimit = (rawVal) => {
+    const trimmed = String(rawVal ?? '').trim();
+    if (!trimmed) {
+      setSessionLimitVal('AUTO');
+      setCustomLimitDraft('');
+      return;
     }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([label, count]) => ({ label, count }));
-  }, [trades]);
-
-  const effectiveSelectedStrategy = useMemo(() => {
-    if (selectedStrategy === 'ALL') return 'ALL';
-    return strategyOptions.some((o) => o.label === selectedStrategy) ? selectedStrategy : 'ALL';
-  }, [selectedStrategy, strategyOptions]);
-
-  const scopedTrades = useMemo(() => {
-    if (effectiveSelectedStrategy === 'ALL') return trades;
-    const list = Array.isArray(trades) ? trades : [];
-    const out = [];
-    for (let i = 0; i < list.length; i++) {
-      const t = list[i];
-      if (t && getTradeStrategyLabel(t) === effectiveSelectedStrategy) out.push(t);
+    const clamped = sanitizeCustomSessionLimit(trimmed);
+    if (clamped !== null) {
+      setSessionLimitVal(clamped);
+      setCustomLimitDraft(String(clamped));
+    } else {
+      setCustomLimitDraft(isNumericLimit ? String(activeSessionLimit) : '');
     }
-    return out;
-  }, [trades, effectiveSelectedStrategy]);
+  };
 
-  const activeStrategyCfg = useMemo(() => {
-    if (
-      effectiveSelectedStrategy !== 'ALL' &&
-      strategyConfigsByLabel &&
-      strategyConfigsByLabel[effectiveSelectedStrategy]
-    ) {
-      return strategyConfigsByLabel[effectiveSelectedStrategy];
-    }
-    return strategyConfig || {};
-  }, [effectiveSelectedStrategy, strategyConfigsByLabel, strategyConfig]);
+  const scope = useMemo(
+    () =>
+      filterSlSensitivityScope({
+        trades,
+        sessions,
+        sessionId: selectedSessionId,
+        strategyLabel: selectedStrategy,
+        maxSessions: activeSessionLimit,
+      }),
+    [trades, sessions, selectedSessionId, selectedStrategy, activeSessionLimit]
+  );
+
+  const {
+    poolTrades,
+    sessionScopedTrades,
+    scopedTrades,
+    sessionOptions,
+    strategyOptions,
+    effectiveSessionId,
+    effectiveStrategyLabel,
+    selectedSession,
+    appliedSessionLimit,
+  } = scope;
+
+  const activeStrategyCfg = useMemo(
+    () =>
+      resolveSessionStrategyConfig(
+        selectedSession,
+        effectiveStrategyLabel,
+        strategyConfigsByLabel,
+        strategyConfig
+      ),
+    [selectedSession, effectiveStrategyLabel, strategyConfigsByLabel, strategyConfig]
+  );
 
   const analysis = useMemo(
     () => analyzeSlSensitivityAndDuration(scopedTrades, activeStrategyCfg, { mode: simMode }),
@@ -82,6 +141,186 @@ export const SlSensitivityPanel = ({
     return m;
   }, [durationBuckets]);
 
+  const hasActiveSliceFilter =
+    effectiveSessionId !== 'ALL' ||
+    effectiveStrategyLabel !== 'ALL' ||
+    appliedSessionLimit !== null;
+
+  const handleResetSlice = () => {
+    setSessionId('ALL');
+    setStrategy('ALL');
+    if (appliedSessionLimit !== null) {
+      setSessionLimitVal('AUTO');
+      setCustomLimitDraft('');
+    }
+  };
+
+  const selectedSessionOption = useMemo(
+    () => (effectiveSessionId !== 'ALL' ? sessionOptions.find((o) => o.id === effectiveSessionId) || null : null),
+    [effectiveSessionId, sessionOptions]
+  );
+
+  const showSessionControls = sessionOptions.length > 0 || hasActiveSliceFilter;
+  const showStrategyControls = strategyOptions.length > 1 || (effectiveSessionId !== 'ALL' && strategyOptions.length > 0);
+
+  const renderFilterControls = () => (
+    <div className="flex items-center gap-2 flex-wrap">
+      {showSessionControls && (
+        <label className="inline-flex items-center gap-1.5 text-[11px] text-dim">
+          <span className="sr-only">Filter SL sensitivity and duration by session</span>
+          <select
+            data-testid="sl-sensitivity-session-select"
+            value={effectiveSessionId}
+            onChange={(e) => {
+              const nextSid = e.target.value;
+              setSessionId(nextSid);
+            }}
+            aria-label="Filter SL sensitivity by session"
+            className="min-h-[32px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer max-w-[230px]"
+          >
+            <option value="ALL">
+              {appliedSessionLimit !== null
+                ? `Last ${appliedSessionLimit} Sessions (${poolTrades.length})`
+                : `All Sessions (${poolTrades.length})`}
+            </option>
+            {sessionOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {showStrategyControls && (
+        <label className="inline-flex items-center gap-1.5 text-[11px] text-dim">
+          <span className="sr-only">Filter SL analysis by strategy</span>
+          <select
+            data-testid="sl-sensitivity-strategy-select"
+            value={effectiveStrategyLabel}
+            onChange={(e) => setStrategy(e.target.value)}
+            aria-label="Filter SL sensitivity by strategy"
+            className="min-h-[32px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer max-w-[190px]"
+          >
+            <option value="ALL">
+              {effectiveSessionId !== 'ALL'
+                ? `All in Session (${sessionScopedTrades.length})`
+                : `All Strategies (${sessionScopedTrades.length})`}
+            </option>
+            {strategyOptions.map((opt) => (
+              <option key={opt.label} value={opt.label}>
+                {opt.label} ({opt.count})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {showSessionControls && (
+        <div
+          className={cn(
+            'inline-flex items-center gap-1 px-2 min-h-[32px] rounded-lg border transition-colors',
+            appliedSessionLimit !== null
+              ? 'bg-accent/10 border-accent/40 text-accent'
+              : 'bg-background/70 border-border/70 text-dim focus-within:border-accent/60'
+          )}
+          title={`Limit analysis & session history to the most recent ${SESSION_LIMIT_MIN}–${SESSION_LIMIT_MAX} sessions`}
+        >
+          <span className="text-[10px] font-semibold whitespace-nowrap select-none">Sessions</span>
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            data-testid="sl-sensitivity-session-limit-input"
+            value={customLimitDraft}
+            onChange={(e) => {
+              const cleaned = e.target.value.replace(/[^0-9]/g, '').slice(0, 3);
+              setCustomLimitDraft(cleaned);
+            }}
+            onBlur={() => commitCustomLimit(customLimitDraft)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitCustomLimit(customLimitDraft);
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setCustomLimitDraft(isNumericLimit ? String(activeSessionLimit) : '');
+                e.currentTarget.blur();
+              }
+            }}
+            placeholder="All"
+            aria-label="Custom number of sessions limit for SL sensitivity"
+            className="w-10 bg-transparent text-[11px] font-mono tabular-nums font-bold text-text placeholder:text-dim/60 focus:outline-none text-center"
+          />
+          {appliedSessionLimit !== null && (
+            <button
+              type="button"
+              onClick={() => {
+                setSessionLimitVal('AUTO');
+                setCustomLimitDraft('');
+              }}
+              aria-label="Clear custom session limit"
+              className="text-dim hover:text-text p-0.5 rounded cursor-pointer"
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {hasActiveSliceFilter && (
+        <button
+          type="button"
+          onClick={handleResetSlice}
+          data-testid="sl-sensitivity-reset-filters"
+          aria-label="Reset SL sensitivity session and strategy filters"
+          className="min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+        >
+          <RotateCcw size={11} />
+          <span>Reset</span>
+        </button>
+      )}
+
+      <div
+        role="group"
+        aria-label="Stop loss simulation target mode"
+        className="inline-flex items-center p-0.5 rounded-lg bg-background/65 border border-border/60"
+      >
+        <Tooltip content="Keeps your R-multiple target (e.g. 2R), so TP price moves closer along with SL. Tests whether tighter stops lift Win Rate and Profit Factor.">
+          <button
+            type="button"
+            onClick={() => setSimMode('scaled_tp')}
+            aria-pressed={simMode === 'scaled_tp'}
+            className={cn(
+              'min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              simMode === 'scaled_tp'
+                ? 'bg-accent/15 text-accent'
+                : 'text-dim hover:text-text'
+            )}
+          >
+            Same R-Target
+          </button>
+        </Tooltip>
+        <Tooltip content="Keeps original exit prices unchanged while only tightening SL. Tests how many winners survive early noise without getting clipped.">
+          <button
+            type="button"
+            onClick={() => setSimMode('fixed_exit')}
+            aria-pressed={simMode === 'fixed_exit'}
+            className={cn(
+              'min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              simMode === 'fixed_exit'
+                ? 'bg-accent/15 text-accent'
+                : 'text-dim hover:text-text'
+            )}
+          >
+            Fixed Exit Price
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+
   if (baseline.tradesCount === 0) {
     return (
       <section
@@ -89,12 +328,17 @@ export const SlSensitivityPanel = ({
         aria-label="Stop Loss Sensitivity and Hold Duration Analysis"
         className={cn('bg-surface border border-border rounded-2xl p-4 sm:p-5', className)}
       >
-        <div className="flex items-center gap-2 text-text">
-          <SlidersHorizontal size={15} className="text-accent shrink-0" />
-          <h4 className="text-xs sm:text-sm font-bold tracking-tight">SL Sensitivity &amp; Trade Duration Edge</h4>
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-text">
+            <SlidersHorizontal size={15} className="text-accent shrink-0" />
+            <h4 className="text-xs sm:text-sm font-bold tracking-tight">SL Sensitivity &amp; Duration vs. Profit Factor</h4>
+          </div>
+          {hasActiveSliceFilter && renderFilterControls()}
         </div>
-        <p className="text-xs text-dim mt-1.5">
-          Close trades with initial stop-loss levels to evaluate whether tightening SL distance improves Win Rate, Profit Factor, and fee-adjusted expectancy.
+        <p className="text-xs text-dim mt-2">
+          {hasActiveSliceFilter
+            ? 'No closed trades with initial stop-loss levels match the selected session/strategy filter. Pick another slice or reset filters.'
+            : 'Close trades with initial stop-loss levels to evaluate whether tightening SL distance improves Win Rate, Profit Factor, and fee-adjusted expectancy.'}
         </p>
       </section>
     );
@@ -124,6 +368,30 @@ export const SlSensitivityPanel = ({
           </div>
           <div className="text-[11px] font-mono tabular-nums text-dim mt-0.5 flex items-center gap-1.5 flex-wrap">
             <span>{baseline.tradesCount} closed trades</span>
+            {selectedSessionOption && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-accent font-semibold truncate max-w-[200px]">
+                  {selectedSessionOption.label.split(' · ')[0]}
+                </span>
+              </>
+            )}
+            {effectiveStrategyLabel !== 'ALL' && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-text font-semibold truncate max-w-[180px]">
+                  {effectiveStrategyLabel}
+                </span>
+              </>
+            )}
+            {effectiveSessionId === 'ALL' && appliedSessionLimit !== null && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-accent font-semibold">
+                  Last {appliedSessionLimit} {appliedSessionLimit === 1 ? 'session' : 'sessions'}
+                </span>
+              </>
+            )}
             <span aria-hidden="true" className="opacity-40">·</span>
             <span>Avg Winner MAE {baseline.avgWinnerMaeR.toFixed(2)}R</span>
             <span aria-hidden="true" className="opacity-40">·</span>
@@ -137,64 +405,8 @@ export const SlSensitivityPanel = ({
           </div>
         </div>
 
-        {/* Controls: Strategy Slice + Simulation Mode */}
-        <div className="flex items-center gap-2 flex-wrap">
-          {strategyOptions.length > 1 && (
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-dim">
-              <span className="sr-only">Filter SL analysis by strategy</span>
-              <select
-                value={effectiveSelectedStrategy}
-                onChange={(e) => setSelectedStrategy(e.target.value)}
-                aria-label="Filter SL sensitivity by strategy"
-                className="min-h-[32px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer max-w-[190px]"
-              >
-                <option value="ALL">All Strategies ({trades.length})</option>
-                {strategyOptions.map((opt) => (
-                  <option key={opt.label} value={opt.label}>
-                    {opt.label} ({opt.count})
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          <div
-            role="group"
-            aria-label="Stop loss simulation target mode"
-            className="inline-flex items-center p-0.5 rounded-lg bg-background/65 border border-border/60"
-          >
-            <Tooltip content="Keeps your R-multiple target (e.g. 2R), so TP price moves closer along with SL. Tests whether tighter stops lift Win Rate and Profit Factor.">
-              <button
-                type="button"
-                onClick={() => setSimMode('scaled_tp')}
-                aria-pressed={simMode === 'scaled_tp'}
-                className={cn(
-                  'min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
-                  simMode === 'scaled_tp'
-                    ? 'bg-accent/15 text-accent'
-                    : 'text-dim hover:text-text'
-                )}
-              >
-                Same R-Target
-              </button>
-            </Tooltip>
-            <Tooltip content="Keeps original exit prices unchanged while only tightening SL. Tests how many winners survive early noise without getting clipped.">
-              <button
-                type="button"
-                onClick={() => setSimMode('fixed_exit')}
-                aria-pressed={simMode === 'fixed_exit'}
-                className={cn(
-                  'min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
-                  simMode === 'fixed_exit'
-                    ? 'bg-accent/15 text-accent'
-                    : 'text-dim hover:text-text'
-                )}
-              >
-                Fixed Exit Price
-              </button>
-            </Tooltip>
-          </div>
-        </div>
+        {/* Controls: Session Slice + Strategy Slice + Custom Session Limit + Simulation Mode */}
+        {renderFilterControls()}
       </div>
 
       {/* Main 2-Column Analytical Grid */}

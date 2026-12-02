@@ -624,7 +624,7 @@ function resolveCfgSignalParam(cfg: any, sigType: string, baseType: string, key:
   return fallback;
 }
 
-function getScannerOpportunities(cfg?: any) {
+function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>) {
   const targetConfig = cfg || state.config || {};
   const staticSymbols = Array.isArray(targetConfig.symbols) && targetConfig.symbols.length > 0 ? targetConfig.symbols : null;
 
@@ -640,6 +640,14 @@ function getScannerOpportunities(cfg?: any) {
       items = items.filter(item => symSet.has(item.symbol));
     }
   } else {
+    if (reservedStaticSymbols && reservedStaticSymbols.size > 0) {
+      const ownSsc = new Set(
+        (Array.isArray(targetConfig.single_symbol_configs) ? targetConfig.single_symbol_configs : [])
+          .filter((e: any) => e && e.enabled !== false && typeof e.symbol === 'string')
+          .map((e: any) => e.symbol.trim().toUpperCase()),
+      );
+      items = items.filter(item => !reservedStaticSymbols.has(item.symbol.toUpperCase()) || ownSsc.has(item.symbol.toUpperCase()));
+    }
     const discoveryMode = targetConfig.discovery_mode || 'volume';
     const entrySide = String(targetConfig.entry_side || 'both').toLowerCase();
     if (discoveryMode === 'loss_pct' || discoveryMode === 'losers' || (discoveryMode === 'change_pct' && entrySide === 'short')) {
@@ -652,20 +660,66 @@ function getScannerOpportunities(cfg?: any) {
       items.sort((a, b) => b.volume24h - a.volume24h);
     }
     const watchlistSize = targetConfig.watchlist_size || 25;
-    items = items.slice(0, watchlistSize);
+    if (discoveryMode !== 'macd_div_conv') {
+      items = items.slice(0, watchlistSize);
+    }
   }
 
   const enabledSignals: string[] = Array.isArray(targetConfig.enabled_signals) ? targetConfig.enabled_signals : [];
   const signalLogic = String(targetConfig.signal_logic || 'all').toLowerCase();
   const requiredSignals: string[] = Array.isArray(targetConfig.required_signals) ? targetConfig.required_signals : [];
   const entrySideCfg = String(targetConfig.entry_side || 'both').toLowerCase();
+  const isMacdDiscovery = !staticSymbols && (targetConfig.discovery_mode || 'volume') === 'macd_div_conv';
+  const isMacdRankingEnabled = isMacdDiscovery || Boolean(targetConfig.macd_watchlist_ranking_enabled);
+  const macdFollowDirection = targetConfig.macd_watchlist_follow_direction !== false;
+  const macdRequirePattern = isMacdDiscovery || (Boolean(targetConfig.macd_watchlist_ranking_enabled) && Boolean(targetConfig.macd_watchlist_require_pattern));
+  const macdMinScore = Math.min(100, Math.max(0, Number(targetConfig.macd_watchlist_min_score ?? 55)));
+  const macdMode = ['all', 'both', 'regular', 'hidden', 'convergence'].includes(String(targetConfig.macd_watchlist_mode || 'all').toLowerCase())
+    ? String(targetConfig.macd_watchlist_mode || 'all').toLowerCase()
+    : 'all';
+  const macdPivotWindow = Math.min(5, Math.max(2, Math.floor(Number(targetConfig.macd_watchlist_pivot_window ?? 3))));
+  const macdInterval = (targetConfig.macd_watchlist_interval && targetConfig.macd_watchlist_interval !== 'default')
+    ? String(targetConfig.macd_watchlist_interval)
+    : String(targetConfig.scan_interval || '15m');
+  const macdPreferredSide = entrySideCfg === 'long' ? 'LONG' : entrySideCfg === 'short' ? 'SHORT' : 'BOTH';
+  const nowTs = Date.now();
 
   let rank = 1;
   for (const item of items) {
-    const isLong = entrySideCfg === 'long' ? true : entrySideCfg === 'short' ? false : item.momentum >= 0;
+    let macdPatternMatch: any = null;
+    if (isMacdRankingEnabled) {
+      const built = buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[macdInterval] ? macdInterval : '15m', 120, nowTs, NaN);
+      if (built.candles && built.candles.length >= 34) {
+        const closedSlice = built.candles.slice(0, built.candles.length - 1);
+        const macdData = computeMACD(closedSlice.map((c: any) => Number(c.close)), 12, 26, 9);
+        const detected = detectMacdDivConvPattern(closedSlice, macdData, {
+          mode: macdMode,
+          pivotWindow: macdPivotWindow,
+          preferredSide: macdPreferredSide,
+        });
+        if (detected && detected.score >= macdMinScore) {
+          macdPatternMatch = {
+            pattern: detected.pattern,
+            category: detected.category,
+            direction: detected.direction,
+            score: detected.score,
+            barsAgo: detected.barsAgo,
+            interval: SERVER_KLINE_INTERVAL_MS[macdInterval] ? macdInterval : '15m',
+            label: detected.label,
+            shortLabel: detected.shortLabel,
+          };
+        }
+      }
+    }
+    if (macdRequirePattern && !macdPatternMatch) {
+      continue;
+    }
+    const isLong = (macdPatternMatch && macdFollowDirection)
+      ? macdPatternMatch.direction === 'LONG'
+      : (entrySideCfg === 'long' ? true : entrySideCfg === 'short' ? false : item.momentum >= 0);
     const sideUpper = isLong ? 'LONG' : 'SHORT';
     const thresh = Number(targetConfig.scan_pct_threshold ?? 1.2);
-    const scannerFired = Math.abs(item.momentum) >= thresh;
+    const scannerFired = Boolean(macdPatternMatch) || Math.abs(item.momentum) >= thresh;
 
     const signalsMap: Record<string, any> = {
       momentum_pct: {
@@ -935,6 +989,11 @@ function getScannerOpportunities(cfg?: any) {
       ? Number(Math.min(25, Math.max(0, (htfPerf.suitability_score || 0) * 0.25)).toFixed(1))
       : 0;
 
+    const macdBoost = macdPatternMatch ? Number(Math.min(35, macdPatternMatch.score * 0.35).toFixed(1)) : 0;
+    const finalScore = macdPatternMatch
+      ? Math.min(100, Math.max(Number(item.score || 0) + macdBoost, macdPatternMatch.score))
+      : item.score;
+
     opps.push({
       symbol: item.symbol,
       pct: item.momentum,
@@ -943,7 +1002,7 @@ function getScannerOpportunities(cfg?: any) {
       direction: isLong ? 'long' : 'short',
       vol: item.volume24h,
       volume_usdt: item.volume24h,
-      score: item.score,
+      score: finalScore,
       price: item.price,
       volume_rank: rank++,
       history: item.history,
@@ -956,7 +1015,9 @@ function getScannerOpportunities(cfg?: any) {
         volatility: item.volatility,
         trend: item.trend * 10,
         htf_ema_cross: htfBoost,
+        ...(macdPatternMatch ? { macd_pattern: macdBoost } : {}),
       },
+      ...(macdPatternMatch ? { macd_pattern: macdPatternMatch } : {}),
       htf_ema_cross_perf: htfPerf,
       lastUpdate: Date.now(),
       signalResult: {
@@ -971,6 +1032,25 @@ function getScannerOpportunities(cfg?: any) {
         signals: signalsMap,
       },
     });
+  }
+  if (isMacdRankingEnabled) {
+    opps.sort((a, b) => {
+      const aHas = a.macd_pattern ? 1 : 0;
+      const bHas = b.macd_pattern ? 1 : 0;
+      if (bHas !== aHas) return bHas - aHas;
+      const aScore = a.macd_pattern?.score ?? 0;
+      const bScore = b.macd_pattern?.score ?? 0;
+      if (bScore !== aScore) return bScore - aScore;
+      const aBars = a.macd_pattern?.barsAgo ?? 999;
+      const bBars = b.macd_pattern?.barsAgo ?? 999;
+      if (aBars !== bBars) return aBars - bBars;
+      return Number(b.score || 0) - Number(a.score || 0);
+    });
+    if (isMacdDiscovery) {
+      const offset = Math.max(0, Number(targetConfig.watchlist_offset || 0));
+      const watchlistSize = Math.max(1, Number(targetConfig.watchlist_size || 25));
+      return opps.slice(offset, offset + watchlistSize);
+    }
   }
   return opps;
 }
@@ -1108,26 +1188,33 @@ function executeWatchlistAutoRotate() {
   }
 
   // Find candidate opportunities from global scanner
-  const opps = getScannerOpportunities({ ...cfg, symbols: null, global_scanner_enabled: true });
+  const rotateMode = cfg.watchlist_rotate_mode || 'score';
+  const opps = getScannerOpportunities({
+    ...cfg,
+    symbols: null,
+    global_scanner_enabled: true,
+    ...(rotateMode === 'macd_div_conv' ? { discovery_mode: 'macd_div_conv', macd_watchlist_ranking_enabled: true } : {}),
+  });
   const currentSymbols = new Set(Array.isArray(cfg.symbols) ? cfg.symbols : []);
   const activeSymbols = new Set((state.activeTrades || []).map(t => t.symbol));
   const minScore = Number(cfg.watchlist_min_score) || 70;
-  const rotateMode = cfg.watchlist_rotate_mode || 'score';
   const preferFresh = cfg.htf_ema_cross_prefer_fresh !== false;
   const freshnessFilter = (cfg as any).watchlist_htf_freshness_filter || (preferFresh ? 'non_stale' : 'all');
   const directionFilter = (cfg as any).watchlist_htf_direction_filter || 'all';
   const minHtfScore = Number((cfg as any).watchlist_htf_min_score ?? 55);
 
-  const picked = pickBestRotationCandidate(opps, {
-    rotateMode,
-    preferFresh,
-    freshnessFilter,
-    directionFilter,
-    minHtfScore,
-    currentSymbols,
-    activeSymbols,
-    minScore,
-  });
+  const picked = rotateMode === 'macd_div_conv'
+    ? opps.find((o: any) => o?.macd_pattern && !currentSymbols.has(o.symbol) && !activeSymbols.has(o.symbol))
+    : pickBestRotationCandidate(opps, {
+        rotateMode,
+        preferFresh,
+        freshnessFilter,
+        directionFilter,
+        minHtfScore,
+        currentSymbols,
+        activeSymbols,
+        minScore,
+      });
 
   if (!picked) {
     return;
@@ -1137,9 +1224,12 @@ function executeWatchlistAutoRotate() {
   const res = enforceWatchlistLimit(cfg, picked.symbol);
   const htfSuit = picked.htf_ema_cross_perf?.suitability_score;
   const htfState = picked.htf_ema_cross_perf?.freshness_state;
+  const macdTag = rotateMode === 'macd_div_conv' && picked.macd_pattern
+    ? `MACD ${picked.macd_pattern.shortLabel} ${picked.macd_pattern.direction} ${picked.macd_pattern.score}/100, `
+    : '';
 
   addLog(
-    `[Watchlist Scheduler] Auto-promoted ${picked.symbol} (${rotateMode === 'htf_ema_cross' && htfSuit !== undefined ? `HTF Cross: ${htfState} ${htfSuit.toFixed(0)}/100, ` : ''}Score: ${Number(picked.score).toFixed(0)}, Move: ${picked.momentum >= 0 ? '+' : ''}${picked.momentum}%). Watchlist: [${(cfg.symbols || []).join(', ')}]`,
+    `[Watchlist Scheduler] Auto-promoted ${picked.symbol} (${macdTag}${rotateMode === 'htf_ema_cross' && htfSuit !== undefined ? `HTF Cross: ${htfState} ${htfSuit.toFixed(0)}/100, ` : ''}Score: ${Number(picked.score).toFixed(0)}, Move: ${picked.momentum >= 0 ? '+' : ''}${picked.momentum}%). Watchlist: [${(cfg.symbols || []).join(', ')}]`,
     'info'
   );
 
@@ -1528,41 +1618,56 @@ function broadcast(data: any) {
 
 function getVariantOpportunitiesData() {
   const baseLabel = state.config?.strategy_label || 'Momentum Strategy';
-  const baseOpps = getScannerOpportunities(state.config);
-
   const baseSymbols = Array.isArray(state.config?.symbols) ? state.config.symbols : [];
-
   const variants = (state.config?.strategy_variants || []).filter((v: any) => v && v.enabled !== false);
+
+  const resolvedVariantConfigs = variants.map((v: any) => {
+    const hasVariantSymbols = Array.isArray(v.symbols);
+    const hasVariantScannerOverride =
+      v.watchlist_size !== undefined ||
+      v.watchlist_offset !== undefined ||
+      v.discovery_mode !== undefined ||
+      v.scan_interval !== undefined ||
+      v.global_scanner_enabled !== undefined ||
+      v.smart_watchlist_enabled !== undefined ||
+      v.smart_watchlist_sensitivity !== undefined;
+
+    const variantSymbols = hasVariantSymbols
+      ? v.symbols
+      : (v.global_scanner_enabled === true || hasVariantScannerOverride ? [] : baseSymbols);
+
+    return {
+      label: v.strategy_label || 'Variant Strategy',
+      config: {
+        ...state.config,
+        ...v,
+        symbols: variantSymbols,
+      },
+    };
+  });
+
+  const reservedStaticSymbols = new Set<string>();
+  for (const sym of baseSymbols) {
+    if (typeof sym === 'string' && sym.trim()) reservedStaticSymbols.add(sym.trim().toUpperCase());
+  }
+  for (const rv of resolvedVariantConfigs) {
+    if (Array.isArray(rv.config.symbols)) {
+      for (const sym of rv.config.symbols) {
+        if (typeof sym === 'string' && sym.trim()) reservedStaticSymbols.add(sym.trim().toUpperCase());
+      }
+    }
+  }
+
+  const baseOpps = getScannerOpportunities(state.config, reservedStaticSymbols);
   const variantData = [
     {
       strategy_label: baseLabel,
       opportunities: baseOpps,
     },
-    ...variants.map((v: any) => {
-      const hasVariantSymbols = Array.isArray(v.symbols);
-      const hasVariantScannerOverride =
-        v.watchlist_size !== undefined ||
-        v.watchlist_offset !== undefined ||
-        v.discovery_mode !== undefined ||
-        v.scan_interval !== undefined ||
-        v.global_scanner_enabled !== undefined ||
-        v.smart_watchlist_enabled !== undefined ||
-        v.smart_watchlist_sensitivity !== undefined;
-
-      const variantSymbols = hasVariantSymbols
-        ? v.symbols
-        : (v.global_scanner_enabled === true || hasVariantScannerOverride ? [] : baseSymbols);
-
-      const vConfig = {
-        ...state.config,
-        ...v,
-        symbols: variantSymbols,
-      };
-      return {
-        strategy_label: v.strategy_label || 'Variant Strategy',
-        opportunities: getScannerOpportunities(vConfig),
-      };
-    })
+    ...resolvedVariantConfigs.map((rv: any) => ({
+      strategy_label: rv.label,
+      opportunities: getScannerOpportunities(rv.config, reservedStaticSymbols),
+    })),
   ];
 
   return { baseOpps, variantData };
@@ -2505,26 +2610,33 @@ app.post('/session/watchlist/rotate', (req, res) => {
     return res.status(400).json({ success: false, message: 'Cannot rotate while Watchlist is locked. Unlock to allow rotation.' });
   }
 
-  const opps = getScannerOpportunities({ ...state.config, symbols: null, global_scanner_enabled: true });
+  const rotateMode = state.config.watchlist_rotate_mode || 'score';
+  const opps = getScannerOpportunities({
+    ...state.config,
+    symbols: null,
+    global_scanner_enabled: true,
+    ...(rotateMode === 'macd_div_conv' ? { discovery_mode: 'macd_div_conv', macd_watchlist_ranking_enabled: true } : {}),
+  });
   const currentSymbols = new Set(Array.isArray(state.config.symbols) ? state.config.symbols : []);
   const activeSymbols = new Set((state.activeTrades || []).map(t => t.symbol));
   const minScore = Number(state.config.watchlist_min_score) || 70;
-  const rotateMode = state.config.watchlist_rotate_mode || 'score';
   const preferFresh = (state.config as any).htf_ema_cross_prefer_fresh !== false;
   const freshnessFilter = (state.config as any).watchlist_htf_freshness_filter || (preferFresh ? 'non_stale' : 'all');
   const directionFilter = (state.config as any).watchlist_htf_direction_filter || 'all';
   const minHtfScore = Number((state.config as any).watchlist_htf_min_score ?? 55);
 
-  const picked = pickBestRotationCandidate(opps, {
-    rotateMode,
-    preferFresh,
-    freshnessFilter,
-    directionFilter,
-    minHtfScore,
-    currentSymbols,
-    activeSymbols,
-    minScore,
-  });
+  const picked = rotateMode === 'macd_div_conv'
+    ? opps.find((o: any) => o?.macd_pattern && !currentSymbols.has(o.symbol) && !activeSymbols.has(o.symbol))
+    : pickBestRotationCandidate(opps, {
+        rotateMode,
+        preferFresh,
+        freshnessFilter,
+        directionFilter,
+        minHtfScore,
+        currentSymbols,
+        activeSymbols,
+        minScore,
+      });
 
   if (!picked) {
     return res.status(200).json({
@@ -2538,9 +2650,12 @@ app.post('/session/watchlist/rotate', (req, res) => {
   const result = enforceWatchlistLimit(state.config, picked.symbol);
   const htfSuit = picked.htf_ema_cross_perf?.suitability_score;
   const htfState = picked.htf_ema_cross_perf?.freshness_state;
+  const macdTag = rotateMode === 'macd_div_conv' && picked.macd_pattern
+    ? `MACD ${picked.macd_pattern.shortLabel} ${picked.macd_pattern.direction} ${picked.macd_pattern.score}/100, `
+    : '';
 
   addLog(
-    `[Watchlist Scheduler] Manually rotated opportunity: ${picked.symbol} (${rotateMode === 'htf_ema_cross' && htfSuit !== undefined ? `HTF Cross: ${htfState} ${htfSuit.toFixed(0)}/100, ` : ''}Score: ${Number(picked.score).toFixed(0)}, Move: ${picked.momentum >= 0 ? '+' : ''}${picked.momentum}%). Watchlist: [${(state.config.symbols || []).join(', ')}]`,
+    `[Watchlist Scheduler] Manually rotated opportunity: ${picked.symbol} (${macdTag}${rotateMode === 'htf_ema_cross' && htfSuit !== undefined ? `HTF Cross: ${htfState} ${htfSuit.toFixed(0)}/100, ` : ''}Score: ${Number(picked.score).toFixed(0)}, Move: ${picked.momentum >= 0 ? '+' : ''}${picked.momentum}%). Watchlist: [${(state.config.symbols || []).join(', ')}]`,
     'info'
   );
 
@@ -2549,6 +2664,7 @@ app.post('/session/watchlist/rotate', (req, res) => {
     success: true,
     promoted: picked.symbol,
     score: picked.score,
+    macd_pattern: picked.macd_pattern,
     htf_ema_cross: picked.htf_ema_cross_perf,
     replaced: result.replaced,
     symbols: state.config.symbols,
@@ -2587,8 +2703,38 @@ app.post('/session/watchlist/settings', (req, res) => {
   if (min_score !== undefined) {
     state.config.watchlist_min_score = Math.max(0, Math.min(100, parseFloat(min_score) || 75));
   }
-  if (rotate_mode === 'htf_ema_cross' || rotate_mode === 'score') {
+  if (rotate_mode === 'htf_ema_cross' || rotate_mode === 'score' || rotate_mode === 'macd_div_conv') {
     state.config.watchlist_rotate_mode = rotate_mode;
+  }
+  const {
+    macd_watchlist_ranking_enabled,
+    macd_watchlist_interval,
+    macd_watchlist_mode,
+    macd_watchlist_min_score,
+    macd_watchlist_pivot_window,
+    macd_watchlist_follow_direction,
+    macd_watchlist_require_pattern,
+  } = req.body || {};
+  if (macd_watchlist_ranking_enabled !== undefined) {
+    (state.config as any).macd_watchlist_ranking_enabled = !!macd_watchlist_ranking_enabled;
+  }
+  if (macd_watchlist_interval === 'default' || (typeof macd_watchlist_interval === 'string' && SERVER_KLINE_INTERVAL_MS[macd_watchlist_interval])) {
+    (state.config as any).macd_watchlist_interval = macd_watchlist_interval;
+  }
+  if (['all', 'both', 'regular', 'hidden', 'convergence'].includes(String(macd_watchlist_mode || ''))) {
+    (state.config as any).macd_watchlist_mode = macd_watchlist_mode;
+  }
+  if (macd_watchlist_min_score !== undefined && Number.isFinite(Number(macd_watchlist_min_score))) {
+    (state.config as any).macd_watchlist_min_score = Math.max(0, Math.min(100, Number(macd_watchlist_min_score)));
+  }
+  if (macd_watchlist_pivot_window !== undefined && Number.isFinite(Number(macd_watchlist_pivot_window))) {
+    (state.config as any).macd_watchlist_pivot_window = Math.max(2, Math.min(5, Math.floor(Number(macd_watchlist_pivot_window))));
+  }
+  if (macd_watchlist_follow_direction !== undefined) {
+    (state.config as any).macd_watchlist_follow_direction = !!macd_watchlist_follow_direction;
+  }
+  if (macd_watchlist_require_pattern !== undefined) {
+    (state.config as any).macd_watchlist_require_pattern = !!macd_watchlist_require_pattern;
   }
   const nextFreshness = watchlist_htf_freshness_filter ?? htf_freshness_filter;
   if (['non_stale', 'fresh_only', 'fresh_or_near', 'all'].includes(nextFreshness)) {
@@ -2622,6 +2768,13 @@ app.post('/session/watchlist/settings', (req, res) => {
       watchlist_htf_freshness_filter: (state.config as any).watchlist_htf_freshness_filter,
       watchlist_htf_direction_filter: (state.config as any).watchlist_htf_direction_filter,
       watchlist_htf_min_score: (state.config as any).watchlist_htf_min_score,
+      macd_watchlist_ranking_enabled: (state.config as any).macd_watchlist_ranking_enabled,
+      macd_watchlist_interval: (state.config as any).macd_watchlist_interval,
+      macd_watchlist_mode: (state.config as any).macd_watchlist_mode,
+      macd_watchlist_min_score: (state.config as any).macd_watchlist_min_score,
+      macd_watchlist_pivot_window: (state.config as any).macd_watchlist_pivot_window,
+      macd_watchlist_follow_direction: (state.config as any).macd_watchlist_follow_direction,
+      macd_watchlist_require_pattern: (state.config as any).macd_watchlist_require_pattern,
     },
   });
 });
@@ -3195,6 +3348,11 @@ app.get('/session/macd-ranks', (req, res) => {
   if (!ALLOWED_MODES.has(mode)) {
     return res.status(400).json({ error: 'Invalid MACD pattern mode' });
   }
+  const dirRaw = String(req.query.direction || 'all').trim().toLowerCase();
+  if (!['all', 'both', 'long', 'short'].includes(dirRaw)) {
+    return res.status(400).json({ error: 'Invalid direction parameter (must be all, long, or short)' });
+  }
+  const preferredSide = dirRaw === 'long' ? 'LONG' : dirRaw === 'short' ? 'SHORT' : 'BOTH';
   const minScoreRaw = req.query.minScore !== undefined && req.query.minScore !== '' ? Number(req.query.minScore) : 50;
   if (!Number.isFinite(minScoreRaw) || minScoreRaw < 0 || minScoreRaw > 100) {
     return res.status(400).json({ error: 'Invalid minScore parameter (must be 0..100)' });
@@ -3244,7 +3402,7 @@ app.get('/session/macd-ranks', (req, res) => {
     const pattern = detectMacdDivConvPattern(closedSlice, macdData, {
       mode,
       pivotWindow,
-      preferredSide: 'BOTH',
+      preferredSide,
     });
     if (!pattern || pattern.score < minScore) continue;
     const lastCandle = candles[candles.length - 1];
@@ -3265,6 +3423,7 @@ app.get('/session/macd-ranks', (req, res) => {
   return res.json({
     interval,
     mode,
+    direction: preferredSide === 'BOTH' ? 'all' : preferredSide,
     minScore,
     pivotWindow,
     scannedCount,

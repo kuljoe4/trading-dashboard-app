@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTradingStore } from '../store/trading';
+import { sessionAPI } from '../api/client';
 import { cn, Tooltip } from './ui/primitives';
 import { SymbolCatalogPicker } from './SymbolCatalogPicker';
 import {
@@ -161,6 +162,21 @@ export const WatchlistManager = React.memo(({
   const minHtfScore = Number(activeStrategyConfig.watchlist_htf_min_score ?? config.watchlist_htf_min_score ?? 55);
   const preferFresh = (activeStrategyConfig.htf_ema_cross_prefer_fresh ?? config.htf_ema_cross_prefer_fresh) !== false;
   const htfCatalogEnabled = Boolean(activeStrategyConfig.htf_ema_cross_catalog_enabled ?? config.htf_ema_cross_catalog_enabled);
+  const macdRankingEnabled = Boolean(
+    (activeStrategyConfig.discovery_mode ?? config.discovery_mode) === 'macd_div_conv' ||
+    (activeStrategyConfig.macd_watchlist_ranking_enabled ?? config.macd_watchlist_ranking_enabled)
+  );
+  const macdFollowDirection = (activeStrategyConfig.macd_watchlist_follow_direction ?? config.macd_watchlist_follow_direction) !== false;
+  const macdInterval = activeStrategyConfig.macd_watchlist_interval ?? config.macd_watchlist_interval ?? 'default';
+  const scanInterval = activeStrategyConfig.scan_interval ?? config.scan_interval ?? '15m';
+  const effectiveMacdInterval = (!macdInterval || macdInterval === 'default') ? scanInterval : macdInterval;
+  const macdMode = activeStrategyConfig.macd_watchlist_mode ?? config.macd_watchlist_mode ?? 'all';
+  const macdMinScore = Number(activeStrategyConfig.macd_watchlist_min_score ?? config.macd_watchlist_min_score ?? 55);
+  const macdPivotWindow = Number(activeStrategyConfig.macd_watchlist_pivot_window ?? config.macd_watchlist_pivot_window ?? 3);
+  const entrySideCfg = String(activeStrategyConfig.entry_side ?? config.entry_side ?? 'both').toLowerCase();
+
+  const [macdQueueRanks, setMacdQueueRanks] = useState([]);
+  const [macdQueueLoading, setMacdQueueLoading] = useState(false);
 
   useEffect(() => {
     if (typeof fetchAvailableSymbols === 'function') {
@@ -169,6 +185,35 @@ export const WatchlistManager = React.memo(({
       });
     }
   }, [fetchAvailableSymbols, rotateMode, htfCatalogEnabled]);
+
+  useEffect(() => {
+    if (rotateMode !== 'macd_div_conv') return;
+    let cancelled = false;
+    setMacdQueueLoading(true);
+    const directionParam = entrySideCfg === 'long' ? 'LONG' : entrySideCfg === 'short' ? 'SHORT' : 'all';
+    sessionAPI.getMacdRanks({
+      interval: effectiveMacdInterval,
+      mode: macdMode,
+      direction: directionParam,
+      minScore: macdMinScore,
+      pivotWindow: macdPivotWindow,
+      limit: 16,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setMacdQueueRanks(Array.isArray(res?.data?.ranks) ? res.data.ranks : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMacdQueueRanks([]);
+      })
+      .finally(() => {
+        if (!cancelled) setMacdQueueLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rotateMode, effectiveMacdInterval, macdMode, entrySideCfg, macdMinScore, macdPivotWindow]);
 
   const activeTradeSymbols = useMemo(() => {
     return new Set(activeTrades.map((t) => t.symbol));
@@ -570,24 +615,32 @@ export const WatchlistManager = React.memo(({
                 <div className="min-w-0">
                   <span className="text-[11px] font-medium text-text">Rotation Priority</span>
                   <p className="text-[10px] text-muted">
-                    {rotateMode === 'htf_ema_cross'
+                    {rotateMode === 'macd_div_conv'
+                      ? 'Ranks pairs by live MACD Divergence/Convergence score & follows each ranked pattern direction (LONG/SHORT).'
+                      : rotateMode === 'htf_ema_cross'
                       ? 'Prefers fresh, profitable HTF EMA crossovers and avoids stale extended runs.'
                       : 'Uses raw composite scanner score and 24h liquidity momentum.'}
                   </p>
                 </div>
-                <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 bg-background/50 border border-border/50 p-0.5 rounded-lg w-full sm:w-auto shrink-0">
+                <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 bg-background/50 border border-border/50 p-0.5 rounded-lg w-full sm:w-auto shrink-0">
                   {[
                     { id: 'score', label: 'Scanner Score' },
                     { id: 'htf_ema_cross', label: 'Fresh HTF Cross' },
+                    { id: 'macd_div_conv', label: 'MACD Div/Conv' },
                   ].map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
                       disabled={isLocked}
                       aria-pressed={rotateMode === opt.id}
-                      onClick={() => handleSetTargetScheduler({ watchlist_rotate_mode: opt.id })}
+                      onClick={() => handleSetTargetScheduler({
+                        watchlist_rotate_mode: opt.id,
+                        ...(opt.id === 'macd_div_conv'
+                          ? { macd_watchlist_ranking_enabled: true, macd_watchlist_follow_direction: macdFollowDirection }
+                          : {}),
+                      })}
                       className={cn(
-                        'min-h-[38px] sm:min-h-[28px] px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 flex items-center justify-center',
+                        'min-h-[38px] sm:min-h-[28px] px-2 py-1 rounded-md text-[10.5px] sm:text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 flex items-center justify-center',
                         rotateMode === opt.id
                           ? 'bg-accent text-background font-semibold'
                           : 'text-muted hover:text-text'
@@ -596,6 +649,53 @@ export const WatchlistManager = React.memo(({
                       {opt.label}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              {/* Static Watchlist MACD Div/Conv Pattern Direction Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/50 bg-background/40 px-2.5 py-2">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-semibold text-text block">
+                    Static Watchlist MACD Div/Conv Direction
+                  </span>
+                  <span className="text-[10px] text-muted block">
+                    Rank pinned symbols by MACD pattern &amp; enter LONG on bullish / SHORT on bearish patterns
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => handleSetTargetScheduler({
+                      macd_watchlist_ranking_enabled: !macdRankingEnabled,
+                      ...(!macdRankingEnabled ? { macd_watchlist_follow_direction: true } : {}),
+                    })}
+                    className={cn(
+                      'min-h-[30px] px-2.5 py-1 rounded-md border text-[10.5px] font-semibold transition-colors cursor-pointer disabled:opacity-45',
+                      macdRankingEnabled
+                        ? 'bg-accent/15 border-accent/45 text-accent'
+                        : 'bg-surface/40 border-border/50 text-muted hover:text-text',
+                    )}
+                  >
+                    {macdRankingEnabled ? 'MACD Rank: ON' : 'MACD Rank: OFF'}
+                  </button>
+                  {macdRankingEnabled && (
+                    <button
+                      type="button"
+                      disabled={isLocked}
+                      onClick={() => handleSetTargetScheduler({
+                        macd_watchlist_follow_direction: !macdFollowDirection,
+                      })}
+                      className={cn(
+                        'min-h-[30px] px-2 py-1 rounded-md border text-[10.5px] font-mono transition-colors cursor-pointer disabled:opacity-45',
+                        macdFollowDirection
+                          ? 'bg-green/15 border-green/40 text-green font-semibold'
+                          : 'bg-surface/40 border-border/50 text-muted hover:text-text',
+                      )}
+                    >
+                      {macdFollowDirection ? 'Follow Dir: ON' : 'Follow Dir: OFF'}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -740,6 +840,157 @@ export const WatchlistManager = React.memo(({
                   )}
                 </div>
               )}
+
+              {/* Scheduler MACD Div/Conv Filters & Live Ranked Candidates */}
+              {rotateMode === 'macd_div_conv' && (() => {
+                const currentSymSet = new Set(symbols);
+                const eligibleMacd = macdQueueRanks
+                  .filter((r) => r?.symbol && !currentSymSet.has(r.symbol) && !activeTradeSymbols.has(r.symbol))
+                  .slice(0, 6);
+                return (
+                  <div className="rounded-lg border border-border/60 bg-background/40 p-2.5 sm:p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-semibold text-text">
+                        Scheduler MACD Div/Conv Filters ({effectiveMacdInterval})
+                      </span>
+                      <span className="text-[10px] font-mono text-muted tabular-nums">
+                        {macdQueueLoading ? 'Scanning…' : `Top ${eligibleMacd.length} eligible`}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="group" aria-label="Scheduler MACD pattern mode">
+                      {[
+                        { id: 'all', label: 'All Patterns' },
+                        { id: 'regular', label: 'Regular Div' },
+                        { id: 'hidden', label: 'Hidden Div' },
+                        { id: 'convergence', label: 'Convergence' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isLocked}
+                          aria-pressed={macdMode === opt.id}
+                          onClick={() => handleSetTargetScheduler({ macd_watchlist_mode: opt.id })}
+                          className={cn(
+                            'min-h-[36px] sm:min-h-[28px] px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 flex items-center justify-center',
+                            macdMode === opt.id
+                              ? 'bg-accent/15 border-accent/40 text-accent font-semibold'
+                              : 'bg-surface/40 border-border/50 text-muted hover:text-text'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <div className="grid grid-cols-5 gap-1" role="group" aria-label="Scheduler MACD timeframe">
+                        {[
+                          { id: 'default', label: `Scan` },
+                          { id: '5m', label: '5m' },
+                          { id: '15m', label: '15m' },
+                          { id: '1h', label: '1h' },
+                          { id: '4h', label: '4h' },
+                        ].map((tf) => (
+                          <button
+                            key={tf.id}
+                            type="button"
+                            disabled={isLocked}
+                            aria-pressed={macdInterval === tf.id}
+                            onClick={() => handleSetTargetScheduler({ macd_watchlist_interval: tf.id })}
+                            className={cn(
+                              'min-h-[34px] sm:min-h-[26px] px-1.5 py-1 rounded-md border text-[10.5px] font-mono transition-colors cursor-pointer disabled:opacity-45 flex items-center justify-center',
+                              macdInterval === tf.id
+                                ? 'bg-accent/15 border-accent/40 text-accent font-semibold'
+                                : 'bg-surface/40 border-border/50 text-muted hover:text-text'
+                            )}
+                          >
+                            {tf.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1" role="group" aria-label="Scheduler minimum MACD score">
+                        {[
+                          { id: 45, label: '45+' },
+                          { id: 55, label: '55+' },
+                          { id: 70, label: '70+' },
+                          { id: 80, label: '80+' },
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            disabled={isLocked}
+                            aria-pressed={macdMinScore === m.id}
+                            onClick={() => handleSetTargetScheduler({ macd_watchlist_min_score: m.id })}
+                            className={cn(
+                              'min-h-[34px] sm:min-h-[26px] px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums transition-colors cursor-pointer disabled:opacity-45 flex items-center justify-center',
+                              macdMinScore === m.id
+                                ? 'bg-accent/15 border-accent/40 text-accent font-semibold'
+                                : 'bg-surface/40 border-border/50 text-muted hover:text-text'
+                            )}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {eligibleMacd.length > 0 ? (
+                      <div className="pt-1 space-y-1.5">
+                        <div className="text-[10px] font-semibold text-muted uppercase tracking-wider">
+                          Next Ranked MACD Div/Conv Candidates
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {eligibleMacd.map((cand, idx) => {
+                            const isLong = cand.direction === 'LONG';
+                            const scoreVal = Math.round(Number(cand.score || 0));
+                            const scoreTone = scoreVal >= 75 ? 'text-green' : scoreVal >= 60 ? 'text-accent' : 'text-amber';
+
+                            return (
+                              <div
+                                key={cand.symbol}
+                                className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-border/50 bg-surface/50 min-w-0"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[10.5px] font-mono font-bold text-accent tabular-nums">#{idx + 1}</span>
+                                    <span className="text-xs font-mono font-semibold text-text truncate">{cand.symbol.replace(/USDT$/, '')}</span>
+                                    <span className={cn(
+                                      'px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold',
+                                      isLong ? 'bg-green/15 text-green' : 'bg-red/15 text-red'
+                                    )}>
+                                      {cand.direction}
+                                    </span>
+                                    <span className={cn('text-[11px] font-mono font-bold tabular-nums', scoreTone)}>
+                                      {scoreVal}/100
+                                    </span>
+                                  </div>
+                                  <div className="text-[10.5px] font-mono text-muted truncate mt-0.5">
+                                    {cand.shortLabel || cand.label} · {cand.barsAgo}b ago
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={isLocked}
+                                  onClick={() => handleAddSymbol(cand.symbol)}
+                                  className="min-h-[34px] sm:min-h-[26px] px-2.5 py-1 rounded-md border border-accent/35 bg-accent/12 text-accent text-[11px] font-medium hover:bg-accent/20 cursor-pointer shrink-0 disabled:opacity-45"
+                                >
+                                  + Pin
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-muted pt-0.5">
+                        {macdQueueLoading ? 'Scanning buffered candles…' : 'No external symbols currently match the selected MACD Div/Conv filters.'}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* 1-Click Scheduler Presets */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">

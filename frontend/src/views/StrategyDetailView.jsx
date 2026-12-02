@@ -13,6 +13,7 @@ import {
   buildStrategyNarrative,
   formatDiagnosticDetailEntry,
   formatDecisionLogsForCopy,
+  isStage3BlockActive,
 } from '../utils/strategyDiagnostics'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating.js'
@@ -568,6 +569,17 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     return activeTrades.filter(t => t.strategy_label === s.strategy_label);
   }, [activeTrades, s?.strategy_label]);
 
+  const otherStrategyActiveTradeBySymbol = useMemo(() => {
+    const map = new Map();
+    if (!Array.isArray(activeTrades)) return map;
+    for (const t of activeTrades) {
+      if (!t?.symbol) continue;
+      if (s?.strategy_label && t.strategy_label === s.strategy_label) continue;
+      if (!map.has(t.symbol)) map.set(t.symbol, t);
+    }
+    return map;
+  }, [activeTrades, s?.strategy_label]);
+
   const activeTradeCount = strategyActiveTrades.length;
 
   const proximityLeaderboard = useMemo(() => {
@@ -833,19 +845,34 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         map[sym] = { state: 'POSITION', label: 'In Position', trade: activeTrade };
         continue;
       }
+      const otherTrade = otherStrategyActiveTradeBySymbol.get(sym) || null;
       const opp = proximityLeaderboard.find(r => r.symbol === sym) || strategyScannerResults.find(r => r.symbol === sym);
       if (opp?.signalResult?.allFired) {
-        map[sym] = { state: 'TRIGGERED', label: 'Fired', opp };
+        map[sym] = { state: 'TRIGGERED', label: 'Fired', opp, otherTrade };
         continue;
       }
       if (opp) {
-        map[sym] = { state: 'EVALUATING', label: `${opp.proximity ?? 0}%`, opp };
+        map[sym] = { state: 'EVALUATING', label: `${opp.proximity ?? 0}%`, opp, otherTrade };
         continue;
       }
-      map[sym] = { state: 'MONITORING', label: 'Watching' };
+      map[sym] = { state: 'MONITORING', label: 'Watching', otherTrade };
     }
     return map;
-  }, [staticSymbols, strategyActiveTrades, proximityLeaderboard, strategyScannerResults]);
+  }, [staticSymbols, strategyActiveTrades, otherStrategyActiveTradeBySymbol, proximityLeaderboard, strategyScannerResults]);
+
+  const focusedOtherStrategyTrade = useMemo(() => {
+    if (isInspectingSnapshot || focusedTradeForGauge) return null;
+    if (bestOpp?.symbol && bestOpp.symbol !== '---') {
+      return otherStrategyActiveTradeBySymbol.get(bestOpp.symbol) || null;
+    }
+    if (isStaticWatchlist) {
+      for (const sym of staticSymbols) {
+        const other = otherStrategyActiveTradeBySymbol.get(sym);
+        if (other) return other;
+      }
+    }
+    return null;
+  }, [isInspectingSnapshot, focusedTradeForGauge, bestOpp?.symbol, isStaticWatchlist, staticSymbols, otherStrategyActiveTradeBySymbol]);
 
   // Active Trade / Candidate End-to-End Lifecycle Stage Resolution
   const currentLifecycleStage = useMemo(() => {
@@ -1240,11 +1267,12 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       if (!logTs) continue;
 
       const remMatch = msg.match(/\((\d+)s remaining/i);
+      const hasExplicitDuration = Boolean(remMatch);
       const expiresAt = remMatch ? logTs + Number(remMatch[1]) * 1000 : logTs + 90_000;
       const existing = map.get(sym);
       if (!existing || logTs > existing.logTs) {
         const cleaned = msg.replace(/\[(Decision|Anti-Whipsaw|Execution)\]\s*/g, '').trim();
-        map.set(sym, { logTs, expiresAt, reason: cleaned });
+        map.set(sym, { logTs, expiresAt, hasExplicitDuration, reason: cleaned });
       }
     }
     return map;
@@ -1385,7 +1413,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       } else {
         const stage3Block = activeStage3BlockBySymbol.get(opp.symbol);
         const nowCheck = lastAuthoritativeUpdateTs || stableFallbackTs || Date.now();
-        const hasActiveSkip = stage3Block && (nowCheck < stage3Block.expiresAt || stage3Block.logTs >= candTs - 15_000);
+        const hasActiveSkip = isStage3BlockActive(stage3Block, nowCheck, candTs);
         const isStage3Blocked = isStrategyPaused
           || (effectiveGate && effectiveGate !== 'ACTIVE' && effectiveGate !== 'OK')
           || Boolean(hasActiveSkip);
@@ -1731,13 +1759,14 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     recentSkipEvent,
     closedTrades: sessionClosedTrades,
     nowMs: lastScanTs || undefined,
+    otherStrategyTrade: focusedOtherStrategyTrade,
     formatTimeAgo,
     formatClockTime,
   }), [
     isStrategyPaused, effectiveGate, effectiveReason, stratGate.updatedAt,
     timeframeDebugItems, strategyActiveTrades, bestOpp, entryMet, firedCount,
     signalsCount, strategyConfig, isStaticWatchlist, staticSymbols, lastScanTs,
-    recentSkipEvent, sessionClosedTrades, formatTimeAgo, formatClockTime
+    recentSkipEvent, sessionClosedTrades, focusedOtherStrategyTrade, formatTimeAgo, formatClockTime
   ]);
 
   const reasonOutcomeCounts = useMemo(() => {
@@ -1898,9 +1927,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
     const getCooldownBadge = (sym, oppLastUpdate) => {
       const block = activeStage3BlockBySymbol.get(sym);
-      if (!block) return null;
-      const active = nowCheck < block.expiresAt || block.logTs >= (oppLastUpdate || 0) - 15_000;
-      if (!active) return null;
+      if (!isStage3BlockActive(block, nowCheck, oppLastUpdate)) return null;
       const remSec = block.expiresAt > nowCheck ? Math.ceil((block.expiresAt - nowCheck) / 1000) : null;
       const isCooldown = /cooldown|anti-whipsaw/i.test(block.reason);
       return {
@@ -1929,12 +1956,24 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         seenLive.add(sym);
         const info = staticSymbolStatuses[sym];
         const block = getCooldownBadge(sym, info?.opp?.lastUpdate);
+        const otherTrade = info?.otherTrade || otherStrategyActiveTradeBySymbol.get(sym) || null;
+        const baseLabel = info?.label || 'Static';
+        const otherLabel = otherTrade
+          ? `Held (${otherTrade.direction || 'OPEN'})`
+          : null;
+        const otherTitle = otherTrade
+          ? `Open ${otherTrade.direction || 'OPEN'} position held by ${otherTrade.strategy_label || 'another strategy'} — entries on ${sym} pause until closed`
+          : undefined;
         live.push({
           symbol: sym,
           focusKey: sym,
-          tag: block ? `${block.label} · ${info?.label || 'Static'}` : (info?.label || 'Static'),
-          tone: block ? 'text-amber' : (info?.state === 'TRIGGERED' ? 'text-green' : info?.state === 'EVALUATING' ? 'text-accent' : 'text-dim'),
-          title: block?.reason || undefined
+          tag: otherLabel
+            ? `${otherLabel} · ${baseLabel}`
+            : (block ? `${block.label} · ${baseLabel}` : baseLabel),
+          tone: otherLabel || block
+            ? 'text-amber'
+            : (info?.state === 'TRIGGERED' ? 'text-green' : info?.state === 'EVALUATING' ? 'text-accent' : 'text-dim'),
+          title: otherTitle || block?.reason || undefined
         });
       }
     }
@@ -1943,13 +1982,22 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       if (!seenLive.has(opp.symbol)) {
         seenLive.add(opp.symbol);
         const block = getCooldownBadge(opp.symbol, opp.lastUpdate);
+        const otherTrade = otherStrategyActiveTradeBySymbol.get(opp.symbol) || null;
         const proxTag = opp.signalResult?.allFired ? 'Fired' : `${opp.proximity ?? 0}%`;
+        const otherLabel = otherTrade ? `Held (${otherTrade.direction || 'OPEN'})` : null;
+        const otherTitle = otherTrade
+          ? `Open ${otherTrade.direction || 'OPEN'} position held by ${otherTrade.strategy_label || 'another strategy'} — entries on ${opp.symbol} pause until closed`
+          : undefined;
         live.push({
           symbol: opp.symbol,
           focusKey: opp.symbol,
-          tag: block ? `${block.label} · ${proxTag}` : proxTag,
-          tone: block ? 'text-amber' : (opp.signalResult?.allFired ? 'text-green' : opp.proximity >= 80 ? 'text-accent' : 'text-dim'),
-          title: block?.reason || undefined
+          tag: otherLabel
+            ? `${otherLabel} · ${proxTag}`
+            : (block ? `${block.label} · ${proxTag}` : proxTag),
+          tone: otherLabel || block
+            ? 'text-amber'
+            : (opp.signalResult?.allFired ? 'text-green' : opp.proximity >= 80 ? 'text-accent' : 'text-dim'),
+          title: otherTitle || block?.reason || undefined
         });
       }
     }
@@ -2002,6 +2050,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     staticSymbolStatuses,
     proximityLeaderboard,
     activeStage3BlockBySymbol,
+    otherStrategyActiveTradeBySymbol,
     lastAuthoritativeUpdateTs,
     stableFallbackTs
   ]);
@@ -3155,6 +3204,14 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 triggerKey={`${bestOpp?.symbol || 'none'}:${inspectScope}:${rulesMobileSection}:${focusedTradeForGauge ? 'exit' : 'entry'}:${stageTransition?.stageNumber || ''}`}
                 tone={focusedTradeForGauge ? 'green' : 'accent'}
               />
+              {focusedOtherStrategyTrade && (
+                <div className="mb-2 px-2.5 py-1.5 rounded-lg border border-amber/35 bg-amber/10 text-[11px] font-mono text-amber flex items-center gap-2">
+                  <AlertTriangle size={12} className="shrink-0" />
+                  <span className="leading-snug">
+                    Entry paused on <strong className="text-text">{focusedOtherStrategyTrade.symbol}</strong> — open {String(focusedOtherStrategyTrade.direction || 'OPEN').toUpperCase()} held by <strong className="text-text">{focusedOtherStrategyTrade.strategy_label || 'another strategy'}</strong>. Live signals continue evaluating.
+                  </span>
+                </div>
+              )}
               <CandidateConditionsGauge
                 opp={bestOpp}
                 strategyConfig={diagnosticStrategyConfig}

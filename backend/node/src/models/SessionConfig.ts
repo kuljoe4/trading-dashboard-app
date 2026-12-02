@@ -192,9 +192,9 @@ export class SessionConfig {
   @IsOptional()
   watchlist_last_rotated_ts?: number;
 
-  @IsEnum(['htf_ema_cross', 'score'])
+  @IsEnum(['htf_ema_cross', 'score', 'macd_div_conv'])
   @IsOptional()
-  watchlist_rotate_mode?: 'htf_ema_cross' | 'score' = 'score';
+  watchlist_rotate_mode?: 'htf_ema_cross' | 'score' | 'macd_div_conv' = 'score';
 
   @IsEnum(['non_stale', 'fresh_only', 'fresh_or_near', 'all'])
   @IsOptional()
@@ -210,9 +210,44 @@ export class SessionConfig {
   @IsOptional()
   watchlist_htf_min_score?: number = 55;
 
-  @IsEnum(['volume', 'change_pct', 'loss_pct', 'abs_change_pct'])
+  @IsEnum(['volume', 'change_pct', 'loss_pct', 'abs_change_pct', 'macd_div_conv'])
   @IsOptional()
-  discovery_mode?: 'volume' | 'change_pct' | 'loss_pct' | 'abs_change_pct' = 'volume';
+  discovery_mode?: 'volume' | 'change_pct' | 'loss_pct' | 'abs_change_pct' | 'macd_div_conv' = 'volume';
+
+  // MACD Div/Conv Watchlist Ranking & Direction Following (Dynamic + Static)
+  @IsBoolean()
+  @IsOptional()
+  macd_watchlist_ranking_enabled?: boolean = false;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(10)
+  @Matches(/^(default|1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$/, { message: 'macd_watchlist_interval must be a valid Binance kline interval or default' })
+  macd_watchlist_interval?: string = 'default';
+
+  @IsEnum(['all', 'both', 'regular', 'hidden', 'convergence'])
+  @IsOptional()
+  macd_watchlist_mode?: 'all' | 'both' | 'regular' | 'hidden' | 'convergence' = 'all';
+
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  @IsOptional()
+  macd_watchlist_min_score?: number = 55;
+
+  @IsNumber()
+  @Min(2)
+  @Max(5)
+  @IsOptional()
+  macd_watchlist_pivot_window?: number = 3;
+
+  @IsBoolean()
+  @IsOptional()
+  macd_watchlist_follow_direction?: boolean = true;
+
+  @IsBoolean()
+  @IsOptional()
+  macd_watchlist_require_pattern?: boolean = false;
 
   @IsEnum(['both', 'long', 'short'])
   @IsOptional()

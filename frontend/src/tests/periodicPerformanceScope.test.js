@@ -6,6 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   PERIODIC_TIMEFRAME_LIMITS,
+  SESSION_LIMIT_MIN,
+  SESSION_LIMIT_MAX,
+  sanitizeCustomSessionLimit,
   getPeriodicFetchLimit,
   resolveAdaptivePeriodicLimit,
   resolveAdaptiveHistoryTradeLimit,
@@ -125,6 +128,16 @@ describe('Periodic Performance Consistency, Adaptive Limits & Scope Isolation', 
     assert.strictEqual(resolveAdaptiveSessionLimit('AUTO', largeSess, 'live', 30).limit, 90);
     assert.strictEqual(resolveAdaptiveSessionLimit('ALL', largeSess, 'live', 10).limit, 420);
     assert.strictEqual(resolveAdaptiveSessionLimit(50, mixedSess, 'paper', 10).limit, 50);
+
+    // Custom session limits (1..500) sanitize cleanly and propagate to resolveAdaptiveSessionLimit
+    assert.strictEqual(sanitizeCustomSessionLimit('1'), SESSION_LIMIT_MIN);
+    assert.strictEqual(sanitizeCustomSessionLimit('12'), 12);
+    assert.strictEqual(sanitizeCustomSessionLimit('999'), SESSION_LIMIT_MAX);
+    assert.strictEqual(sanitizeCustomSessionLimit('0'), null);
+    assert.strictEqual(sanitizeCustomSessionLimit('abc'), null);
+    assert.strictEqual(resolveAdaptiveSessionLimit(7, largeSess, 'paper', 10).limit, 7);
+    assert.strictEqual(resolveAdaptiveSessionLimit(300, largeSess, 'paper', 10).limit, 300);
+    assert.strictEqual(resolveAdaptiveSessionLimit(750, { total: 600, paper: 600 }, 'paper', 10).limit, 500);
   });
 
   test('isClosedValidTrade excludes OPEN, ENTRY_FAILED, reconciliations, and mismatched modes', () => {
@@ -175,6 +188,8 @@ describe('Periodic Performance Consistency, Adaptive Limits & Scope Isolation', 
     assert.ok(src.includes('grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-border/15 tabular-nums'));
     assert.ok(src.includes('min-h-[38px]') || src.includes('min-h-[40px]'));
     assert.ok(!src.includes('border-l-[5px]'), 'Session cards should avoid heavy left accent stripe noise');
+    assert.ok(src.includes('data-testid="history-session-limit-custom-input"'));
+    assert.ok(src.includes('onInspectSlSensitivity'));
   });
 
   test('Trading store hydrates server sessionCounts and trade closedCounts while preserving legacy array responses', async () => {

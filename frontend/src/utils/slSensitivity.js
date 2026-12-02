@@ -785,3 +785,303 @@ export function analyzeSlSensitivityAndDuration(
     recommendation,
   };
 }
+
+export function getTradeSessionId(trade) {
+  if (!trade || typeof trade !== 'object') return '';
+  const raw = trade.sessionId ?? trade.session_id ?? '';
+  return raw ? String(raw).trim() : '';
+}
+
+export function getTradeStrategyLabel(trade) {
+  if (!trade || typeof trade !== 'object') return 'Momentum Strategy';
+  return (
+    String(
+      trade.strategy_label ||
+        trade.strategyLabel ||
+        trade.strategy_config?.strategy_label ||
+        'Momentum Strategy',
+    ).trim() || 'Momentum Strategy'
+  );
+}
+
+export function formatSessionOptionLabel(session, closedCount = 0, netPnl = 0) {
+  const isActive = Boolean(session && (session.status === 'active' || !session.endTime));
+  const rawStart = session?.startTimeMs || session?.startTime || session?.createdAt || session?.latestExitMs || 0;
+  let datePart = '';
+  if (rawStart) {
+    const dt = new Date(rawStart);
+    if (Number.isFinite(dt.getTime())) {
+      datePart = dt.toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    }
+  }
+  const idPart = session?.id ? String(session.id).slice(0, 6) : 'Session';
+  const head = datePart || `Session ${idPart}`;
+  const pnlNum = Number(netPnl) || 0;
+  const pnlStr = `${pnlNum >= 0 ? '+' : '-'}$${Math.abs(pnlNum).toFixed(0)}`;
+  const activeTag = isActive ? ' · Live' : '';
+  return `${head}${activeTag} · ${closedCount}t (${pnlStr})`;
+}
+
+export function resolveSessionStrategyConfig(
+  selectedSession,
+  strategyLabel = 'ALL',
+  strategyConfigsByLabel = null,
+  fallbackConfig = {},
+) {
+  const sessionCfg =
+    selectedSession && selectedSession.config && typeof selectedSession.config === 'object'
+      ? selectedSession.config
+      : null;
+
+  if (sessionCfg) {
+    if (strategyLabel && strategyLabel !== 'ALL') {
+      const variants = Array.isArray(sessionCfg.strategy_variants) ? sessionCfg.strategy_variants : [];
+      const matchedVariant = variants.find(
+        (v) => v && String(v.strategy_label || '').trim() === strategyLabel,
+      );
+      if (matchedVariant) {
+        return {
+          ...sessionCfg,
+          ...matchedVariant,
+          signal_params: {
+            ...(sessionCfg.signal_params || {}),
+            ...(matchedVariant.signal_params || {}),
+          },
+          signal_timeframes: {
+            ...(sessionCfg.signal_timeframes || {}),
+            ...(matchedVariant.signal_timeframes || {}),
+          },
+        };
+      }
+      const baseLabel = String(sessionCfg.strategy_label || 'Momentum Strategy').trim();
+      if (baseLabel === strategyLabel) {
+        return sessionCfg;
+      }
+    } else {
+      return sessionCfg;
+    }
+  }
+
+  if (
+    strategyLabel &&
+    strategyLabel !== 'ALL' &&
+    strategyConfigsByLabel &&
+    strategyConfigsByLabel[strategyLabel]
+  ) {
+    return strategyConfigsByLabel[strategyLabel];
+  }
+
+  return sessionCfg || fallbackConfig || {};
+}
+
+/**
+ * Filters closed trades for SL Sensitivity & Duration vs. Profit Factor by:
+ * 1) Optional custom `maxSessions` cap (restricting both session options and trade pool to the top N sessions)
+ * 2) Optional `sessionId` ('ALL' or a specific session ID)
+ * 3) Optional `strategyLabel` ('ALL' or a strategy label, dynamically scoped to the selected session)
+ */
+export function filterSlSensitivityScope({
+  trades = [],
+  sessions = [],
+  sessionId = 'ALL',
+  strategyLabel = 'ALL',
+  maxSessions = null,
+} = {}) {
+  const rawTrades = Array.isArray(trades) ? trades : [];
+  const closedTrades = [];
+  const statsBySessionId = new Map();
+
+  for (let i = 0; i < rawTrades.length; i++) {
+    const t = rawTrades[i];
+    if (!t || t.status === 'OPEN' || t.status === 'ENTRY_FAILED') continue;
+    closedTrades.push(t);
+    const sid = getTradeSessionId(t);
+    if (!sid) continue;
+    let entry = statsBySessionId.get(sid);
+    if (!entry) {
+      entry = { count: 0, pnl: 0, latestTs: 0 };
+      statsBySessionId.set(sid, entry);
+    }
+    entry.count += 1;
+    entry.pnl += Number(t.pnl) || 0;
+    const exitTs =
+      Number(t.exit_ts_ms) ||
+      (t.exit_ts ? Date.parse(t.exit_ts) : 0) ||
+      Number(t.entry_ts_ms) ||
+      (t.entry_ts ? Date.parse(t.entry_ts) : 0) ||
+      0;
+    if (exitTs > entry.latestTs) entry.latestTs = exitTs;
+  }
+
+  const parsedMax =
+    maxSessions !== null &&
+    maxSessions !== undefined &&
+    maxSessions !== 'AUTO' &&
+    maxSessions !== 'ALL' &&
+    Number.isFinite(Number(maxSessions)) &&
+    Number(maxSessions) >= 1
+      ? Math.min(Math.max(Math.round(Number(maxSessions)), 1), 500)
+      : null;
+
+  const rawSessions = Array.isArray(sessions) ? sessions.filter((s) => s && s.id) : [];
+  const orderedSessions = [];
+  const seenSessionIds = new Set();
+
+  if (rawSessions.length > 0) {
+    for (let i = 0; i < rawSessions.length; i++) {
+      const s = rawSessions[i];
+      const sid = String(s.id);
+      if (seenSessionIds.has(sid)) continue;
+      seenSessionIds.add(sid);
+      orderedSessions.push(s);
+    }
+    // Only append trade-only sessions when not capped by an explicit numeric session limit
+    if (parsedMax === null) {
+      const extraSessions = [];
+      for (const [sid, st] of statsBySessionId.entries()) {
+        if (!seenSessionIds.has(sid)) {
+          seenSessionIds.add(sid);
+          extraSessions.push({
+            id: sid,
+            startTimeMs: st.latestTs,
+            latestExitMs: st.latestTs,
+            totalPnl: st.pnl,
+            status: 'closed',
+          });
+        }
+      }
+      extraSessions.sort((a, b) => (b.startTimeMs || 0) - (a.startTimeMs || 0));
+      for (let i = 0; i < extraSessions.length; i++) orderedSessions.push(extraSessions[i]);
+    }
+  } else {
+    // Standalone fallback when only trades are passed without a session list
+    for (const [sid, st] of statsBySessionId.entries()) {
+      orderedSessions.push({
+        id: sid,
+        startTimeMs: st.latestTs,
+        latestExitMs: st.latestTs,
+        totalPnl: st.pnl,
+        status: 'closed',
+      });
+    }
+    orderedSessions.sort((a, b) => (b.startTimeMs || 0) - (a.startTimeMs || 0));
+  }
+
+  const effectiveSessions =
+    parsedMax !== null ? orderedSessions.slice(0, parsedMax) : orderedSessions;
+
+  const allowedSessionIdSet =
+    parsedMax !== null ? new Set(effectiveSessions.map((s) => String(s.id))) : null;
+
+  let poolTrades;
+  if (allowedSessionIdSet && effectiveSessions.length > 0) {
+    poolTrades = [];
+    for (let i = 0; i < closedTrades.length; i++) {
+      const t = closedTrades[i];
+      const sid = getTradeSessionId(t);
+      if (sid && allowedSessionIdSet.has(sid)) {
+        poolTrades.push(t);
+      }
+    }
+  } else {
+    poolTrades = closedTrades;
+  }
+
+  const requestedSessionId = sessionId && sessionId !== 'ALL' ? String(sessionId) : 'ALL';
+  const sessionMap = new Map();
+  const sessionOptions = [];
+
+  for (let i = 0; i < effectiveSessions.length; i++) {
+    const s = effectiveSessions[i];
+    const sid = String(s.id);
+    const st = statsBySessionId.get(sid);
+    const closedCount = st ? st.count : 0;
+    const netPnl = st ? st.pnl : Number(s.totalPnl) || 0;
+    sessionMap.set(sid, s);
+    if (closedCount > 0 || sid === requestedSessionId) {
+      sessionOptions.push({
+        id: sid,
+        session: s,
+        count: closedCount,
+        pnl: netPnl,
+        isActive: Boolean(s.status === 'active' || !s.endTime),
+        label: formatSessionOptionLabel(s, closedCount, netPnl),
+      });
+    }
+  }
+
+  const effectiveSessionId =
+    requestedSessionId !== 'ALL' && sessionOptions.some((o) => o.id === requestedSessionId)
+      ? requestedSessionId
+      : 'ALL';
+
+  const selectedSession =
+    effectiveSessionId !== 'ALL' ? sessionMap.get(effectiveSessionId) || null : null;
+
+  let sessionScopedTrades;
+  if (effectiveSessionId === 'ALL') {
+    sessionScopedTrades = poolTrades;
+  } else {
+    sessionScopedTrades = [];
+    for (let i = 0; i < poolTrades.length; i++) {
+      const t = poolTrades[i];
+      if (getTradeSessionId(t) === effectiveSessionId) {
+        sessionScopedTrades.push(t);
+      }
+    }
+  }
+
+  // Strategy options are dynamically scoped to the selected session so per-(session + strategy) slicing is exact
+  const strategyCounts = new Map();
+  for (let i = 0; i < sessionScopedTrades.length; i++) {
+    const t = sessionScopedTrades[i];
+    const lbl = getTradeStrategyLabel(t);
+    let entry = strategyCounts.get(lbl);
+    if (!entry) {
+      entry = { label: lbl, count: 0, pnl: 0 };
+      strategyCounts.set(lbl, entry);
+    }
+    entry.count += 1;
+    entry.pnl += Number(t.pnl) || 0;
+  }
+  const strategyOptions = Array.from(strategyCounts.values()).sort((a, b) => b.count - a.count);
+
+  const requestedStrategy = strategyLabel && strategyLabel !== 'ALL' ? String(strategyLabel) : 'ALL';
+  const effectiveStrategyLabel =
+    requestedStrategy !== 'ALL' && strategyOptions.some((o) => o.label === requestedStrategy)
+      ? requestedStrategy
+      : 'ALL';
+
+  let scopedTrades;
+  if (effectiveStrategyLabel === 'ALL') {
+    scopedTrades = sessionScopedTrades;
+  } else {
+    scopedTrades = [];
+    for (let i = 0; i < sessionScopedTrades.length; i++) {
+      const t = sessionScopedTrades[i];
+      if (getTradeStrategyLabel(t) === effectiveStrategyLabel) {
+        scopedTrades.push(t);
+      }
+    }
+  }
+
+  return {
+    poolTrades,
+    sessionScopedTrades,
+    scopedTrades,
+    sessionOptions,
+    strategyOptions,
+    effectiveSessionId,
+    effectiveStrategyLabel,
+    selectedSession,
+    appliedSessionLimit: parsedMax,
+    totalAvailableSessions: orderedSessions.length,
+  };
+}
+

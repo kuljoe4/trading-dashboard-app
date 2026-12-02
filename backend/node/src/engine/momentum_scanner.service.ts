@@ -5,6 +5,12 @@ import { KlineStoreService, Candle } from './kline_store.service';
 import { TickerCacheService } from './ticker_cache.service';
 import { MarketFeedService } from './market_feed.service';
 import { evaluateHtfEmaCross, HtfEmaCrossSummary } from './htfEmaCross';
+import {
+  computeMacdSeries,
+  detectMacdDivConvPattern,
+  MacdDivConvMode,
+  MacdPatternResult,
+} from './macd_divergence';
 
 export interface Opportunity {
   symbol: string;
@@ -27,6 +33,17 @@ export interface Opportunity {
     volatility: number;
     trend: number;
     htf_ema_cross?: number;
+    macd_pattern?: number;
+  };
+  macd_pattern?: {
+    pattern: string;
+    category: 'regular' | 'hidden' | 'convergence';
+    direction: 'LONG' | 'SHORT';
+    score: number;
+    barsAgo: number;
+    interval: string;
+    label: string;
+    shortLabel: string;
   };
   htf_ema_cross_perf?: {
     interval?: string;
@@ -66,10 +83,16 @@ export class MomentumScannerService {
     scoreBoost: number;
   }>();
 
+  // BOLT OPTIMIZATION: O(1) Cache for MACD Div/Conv watchlist pattern ranking keyed by symbol, params & latest closed candle timestamp
+  private readonly macdPatternCache = new Map<string, {
+    key: string;
+    result: MacdPatternResult | null;
+  }>();
+
   // Bounded O(1) diagnostic map recording why a symbol was dropped during the latest scan pass
   private readonly lastPreFilterReasons = new Map<string, {
     reason: string;
-    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters';
+    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none';
     pct?: number;
     slDistPct?: number;
     ts: number;
@@ -81,7 +104,7 @@ export class MomentumScannerService {
 
   private recordPreFilterReason(
     symbol: string,
-    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters',
+    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none',
     reason: string,
     pct?: number,
     slDistPct?: number,
@@ -159,12 +182,18 @@ export class MomentumScannerService {
    */
   scan(config: SessionConfig, excludedSymbols?: string[] | Set<string>): Opportunity[] {
     try {
-      const activeExcluded = new Set<string>();
+      const configExcluded = new Set<string>();
       if (config.excluded_symbols && Array.isArray(config.excluded_symbols)) {
         for (let i = 0; i < config.excluded_symbols.length; i++) {
-          activeExcluded.add(config.excluded_symbols[i]);
+          const rawEx = config.excluded_symbols[i];
+          if (typeof rawEx === 'string') {
+            const normEx = rawEx.trim().toUpperCase();
+            if (normEx) configExcluded.add(normEx);
+          }
+          configExcluded.add(rawEx);
         }
       }
+      const activeExcluded = new Set<string>(configExcluded);
       if (excludedSymbols) {
         for (const sym of excludedSymbols) {
           activeExcluded.add(sym);
@@ -180,6 +209,9 @@ export class MomentumScannerService {
       // Always honor explicit static symbols regardless of global_scanner_enabled,
       // because Static scope sets global_scanner_enabled=false to disable global discovery
       // while scanning strictly the pinned symbols in config.symbols.
+      // Do NOT exclude static symbols solely because another strategy holds an active position
+      // (excludedSymbols); ExecutionService enforces single-position-per-symbol safety while
+      // static strategies retain live telemetry, kline buffers, and indicator evaluation.
       const offset = config.watchlist_offset || 0;
       const watchlistSize = config.watchlist_size || 10;
       const hasStaticSymbols = Array.isArray(config.symbols) && config.symbols.length > 0;
@@ -188,7 +220,7 @@ export class MomentumScannerService {
         const syms = config.symbols!;
         for (let i = 0; i < syms.length; i++) {
           const rawSym = typeof syms[i] === 'string' ? syms[i].trim().toUpperCase() : '';
-          if (rawSym && rawSym.endsWith('USDT') && !activeExcluded.has(rawSym) && !activeExcluded.has(syms[i])) {
+          if (rawSym && rawSym.endsWith('USDT') && !configExcluded.has(rawSym) && !configExcluded.has(syms[i])) {
             tasks.set(rawSym, { config, volume_rank: offset + i + 1, is_explicit_symbol: true });
           }
         }
@@ -235,7 +267,8 @@ export class MomentumScannerService {
           const topSymbols = discoveryMode === 'change_pct' ? this.tickerCache.topByChangePct(Math.floor(watchlistSize / 2), combinedExcluded)
             : discoveryMode === 'loss_pct' ? this.tickerCache.topByLossPct(Math.floor(watchlistSize / 2), combinedExcluded)
               : discoveryMode === 'abs_change_pct' ? this.tickerCache.topByAbsChangePct(Math.floor(watchlistSize / 2), combinedExcluded)
-                : this.tickerCache.topByVolume(Math.floor(watchlistSize / 2), combinedExcluded);
+                : discoveryMode === 'macd_div_conv' ? this.tickerCache.topByVolume(Math.max(watchlistSize + offset, 25), combinedExcluded)
+                  : this.tickerCache.topByVolume(Math.floor(watchlistSize / 2), combinedExcluded);
           const topLen = topSymbols.length;
           for (let i = 0; i < topLen; i++) {
             const t = topSymbols[i];
@@ -243,16 +276,49 @@ export class MomentumScannerService {
               tasks.set(t.symbol, { config, volume_rank: i + 1 });
             }
           }
+          if (discoveryMode === 'macd_div_conv') {
+            const macdTf = this.resolveMacdWatchlistInterval(config, this.marketFeed.resolveInterval(config.scan_interval || '1m', config) || '1m');
+            const buffered = typeof (this.klineStore as any)?.getBufferedSymbols === 'function'
+              ? this.klineStore.getBufferedSymbols(macdTf)
+              : [];
+            for (let i = 0; i < buffered.length; i++) {
+              const sym = buffered[i];
+              if (sym && sym.toUpperCase().endsWith('USDT') && !tasks.has(sym) && !activeExcluded.has(sym)) {
+                tasks.set(sym, { config, volume_rank: topLen + i + 1 });
+              }
+            }
+          }
         } else {
           const discoveryMode = config.discovery_mode || 'volume';
-          const topSymbols = discoveryMode === 'change_pct' ? this.tickerCache.topByChangePct(watchlistSize + offset, combinedExcluded)
-            : discoveryMode === 'loss_pct' ? this.tickerCache.topByLossPct(watchlistSize + offset, combinedExcluded)
-              : discoveryMode === 'abs_change_pct' ? this.tickerCache.topByAbsChangePct(watchlistSize + offset, combinedExcluded)
-                : this.tickerCache.topByVolume(watchlistSize + offset, combinedExcluded);
-          for (let i = offset; i < topSymbols.length; i++) {
-            const t = topSymbols[i];
-            if (t && t.symbol && t.symbol.toUpperCase().endsWith('USDT') && !activeExcluded.has(t.symbol)) {
-              tasks.set(t.symbol, { config, volume_rank: i + 1 });
+          if (discoveryMode === 'macd_div_conv') {
+            const poolSize = Math.max(watchlistSize + offset, 25);
+            const topSymbols = this.tickerCache.topByVolume(poolSize, combinedExcluded);
+            for (let i = 0; i < topSymbols.length; i++) {
+              const t = topSymbols[i];
+              if (t && t.symbol && t.symbol.toUpperCase().endsWith('USDT') && !activeExcluded.has(t.symbol)) {
+                tasks.set(t.symbol, { config, volume_rank: i + 1 });
+              }
+            }
+            const macdTf = this.resolveMacdWatchlistInterval(config, this.marketFeed.resolveInterval(config.scan_interval || '1m', config) || '1m');
+            const buffered = typeof (this.klineStore as any)?.getBufferedSymbols === 'function'
+              ? this.klineStore.getBufferedSymbols(macdTf)
+              : [];
+            for (let i = 0; i < buffered.length; i++) {
+              const sym = buffered[i];
+              if (sym && sym.toUpperCase().endsWith('USDT') && !tasks.has(sym) && !activeExcluded.has(sym)) {
+                tasks.set(sym, { config, volume_rank: topSymbols.length + i + 1 });
+              }
+            }
+          } else {
+            const topSymbols = discoveryMode === 'change_pct' ? this.tickerCache.topByChangePct(watchlistSize + offset, combinedExcluded)
+              : discoveryMode === 'loss_pct' ? this.tickerCache.topByLossPct(watchlistSize + offset, combinedExcluded)
+                : discoveryMode === 'abs_change_pct' ? this.tickerCache.topByAbsChangePct(watchlistSize + offset, combinedExcluded)
+                  : this.tickerCache.topByVolume(watchlistSize + offset, combinedExcluded);
+            for (let i = offset; i < topSymbols.length; i++) {
+              const t = topSymbols[i];
+              if (t && t.symbol && t.symbol.toUpperCase().endsWith('USDT') && !activeExcluded.has(t.symbol)) {
+                tasks.set(t.symbol, { config, volume_rank: i + 1 });
+              }
             }
           }
         }
@@ -262,7 +328,8 @@ export class MomentumScannerService {
       if (config.single_symbol_configs && config.single_symbol_configs.length > 0) {
         for (let i = 0; i < config.single_symbol_configs.length; i++) {
           const sc = config.single_symbol_configs[i];
-          if (!sc.enabled || activeExcluded.has(sc.symbol)) continue;
+          const normScSym = typeof sc.symbol === 'string' ? sc.symbol.trim().toUpperCase() : '';
+          if (!sc.enabled || configExcluded.has(sc.symbol) || (normScSym && configExcluded.has(normScSym))) continue;
 
           const symbolConfig = sc.use_custom_config && sc.custom_config
             ? { ...config, ...sc.custom_config }
@@ -296,17 +363,41 @@ export class MomentumScannerService {
       // 3. Sorting and Slicing
       // Keep up to configured watchlist_size (minimum SCANNER_MAX_RESULTS) so downstream signal evaluation
       // and execution consider all valid candidates in the user's watchlist rather than dropping #16..N pre-signal.
-      results.sort((a, b) => b.opp.score - a.opp.score);
-      const configuredMax = (config.symbols && config.symbols.length > 0)
-        ? results.length
-        : Math.max(ENGINE_CONSTANTS.SCANNER_MAX_RESULTS, config.watchlist_size || ENGINE_CONSTANTS.SCANNER_MAX_RESULTS);
-      const topCount = Math.min(results.length, configuredMax);
+      const isMacdRanked = config.discovery_mode === 'macd_div_conv' || Boolean(config.macd_watchlist_ranking_enabled);
+      if (isMacdRanked) {
+        results.sort((a, b) => {
+          const aHas = a.opp.macd_pattern ? 1 : 0;
+          const bHas = b.opp.macd_pattern ? 1 : 0;
+          if (bHas !== aHas) return bHas - aHas;
+          const aScore = a.opp.macd_pattern?.score ?? 0;
+          const bScore = b.opp.macd_pattern?.score ?? 0;
+          if (bScore !== aScore) return bScore - aScore;
+          const aBars = a.opp.macd_pattern?.barsAgo ?? 999;
+          const bBars = b.opp.macd_pattern?.barsAgo ?? 999;
+          if (aBars !== bBars) return aBars - bBars;
+          return b.opp.score - a.opp.score;
+        });
+      } else {
+        results.sort((a, b) => b.opp.score - a.opp.score);
+      }
+
+      const isDynamicMacdDiscovery = !hasStaticSymbols && config.discovery_mode === 'macd_div_conv';
+      const slicedResults = isDynamicMacdDiscovery
+        ? results.slice(offset, offset + watchlistSize)
+        : results;
+
+      const configuredMax = hasStaticSymbols
+        ? slicedResults.length
+        : isDynamicMacdDiscovery
+          ? watchlistSize
+          : Math.max(ENGINE_CONSTANTS.SCANNER_MAX_RESULTS, config.watchlist_size || ENGINE_CONSTANTS.SCANNER_MAX_RESULTS);
+      const topCount = Math.min(slicedResults.length, configuredMax);
 
       // 4. In-Place Finalization
       // BOLT OPTIMIZATION: Directly populate sparkline history for top results without intermediate .map() allocation.
       const finalOpportunities: Opportunity[] = new Array(topCount);
       for (let i = 0; i < topCount; i++) {
-        const { opp, candles } = results[i];
+        const { opp, candles } = slicedResults[i];
         const historyLen = Math.min(ENGINE_CONSTANTS.SPARKLINE_HISTORY_LEN, candles.length);
         const history: number[] = new Array(historyLen);
         const startIdx = candles.length - historyLen;
@@ -434,9 +525,33 @@ export class MomentumScannerService {
       return null;
     }
 
-    // BOLT OPTIMIZATION: Early return if momentum is below threshold (unless explicit watchlist target or solo leader)
+    // Evaluate MACD Div/Conv Watchlist Ranking pattern BEFORE momentum & direction selection so that
+    // reversal patterns (e.g. Bullish Regular Divergence forming on a dip) follow the pattern's entry direction
+    // instead of being inverted or dropped by short-term candle velocity.
+    const isMacdDiscovery = !isExplicitSymbol && discoveryMode === 'macd_div_conv';
+    const isMacdRankingActive = isMacdDiscovery || Boolean(config.macd_watchlist_ranking_enabled);
+    const macdPatternEval = isMacdRankingActive
+      ? this.evaluateMacdWatchlistPattern(symbol, config, interval, candles, allowedSide)
+      : null;
+    const macdMinScore = Math.min(100, Math.max(0, Number(config.macd_watchlist_min_score ?? 55)));
+    const hasQualifyingMacdPattern = Boolean(macdPatternEval && macdPatternEval.result.score >= macdMinScore);
+    const requireMacdPattern = isMacdDiscovery || (Boolean(config.macd_watchlist_ranking_enabled) && Boolean(config.macd_watchlist_require_pattern));
+
+    if (requireMacdPattern && !hasQualifyingMacdPattern) {
+      this.recordPreFilterReason(
+        symbol,
+        'macd_pattern_none',
+        `no qualifying MACD Div/Conv pattern >= ${macdMinScore} (${macdPatternEval?.interval || interval})`,
+        momentumPct,
+        undefined,
+        config.strategy_label,
+      );
+      return null;
+    }
+
+    // BOLT OPTIMIZATION: Early return if momentum is below threshold (unless explicit watchlist target, solo leader, or qualifying MACD Div/Conv pattern)
     const threshold = config.scan_pct_threshold ?? 0;
-    if (!isExplicitSymbol && !isSoloLeader && Math.abs(momentumPct) < threshold) {
+    if (!isExplicitSymbol && !isSoloLeader && !hasQualifyingMacdPattern && Math.abs(momentumPct) < threshold) {
       this.recordPreFilterReason(
         symbol,
         'momentum_below',
@@ -453,14 +568,20 @@ export class MomentumScannerService {
       return null;
     }
 
-    // Determine direction based on momentum, or pin to configured entry_side for explicit static symbols,
-    // solo leaders, or zero-threshold directional discovery
+    // Determine direction:
+    // 1. If MACD Div/Conv watchlist ranking matched a qualifying pattern and macd_watchlist_follow_direction !== false,
+    //    follow the ranked pattern's entry direction (Bullish Div/Conv -> LONG, Bearish Div/Conv -> SHORT),
+    //    still bounded by config.entry_side via preferredSide.
+    // 2. Otherwise fall back to pinned entry_side or candle momentum.
+    const followMacdPatternDir = hasQualifyingMacdPattern && config.macd_watchlist_follow_direction !== false;
     const pinToAllowedSide =
       (allowedSide === 'long' || allowedSide === 'short') &&
       (isExplicitSymbol || isSoloLeader || (isDirectionalDiscovery && threshold <= 0));
-    const direction: 'LONG' | 'SHORT' = pinToAllowedSide
-      ? (allowedSide === 'short' ? 'SHORT' : 'LONG')
-      : (momentumPct >= 0 ? 'LONG' : 'SHORT');
+    const direction: 'LONG' | 'SHORT' = followMacdPatternDir
+      ? macdPatternEval!.result.direction
+      : pinToAllowedSide
+        ? (allowedSide === 'short' ? 'SHORT' : 'LONG')
+        : (momentumPct >= 0 ? 'LONG' : 'SHORT');
 
     // Enforce configured entry_side ('both' | 'long' | 'short') without scanning opposite-side moves as attempted trades
     if (!isExplicitSymbol && allowedSide === 'long' && direction !== 'LONG') {
@@ -522,15 +643,21 @@ export class MomentumScannerService {
 
     // 2. Calculate HTF (4H default) EMA Dual Cross historical performance ranking score using prospective candidate SL distance
     const htfPerfResult = this.calculateHtfEmaCrossPerf(symbol, config, slCheck.slDistPct);
+    const macdPatternBoost = hasQualifyingMacdPattern
+      ? Number(Math.min(35, macdPatternEval!.result.score * 0.35).toFixed(1))
+      : 0;
 
     // Calculate opportunity score (0-100)
-    // Based on: momentum magnitude, volume, volatility, plus HTF 4H EMA cross historical performance ranking
-    const { score, breakdown } = this.calculateScore(
+    // Based on: momentum magnitude, volume, volatility, plus HTF 4H EMA cross & MACD pattern ranking boost
+    const { score: baseScore, breakdown } = this.calculateScore(
       candles,
       momentumPct,
       config,
       htfPerfResult?.scoreBoost || 0
     );
+    const score = hasQualifyingMacdPattern
+      ? Math.min(100, Math.max(baseScore + macdPatternBoost, macdPatternEval!.result.score))
+      : baseScore;
 
     const tpRatio = (config.tp_ratio && Number.isFinite(config.tp_ratio)) ? config.tp_ratio : 2.0;
     const rawProspectRr = (slCheck.slDistPct && slCheck.slDistPct > 0) ? (tpRatio / slCheck.slDistPct) : tpRatio;
@@ -552,11 +679,89 @@ export class MomentumScannerService {
         score_breakdown: {
           ...breakdown,
           htf_ema_cross: htfPerfResult?.scoreBoost || 0,
+          ...(hasQualifyingMacdPattern ? { macd_pattern: macdPatternBoost } : {}),
         },
+        ...(hasQualifyingMacdPattern ? {
+          macd_pattern: {
+            pattern: macdPatternEval!.result.pattern,
+            category: macdPatternEval!.result.category,
+            direction: macdPatternEval!.result.direction,
+            score: macdPatternEval!.result.score,
+            barsAgo: macdPatternEval!.result.barsAgo,
+            interval: macdPatternEval!.interval,
+            label: macdPatternEval!.result.label,
+            shortLabel: macdPatternEval!.result.shortLabel,
+          },
+        } : {}),
         htf_ema_cross_perf: htfPerfResult?.perf,
       },
       candles,
     };
+  }
+
+  private resolveMacdWatchlistInterval(config: SessionConfig, fallbackScanInterval: string): string {
+    const rawTf = String(config.macd_watchlist_interval || 'default').trim();
+    if (!rawTf || rawTf === 'default') {
+      return fallbackScanInterval || '15m';
+    }
+    return this.marketFeed.resolveInterval(rawTf, config) || fallbackScanInterval || '15m';
+  }
+
+  /**
+   * Evaluates MACD Divergence / Convergence pattern from already-warmed RAM kline buffers
+   * with an O(1) closed-candle timestamp cache (zero extra exchange API calls).
+   */
+  private evaluateMacdWatchlistPattern(
+    symbol: string,
+    config: SessionConfig,
+    scanInterval: string,
+    scanCandles: Candle[],
+    allowedSide: string,
+  ): { result: MacdPatternResult; interval: string } | null {
+    const interval = this.resolveMacdWatchlistInterval(config, scanInterval);
+    const candles = interval === scanInterval
+      ? scanCandles
+      : this.klineStore.getRawCandles(symbol, interval);
+    if (!candles || candles.length < 35) {
+      return null;
+    }
+
+    // Use strictly confirmed closed candles to match SignalEngineService and prevent pivot repainting
+    const closedCandles = candles.slice(0, candles.length - 1);
+    const lastClosedTs = closedCandles[closedCandles.length - 1]?.time || 0;
+    const rawMode = String(config.macd_watchlist_mode || 'all').trim().toLowerCase();
+    const mode: MacdDivConvMode = (['all', 'both', 'regular', 'hidden', 'convergence'].includes(rawMode)
+      ? rawMode
+      : 'all') as MacdDivConvMode;
+    const pivotWindow = Math.min(5, Math.max(2, Math.floor(Number(config.macd_watchlist_pivot_window ?? 3))));
+    const preferredSide: 'LONG' | 'SHORT' | 'BOTH' =
+      allowedSide === 'long' ? 'LONG' : allowedSide === 'short' ? 'SHORT' : 'BOTH';
+
+    const cacheKey = `${symbol}_${interval}_${mode}_${pivotWindow}_${preferredSide}_${lastClosedTs}_${closedCandles.length}`;
+    const cacheSlotKey = `${symbol}_${interval}_${preferredSide}`;
+    const cached = this.macdPatternCache.get(cacheSlotKey);
+    if (cached && cached.key === cacheKey) {
+      return cached.result ? { result: cached.result, interval } : null;
+    }
+
+    const closes = new Array<number>(closedCandles.length);
+    for (let i = 0; i < closedCandles.length; i++) {
+      closes[i] = closedCandles[i].close;
+    }
+    const macdSeries = computeMacdSeries(closes, 12, 26, 9);
+    const detected = detectMacdDivConvPattern(closedCandles, macdSeries, {
+      mode,
+      pivotWindow,
+      preferredSide,
+    });
+
+    if (this.macdPatternCache.size >= 1000 && !this.macdPatternCache.has(cacheSlotKey)) {
+      const oldestKey = this.macdPatternCache.keys().next().value;
+      if (oldestKey) this.macdPatternCache.delete(oldestKey);
+    }
+    this.macdPatternCache.set(cacheSlotKey, { key: cacheKey, result: detected });
+
+    return detected ? { result: detected, interval } : null;
   }
 
   /**

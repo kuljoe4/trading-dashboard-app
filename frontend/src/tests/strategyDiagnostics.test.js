@@ -10,6 +10,7 @@ import {
   buildStrategyNarrative,
   formatDiagnosticDetailEntry,
   formatDecisionLogsForCopy,
+  isStage3BlockActive,
 } from '../utils/strategyDiagnostics.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -423,5 +424,57 @@ describe('Strategy Diagnostics & UX Clarity', () => {
     assert.ok(portfolioCard.liveText.includes('1 AW Locked'), `Expected 1 AW Locked in liveText: ${portfolioCard.liveText}`);
     assert.ok(portfolioCard.reasonText.includes('SOL'), `Expected SOL in portfolio reasonText: ${portfolioCard.reasonText}`);
   });
+
+  test('isStage3BlockActive clears expired blocks even when oppLastUpdate is missing (prevents stuck Stage 3 Block · Watching badge)', () => {
+    const now = Date.UTC(2026, 11, 2, 6, 27, 54);
+    const eightHoursAgo = now - 8 * 60 * 60 * 1000;
+
+    // 1. Stale untimed block from 8 hours ago with missing oppLastUpdate must NOT stay active
+    assert.strictEqual(
+      isStage3BlockActive({ logTs: eightHoursAgo, expiresAt: eightHoursAgo + 90_000, hasExplicitDuration: false }, now, undefined),
+      false,
+    );
+    assert.strictEqual(
+      isStage3BlockActive({ logTs: eightHoursAgo, expiresAt: eightHoursAgo + 90_000, hasExplicitDuration: false }, now, 0),
+      false,
+    );
+
+    // 2. Expired explicit cooldown must NOT stay active even if oppLastUpdate is close
+    assert.strictEqual(
+      isStage3BlockActive({ logTs: now - 10_000, expiresAt: now - 1_000, hasExplicitDuration: true }, now, now - 5_000),
+      false,
+    );
+
+    // 3. Active cooldown before expiresAt remains active
+    assert.strictEqual(
+      isStage3BlockActive({ logTs: now - 10_000, expiresAt: now + 30_000, hasExplicitDuration: true }, now, undefined),
+      true,
+    );
+
+    // 4. Fresh untimed block within 90s remains active
+    assert.strictEqual(
+      isStage3BlockActive({ logTs: now - 20_000, expiresAt: now + 70_000, hasExplicitDuration: false }, now, now),
+      true,
+    );
+  });
+
+  test('buildStrategyNarrative surfaces when a monitored symbol is held by another strategy in the session', () => {
+    const narrative = buildStrategyNarrative({
+      bestOpp: { symbol: 'DJTUSDT', dir: 'long', pct: 0.12 },
+      firedCount: 1,
+      signalsCount: 3,
+      strategyConfig: { scan_interval: '1h', scan_pct_threshold: 0, symbols: ['DJTUSDT'] },
+      isStaticWatchlist: true,
+      staticSymbols: ['DJTUSDT'],
+      otherStrategyTrade: { symbol: 'DJTUSDT', direction: 'SHORT', strategy_label: 'DJT Short Strategy' },
+      lastScanTs: Date.now() - 1000,
+      formatTimeAgo: () => '1s ago',
+      formatClockTime: () => '06:27:54',
+    });
+    assert.strictEqual(narrative.tone, 'warning');
+    assert.ok(narrative.headline.includes('DJTUSDT held by DJT Short Strategy (SHORT)'), narrative.headline);
+    assert.ok(narrative.detail.includes('Live signals continue evaluating (1/3 fired)'), narrative.detail);
+  });
 });
+
 

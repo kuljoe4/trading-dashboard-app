@@ -1,5 +1,5 @@
 import { SHARED_MARKET_DATA, SharedMarketData } from './shared-market-data';
-import { resolveStrategyConfig } from './strategyConfig';
+import { resolveStrategyConfig, collectReservedStaticSymbols } from './strategyConfig';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -104,7 +104,11 @@ export class MarketFeedService {
 
   private readonly catalogHtfCache = new Map<string, { key: string; summary: HtfEmaCrossSummary }>();
 
-  private getWatchlistConfigSignature(config: SessionConfig, activeSymbolList: string[]): string {
+  private getWatchlistConfigSignature(
+    config: SessionConfig,
+    activeSymbolList: string[],
+    reservedStaticSymbols?: Set<string>,
+  ): string {
     return JSON.stringify({
       global: config.global_scanner_enabled,
       symbols: config.symbols || [],
@@ -112,10 +116,13 @@ export class MarketFeedService {
       size: config.watchlist_size,
       offset: config.watchlist_offset,
       mode: config.discovery_mode,
+      macdWatchlistEnabled: config.macd_watchlist_ranking_enabled,
+      macdWatchlistTf: config.macd_watchlist_interval,
       threshold: config.scan_pct_threshold,
       sensitivity: config.smart_watchlist_sensitivity,
       excluded: config.excluded_symbols || [],
-      active: activeSymbolList.sort(),
+      active: [...activeSymbolList].sort(),
+      reserved: reservedStaticSymbols ? Array.from(reservedStaticSymbols).sort() : [],
       variants: (config.strategy_variants || []).map((v: any) => ({
         enabled: v?.enabled,
         global_scanner_enabled: v?.global_scanner_enabled,
@@ -123,6 +130,8 @@ export class MarketFeedService {
         scan_interval: v?.scan_interval,
         discovery_mode: v?.discovery_mode,
         watchlist_size: v?.watchlist_size,
+        macd_watchlist_ranking_enabled: v?.macd_watchlist_ranking_enabled,
+        macd_watchlist_interval: v?.macd_watchlist_interval,
       })),
     });
   }
@@ -854,6 +863,17 @@ export class MarketFeedService {
       const resolvedHtf = this.resolveInterval(sc.htf_ema_cross_interval || '4h', sc);
       if (resolvedHtf) tfs.add(resolvedHtf);
     }
+    if (
+      sc.discovery_mode === 'macd_div_conv' ||
+      sc.watchlist_rotate_mode === 'macd_div_conv' ||
+      sc.macd_watchlist_ranking_enabled
+    ) {
+      const macdTf = (sc.macd_watchlist_interval && sc.macd_watchlist_interval !== 'default')
+        ? sc.macd_watchlist_interval
+        : (sc.scan_interval || '15m');
+      const resolvedMacd = this.resolveInterval(macdTf, sc);
+      if (resolvedMacd) tfs.add(resolvedMacd);
+    }
     const activeSignals = [
       ...(sc.enabled_signals || []),
       ...(sc.exit_signals || []),
@@ -1056,16 +1076,19 @@ export class MarketFeedService {
 
       if (!suppressScanner) {
         let baseDiscoveredSymbols: string[] = [];
+        const reservedStaticSymbols = collectReservedStaticSymbols(strategyConfigs);
         const activeExcludedSet = new Set<string>(activeSymbolList);
         if (config.excluded_symbols && Array.isArray(config.excluded_symbols)) {
           config.excluded_symbols.forEach(s => activeExcludedSet.add(s));
         }
+        // Static watchlist precedence: reserve static symbols so dynamic discovery strategies never pick them
+        reservedStaticSymbols.forEach(s => activeExcludedSet.add(s));
         const combinedExcluded = Array.from(activeExcludedSet);
         const rootHasStatic = Boolean(Array.isArray(config.symbols) && config.symbols.length > 0);
         const rootUsesDynamicDiscovery = config.global_scanner_enabled !== false && !rootHasStatic;
 
         if (rootUsesDynamicDiscovery) {
-          const signature = this.getWatchlistConfigSignature(config, activeSymbolList);
+          const signature = this.getWatchlistConfigSignature(config, activeSymbolList, reservedStaticSymbols);
           const now = Date.now();
           const isChangeDiscovery =
             config.discovery_mode === 'change_pct' ||
@@ -1121,12 +1144,15 @@ export class MarketFeedService {
               baseDiscoveredSymbols = Array.from(new Set([...baseDiscoveredSymbols, ...volumeSymbols])).filter(s => !activeExcludedSet.has(s));
             } else {
               const discoveryMode = config.discovery_mode || 'volume';
-              const feedWatchlistSize = isChangeDiscovery ? Math.max(watchlistSize, 3) : watchlistSize;
+              const isMacdDiscovery = discoveryMode === 'macd_div_conv';
+              const feedWatchlistSize = isMacdDiscovery
+                ? Math.max(watchlistSize + offset, 25)
+                : isChangeDiscovery ? Math.max(watchlistSize, 3) : watchlistSize;
               const top = discoveryMode === 'change_pct' ? await this.tickerCache.topByChangePct(feedWatchlistSize + offset, combinedExcluded)
                 : discoveryMode === 'loss_pct' ? await this.tickerCache.topByLossPct(feedWatchlistSize + offset, combinedExcluded)
                   : discoveryMode === 'abs_change_pct' ? await this.tickerCache.topByAbsChangePct(feedWatchlistSize + offset, combinedExcluded)
-                    : await this.tickerCache.topByVolume(feedWatchlistSize + offset, combinedExcluded);
-              const slicedTop = top.slice(offset);
+                    : await this.tickerCache.topByVolume(isMacdDiscovery ? feedWatchlistSize : (feedWatchlistSize + offset), combinedExcluded);
+              const slicedTop = isMacdDiscovery ? top : top.slice(offset);
 
               // COMPLIANCE: Filter by getSymbolFilters() to exclude symbols
               // that appear in miniTicker stream but are not tradable on the current exchange env.
@@ -1152,6 +1178,20 @@ export class MarketFeedService {
           if (isStrategyPausedFn(scLabel)) continue;
           if (hibMode !== 'light' && isStrategyGatedFn(scLabel) && !canStrategyBypassKnifeFn(sc, scLabel)) continue;
 
+          const scConfigExcludedSet = new Set<string>();
+          if (config.excluded_symbols && Array.isArray(config.excluded_symbols)) {
+            config.excluded_symbols.forEach(s => {
+              const norm = typeof s === 'string' ? s.trim().toUpperCase() : '';
+              if (norm) scConfigExcludedSet.add(norm);
+            });
+          }
+          if (sc.excluded_symbols && Array.isArray(sc.excluded_symbols)) {
+            sc.excluded_symbols.forEach(s => {
+              const norm = typeof s === 'string' ? s.trim().toUpperCase() : '';
+              if (norm) scConfigExcludedSet.add(norm);
+            });
+          }
+
           const scExcludedSet = new Set<string>(activeExcludedSet);
           if (sc.excluded_symbols && Array.isArray(sc.excluded_symbols)) {
             sc.excluded_symbols.forEach(s => scExcludedSet.add(s));
@@ -1162,7 +1202,7 @@ export class MarketFeedService {
           if (hasScStatic) {
             scSymbols = sc.symbols!
               .map(s => (typeof s === 'string' ? s.trim().toUpperCase() : ''))
-              .filter(s => s && s.endsWith('USDT') && !activeSymbolList.includes(s) && !scExcludedSet.has(s));
+              .filter(s => s && s.endsWith('USDT') && !scConfigExcludedSet.has(s));
             for (const sym of scSymbols) {
               if (this.getSymbolFilters(sym) === undefined) {
                 this.refreshExchangeInfoIfMissing(sym);
@@ -1215,17 +1255,18 @@ export class MarketFeedService {
                   ...smartCandidates,
                   ...scTop.map((t: any) => t.symbol).filter(s => this.getSymbolFilters(s) !== undefined && !scExcludedSet.has(s)),
                 ]));
-              } else if (!rootUsesDynamicDiscovery || isDifferentDiscovery || isDifferentSize || isDifferentOffset || isDifferentSmart || hasVariantExclusions || isScChangeDiscovery) {
+              } else if (!rootUsesDynamicDiscovery || isDifferentDiscovery || isDifferentSize || isDifferentOffset || isDifferentSmart || hasVariantExclusions || isScChangeDiscovery || effectiveDiscoveryMode === 'macd_div_conv') {
                 const scOffset = sc.watchlist_offset || 0;
+                const isScMacdDiscovery = effectiveDiscoveryMode === 'macd_div_conv';
+                const scPoolSize = isScMacdDiscovery ? Math.max(effectiveWatchlistSize + scOffset, 25) : (feedVariantSize + scOffset);
                 const scTop = effectiveDiscoveryMode === 'change_pct'
-                  ? await this.tickerCache.topByChangePct(feedVariantSize + scOffset, scCombinedExcluded)
+                  ? await this.tickerCache.topByChangePct(scPoolSize, scCombinedExcluded)
                   : effectiveDiscoveryMode === 'loss_pct'
-                    ? await this.tickerCache.topByLossPct(feedVariantSize + scOffset, scCombinedExcluded)
+                    ? await this.tickerCache.topByLossPct(scPoolSize, scCombinedExcluded)
                     : effectiveDiscoveryMode === 'abs_change_pct'
-                      ? await this.tickerCache.topByAbsChangePct(feedVariantSize + scOffset, scCombinedExcluded)
-                      : await this.tickerCache.topByVolume(feedVariantSize + scOffset, scCombinedExcluded);
-                scSymbols = scTop
-                  .slice(scOffset)
+                      ? await this.tickerCache.topByAbsChangePct(scPoolSize, scCombinedExcluded)
+                      : await this.tickerCache.topByVolume(scPoolSize, scCombinedExcluded);
+                scSymbols = (isScMacdDiscovery ? scTop : scTop.slice(scOffset))
                   .map((t: any) => t.symbol)
                   .filter(s => this.getSymbolFilters(s) !== undefined && !scExcludedSet.has(s));
               } else {
@@ -2173,12 +2214,16 @@ export class MarketFeedService {
     pivotWindow?: number;
     limit?: number;
     symbols?: string[];
+    direction?: string;
   }) {
     const interval = String(params.interval || "15m").trim();
     const modeRaw = String(params.mode || "all").trim().toLowerCase();
     const mode = (["all", "both", "regular", "hidden", "convergence"].includes(modeRaw)
       ? modeRaw
       : "all") as "all" | "both" | "regular" | "hidden" | "convergence";
+    const dirRaw = String(params.direction || "all").trim().toUpperCase();
+    const preferredSide: "LONG" | "SHORT" | "BOTH" =
+      dirRaw === "LONG" ? "LONG" : dirRaw === "SHORT" ? "SHORT" : "BOTH";
     const minScore = Math.min(100, Math.max(0, Math.round(Number(params.minScore ?? 50))));
     const pivotWindow = Math.min(5, Math.max(2, Math.floor(Number(params.pivotWindow ?? 3))));
     const limit = Math.min(50, Math.max(1, Math.floor(Number(params.limit ?? 25))));
@@ -2204,7 +2249,7 @@ export class MarketFeedService {
       const pattern = this.signalEngine.scoreMacdDivConvForSymbol(sym, interval, {
         mode,
         pivotWindow,
-        preferredSide: "BOTH",
+        preferredSide,
         candles,
       });
       if (!pattern || pattern.score < minScore) continue;
@@ -2227,6 +2272,7 @@ export class MarketFeedService {
     return {
       interval,
       mode,
+      direction: preferredSide === "BOTH" ? "all" : preferredSide,
       minScore,
       pivotWindow,
       scannedCount,

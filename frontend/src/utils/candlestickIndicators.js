@@ -579,7 +579,11 @@ export function computeCandlestickIndicators(candles = [], strategyConfig = {}) 
   if (!Array.isArray(candles) || candles.length === 0) {
     return { overlays: [], oscillator: null };
   }
-  const closes = candles.map((c) => Number(c.close));
+  const len = candles.length;
+  const closes = new Array(len);
+  for (let i = 0; i < len; i++) {
+    closes[i] = Number(candles[i].close);
+  }
 
   const overlays = specs.overlays.map((spec) => {
     if (spec.type === 'ema') {
@@ -1036,4 +1040,80 @@ export function detectMacdDivConvPattern(candles = [], macdData = null, opts = {
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => b.score - a.score || a.barsAgo - b.barsAgo);
   return candidates[0];
+}
+
+/**
+ * Merges newly fetched older candles in front of existing candles with strict deduplication,
+ * ascending time order, and bounded capacity while returning exact `addedCount` so the visible
+ * viewport and active drag/pinch gestures shift seamlessly with zero visual jump.
+ */
+export function mergePrependCandles(olderCandles = [], existingCandles = [], maxCandles = 1500) {
+  const safeExisting = Array.isArray(existingCandles) ? existingCandles : [];
+  const safeOlder = Array.isArray(olderCandles) ? olderCandles : [];
+  if (safeOlder.length === 0) {
+    return { candles: safeExisting, addedCount: 0, reachedCap: safeExisting.length >= maxCandles };
+  }
+  if (safeExisting.length >= maxCandles) {
+    return { candles: safeExisting, addedCount: 0, reachedCap: true };
+  }
+
+  const existingTimes = new Set();
+  const earliestExisting = safeExisting.length > 0 ? Number(safeExisting[0].time) : Infinity;
+  for (let i = 0; i < safeExisting.length; i++) {
+    existingTimes.add(Number(safeExisting[i].time));
+  }
+
+  const dedupedOlder = [];
+  const seenOlder = new Set();
+  for (let i = 0; i < safeOlder.length; i++) {
+    const c = safeOlder[i];
+    if (!c) continue;
+    const t = Number(c.time);
+    const o = Number(c.open);
+    const h = Number(c.high);
+    const l = Number(c.low);
+    const cl = Number(c.close);
+    if (
+      !Number.isFinite(t) ||
+      t <= 0 ||
+      t >= earliestExisting ||
+      existingTimes.has(t) ||
+      seenOlder.has(t) ||
+      !Number.isFinite(o) ||
+      o <= 0 ||
+      !Number.isFinite(h) ||
+      !Number.isFinite(l) ||
+      !Number.isFinite(cl)
+    ) {
+      continue;
+    }
+    seenOlder.add(t);
+    dedupedOlder.push({
+      time: t,
+      open: o,
+      high: h,
+      low: l,
+      close: cl,
+      volume: Number(c.volume || 0),
+    });
+  }
+
+  if (dedupedOlder.length === 0) {
+    return { candles: safeExisting, addedCount: 0, reachedCap: false };
+  }
+
+  dedupedOlder.sort((a, b) => a.time - b.time);
+
+  const remainingCapacity = Math.max(0, maxCandles - safeExisting.length);
+  const slicedOlder =
+    dedupedOlder.length > remainingCapacity
+      ? dedupedOlder.slice(dedupedOlder.length - remainingCapacity)
+      : dedupedOlder;
+
+  const merged = slicedOlder.concat(safeExisting);
+  return {
+    candles: merged,
+    addedCount: slicedOlder.length,
+    reachedCap: merged.length >= maxCandles,
+  };
 }

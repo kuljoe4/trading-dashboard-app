@@ -103,6 +103,13 @@ export class MarketFeedService {
   } | null = null;
 
   private readonly catalogHtfCache = new Map<string, { key: string; summary: HtfEmaCrossSummary }>();
+  private static readonly HISTORICAL_CACHE_MAX = 48;
+  private static readonly HISTORICAL_CACHE_TTL_MS = 10 * 60 * 1000;
+  private readonly historicalKlineCache = new Map<
+    string,
+    { candles: Candle[]; hasMore: boolean; source: "cache" | "db" | "exchange"; ts: number }
+  >();
+  private readonly historicalInFlight = new Map<string, Promise<any>>();
 
   private getWatchlistConfigSignature(
     config: SessionConfig,
@@ -2043,6 +2050,59 @@ export class MarketFeedService {
     };
   }
 
+  private resolveIntervalStepMs(interval: string): number {
+    if (typeof (this.klineStore as any)?.parseIntervalToMs === "function") {
+      return (this.klineStore as any).parseIntervalToMs(interval);
+    }
+    const unit = interval.slice(-1);
+    const val = parseInt(interval.slice(0, -1), 10) || 15;
+    switch (unit) {
+      case "m": return val * 60_000;
+      case "h": return val * 3_600_000;
+      case "d": return val * 86_400_000;
+      case "w": return val * 7 * 86_400_000;
+      default: return 900_000;
+    }
+  }
+
+  private getHistoricalCacheEntry(key: string) {
+    const entry = this.historicalKlineCache.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.ts > MarketFeedService.HISTORICAL_CACHE_TTL_MS) {
+      this.historicalKlineCache.delete(key);
+      return null;
+    }
+    this.historicalKlineCache.delete(key);
+    this.historicalKlineCache.set(key, entry);
+    return entry;
+  }
+
+  private setHistoricalCacheEntry(
+    key: string,
+    payload: { candles: Candle[]; hasMore: boolean; source: "cache" | "db" | "exchange" },
+  ) {
+    if (this.historicalKlineCache.has(key)) this.historicalKlineCache.delete(key);
+    this.historicalKlineCache.set(key, { ...payload, ts: Date.now() });
+    while (this.historicalKlineCache.size > MarketFeedService.HISTORICAL_CACHE_MAX) {
+      const oldestKey = this.historicalKlineCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.historicalKlineCache.delete(oldestKey);
+    }
+  }
+
+  private isWindowContiguous(candles: Candle[], stepMs: number, expectedEndTime?: number): boolean {
+    if (!Array.isArray(candles) || candles.length === 0) return false;
+    if (expectedEndTime !== undefined) {
+      const lastTime = candles[candles.length - 1].time;
+      if (expectedEndTime - lastTime > stepMs * 2.5) return false;
+    }
+    const maxGap = stepMs * 2.5;
+    for (let i = 1; i < candles.length; i++) {
+      if (candles[i].time - candles[i - 1].time > maxGap) return false;
+    }
+    return true;
+  }
+
   /**
    * On-demand kline fetcher for interactive candlestick charts.
    * Strictly RAM/DB-first (0 Binance API weight) and only uses a single-shot
@@ -2058,6 +2118,8 @@ export class MarketFeedService {
     symbol: string;
     interval: string;
     source: "cache" | "db" | "exchange";
+    hasMore: boolean;
+    rateLimited?: boolean;
     candles: Array<{
       time: number;
       open: number;
@@ -2081,6 +2143,7 @@ export class MarketFeedService {
       typeof params.endTime === "number" && Number.isFinite(params.endTime) && params.endTime > 0
         ? Math.floor(params.endTime)
         : undefined;
+    const stepMs = this.resolveIntervalStepMs(resolvedInterval);
 
     const filterWindow = (list: any[]) => {
       let sliced = Array.isArray(list) ? list : [];
@@ -2096,43 +2159,115 @@ export class MarketFeedService {
       if (sliced.length > limit) {
         sliced = sliced.slice(-limit);
       }
-      return sliced.map((c) => ({
-        time: Number(c.time),
-        open: Number(c.open),
-        high: Number(c.high),
-        low: Number(c.low),
-        close: Number(c.close),
-        volume: Number(c.volume || 0),
-      }));
+      return sliced
+        .map((c) => ({
+          time: Number(c.time),
+          open: Number(c.open),
+          high: Number(c.high),
+          low: Number(c.low),
+          close: Number(c.close),
+          volume: Number(c.volume || 0),
+        }))
+        .sort((a, b) => a.time - b.time);
     };
+
+    const histKey = endTime !== undefined
+      ? `${cleanSymbol}|${resolvedInterval}|${limit}|${startTime || 0}|${endTime}`
+      : "";
+
+    if (histKey) {
+      const cachedHist = this.getHistoricalCacheEntry(histKey);
+      if (cachedHist) {
+        return {
+          symbol: cleanSymbol,
+          interval: resolvedInterval,
+          source: cachedHist.source,
+          hasMore: cachedHist.hasMore,
+          candles: cachedHist.candles,
+        };
+      }
+    }
 
     // 1. RAM hot buffer (0 API weight)
     const rawCache = this.klineStore.getRawCandles(cleanSymbol, resolvedInterval);
     const cacheWindow = filterWindow(rawCache);
+    const minRequiredForHistorical = Math.min(limit, Math.max(20, Math.floor(limit * 0.85)));
     const coversHistoricalEnd =
-      endTime === undefined ||
-      (cacheWindow.length >= 20 &&
-        cacheWindow[0].time <= endTime &&
-        cacheWindow[cacheWindow.length - 1].time >= endTime - 4 * 60 * 60 * 1000);
-    if (cacheWindow.length >= 20 && coversHistoricalEnd) {
-      return { symbol: cleanSymbol, interval: resolvedInterval, source: "cache", candles: cacheWindow };
+      endTime === undefined
+        ? cacheWindow.length >= 20
+        : cacheWindow.length >= minRequiredForHistorical &&
+          this.isWindowContiguous(cacheWindow, stepMs, endTime) &&
+          (startTime === undefined || cacheWindow[0].time <= startTime + stepMs * 2);
+
+    if (coversHistoricalEnd) {
+      return {
+        symbol: cleanSymbol,
+        interval: resolvedInterval,
+        source: "cache",
+        hasMore: true,
+        candles: cacheWindow,
+      };
     }
 
-    // 2. Local DB fallback (0 API weight)
-    if (rawCache.length < 20) {
+    // 2. Local DB fallback (0 API weight, read-only for historical ranges so hot RAM buffer stays intact)
+    if (endTime !== undefined && typeof (this.klineStore as any).queryHistoricalFromDb === "function") {
+      try {
+        const dbRows = await (this.klineStore as any).queryHistoricalFromDb(
+          cleanSymbol,
+          resolvedInterval,
+          limit,
+          endTime,
+          startTime,
+        );
+        const dbWindow = filterWindow(dbRows);
+        const sufficientDbCount = this.sessionState.isBanned() ? 20 : minRequiredForHistorical;
+        if (
+          dbWindow.length >= sufficientDbCount &&
+          this.isWindowContiguous(dbWindow, stepMs, endTime)
+        ) {
+          if (histKey) {
+            this.setHistoricalCacheEntry(histKey, { candles: dbWindow, hasMore: true, source: "db" });
+          }
+          return {
+            symbol: cleanSymbol,
+            interval: resolvedInterval,
+            source: "db",
+            hasMore: true,
+            candles: dbWindow,
+          };
+        }
+      } catch (_) {}
+    } else if (rawCache.length < 20 && endTime === undefined) {
       try {
         await this.klineStore.loadFromDb(cleanSymbol, resolvedInterval, limit);
         const dbWindow = filterWindow(this.klineStore.getRawCandles(cleanSymbol, resolvedInterval));
-        if (dbWindow.length >= 20 && (endTime === undefined || dbWindow[0].time <= endTime)) {
-          return { symbol: cleanSymbol, interval: resolvedInterval, source: "db", candles: dbWindow };
+        if (dbWindow.length >= 20) {
+          return {
+            symbol: cleanSymbol,
+            interval: resolvedInterval,
+            source: "db",
+            hasMore: true,
+            candles: dbWindow,
+          };
         }
       } catch (_) {}
     }
 
     // 3. Single-shot on-demand exchange fetch through BinanceRequestQueue (never during IP ban)
-    if (!this.sessionState.isBanned()) {
+    if (this.sessionState.isBanned()) {
+      return {
+        symbol: cleanSymbol,
+        interval: resolvedInterval,
+        source: "cache",
+        hasMore: true,
+        rateLimited: true,
+        candles: endTime === undefined ? cacheWindow : [],
+      };
+    }
+
+    const executeExchangeFetch = async () => {
       try {
-        let klines: any[][] = [];
+        let klines: any[][] | null = null;
         if (this.binanceClient) {
           const response = await this.binanceClient.restAPI.klineCandlestickData({
             symbol: cleanSymbol,
@@ -2163,7 +2298,7 @@ export class MarketFeedService {
           }
         }
 
-        if (Array.isArray(klines) && klines.length > 0) {
+        if (Array.isArray(klines)) {
           const normalized = klines
             .map((k) => ({
               time: Number(k[0]),
@@ -2180,26 +2315,63 @@ export class MarketFeedService {
                 c.open > 0 &&
                 Number.isFinite(c.high) &&
                 Number.isFinite(c.low) &&
-                Number.isFinite(c.close),
-            );
-          if (normalized.length > 0) {
-            if (endTime === undefined) {
-              await this.klineStore.seedFromRest(cleanSymbol, resolvedInterval, klines).catch(() => {});
-            }
-            return { symbol: cleanSymbol, interval: resolvedInterval, source: "exchange", candles: normalized };
+                Number.isFinite(c.close) &&
+                (endTime === undefined || c.time <= endTime) &&
+                (startTime === undefined || c.time >= startTime),
+            )
+            .sort((a, b) => a.time - b.time);
+
+          const hasMore =
+            startTime === undefined && endTime !== undefined
+              ? normalized.length >= Math.max(1, limit - 2)
+              : normalized.length > 0;
+
+          if (normalized.length > 0 && endTime === undefined && startTime === undefined) {
+            await this.klineStore.seedFromRest(cleanSymbol, resolvedInterval, klines).catch(() => {});
           }
+
+          if (histKey) {
+            this.setHistoricalCacheEntry(histKey, {
+              candles: normalized,
+              hasMore,
+              source: "exchange",
+            });
+          }
+
+          return {
+            symbol: cleanSymbol,
+            interval: resolvedInterval,
+            source: "exchange" as const,
+            hasMore,
+            candles: normalized,
+          };
         }
       } catch (err: any) {
         this.logger.warn(`[OnDemandKlines] Fetch fallback failed for ${cleanSymbol} ${resolvedInterval}: ${err?.message || err}`);
       }
+
+      return {
+        symbol: cleanSymbol,
+        interval: resolvedInterval,
+        source: "cache" as const,
+        hasMore: true,
+        candles: endTime === undefined ? cacheWindow : [],
+      };
+    };
+
+    if (histKey) {
+      const existingPromise = this.historicalInFlight.get(histKey);
+      if (existingPromise) {
+        return existingPromise;
+      }
+      const inFlight = executeExchangeFetch().finally(() => {
+        this.historicalInFlight.delete(histKey);
+      });
+      this.historicalInFlight.set(histKey, inFlight);
+      return inFlight;
     }
 
-    return {
-      symbol: cleanSymbol,
-      interval: resolvedInterval,
-      source: "cache",
-      candles: cacheWindow,
-    };
+    return executeExchangeFetch();
   }
 
   /**

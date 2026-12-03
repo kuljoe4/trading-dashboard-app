@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, MoreThanOrEqual } from 'typeorm';
+import { Repository, MoreThanOrEqual, LessThanOrEqual, Between } from 'typeorm';
 import { Kline as KlineEntity } from '../models/entities/Kline.entity';
 
 export interface Candle {
@@ -383,7 +383,7 @@ export class KlineStoreService {
    * BOLT OPTIMIZATION: Calculate min/max extremes in a single pass with stable caching for completed candles.
    * This turns O(N) into O(1) for the vast majority of calls and eliminates hot-path string allocations/logging.
    */
-  private parseIntervalToMs(interval: string): number {
+  public parseIntervalToMs(interval: string): number {
     // Robust Defensive Guard: ensure interval is a valid, non-empty string before slicing or parsing
     if (typeof interval !== 'string' || !interval) {
       return 60 * 1000; // default to 1m
@@ -640,6 +640,47 @@ export class KlineStoreService {
       this.logger.error(`Failed to load klines from DB: ${err.message}`);
     }
     return 0;
+  }
+
+  /**
+   * Read-only historical DB query for interactive chart scroll-back pagination.
+   * Never mutates or evicts the hot RAM candle buffer used by live signal evaluation.
+   */
+  async queryHistoricalFromDb(
+    symbol: string,
+    interval: string,
+    count: number,
+    endTime?: number,
+    startTime?: number,
+  ): Promise<Candle[]> {
+    if (interval === '1m') return [];
+    try {
+      const where: any = { symbol, interval };
+      if (startTime !== undefined && endTime !== undefined) {
+        where.time = Between(startTime, endTime);
+      } else if (endTime !== undefined) {
+        where.time = LessThanOrEqual(endTime);
+      } else if (startTime !== undefined) {
+        where.time = MoreThanOrEqual(startTime);
+      }
+      const entities = await this.klineRepository.find({
+        where,
+        order: { time: 'DESC' },
+        take: count,
+      });
+      if (!entities || entities.length === 0) return [];
+      return entities.reverse().map(e => ({
+        time: Number(e.time),
+        open: Number(e.open),
+        high: Number(e.high),
+        low: Number(e.low),
+        close: Number(e.close),
+        volume: Number(e.volume || 0),
+      }));
+    } catch (err: any) {
+      this.logger.warn(`Failed historical DB kline query for ${symbol}/${interval}: ${err?.message || err}`);
+      return [];
+    }
   }
 
   private logPersistError(action: string, symbol: string, interval: string, err: any) {

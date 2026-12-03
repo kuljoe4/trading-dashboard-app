@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
   CandlestickChart,
   ZoomIn,
@@ -12,9 +13,11 @@ import {
   Loader2,
   AlertCircle,
   GitCompareArrows,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { sessionAPI } from '../api/client';
-import { cn } from './ui/primitives';
+import { cn, VisuallyHidden } from './ui/primitives';
 import {
   INTERVAL_MS,
   resolveChartIntervalForStrategy,
@@ -23,6 +26,7 @@ import {
   detectMacdDivConvPattern,
   findNearestCandleIndex,
   buildTradeChartMarkers,
+  mergePrependCandles,
 } from '../utils/candlestickIndicators';
 import { resolveStrategyConfig } from '../utils/strategyConfig.js';
 
@@ -46,11 +50,16 @@ const HEIGHT_STORAGE_KEY = 'trade_candlestick_height_v1';
 const MIN_CHART_HEIGHT = 200;
 const MAX_CHART_HEIGHT = 640;
 
-// Bounded module-level LRU cache (zero memory when unused, eliminates redundant REST calls)
+// Bounded module-level LRU caches (zero memory when unused, eliminates redundant REST calls)
 const KLINE_CACHE_MAX = 24;
+const HISTORY_CHUNK_CACHE_MAX = 24;
+const MAX_RETAINED_CANDLES = 1500;
+const HISTORY_PAGE_LIMIT = 150;
+const HISTORY_PREFETCH_EDGE = 18;
 const LIVE_TTL_MS = 45_000;
 const HIST_TTL_MS = 10 * 60_000;
 const klineCache = new Map();
+const historyChunkCache = new Map();
 
 function getCachedKlines(key, ttlMs) {
   const entry = klineCache.get(key);
@@ -70,6 +79,27 @@ function setCachedKlines(key, data) {
   while (klineCache.size > KLINE_CACHE_MAX) {
     const oldestKey = klineCache.keys().next().value;
     klineCache.delete(oldestKey);
+  }
+}
+
+function getCachedHistoryChunk(key) {
+  const entry = historyChunkCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > HIST_TTL_MS) {
+    historyChunkCache.delete(key);
+    return null;
+  }
+  historyChunkCache.delete(key);
+  historyChunkCache.set(key, entry);
+  return entry;
+}
+
+function setCachedHistoryChunk(key, data) {
+  if (historyChunkCache.has(key)) historyChunkCache.delete(key);
+  historyChunkCache.set(key, { ...data, ts: Date.now() });
+  while (historyChunkCache.size > HISTORY_CHUNK_CACHE_MAX) {
+    const oldestKey = historyChunkCache.keys().next().value;
+    historyChunkCache.delete(oldestKey);
   }
 }
 
@@ -315,10 +345,19 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState(true);
+  const [historyNotice, setHistoryNotice] = useState(null);
 
-  // Height customization (persisted)
+  // Height customization (persisted) & responsive fullscreen mode
   const [chartHeight, setChartHeight] = useState(() => readStoredHeight(defaultHeight));
   const [isResizing, setIsResizing] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenEntered, setFullscreenEntered] = useState(false);
+  const [fullscreenBoxHeight, setFullscreenBoxHeight] = useState(() =>
+    typeof window !== 'undefined' ? Math.max(320, window.innerHeight - 160) : 540
+  );
+  const activeChartHeight = isFullscreen ? fullscreenBoxHeight : chartHeight;
 
   // Clean visibility toggles
   const [disabledOverlays, setDisabledOverlays] = useState(() => ({}));
@@ -350,9 +389,22 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   const scaleRef = useRef(null);
   const viewRangeRef = useRef(viewRange);
   viewRangeRef.current = viewRange;
+  const viewRangeRafRef = useRef(0);
+  const pendingViewRangeRef = useRef(null);
   const hoverStateRef = useRef({ active: false, idx: -1, x: 0, y: 0 });
   const rafIdRef = useRef(0);
   const dragRef = useRef({ active: false, startX: 0, origStart: 0, origEnd: 0, origSlotW: 8 });
+  const loadingMoreRef = useRef(false);
+  loadingMoreRef.current = loadingMore;
+  const hasMoreHistoryRef = useRef(true);
+  hasMoreHistoryRef.current = hasMoreHistory;
+  const userNavigatedRef = useRef(false);
+  const historyAbortRef = useRef(null);
+  const historyInFlightKeyRef = useRef('');
+  const historyCooldownUntilRef = useRef(0);
+  const pendingResetKeyRef = useRef('');
+  const appliedResetKeyRef = useRef('');
+  const lastSeriesPairRef = useRef('');
   const touchGestureRef = useRef({
     mode: 'idle', // 'idle' | 'undecided' | 'pan' | 'pinch' | 'scroll' | 'crosshair'
     startX: 0,
@@ -418,13 +470,36 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   anchorPriceRef.current =
     Number.isFinite(livePriceCandidate) && livePriceCandidate > 0 ? livePriceCandidate : undefined;
 
+  const seriesSessionKey = `${cleanSymbol}|${interval}|${endTime || 'live'}|${fetchLimit}|${refreshTick}`;
+  const seriesSessionKeyRef = useRef(seriesSessionKey);
+  seriesSessionKeyRef.current = seriesSessionKey;
+
   // On-demand kline fetch with bounded LRU cache & AbortController (strictly primitive deps — ZERO tick loops!)
   useEffect(() => {
+    historyAbortRef.current?.abort();
+    historyAbortRef.current = null;
+    historyInFlightKeyRef.current = '';
+    historyCooldownUntilRef.current = 0;
+    userNavigatedRef.current = false;
+    pendingViewRangeRef.current = null;
+    if (viewRangeRafRef.current) {
+      cancelAnimationFrame(viewRangeRafRef.current);
+      viewRangeRafRef.current = 0;
+    }
+    setLoadingMore(false);
+    setHasMoreHistory(true);
+    setHistoryNotice(null);
+
     if (!cleanSymbol || cleanSymbol === '---') {
+      lastSeriesPairRef.current = '';
       setRawCandles([]);
       setLoading(false);
-      return;
+      return undefined;
     }
+
+    const pairKey = `${cleanSymbol}|${interval}|${endTime || 'live'}`;
+    const isPairChange = lastSeriesPairRef.current !== pairKey;
+    lastSeriesPairRef.current = pairKey;
 
     const bucketEnd = endTime ? Math.floor(endTime / 60_000) : 'live';
     const cacheKey = `${cleanSymbol}|${interval}|${fetchLimit}|${bucketEnd}`;
@@ -433,12 +508,19 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     if (refreshTick === 0) {
       const cached = getCachedKlines(cacheKey, ttl);
       if (cached && Array.isArray(cached.candles) && cached.candles.length > 0) {
+        pendingResetKeyRef.current = seriesSessionKey;
+        appliedResetKeyRef.current = '';
         setRawCandles(cached.candles);
         setSource(cached.source || 'cache');
+        setHasMoreHistory(cached.hasMore !== false);
         setLoading(false);
         setError(null);
-        return;
+        return undefined;
       }
+    }
+
+    if (isPairChange) {
+      setRawCandles([]);
     }
 
     const controller = new AbortController();
@@ -464,9 +546,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         // Unwrap Axios response envelope cleanly (res.data) while supporting direct payloads
         const payload = res?.data && typeof res.data === 'object' ? res.data : res;
         const list = Array.isArray(payload?.candles) ? payload.candles : [];
+        const hasMore = payload?.hasMore !== false;
         if (list.length > 0) {
-          setCachedKlines(cacheKey, { candles: list, source: payload?.source || 'cache' });
+          setCachedKlines(cacheKey, { candles: list, source: payload?.source || 'cache', hasMore });
         }
+        pendingResetKeyRef.current = seriesSessionKey;
+        appliedResetKeyRef.current = '';
+        setHasMoreHistory(hasMore);
         setRawCandles(list);
         setSource(payload?.source || 'cache');
         setLoading(false);
@@ -487,8 +573,9 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     return () => {
       active = false;
       controller.abort();
+      historyAbortRef.current?.abort();
     };
-  }, [cleanSymbol, interval, isHistorical, endTime, fetchLimit, refreshTick]);
+  }, [cleanSymbol, interval, isHistorical, endTime, fetchLimit, refreshTick, seriesSessionKey]);
 
   // Smooth zero-network live last-candle tick sync (keeps rightmost candle moving like Binance without refetching)
   const liveTickPrice = !isHistorical
@@ -620,7 +707,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
   // Clean trade/snapshot price levels & directional markers (keyed on stable primitives, not volatile refs)
   const markers = useMemo(
-    () => buildTradeChartMarkers({ trade, opp, candles }),
+    () => {
+      const built = buildTradeChartMarkers({ trade, opp, candles });
+      return {
+        ...built,
+        sortedLevels: [...built.levels].sort((a, b) => b.price - a.price),
+      };
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       candles,
@@ -672,36 +765,234 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     return { start: Math.max(0, n - 75), end: n - 1 };
   }, []);
 
-  // Only reset pan/zoom when the actual candle dataset identity changes (NEVER on live tick updates!)
-  const datasetIdentity =
-    rawCandles.length > 0
-      ? `${cleanSymbol}|${interval}|${rawCandles.length}|${rawCandles[0].time}|${rawCandles[rawCandles.length - 1].time}`
-      : `${cleanSymbol}|${interval}|0`;
-
   const markersPinsRef = useRef(markers.pins);
   markersPinsRef.current = markers.pins;
   const rawCandlesRef = useRef(rawCandles);
   rawCandlesRef.current = rawCandles;
 
+  // Reset pan/zoom ONLY for primary dataset loads (NEVER on historical prepends or live tick updates)
   useEffect(() => {
-    setViewRange(computeDefaultRange(rawCandlesRef.current, markersPinsRef.current));
-    hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
-  }, [datasetIdentity, computeDefaultRange]);
+    if (rawCandles.length === 0) {
+      setViewRange({ start: 0, end: 0 });
+      hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
+      return;
+    }
+    if (
+      pendingResetKeyRef.current === seriesSessionKey &&
+      appliedResetKeyRef.current !== seriesSessionKey
+    ) {
+      appliedResetKeyRef.current = seriesSessionKey;
+      setViewRange(computeDefaultRange(rawCandles, markersPinsRef.current));
+      hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
+    }
+  }, [rawCandles, seriesSessionKey, computeDefaultRange]);
 
-  // Observe container width for crisp HiDPI rendering
+  // Smooth RAF-coalesced viewRange updater so 120Hz trackpad/drag/pinch never queues redundant renders
+  const commitViewRange = useCallback((nextOrUpdater) => {
+    const base = pendingViewRangeRef.current || viewRangeRef.current;
+    const computed = typeof nextOrUpdater === 'function' ? nextOrUpdater(base) : nextOrUpdater;
+    if (!computed) return;
+    if (computed.start === base.start && computed.end === base.end) return;
+    pendingViewRangeRef.current = computed;
+    if (viewRangeRafRef.current) return;
+    viewRangeRafRef.current = requestAnimationFrame(() => {
+      viewRangeRafRef.current = 0;
+      const next = pendingViewRangeRef.current;
+      pendingViewRangeRef.current = null;
+      if (!next) return;
+      setViewRange((prev) =>
+        prev.start === next.start && prev.end === next.end ? prev : next
+      );
+    });
+  }, []);
+
+  // Auto-fade transient history boundary notices
+  useEffect(() => {
+    if (!historyNotice) return undefined;
+    const timer = window.setTimeout(() => setHistoryNotice(null), 3200);
+    return () => clearTimeout(timer);
+  }, [historyNotice]);
+
+  // On-demand historical left-scroll pagination with deduplication, bounded memory, and zero visual jump
+  const loadOlderCandles = useCallback(() => {
+    if (!cleanSymbol || cleanSymbol === '---') return;
+    if (loadingMoreRef.current || !hasMoreHistoryRef.current) return;
+    const currentList = rawCandlesRef.current;
+    if (!Array.isArray(currentList) || currentList.length === 0) return;
+    if (currentList.length >= MAX_RETAINED_CANDLES) {
+      setHasMoreHistory(false);
+      setHistoryNotice(`Loaded max ${MAX_RETAINED_CANDLES.toLocaleString()} bars`);
+      return;
+    }
+    if (Date.now() < historyCooldownUntilRef.current) return;
+
+    const earliestTime = Number(currentList[0]?.time);
+    if (!Number.isFinite(earliestTime) || earliestTime <= 0) return;
+    const cursorEndTime = earliestTime - 1;
+    const reqSessionKey = seriesSessionKeyRef.current;
+    const reqKey = `${cleanSymbol}|${interval}|${cursorEndTime}`;
+    if (historyInFlightKeyRef.current === reqKey) return;
+
+    const applyOlderBatch = (olderList, batchHasMore, rateLimited = false) => {
+      if (seriesSessionKeyRef.current !== reqSessionKey) return;
+      if (rateLimited) {
+        historyCooldownUntilRef.current = Date.now() + 4000;
+        setHistoryNotice('Rate limit pause — try again shortly');
+        return;
+      }
+
+      const prevRaw = rawCandlesRef.current;
+      const { candles: merged, addedCount, reachedCap } = mergePrependCandles(
+        olderList,
+        prevRaw,
+        MAX_RETAINED_CANDLES
+      );
+
+      if (addedCount > 0) {
+        viewRangeRef.current = {
+          start: viewRangeRef.current.start + addedCount,
+          end: viewRangeRef.current.end + addedCount,
+        };
+        if (pendingViewRangeRef.current) {
+          pendingViewRangeRef.current = {
+            start: pendingViewRangeRef.current.start + addedCount,
+            end: pendingViewRangeRef.current.end + addedCount,
+          };
+        }
+        if (dragRef.current.active) {
+          dragRef.current.origStart += addedCount;
+          dragRef.current.origEnd += addedCount;
+        }
+        if (touchGestureRef.current.mode === 'pan' || touchGestureRef.current.mode === 'pinch') {
+          touchGestureRef.current.origStart += addedCount;
+          touchGestureRef.current.origEnd += addedCount;
+        }
+        if (hoverStateRef.current.active && hoverStateRef.current.idx >= 0) {
+          hoverStateRef.current.idx += addedCount;
+        }
+        setRawCandles(merged);
+        setViewRange((prev) => ({
+          start: Math.max(0, prev.start + addedCount),
+          end: Math.min(merged.length - 1, prev.end + addedCount),
+        }));
+      }
+
+      if (reachedCap) {
+        setHasMoreHistory(false);
+        setHistoryNotice(`Loaded max ${MAX_RETAINED_CANDLES.toLocaleString()} bars`);
+      } else if (batchHasMore === false || addedCount === 0) {
+        setHasMoreHistory(false);
+        setHistoryNotice('Start of available history');
+      } else {
+        historyCooldownUntilRef.current = Date.now() + 350;
+        setHasMoreHistory(true);
+      }
+    };
+
+    const cachedChunk = getCachedHistoryChunk(reqKey);
+    if (cachedChunk) {
+      applyOlderBatch(cachedChunk.candles, cachedChunk.hasMore, false);
+      return;
+    }
+
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    historyInFlightKeyRef.current = reqKey;
+    setLoadingMore(true);
+    setHistoryNotice(null);
+
+    sessionAPI
+      .getKlines(
+        {
+          symbol: cleanSymbol,
+          interval,
+          limit: HISTORY_PAGE_LIMIT,
+          endTime: cursorEndTime,
+        },
+        { signal: controller.signal }
+      )
+      .then((res) => {
+        if (controller.signal.aborted || seriesSessionKeyRef.current !== reqSessionKey) return;
+        const payload = res?.data && typeof res.data === 'object' ? res.data : res;
+        const olderList = Array.isArray(payload?.candles) ? payload.candles : [];
+        const more =
+          payload?.hasMore !== undefined
+            ? Boolean(payload.hasMore)
+            : olderList.length >= HISTORY_PAGE_LIMIT - 2;
+        const rateLimited = Boolean(payload?.rateLimited);
+        if (!rateLimited) {
+          setCachedHistoryChunk(reqKey, { candles: olderList, hasMore: more });
+        }
+        applyOlderBatch(olderList, more, rateLimited);
+      })
+      .catch((err) => {
+        if (
+          controller.signal.aborted ||
+          err?.name === 'AbortError' ||
+          err?.name === 'CanceledError' ||
+          err?.code === 'ERR_CANCELED'
+        ) {
+          return;
+        }
+        historyCooldownUntilRef.current = Date.now() + 2500;
+        setHistoryNotice('Unable to load earlier candles');
+      })
+      .finally(() => {
+        if (historyInFlightKeyRef.current === reqKey) {
+          historyInFlightKeyRef.current = '';
+        }
+        if (seriesSessionKeyRef.current === reqSessionKey) {
+          setLoadingMore(false);
+        }
+      });
+  }, [cleanSymbol, interval]);
+
+  const loadOlderCandlesRef = useRef(loadOlderCandles);
+  loadOlderCandlesRef.current = loadOlderCandles;
+
+  // Prefetch older candles seamlessly whenever user pans/zooms near the left edge
+  useEffect(() => {
+    if (!userNavigatedRef.current) return;
+    if (loading || loadingMore || !hasMoreHistory) return;
+    const n = rawCandles.length;
+    if (n === 0 || n >= MAX_RETAINED_CANDLES) return;
+    const visCount = Math.max(1, viewRange.end - viewRange.start + 1);
+    const prefetchEdge = Math.min(HISTORY_PREFETCH_EDGE, Math.max(6, Math.round(visCount * 0.25)));
+    if (viewRange.start <= prefetchEdge) {
+      loadOlderCandles();
+    }
+  }, [viewRange.start, viewRange.end, rawCandles.length, loading, loadingMore, hasMoreHistory, loadOlderCandles]);
+
+  // Smooth fullscreen open entrance transition
+  useEffect(() => {
+    if (!isFullscreen) {
+      setFullscreenEntered(false);
+      return undefined;
+    }
+    const id = requestAnimationFrame(() => setFullscreenEntered(true));
+    return () => cancelAnimationFrame(id);
+  }, [isFullscreen]);
+
+  // Observe container width & live fullscreen viewport height for crisp HiDPI rendering
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el) return undefined;
     const measure = () => {
-      const w = Math.floor(el.getBoundingClientRect().width);
-      if (w > 0) setContainerWidth(w);
+      const rect = el.getBoundingClientRect();
+      const w = Math.floor(rect.width);
+      const h = Math.floor(rect.height);
+      if (w > 0) setContainerWidth((prev) => (prev === w ? prev : w));
+      if (isFullscreen && h >= MIN_CHART_HEIGHT) {
+        setFullscreenBoxHeight((prev) => (prev === h ? prev : h));
+      }
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [isFullscreen, fullscreenEntered]);
 
   const updateHeight = useCallback((nextPx) => {
     const clamped = Math.max(MIN_CHART_HEIGHT, Math.min(MAX_CHART_HEIGHT, Math.round(nextPx)));
@@ -762,7 +1053,8 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     (factor, anchorIdxOverride = null) => {
       const n = candles.length;
       if (n < 10) return;
-      setViewRange((prev) => {
+      userNavigatedRef.current = true;
+      commitViewRange((prev) => {
         const curSpan = Math.max(12, prev.end - prev.start + 1);
         const nextSpan = Math.max(16, Math.min(n, Math.round(curSpan * factor)));
         const anchor =
@@ -782,13 +1074,22 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           start = 0;
           end = Math.min(n - 1, nextSpan - 1);
         }
+        if (start <= HISTORY_PREFETCH_EDGE) {
+          loadOlderCandlesRef.current?.();
+        }
         return { start, end };
       });
     },
-    [candles.length]
+    [candles.length, commitViewRange]
   );
 
   const handleResetView = useCallback(() => {
+    userNavigatedRef.current = false;
+    pendingViewRangeRef.current = null;
+    if (viewRangeRafRef.current) {
+      cancelAnimationFrame(viewRangeRafRef.current);
+      viewRangeRafRef.current = 0;
+    }
     setViewRange(computeDefaultRange(candles, markers.pins));
   }, [candles, markers.pins, computeDefaultRange]);
 
@@ -801,12 +1102,12 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     const padTop = 18;
     const padBottom = 26;
     const oscGap = hasOscillator ? 14 : 0;
-    const oscHeight = hasOscillator ? Math.max(48, Math.min(76, Math.round(chartHeight * 0.22))) : 0;
+    const oscHeight = hasOscillator ? Math.max(48, Math.min(96, Math.round(activeChartHeight * 0.22))) : 0;
     const plotW = Math.max(80, containerWidth - padLeft - padRight);
-    const priceH = Math.max(90, chartHeight - padTop - padBottom - oscGap - oscHeight);
+    const priceH = Math.max(90, activeChartHeight - padTop - padBottom - oscGap - oscHeight);
     const oscTop = padTop + priceH + oscGap;
     return { padLeft, padRight, padTop, padBottom, plotW, priceH, oscTop, oscHeight };
-  }, [containerWidth, chartHeight, hasOscillator]);
+  }, [containerWidth, activeChartHeight, hasOscillator]);
 
   // Direct DOM updater for 60fps Binance top-of-chart OHLCV + Indicator stats overlay (0 React re-renders)
   const updateStatsOverlayDOM = useCallback(
@@ -904,7 +1205,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const targetW = Math.floor(containerWidth * dpr);
-    const targetH = Math.floor(chartHeight * dpr);
+    const targetH = Math.floor(activeChartHeight * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
@@ -914,7 +1215,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     if (!ctx) return;
     ctx.save();
     ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, containerWidth, chartHeight);
+    ctx.clearRect(0, 0, containerWidth, activeChartHeight);
 
     const hv = hoverStateRef.current;
     if (!hv.active || hv.idx < sc.start || hv.idx > sc.end) {
@@ -994,7 +1295,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     ctx.fillText(timeStr, tx + tw / 2, ty + 8.5);
 
     ctx.restore();
-  }, [candles, containerWidth, chartHeight, hasOscillator]);
+  }, [candles, containerWidth, activeChartHeight, hasOscillator]);
 
   // Paint Base Canvas Layer (Grid, Volume, Indicators, Candles, Last Price Line, Markers, Oscillator)
   useEffect(() => {
@@ -1002,15 +1303,19 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     if (!canvas || containerWidth <= 0 || candles.length === 0) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.floor(containerWidth * dpr);
-    canvas.height = Math.floor(chartHeight * dpr);
+    const targetW = Math.floor(containerWidth * dpr);
+    const targetH = Math.floor(activeChartHeight * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.fillStyle = BINANCE_BG;
-    ctx.fillRect(0, 0, containerWidth, chartHeight);
+    ctx.fillRect(0, 0, containerWidth, activeChartHeight);
 
     const { padLeft, padRight, padTop, plotW, priceH, oscTop, oscHeight } = layout;
     const n = candles.length;
@@ -1323,7 +1628,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     if (showMarkers && markers.levels.length > 0) {
       const placedBadgeYs = [];
       if (lastBar) placedBadgeYs.push(yOf(lastBar.close));
-      const sortedLevels = [...markers.levels].sort((a, b) => b.price - a.price);
+      const sortedLevels = markers.sortedLevels || markers.levels;
 
       for (let i = 0; i < sortedLevels.length; i++) {
         const lv = sortedLevels[i];
@@ -1637,7 +1942,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   }, [
     candles,
     containerWidth,
-    chartHeight,
+    activeChartHeight,
     layout,
     viewRange,
     indicators,
@@ -1651,6 +1956,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     trade?.pnl,
     updateStatsOverlayDOM,
     paintOverlay,
+    isFullscreen,
   ]);
 
   // Sync imperative top stats overlay immediately when candles, indicators, or oscillator pane mount/change
@@ -1660,10 +1966,11 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     updateStatsOverlayDOM(hv.active ? hv.idx : candles.length - 1);
   }, [candles, indicators, showDivConv, showOscillator, updateStatsOverlayDOM]);
 
-  // Cancel pending RAF on unmount
+  // Cancel pending RAFs on unmount
   useEffect(() => {
     return () => {
       if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+      if (viewRangeRafRef.current) cancelAnimationFrame(viewRangeRafRef.current);
     };
   }, []);
 
@@ -1711,24 +2018,26 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       const localY = e.clientY - rect.top;
 
       if (dragRef.current.active) {
+        userNavigatedRef.current = true;
         const dx = e.clientX - dragRef.current.startX;
         const barsDelta = Math.round(-dx / Math.max(2, dragRef.current.origSlotW));
         let nextStart = dragRef.current.origStart + barsDelta;
         let nextEnd = dragRef.current.origEnd + barsDelta;
-        if (nextStart < 0) {
+        if (nextStart <= 0) {
           nextEnd -= nextStart;
           nextStart = 0;
+          if (barsDelta <= 0) loadOlderCandlesRef.current?.();
         }
         if (nextEnd >= n) {
           nextStart -= nextEnd - (n - 1);
           nextEnd = n - 1;
         }
         nextStart = Math.max(0, nextStart);
-        setViewRange({ start: nextStart, end: Math.min(n - 1, nextEnd) });
+        commitViewRange({ start: nextStart, end: Math.min(n - 1, nextEnd) });
       }
 
       const relX = localX - sc.padLeft;
-      if (relX >= 0 && relX <= sc.plotW && localY >= 0 && localY <= chartHeight) {
+      if (relX >= 0 && relX <= sc.plotW && localY >= 0 && localY <= activeChartHeight) {
         const idx = Math.max(
           sc.start,
           Math.min(sc.end, sc.start + Math.floor(relX / Math.max(0.5, sc.slotW)))
@@ -1739,7 +2048,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       }
       scheduleHoverFrame();
     },
-    [chartHeight, scheduleHoverFrame]
+    [activeChartHeight, commitViewRange, scheduleHoverFrame]
   );
 
   const handleMouseUp = useCallback(() => {
@@ -1768,7 +2077,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       const localX = clientX - rect.left;
       const localY = clientY - rect.top;
       const relX = localX - sc.padLeft;
-      if (relX >= 0 && relX <= sc.plotW && localY >= 0 && localY <= chartHeight) {
+      if (relX >= 0 && relX <= sc.plotW && localY >= 0 && localY <= activeChartHeight) {
         const idx = Math.max(
           sc.start,
           Math.min(sc.end, sc.start + Math.floor(relX / Math.max(0.5, sc.slotW)))
@@ -1853,6 +2162,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           startPinch(t1, t2);
           return;
         }
+        userNavigatedRef.current = true;
         const currDist = Math.max(12, getTouchDist(t1, t2));
         const currMidX = (t1.clientX + t2.clientX) / 2;
         const origSpan = Math.max(12, g.origEnd - g.origStart + 1);
@@ -1867,11 +2177,12 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           nextEnd = n - 1;
           nextStart = Math.max(0, nextEnd - nextSpan + 1);
         }
-        if (nextStart < 0) {
+        if (nextStart <= 0) {
           nextStart = 0;
           nextEnd = Math.min(n - 1, nextSpan - 1);
+          loadOlderCandlesRef.current?.();
         }
-        setViewRange({ start: nextStart, end: nextEnd });
+        commitViewRange({ start: nextStart, end: nextEnd });
         return;
       }
 
@@ -1905,19 +2216,21 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
         if (g.mode === 'pan') {
           e.preventDefault();
+          userNavigatedRef.current = true;
           const barsDelta = Math.round(-dx / Math.max(2, g.origSlotW));
           let nextStart = g.origStart + barsDelta;
           let nextEnd = g.origEnd + barsDelta;
-          if (nextStart < 0) {
+          if (nextStart <= 0) {
             nextEnd -= nextStart;
             nextStart = 0;
+            if (barsDelta <= 0) loadOlderCandlesRef.current?.();
           }
           if (nextEnd >= n) {
             nextStart -= nextEnd - (n - 1);
             nextEnd = n - 1;
           }
           nextStart = Math.max(0, nextStart);
-          setViewRange({ start: nextStart, end: Math.min(n - 1, nextEnd) });
+          commitViewRange({ start: nextStart, end: Math.min(n - 1, nextEnd) });
         }
       }
     };
@@ -1987,13 +2300,15 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       // Horizontal 2-finger trackpad scroll -> smooth horizontal pan
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 1.5) {
         e.preventDefault();
+        userNavigatedRef.current = true;
         const barsDelta = Math.sign(e.deltaX) * Math.max(1, Math.round(Math.abs(e.deltaX) / Math.max(4, sc.slotW)));
-        setViewRange((prev) => {
+        commitViewRange((prev) => {
           let nextStart = prev.start + barsDelta;
           let nextEnd = prev.end + barsDelta;
-          if (nextStart < 0) {
+          if (nextStart <= 0) {
             nextEnd -= nextStart;
             nextStart = 0;
+            if (barsDelta < 0) loadOlderCandlesRef.current?.();
           }
           if (nextEnd >= n) {
             nextStart -= nextEnd - (n - 1);
@@ -2022,18 +2337,21 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       canvas.removeEventListener('touchcancel', onTouchEnd);
       canvas.removeEventListener('wheel', onWheel);
     };
-  }, [hasCanvasMounted, chartHeight]);
+  }, [hasCanvasMounted, activeChartHeight, isFullscreen, commitViewRange]);
 
-  return (
+  const chartContent = (
     <div
       className={cn(
-        'rounded-xl border border-[#2b3139] bg-[#0b0e11] overflow-hidden shadow-md select-none min-w-0',
+        'bg-[#0b0e11] overflow-hidden shadow-md select-none min-w-0 transition-all duration-200',
+        isFullscreen
+          ? 'flex-1 min-h-0 flex flex-col rounded-none sm:rounded-xl border-0 sm:border sm:border-[#2b3139]'
+          : 'rounded-xl border border-[#2b3139]',
         className
       )}
       data-testid="trade-candlestick-chart"
     >
       {/* Compact Binance-style Header Toolbar */}
-      <div className="px-2.5 sm:px-3 py-1.5 border-b border-[#1e2329] bg-[#161a1e] flex items-center justify-between gap-2 flex-wrap min-w-0">
+      <div className="px-2.5 sm:px-3 py-1.5 border-b border-[#1e2329] bg-[#161a1e] flex items-center justify-between gap-2 flex-wrap min-w-0 shrink-0">
         <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1 sm:flex-initial">
           <div className="flex items-center gap-1.5 min-w-0">
             <CandlestickChart size={14} className="text-[#f0b90b] shrink-0" />
@@ -2063,20 +2381,37 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
               ))}
             </div>
           </div>
-          {onClose && (
+          <div className="flex items-center gap-1 sm:hidden shrink-0">
             <button
               type="button"
-              onClick={onClose}
-              className="sm:hidden p-1 rounded-md border border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139] transition-colors cursor-pointer shrink-0"
-              aria-label="Close chart"
-              title="Hide chart"
+              onClick={() => setIsFullscreen((v) => !v)}
+              className={cn(
+                'p-1 rounded-md border transition-colors cursor-pointer shrink-0',
+                isFullscreen
+                  ? 'bg-[#f0b90b]/15 border-[#f0b90b]/45 text-[#f0b90b]'
+                  : 'border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139]'
+              )}
+              aria-label="Toggle full screen chart view"
+              aria-pressed={isFullscreen}
+              title={isFullscreen ? 'Exit full screen' : 'Full screen chart'}
             >
-              <X size={13} />
+              {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
-          )}
+            {onClose && !isFullscreen && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1 rounded-md border border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139] transition-colors cursor-pointer shrink-0"
+                aria-label="Close chart"
+                title="Hide chart"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Right Controls: Markers · Div/Conv · Height Presets · Zoom · Refresh · Close */}
+        {/* Right Controls: Markers · Div/Conv · Height Presets · Zoom · Refresh · Fullscreen · Close */}
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
@@ -2117,31 +2452,33 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             <span>Div/Conv</span>
           </button>
 
-          <div
-            className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5"
-            role="group"
-            aria-label="Chart height"
-          >
-            {HEIGHT_PRESETS.map((preset) => {
-              const isSelected = Math.abs(chartHeight - preset.px) <= 18;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => updateHeight(preset.px)}
-                  className={cn(
-                    'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
-                    isSelected
-                      ? 'bg-[#2b3139] text-[#eaecef]'
-                      : 'text-[#848e9c] hover:text-[#eaecef]'
-                  )}
-                  title={`Set chart height to ${preset.px}px`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-          </div>
+          {!isFullscreen && (
+            <div
+              className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5"
+              role="group"
+              aria-label="Chart height"
+            >
+              {HEIGHT_PRESETS.map((preset) => {
+                const isSelected = Math.abs(chartHeight - preset.px) <= 18;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => updateHeight(preset.px)}
+                    className={cn(
+                      'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+                      isSelected
+                        ? 'bg-[#2b3139] text-[#eaecef]'
+                        : 'text-[#848e9c] hover:text-[#eaecef]'
+                    )}
+                    title={`Set chart height to ${preset.px}px`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5">
             <button
@@ -2182,7 +2519,24 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             </button>
           </div>
 
-          {onClose && (
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            data-testid="chart-fullscreen-toggle"
+            className={cn(
+              'hidden sm:inline-flex items-center justify-center p-1 rounded-md border transition-colors cursor-pointer',
+              isFullscreen
+                ? 'bg-[#f0b90b]/15 border-[#f0b90b]/45 text-[#f0b90b]'
+                : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139]'
+            )}
+            aria-label="Toggle full screen chart view"
+            aria-pressed={isFullscreen}
+            title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen chart'}
+          >
+            {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+          </button>
+
+          {onClose && !isFullscreen && (
             <button
               type="button"
               onClick={onClose}
@@ -2199,7 +2553,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       {/* Dedicated Non-Overlapping Binance OHLCV + Strategy Indicator Stats Band (never overlaps top candles!) */}
       {candles.length > 0 && (
         <div
-          className="px-2.5 sm:px-3 py-1.5 border-b border-[#1e2329]/80 bg-[#0b0e11] flex flex-col gap-1 text-[10px] leading-tight font-mono tabular-nums"
+          className="px-2.5 sm:px-3 py-1.5 border-b border-[#1e2329]/80 bg-[#0b0e11] flex flex-col gap-1 text-[10px] leading-tight font-mono tabular-nums shrink-0"
           data-testid="kline-stats-overlay"
         >
           {/* Row 1: Timestamp · Open · High · Low · Close · Change · Amplitude · Vol
@@ -2321,11 +2675,11 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       )}
 
       {/* Dual-Canvas Chart Viewport with Generous All-Around Space */}
-      <div className="px-1.5 sm:px-2 py-1 bg-[#0b0e11]">
+      <div className={cn('px-1.5 sm:px-2 py-1 bg-[#0b0e11]', isFullscreen && 'flex-1 min-h-0 flex flex-col')}>
         <div
           ref={containerRef}
-          className="relative w-full bg-[#0b0e11]"
-          style={{ height: `${chartHeight}px` }}
+          className={cn('relative w-full bg-[#0b0e11]', isFullscreen && 'flex-1 min-h-[240px]')}
+          style={isFullscreen ? undefined : { height: `${chartHeight}px` }}
         >
           {loading && candles.length === 0 ? (
             <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs font-mono text-[#848e9c]">
@@ -2346,17 +2700,33 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             </div>
           ) : (
             <>
+              {/* Non-blocking On-Demand Left-Scroll History Indicator */}
+              {(loadingMore || historyNotice) && (
+                <div
+                  data-testid="chart-history-status"
+                  className="pointer-events-none absolute top-2 left-4 z-10 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-[#2b3139]/90 bg-[#161a1e]/90 backdrop-blur-xs text-[9.5px] font-mono text-[#eaecef] shadow-sm transition-opacity duration-200"
+                >
+                  {loadingMore ? (
+                    <>
+                      <Loader2 size={10} className="animate-spin text-[#f0b90b]" />
+                      <span>Loading earlier candles…</span>
+                    </>
+                  ) : (
+                    <span className="text-[#848e9c]">{historyNotice}</span>
+                  )}
+                </div>
+              )}
               {/* Layer 1: Static Candles, Indicators, Volume & Markers */}
               <canvas
                 ref={baseCanvasRef}
                 className="block absolute inset-0 w-full h-full pointer-events-none"
-                style={{ width: '100%', height: `${chartHeight}px` }}
+                style={isFullscreen ? { width: '100%', height: '100%' } : { width: '100%', height: `${activeChartHeight}px` }}
               />
               {/* Layer 2: 60fps RAF Crosshair + Axis Price/Time Pills + Native Touch Pan/Pinch Gestures */}
               <canvas
                 ref={overlayCanvasRef}
                 className="block absolute inset-0 w-full h-full cursor-crosshair touch-pan-y"
-                style={{ width: '100%', height: `${chartHeight}px` }}
+                style={isFullscreen ? { width: '100%', height: '100%' } : { width: '100%', height: `${activeChartHeight}px` }}
                 onMouseDown={handleMouseDown}
                 onMouseMove={handleMouseMove}
                 onMouseUp={handleMouseUp}
@@ -2369,29 +2739,70 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         </div>
       </div>
 
-      {/* Bottom Smooth Height Drag-Resize Handle */}
-      <div
-        onMouseDown={handleResizeStart}
-        onTouchStart={handleResizeStart}
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label="Drag to resize chart height"
-        title="Drag vertically to customize chart height"
-        className={cn(
-          'px-3 py-1 border-t border-[#1e2329] bg-[#161a1e] flex items-center justify-between text-[9.5px] font-mono text-[#848e9c] cursor-ns-resize transition-colors hover:bg-[#1e2329]',
-          isResizing && 'bg-[#f0b90b]/15 text-[#f0b90b]'
-        )}
-      >
-        <span className="truncate">
-          {candles.length} bars · {source || 'cache'} · Drag pan · Pinch / Shift+Scroll zoom
-        </span>
-        <span className="inline-flex items-center gap-1 shrink-0 ml-2">
-          <GripHorizontal size={12} />
-          <span className="tabular-nums">{chartHeight}px</span>
-        </span>
-      </div>
+      {/* Bottom Smooth Height Drag-Resize Handle / Fullscreen Footer */}
+      {isFullscreen ? (
+        <div className="px-3 py-1.5 border-t border-[#1e2329] bg-[#161a1e] flex items-center justify-between text-[9.5px] font-mono text-[#848e9c] shrink-0">
+          <span className="truncate">
+            {candles.length} bars · {source || 'cache'} · Drag pan left for older history · Pinch / Shift+Scroll zoom
+          </span>
+          <span className="inline-flex items-center gap-2 shrink-0 ml-2">
+            <span className="hidden sm:inline text-[#848e9c]/80">Esc to exit</span>
+            <span className="tabular-nums">{activeChartHeight}px</span>
+          </span>
+        </div>
+      ) : (
+        <div
+          onMouseDown={handleResizeStart}
+          onTouchStart={handleResizeStart}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Drag to resize chart height"
+          title="Drag vertically to customize chart height"
+          className={cn(
+            'px-3 py-1 border-t border-[#1e2329] bg-[#161a1e] flex items-center justify-between text-[9.5px] font-mono text-[#848e9c] cursor-ns-resize transition-colors hover:bg-[#1e2329]',
+            isResizing && 'bg-[#f0b90b]/15 text-[#f0b90b]'
+          )}
+        >
+          <span className="truncate">
+            {candles.length} bars · {source || 'cache'} · Drag pan · Pinch / Shift+Scroll zoom
+          </span>
+          <span className="inline-flex items-center gap-1 shrink-0 ml-2">
+            <GripHorizontal size={12} />
+            <span className="tabular-nums">{chartHeight}px</span>
+          </span>
+        </div>
+      )}
     </div>
   );
+
+  if (isFullscreen) {
+    return (
+      <Dialog.Root open={isFullscreen} onOpenChange={setIsFullscreen}>
+        <Dialog.Portal>
+          <Dialog.Overlay
+            className={cn(
+              'fixed inset-0 z-[10119] bg-black/80 backdrop-blur-sm transition-opacity duration-200',
+              fullscreenEntered ? 'opacity-100' : 'opacity-0'
+            )}
+          />
+          <Dialog.Content
+            aria-describedby={undefined}
+            className={cn(
+              'fixed inset-0 z-[10120] p-0 sm:p-3 md:p-4 flex flex-col focus:outline-none transition-[opacity,transform] duration-200 ease-out',
+              fullscreenEntered ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.985]'
+            )}
+          >
+            <VisuallyHidden>
+              <Dialog.Title>{cleanSymbol || 'Chart'} Fullscreen Candlestick Chart</Dialog.Title>
+            </VisuallyHidden>
+            {chartContent}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    );
+  }
+
+  return chartContent;
 });
 
 export default TradeCandlestickChart;

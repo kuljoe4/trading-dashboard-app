@@ -1692,6 +1692,8 @@ export class TradingSessionService implements OnApplicationShutdown {
       variant_opportunities: this.lastVariantScannerResults,
       activeWindows: this.getActiveWindows(),
       apiStatus: this.sessionState.apiStatus,
+      lastUdsBalanceReason: this.sessionState.lastUdsBalanceReason ?? null,
+      lastUdsBalanceTs: this.sessionState.lastUdsBalanceUpdate > 0 ? this.sessionState.lastUdsBalanceUpdate : null,
       tradesInPeriod:
         this.engineBroadcaster.getLastRiskResult()?.tradesInPeriod,
       maxTradesPeriod:
@@ -1982,6 +1984,8 @@ export class TradingSessionService implements OnApplicationShutdown {
       maxTrades24h: lastRisk?.maxTrades24h,
       nextSlotTs: lastRisk?.nextSlotTs,
       apiStatus: this.sessionState.apiStatus,
+      lastUdsBalanceReason: this.sessionState.lastUdsBalanceReason ?? null,
+      lastUdsBalanceTs: this.sessionState.lastUdsBalanceUpdate > 0 ? this.sessionState.lastUdsBalanceUpdate : null,
       scannerPaused:
         this.areAllStrategiesGated() ||
         this.sessionState.hibernating,

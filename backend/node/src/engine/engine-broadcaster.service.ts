@@ -742,6 +742,8 @@ export class EngineBroadcasterService {
       monitoring,
       isEcoMode: isEcoMode,
       apiStatus: this.sessionState.apiStatus,
+      lastUdsBalanceReason: this.sessionState.lastUdsBalanceReason ?? null,
+      lastUdsBalanceTs: this.sessionState.lastUdsBalanceUpdate > 0 ? this.sessionState.lastUdsBalanceUpdate : null,
       _statsVersion: this.sessionState.statsVersion,
     };
 

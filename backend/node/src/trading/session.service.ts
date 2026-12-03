@@ -1429,6 +1429,13 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     let startupOrdersBySymbol: Map<string, any[]> | undefined;
     let startupPositionsSeed: { symbol: string; amount: number; entryPrice: number }[] = [];
     let startupOrderSymbols: string[] = [];
+    let reconciledBalance = currentGlobalBalance;
+    let reconciledAnyBalanceChange = false;
+    let reconciledAnyConfirmedTrade = false;
+    const reconciledSessionIds = new Set<string>();
+    if (this.currentSessionId) {
+      reconciledSessionIds.add(this.currentSessionId);
+    }
 
     if (mode !== "paper" && binanceClient) {
       try {
@@ -1552,9 +1559,41 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
             this.logger.log(msg);
             const tickerPrice = this.orderManager.tickerCache?.getPrice(trade.symbol) || Number(trade.current_sl || trade.entry_price || 0);
             const context = await this.orderManager.recoverClosingContext(trade.symbol, trade as any, tickerPrice);
-            const updates = await this.finalizeOrphanedTrade(trade, mode, context.price, context.reason);
+            const updates = await this.finalizeOrphanedTrade(trade, mode, context);
             await this.tradeRepository.update(trade.id, updates);
+            if (trade.sessionId) reconciledSessionIds.add(trade.sessionId);
             recalculationNeeded = true;
+
+            if (updates.status !== "CLOSED_ORPHANED" || Number(updates.pnl || 0) !== 0) {
+              reconciledAnyConfirmedTrade = true;
+              const prevBalForDelta = Number.isFinite(reconciledBalance) ? reconciledBalance : currentGlobalBalance;
+              const prevTradePnl = Number(trade.pnl || 0);
+              const pnlDelta = roundEight(Number(updates.pnl || 0) - prevTradePnl);
+              if (Number.isFinite(prevBalForDelta) && pnlDelta !== 0) {
+                reconciledBalance = roundEight(prevBalForDelta + pnlDelta);
+                reconciledAnyBalanceChange = true;
+              }
+              const reconMsg = `[Lifecycle] Reconciled exchange closure for ${trade.symbol} (${trade.id}): PnL ${updates.pnl} USDT, Exit ${updates.exit_price}, Reason: RECONCILIATION (${updates.exit_reason})`;
+              this.logger.log(reconMsg);
+              await this.logMessage(reconMsg, "info");
+
+              if (this.balanceHistoryRepository && typeof this.balanceHistoryRepository.create === "function" && typeof this.balanceHistoryRepository.save === "function") {
+                try {
+                  const snapshot = this.balanceHistoryRepository.create({
+                    timestamp: updates.exit_ts instanceof Date ? updates.exit_ts : new Date(),
+                    balance: Number.isFinite(reconciledBalance) ? reconciledBalance : currentGlobalBalance,
+                    pnl: roundEight(Number(updates.pnl || 0)),
+                    type: "TRADE_CLOSE",
+                    sessionId: trade.sessionId || this.currentSessionId,
+                    tradeId: trade.id,
+                    tradingMode: mode as any,
+                  });
+                  await this.balanceHistoryRepository.save(snapshot);
+                } catch (bhErr: any) {
+                  this.logger.debug(`[Reconciliation] Failed to save balance history snapshot for ${trade.id}: ${bhErr?.message || bhErr}`);
+                }
+              }
+            }
           }
         }
 
@@ -1570,14 +1609,46 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
               this.logger.warn(
                 `[Reconciliation] Local trade ${trade.symbol} has no corresponding exchange position. Marking as closed.`,
               );
-              await this.logMessage(
-                `Live position for ${trade.symbol} was not found on exchange during reconciliation. Marking as orphaned.`,
-                "warn",
-              );
               const tickerPrice = this.orderManager.tickerCache?.getPrice(trade.symbol) || Number(trade.current_sl || trade.entry_price || 0);
               const context = await this.orderManager.recoverClosingContext(trade.symbol, trade as any, tickerPrice);
-              const updates = await this.finalizeOrphanedTrade(trade, mode, context.price, context.reason);
+              const updates = await this.finalizeOrphanedTrade(trade, mode, context);
               await this.tradeRepository.update(trade.id, updates);
+              if (trade.sessionId) reconciledSessionIds.add(trade.sessionId);
+              if (updates.status !== "CLOSED_ORPHANED" || Number(updates.pnl || 0) !== 0) {
+                reconciledAnyConfirmedTrade = true;
+                const prevBalForDelta = Number.isFinite(reconciledBalance) ? reconciledBalance : currentGlobalBalance;
+                const prevTradePnl = Number(trade.pnl || 0);
+                const pnlDelta = roundEight(Number(updates.pnl || 0) - prevTradePnl);
+                if (Number.isFinite(prevBalForDelta) && pnlDelta !== 0) {
+                  reconciledBalance = roundEight(prevBalForDelta + pnlDelta);
+                  reconciledAnyBalanceChange = true;
+                }
+                const reconMsg = `[Lifecycle] Reconciled exchange closure for ${trade.symbol} (${trade.id}): PnL ${updates.pnl} USDT, Exit ${updates.exit_price}, Reason: RECONCILIATION (${updates.exit_reason})`;
+                this.logger.log(reconMsg);
+                await this.logMessage(reconMsg, "info");
+
+                if (this.balanceHistoryRepository && typeof this.balanceHistoryRepository.create === "function" && typeof this.balanceHistoryRepository.save === "function") {
+                  try {
+                    const snapshot = this.balanceHistoryRepository.create({
+                      timestamp: updates.exit_ts instanceof Date ? updates.exit_ts : new Date(),
+                      balance: Number.isFinite(reconciledBalance) ? reconciledBalance : currentGlobalBalance,
+                      pnl: roundEight(Number(updates.pnl || 0)),
+                      type: "TRADE_CLOSE",
+                      sessionId: trade.sessionId || this.currentSessionId,
+                      tradeId: trade.id,
+                      tradingMode: mode as any,
+                    });
+                    await this.balanceHistoryRepository.save(snapshot);
+                  } catch (bhErr: any) {
+                    this.logger.debug(`[Reconciliation] Failed to save balance history snapshot for ${trade.id}: ${bhErr?.message || bhErr}`);
+                  }
+                }
+              } else {
+                await this.logMessage(
+                  `Live position for ${trade.symbol} was not found on exchange during reconciliation. Marking as orphaned.`,
+                  "warn",
+                );
+              }
               (trade as any).reconciled_out = true;
               recalculationNeeded = true;
               continue;
@@ -1729,24 +1800,37 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (recalculationNeeded) {
-      this.logger.log(
-        `[Lifecycle] Triggering PnL recalculation after reconciliation for session ${this.currentSessionId}`,
-      );
-      const aggregation = await this.tradeRepository
-        .createQueryBuilder("trade")
-        .select("SUM(trade.pnl)", "sum")
-        .where("trade.sessionId = :sessionId", {
-          sessionId: this.currentSessionId,
-        })
-        .andWhere("trade.status IN (:...statuses)", {
-          statuses: [...TERMINAL_STATUSES, "OPEN"],
-        })
-        .getRawOne();
-      const realizedPnl = roundEight(Number(aggregation?.sum || 0));
-      await this.sessionRepository.update(this.currentSessionId!, {
-        totalPnl: realizedPnl,
-      });
+      const targetSids = reconciledSessionIds.size > 0
+        ? Array.from(reconciledSessionIds)
+        : (this.currentSessionId ? [this.currentSessionId] : []);
+
+      for (const targetSid of targetSids) {
+        if (!targetSid) continue;
+        if (targetSid !== this.currentSessionId) {
+          const existingTargetSession = await this.sessionRepository.findOne({ where: { id: targetSid } });
+          if (!existingTargetSession) continue;
+        }
+        this.logger.log(
+          `[Lifecycle] Triggering PnL recalculation after reconciliation for session ${targetSid}`,
+        );
+        const aggregation = await this.tradeRepository
+          .createQueryBuilder("trade")
+          .select("SUM(trade.pnl)", "sum")
+          .where("trade.sessionId = :sessionId", {
+            sessionId: targetSid,
+          })
+          .andWhere("trade.status IN (:...statuses)", {
+            statuses: [...TERMINAL_STATUSES, "OPEN"],
+          })
+          .getRawOne();
+        const realizedPnl = roundEight(Number(aggregation?.sum || 0));
+        await this.sessionRepository.update(targetSid, {
+          totalPnl: realizedPnl,
+        });
+      }
     }
+
+    const startBalanceInput = Number.isFinite(reconciledBalance) ? reconciledBalance : currentGlobalBalance;
 
     // Start the actual trading engine
     await this.tradingSessionService.start(
@@ -1754,9 +1838,37 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       binanceClient,
       this.currentSessionId ?? undefined,
       initialHistory as any,
-      currentGlobalBalance,
+      startBalanceInput,
       filteredOpenTrades as any,
     );
+
+    if (mode !== "paper") {
+      const liveEngineBal = Number(this.tradingSessionService.sessionState?.balanceLive || 0);
+      const effectivePersistedBal = liveEngineBal > 0
+        ? liveEngineBal
+        : (reconciledAnyBalanceChange ? reconciledBalance : currentGlobalBalance);
+
+      if (Number.isFinite(effectivePersistedBal) && effectivePersistedBal > 0 && Math.abs(effectivePersistedBal - Number(currentGlobalBalance || 0)) > 0.0001) {
+        const updateData: any = {};
+        if (mode === "testnet") updateData.testnet_balance = effectivePersistedBal;
+        else if (mode === "live") updateData.live_balance = effectivePersistedBal;
+        if (Object.keys(updateData).length > 0 && typeof this.settingsRepository?.update === "function") {
+          await this.settingsRepository.update("default", updateData);
+        }
+        if (this.currentSessionId && typeof this.sessionRepository?.update === "function") {
+          await this.sessionRepository.update(this.currentSessionId, { balance: effectivePersistedBal });
+        }
+      }
+
+      if ((reconciledAnyConfirmedTrade || reconciledAnyBalanceChange) && this.tradingSessionService.sessionState) {
+        if (!this.tradingSessionService.sessionState.lastUdsBalanceReason) {
+          this.tradingSessionService.sessionState.lastUdsBalanceReason = "RECONCILIATION";
+        }
+        if (!this.tradingSessionService.sessionState.lastUdsBalanceUpdate) {
+          this.tradingSessionService.sessionState.lastUdsBalanceUpdate = Date.now();
+        }
+      }
+    }
 
     // Re-seed UDS baseline caches after sessionState.reset() so Protection Watchdog starts zero-weight
     if (mode !== "paper" && this.tradingSessionService.sessionState) {
@@ -1782,7 +1894,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       `Session ${this.currentSessionId} ${sessionId ? "restarted" : "started"} in ${mode} mode`,
     );
     await this.logMessage(
-      `Session started in ${mode} mode with ${currentGlobalBalance} starting balance.`,
+      `Session started in ${mode} mode with ${Number.isFinite(reconciledBalance) ? reconciledBalance : currentGlobalBalance} starting balance.`,
       "info",
     );
 
@@ -2067,20 +2179,40 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   private async finalizeOrphanedTrade(
     trade: TradeEntity,
     mode: "live" | "paper" | "testnet" | "backtest",
-    contextPrice?: number,
+    contextOrPrice?: number | {
+      price: number;
+      reason?: string;
+      realizedPnl?: number;
+      commission?: number;
+      exitTime?: number;
+      orderId?: string;
+      verifiedExchangeFill?: boolean;
+    },
     contextReason?: string
   ): Promise<Partial<TradeEntity>> {
-    const exitPriceToUse = contextPrice || Number(trade.entry_price || 0);
+    const ctx = (contextOrPrice && typeof contextOrPrice === "object")
+      ? contextOrPrice
+      : { price: typeof contextOrPrice === "number" ? contextOrPrice : 0, reason: contextReason };
+    const recoveredReason = ctx.reason ?? contextReason;
+    const exitPriceToUse = (ctx.price && ctx.price > 0) ? ctx.price : Number(trade.entry_price || 0);
 
-    const initialQty = Number(trade.qty || 1);
-    const realizedFee = Number(trade.realized_fee || 0);
-
-    let finalizedMaxRr = Number(trade.max_rr_achieved || 0);
-    if (!Number.isFinite(finalizedMaxRr)) finalizedMaxRr = 0;
     const entryPx = Number(trade.entry_price || 0);
     const initSl = Number(trade.initial_sl || 0);
     const risk = Math.abs(entryPx - initSl);
-    const isLong = String(trade.direction || 'LONG').toUpperCase() === 'LONG';
+    const calcQty = (risk > 0 && Number(trade.initial_risk_usdt) > 0)
+      ? (Number(trade.initial_risk_usdt) / risk)
+      : Number(trade.qty || 1);
+    const initialQty = Number(trade.qty) > 0 ? Number(trade.qty) : calcQty;
+    const existingFee = Number(trade.realized_fee || 0);
+
+    let finalizedMaxRr = Number(trade.max_rr_achieved || 0);
+    if (!Number.isFinite(finalizedMaxRr)) finalizedMaxRr = 0;
+    let finalizedMinRr = Number(trade.min_rr_achieved || 0);
+    if (!Number.isFinite(finalizedMinRr)) finalizedMinRr = 0;
+    let finalizedExitRr = Number(trade.exit_rr || 0);
+    if (!Number.isFinite(finalizedExitRr)) finalizedExitRr = 0;
+
+    const isLong = String(trade.direction || "LONG").toUpperCase() === "LONG";
     if (risk > 0 && entryPx > 0) {
       const currentSl = Number(trade.current_sl || 0);
       if (currentSl > 0) {
@@ -2089,11 +2221,94 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       }
       if (exitPriceToUse > 0) {
         const exitReward = isLong ? exitPriceToUse - entryPx : entryPx - exitPriceToUse;
+        finalizedExitRr = exitReward / risk;
         if (exitReward > 0) finalizedMaxRr = Math.max(finalizedMaxRr, exitReward / risk);
+        if (exitReward < 0) finalizedMinRr = Math.min(finalizedMinRr, exitReward / risk);
       }
     }
 
-    // SRE: Fix History inaccuracy by not fabricating PnL for orphaned trades
+    const isExchangeVerified = mode !== "paper" && (
+      Boolean(ctx.verifiedExchangeFill) ||
+      Boolean(
+        ctx.price &&
+        ctx.price > 0 &&
+        recoveredReason &&
+        recoveredReason !== "CLOSED_ORPHANED" &&
+        recoveredReason !== EXIT_REASONS.EXCHANGE_SYNC &&
+        recoveredReason !== EXIT_REASONS.EXCHANGE_SYNC_RECOVERY
+      )
+    );
+
+    if (isExchangeVerified) {
+      const feeRate = 0.0004;
+      const exitCommission = (ctx.commission !== undefined && Number.isFinite(ctx.commission) && ctx.commission >= 0)
+        ? roundEight(ctx.commission)
+        : (exitPriceToUse > 0 && initialQty > 0 ? roundEight(exitPriceToUse * initialQty * feeRate) : 0);
+      const totalRealizedFee = roundEight(existingFee + exitCommission);
+      const fundingFee = Number(trade.funding_fee || 0);
+      const grossPnl = (ctx.realizedPnl !== undefined && Number.isFinite(ctx.realizedPnl))
+        ? ctx.realizedPnl
+        : (exitPriceToUse > 0 && entryPx > 0
+            ? (isLong ? (exitPriceToUse - entryPx) * initialQty : (entryPx - exitPriceToUse) * initialQty)
+            : 0);
+      const netPnl = roundEight(grossPnl - totalRealizedFee - fundingFee);
+      const notional = entryPx * initialQty;
+      const pnlPct = notional > 0 ? roundEight((netPnl / notional) * 100) : 0;
+
+      const effectiveExitReason = recoveredReason || trade.exit_reason || EXIT_REASONS.EXCHANGE_SL_OR_MANUAL;
+      let terminalStatus: TradeEntity["status"] = "CLOSED";
+      let exitSignalType = "EXCHANGE_MANUAL";
+      if (
+        effectiveExitReason.startsWith(EXIT_REASONS.SL_HIT) ||
+        effectiveExitReason === EXIT_REASONS.AUTO_RECONCILED_SL ||
+        effectiveExitReason === EXIT_REASONS.ENTRY_AT_OR_PAST_SL ||
+        effectiveExitReason === EXIT_REASONS.ENTRY_TOO_CLOSE_TO_SL ||
+        effectiveExitReason === EXIT_REASONS.SL_PLACEMENT_FAILURE
+      ) {
+        terminalStatus = "CLOSED_SL";
+        exitSignalType = "STOP_LOSS";
+      } else if (
+        effectiveExitReason === EXIT_REASONS.TP_HIT ||
+        effectiveExitReason === EXIT_REASONS.AUTO_RECONCILED_TP
+      ) {
+        terminalStatus = "CLOSED_TP";
+        exitSignalType = "TAKE_PROFIT";
+      } else if (effectiveExitReason === EXIT_REASONS.TRAILING_STOP) {
+        terminalStatus = "CLOSED_SIGNAL";
+        exitSignalType = "TRAILING_STOP";
+      } else if (effectiveExitReason.startsWith(EXIT_REASONS.SIGNAL)) {
+        terminalStatus = "CLOSED_SIGNAL";
+        exitSignalType = "SIGNAL";
+      } else if (effectiveExitReason === EXIT_REASONS.MANUAL_CLOSE) {
+        terminalStatus = "CLOSED";
+        exitSignalType = "MANUAL";
+      }
+
+      const exitTs = (ctx.exitTime && Number.isFinite(ctx.exitTime) && ctx.exitTime > 0)
+        ? new Date(ctx.exitTime)
+        : new Date();
+      const exitSignalReason = trade.exit_signal_reason
+        || `${effectiveExitReason.replace(/_/g, " ")} at ${exitPriceToUse}`;
+
+      return {
+        status: terminalStatus,
+        exit_price: exitPriceToUse,
+        exit_ts: exitTs,
+        is_reconciliation: Boolean(trade.is_reconciliation),
+        pnl: Number.isFinite(netPnl) ? netPnl : 0,
+        pnl_pct: Number.isFinite(pnlPct) ? pnlPct : 0,
+        qty: initialQty,
+        realized_fee: totalRealizedFee,
+        max_rr_achieved: roundEight(finalizedMaxRr),
+        min_rr_achieved: roundEight(finalizedMinRr),
+        exit_rr: roundEight(finalizedExitRr),
+        exit_reason: effectiveExitReason,
+        exit_signal_type: exitSignalType,
+        exit_signal_reason: exitSignalReason,
+      };
+    }
+
+    // SRE: Fix History inaccuracy by not fabricating PnL for unverified or paper orphaned trades
     return {
       status: "CLOSED_ORPHANED",
       exit_price: exitPriceToUse,
@@ -2102,9 +2317,9 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       pnl: 0,
       pnl_pct: 0,
       qty: initialQty,
-      realized_fee: realizedFee,
+      realized_fee: existingFee,
       max_rr_achieved: roundEight(finalizedMaxRr),
-      exit_reason: contextReason || trade.exit_reason || "CLOSED_ORPHANED",
+      exit_reason: recoveredReason || trade.exit_reason || "CLOSED_ORPHANED",
     };
   }
 
@@ -3296,6 +3511,8 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
           : 0,
       totalSlUsed: engineStatus.total_risk,
       apiStatus: engineStatus.apiStatus,
+      lastUdsBalanceReason: engineStatus.lastUdsBalanceReason ?? null,
+      lastUdsBalanceTs: engineStatus.lastUdsBalanceTs ?? null,
       config: session.config,
       startTime: session.startTime,
     };

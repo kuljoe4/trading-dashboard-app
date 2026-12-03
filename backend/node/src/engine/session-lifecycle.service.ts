@@ -227,6 +227,20 @@ export class SessionLifecycleService {
           this.sessionState.balanceLive = b;
           this.sessionState.balancePaper = b;
           this.sessionState.lastExchangeBalance = b;
+          if (b > 0) {
+            this.sessionState.lastUdsBalanceUpdate = Date.now();
+            if (curBal !== undefined && Math.abs(b - curBal) > 0.0001) {
+              this.sessionState.lastUdsBalanceReason = 'RECONCILIATION';
+              const delta = roundEight(b - curBal);
+              const reconBalMsg = `[Lifecycle] Received real-time balance update: ${b} USDT (Reason: RECONCILIATION, Delta: ${delta})`;
+              this.logger.log(reconBalMsg);
+              this.eventEmitter.emit(ENGINE_EVENTS.LOG_MESSAGE, {
+                msg: reconBalMsg,
+                level: 'info',
+              });
+              this.broadcastService.broadcast('balance_update', { balance: b });
+            }
+          }
           if (b === 0) {
             // SRE: If we're banned, a 0 balance might just be a rejected API call.
             if (this.sessionState.isBanned()) {
@@ -555,6 +569,9 @@ export class SessionLifecycleService {
         const prevBalance = this.sessionState.lastExchangeBalance;
         this.sessionState.lastExchangeBalance = nb;
         this.sessionState.lastUdsBalanceUpdate = Date.now();
+        if (reason) {
+          this.sessionState.lastUdsBalanceReason = reason;
+        }
 
         // Mark all current trades as UDS-confirmed since we have a fresh absolute balance update
         if (this.sessionState.activeTrades) {

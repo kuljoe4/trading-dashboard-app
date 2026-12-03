@@ -825,6 +825,67 @@ export const normalizeLog = (l = {}) => {
   };
 };
 
+const UDS_BALANCE_REASONS = [
+  'FUNDING_FEE',
+  'REALIZED_PNL',
+  'RECONCILIATION',
+  'EXCHANGE_SYNC',
+  'LIQUIDATION',
+  'MARGIN_CALL',
+  'DEPOSIT',
+  'WITHDRAW',
+  'COMMISSION',
+  'TRANSFER',
+  'ORDER',
+];
+
+export const extractUdsBalanceReasonFromMessage = (msg) => {
+  if (typeof msg !== 'string' || !msg) return null;
+  if (!msg.includes('Reason:') && !msg.includes('[UDS]') && !msg.includes('[Reconciliation]')) return null;
+
+  const explicitMatch = msg.match(/Reason:\s*([A-Z0-9_]+)/i);
+  if (explicitMatch && explicitMatch[1]) {
+    const token = explicitMatch[1].toUpperCase();
+    for (const known of UDS_BALANCE_REASONS) {
+      if (token === known || token.startsWith(known)) {
+        return known;
+      }
+    }
+  }
+
+  const upper = msg.toUpperCase();
+  for (const known of UDS_BALANCE_REASONS) {
+    const pattern = new RegExp(`\\b${known}\\b`);
+    if (pattern.test(upper)) {
+      return known;
+    }
+  }
+  return null;
+};
+
+export const extractUdsBalanceFromLogs = (logs = [], prevReason = null, prevTs = null) => {
+  let reason = prevReason ?? null;
+  let ts = prevTs ?? null;
+  if (!Array.isArray(logs) || logs.length === 0) {
+    return { reason, ts };
+  }
+
+  for (let i = 0; i < logs.length; i++) {
+    const log = logs[i];
+    if (!log) continue;
+    const matched = extractUdsBalanceReasonFromMessage(log.msg || log.message || '');
+    if (!matched) continue;
+    const rawTs = Number(log.ts_ms) || (log.ts ? new Date(log.ts).getTime() : 0);
+    const logTs = Number.isFinite(rawTs) && rawTs > 0 ? rawTs : Date.now();
+    if (!ts || !Number.isFinite(ts) || logTs >= ts) {
+      reason = matched;
+      ts = logTs;
+    }
+  }
+
+  return { reason, ts };
+};
+
 const defaultConfig = {
   paper_mode: true,
   strategy_label: 'Momentum Strategy',
@@ -1469,6 +1530,8 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           hibernationMode: res.data.hibernation_mode ?? res.data.hibernationMode,
           scannerPaused: res.data.scannerPaused,
           apiStatus: res.data.apiStatus,
+          lastUdsBalanceReason: res.data.lastUdsBalanceReason ?? undefined,
+          lastUdsBalanceTs: res.data.lastUdsBalanceTs ?? undefined,
           scannerResults: res.data.scannerResults,
           activeWindows: res.data.activeWindows,
           tradeHistory: res.data.history,
@@ -1857,7 +1920,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           const mergedLogs = result
             .sort((a, b) => (b.ts_ms || 0) - (a.ts_ms || 0))
             .slice(0, currentLimit);
-          return { logs: mergedLogs, logLimit: currentLimit };
+          const udsBal = extractUdsBalanceFromLogs(mergedLogs, st.lastUdsBalanceReason, st.lastUdsBalanceTs);
+          return {
+            logs: mergedLogs,
+            logLimit: currentLimit,
+            lastUdsBalanceReason: udsBal.reason,
+            lastUdsBalanceTs: udsBal.ts,
+          };
         });
       }
     } catch (e) {}
@@ -2954,6 +3023,8 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             nextScanTs: d.next_scan_ts ?? st.nextScanTs,
             scanIntervalMs: d.scan_interval_ms ?? st.scanIntervalMs,
             config: nextConfig,
+            lastUdsBalanceReason: d.lastUdsBalanceReason ?? extractUdsBalanceFromLogs(nextLogs, st.lastUdsBalanceReason, st.lastUdsBalanceTs).reason,
+            lastUdsBalanceTs: d.lastUdsBalanceTs ?? extractUdsBalanceFromLogs(nextLogs, st.lastUdsBalanceReason, st.lastUdsBalanceTs).ts,
             tradesInPeriod: d.tradesInPeriod,
             maxTradesPeriod: d.maxTradesPeriod,
             tradesIn24h: d.tradesIn24h,
@@ -3128,13 +3199,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             tradesInPeriod: d.tradesInPeriod, maxTradesPeriod: d.maxTradesPeriod, tradesIn24h: d.tradesIn24h, maxTrades24h: d.maxTrades24h,
             effectivePeriodMs: d.effectivePeriodMs, jitterFactor: d.jitterFactor,
             apiStatus: d.apiStatus || st.apiStatus,
+            lastUdsBalanceReason: d.lastUdsBalanceReason ?? st.lastUdsBalanceReason,
+            lastUdsBalanceTs: d.lastUdsBalanceTs ?? st.lastUdsBalanceTs,
             isSyncingOnResume: isUnpricedResumeTick
           };
         });
       } else if (d.type === 'balance_update') {
         set(st => ({
           lastAuthoritativeUpdateTs: nowTs,
-          balance: resolveNonZeroMetric(d.balance, st.balance, st.isSyncingOnResume)
+          balance: resolveNonZeroMetric(d.balance, st.balance, st.isSyncingOnResume),
+          lastUdsBalanceReason: d.reason ?? st.lastUdsBalanceReason,
+          lastUdsBalanceTs: d.ts ?? nowTs,
         }));
       } else if (d.type === 'log') {
         const n = normalizeLog(d);
@@ -3148,22 +3223,12 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
 
               set(st => {
                 const logs = st.logs || [];
-                let udsReason = st.lastUdsBalanceReason;
-                let udsTs = st.lastUdsBalanceTs;
+                const udsBal = extractUdsBalanceFromLogs(logBuffer, st.lastUdsBalanceReason, st.lastUdsBalanceTs);
+                const udsReason = udsBal.reason;
+                const udsTs = udsBal.ts;
 
                 const incoming = [];
                 for (const log of logBuffer) {
-                  const m = log.msg || '';
-                  if (m.includes('Reason:') || m.includes('[UDS]')) {
-                    let matched = false;
-                    if (m.includes('FUNDING_FEE')) { udsReason = 'FUNDING_FEE'; matched = true; }
-                    else if (m.includes('REALIZED_PNL')) { udsReason = 'REALIZED_PNL'; matched = true; }
-                    else if (m.includes('DEPOSIT')) { udsReason = 'DEPOSIT'; matched = true; }
-                    else if (m.includes('WITHDRAW')) { udsReason = 'WITHDRAW'; matched = true; }
-                    else if (m.includes('COMMISSION')) { udsReason = 'COMMISSION'; matched = true; }
-                    else if (m.includes('TRANSFER')) { udsReason = 'TRANSFER'; matched = true; }
-                    if (matched) udsTs = Date.now();
-                  }
 
                   // Deduplicate against existing logs and other incoming logs
                   const exactKey = log.id || `${log.ts}-${log.msg}`;

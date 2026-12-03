@@ -19,6 +19,7 @@ export class SessionStateService {
   public balanceLive = 0;
   public lastExchangeBalance = 0;
   public lastUdsBalanceUpdate = 0;
+  public lastUdsBalanceReason: string | null = null;
   public paused = false;
   public binanceRateLimit: { used_1m: number; limit: number } = { used_1m: 0, limit: 2400 };
   private rateLimitWindowMinute = Math.floor(Date.now() / 60000);
@@ -168,6 +169,8 @@ export class SessionStateService {
     this.countedStrategyHits.clear();
     this.udsConfirmedClosedTrades.clear();
     this.localTradePnLAdjustments.clear();
+    this.lastUdsBalanceUpdate = 0;
+    this.lastUdsBalanceReason = null;
 
     let totalPnlAcc = 0;
     let totalRealizedFeeAcc = 0;

@@ -2963,225 +2963,371 @@ export class OrderManagerService {
     }
   }
 
-  public async recoverClosingContext(symbol: string, trade: Trade, estimate: number, targetOrderId?: string): Promise<{ price: number, reason?: string }> {
-    if (!this.binanceClient || this.paperMode) return { price: estimate };
+  private extractOrderFillPrice(orderData: any): number {
+    if (!orderData) return 0;
+    const cumQuote = parseFloat(String(orderData.cumQuote ?? '0'));
+    const executedQty = parseFloat(String(orderData.executedQty ?? '0'));
+    let fillPrice = cumQuote > 0 && executedQty > 0 ? cumQuote / executedQty : 0;
+    if (!(fillPrice > 0)) {
+      fillPrice = parseFloat(String(orderData.avgPrice || orderData.price || '0'));
+    }
+    return Number.isFinite(fillPrice) && fillPrice > 0 ? fillPrice : 0;
+  }
+
+  private resolveReasonByPriceMatch(symbol: string, trade: Trade, fillPrice: number): string | undefined {
+    if (!(fillPrice > 0)) return undefined;
+    const currentSl = Number(trade.current_sl);
+    const initialSl = Number(trade.initial_sl);
+    const threshold = 0.005; // 0.5% tolerance for slippage
+
+    if (currentSl > 0 && Math.abs(fillPrice - currentSl) / currentSl <= threshold) {
+      const isInitial = initialSl > 0 && Math.abs(currentSl - initialSl) < initialSl * 0.0001;
+      const slType = isInitial ? 'INITIAL_SL' : (trade.sl_adjustments?.length ? trade.sl_adjustments[trade.sl_adjustments.length - 1].reason : 'ADJUSTED_SL');
+      const reason = (!isInitial && (slType === 'TRAILING_STOP' || slType === 'trailing'))
+        ? EXIT_REASONS.TRAILING_STOP
+        : `${EXIT_REASONS.SL_HIT}_${slType}`;
+      this.logger.log(`[Sync] Price match recovery: resolved ${symbol} exit as Stop Loss (${reason}) based on price ${fillPrice} close to SL ${currentSl}`);
+      return reason;
+    }
+    if (initialSl > 0 && Math.abs(fillPrice - initialSl) / initialSl <= threshold) {
+      this.logger.log(`[Sync] Price match recovery: resolved ${symbol} exit as Initial Stop Loss based on price ${fillPrice} close to Initial SL ${initialSl}`);
+      return `${EXIT_REASONS.SL_HIT}_INITIAL_SL`;
+    }
+    const tpPrice = Number((trade as any).tp_price || (trade as any).tp || (trade as any).current_tp || 0);
+    if (tpPrice > 0 && Math.abs(fillPrice - tpPrice) / tpPrice <= threshold) {
+      this.logger.log(`[Sync] Price match recovery: resolved ${symbol} exit as Take Profit based on price ${fillPrice} close to TP ${tpPrice}`);
+      return EXIT_REASONS.TP_HIT;
+    }
+    return undefined;
+  }
+
+  public async recoverClosingContext(
+    symbol: string,
+    trade: Trade,
+    estimate: number,
+    targetOrderId?: string,
+  ): Promise<{
+    price: number;
+    reason?: string;
+    realizedPnl?: number;
+    commission?: number;
+    exitTime?: number;
+    orderId?: string;
+    verifiedExchangeFill?: boolean;
+  }> {
+    if (!this.binanceClient || this.paperMode) return { price: estimate, verifiedExchangeFill: false };
     try {
       let orderId = targetOrderId;
+      let actualOrderId: string | undefined;
+      let algoOrderData: any = null;
+      let prefetchedOrderData: any = null;
+
+      const entryMsRaw = trade?.entry_ts ? new Date(trade.entry_ts).getTime() : 0;
+      const entryMs = Number.isFinite(entryMsRaw) && entryMsRaw > 0 ? entryMsRaw : 0;
 
       // If no orderId provided, check if the trade has an active stop loss order we can query
       if (!orderId && trade.binance_stop_order_id) {
-         try {
-            if (trade.binance_stop_order_type === 'algo') {
-              try {
-                const queryRes = await (this.binanceClient.restAPI as any).queryAlgoOrder({
-                  symbol,
-                  algoId: trade.binance_stop_order_id,
-                });
-                const data = (await queryRes.data()) as BinanceAlgoOrderReceipt;
-                if (data && (data.algoStatus === 'FINISHED' || (data as any).status === 'FILLED' || (data as any).status === 'PARTIALLY_FILLED')) {
-                   orderId = trade.binance_stop_order_id;
-                   this.logger.log(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Found filled tracked stop-loss algo order ${orderId} on exchange. Using for recovery.`);
+        try {
+          if (trade.binance_stop_order_type === 'algo' && typeof (this.binanceClient.restAPI as any).queryAlgoOrder === 'function') {
+            try {
+              const queryRes = await (this.binanceClient.restAPI as any).queryAlgoOrder({
+                symbol,
+                algoId: trade.binance_stop_order_id,
+              });
+              const data = (await queryRes.data()) as BinanceAlgoOrderReceipt & { actualOrderId?: string | number };
+              if (data && (data.algoStatus === 'FINISHED' || (data as any).status === 'FILLED' || (data as any).status === 'PARTIALLY_FILLED')) {
+                orderId = trade.binance_stop_order_id;
+                algoOrderData = data;
+                if (data.actualOrderId) {
+                  actualOrderId = String(data.actualOrderId);
                 }
-              } catch (algoErr) {
-                this.logger.debug(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Failed to query stop algo order ${trade.binance_stop_order_id}: ${algoErr instanceof Error ? algoErr.message : String(algoErr)}`);
+                this.logger.log(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Found filled tracked stop-loss algo order ${orderId} on exchange. Using for recovery.`);
               }
-            }
-            if (!orderId) {
-              const queryParams: any = { symbol };
-              try {
-                if (/^\d+$/.test(trade.binance_stop_order_id)) {
-                  queryParams.orderId = BigInt(trade.binance_stop_order_id);
-                } else {
-                  queryParams.origClientOrderId = trade.binance_stop_order_id;
-                }
-              } catch (err) {
-                queryParams.origClientOrderId = trade.binance_stop_order_id;
-              }
-              const stopOrderRes = await this.binanceClient.restAPI.queryOrder(queryParams);
-              const stopOrderData = (await stopOrderRes.data()) as BinanceOrderReceipt;
-              if (stopOrderData && (stopOrderData.status === 'FILLED' || stopOrderData.status === 'PARTIALLY_FILLED')) {
-                 orderId = trade.binance_stop_order_id;
-                 this.logger.log(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Found filled tracked stop-loss order ${orderId} on exchange. Using for recovery.`);
-              }
-            }
-         } catch (e) {
-            this.logger.debug(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Failed to query stop order ${trade.binance_stop_order_id}: ${e instanceof Error ? e.message : String(e)}`);
-         }
-      }
-
-      // If no orderId provided, try to find the most recent one in trade history
-      if (!orderId) {
-        const tradesRes = await this.binanceClient.restAPI.accountTradeList({ symbol, limit: 10 });
-        const trades = (await tradesRes.data()) as BinanceTrade[];
-        if (Array.isArray(trades) && trades.length > 0) {
-          const closeDirection = trade.direction === 'LONG' ? 'SELL' : 'BUY';
-          // Sort by time descending to get the most recent fills
-          const closingTrades = trades.filter(t => t.side === closeDirection).sort((a, b) => b.time - a.time);
-
-          if (closingTrades.length > 0) {
-            const lastFill = closingTrades[0];
-
-            // DATA-CONSISTENCY: Ensure the fill is recent (within last 5 minutes)
-            if (Date.now() - Number(lastFill.time) > 300000) {
-              this.logger.warn(`[${(trade.id || 'N/A').substring(0, 8)}] Sync Recovery: Found fill for ${symbol} but it is too old. Ignoring.`);
-            } else {
-              orderId = String(lastFill.orderId);
+            } catch (algoErr) {
+              this.logger.debug(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Failed to query stop algo order ${trade.binance_stop_order_id}: ${algoErr instanceof Error ? algoErr.message : String(algoErr)}`);
             }
           }
+          if (!orderId && typeof this.binanceClient.restAPI?.queryOrder === 'function') {
+            const queryParams: any = { symbol };
+            try {
+              if (/^\d+$/.test(trade.binance_stop_order_id)) {
+                queryParams.orderId = BigInt(trade.binance_stop_order_id);
+              } else {
+                queryParams.origClientOrderId = trade.binance_stop_order_id;
+              }
+            } catch (err) {
+              queryParams.origClientOrderId = trade.binance_stop_order_id;
+            }
+            const stopOrderRes = await this.binanceClient.restAPI.queryOrder(queryParams);
+            const stopOrderData = (await stopOrderRes?.data?.()) as BinanceOrderReceipt;
+            if (stopOrderData && (stopOrderData.status === 'FILLED' || stopOrderData.status === 'PARTIALLY_FILLED')) {
+              orderId = trade.binance_stop_order_id;
+              prefetchedOrderData = stopOrderData;
+              this.logger.log(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Found filled tracked stop-loss order ${orderId} on exchange. Using for recovery.`);
+            }
+          }
+        } catch (e) {
+          this.logger.debug(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Failed to query stop order ${trade.binance_stop_order_id}: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
 
-      if (orderId) {
-         try {
-            this.logger.log(`[Sync] Recovering authoritative order context for ID ${orderId}...`);
-            const queryParams: any = { symbol };
-            try {
-              if (/^\d+$/.test(orderId)) {
-                queryParams.orderId = BigInt(orderId);
-              } else {
-                queryParams.origClientOrderId = orderId;
-              }
-            } catch (err) {
-              queryParams.origClientOrderId = orderId;
+      // Query accountTradeList to recover recent/post-entry closing fills, realizedPnl, exit commission, and exitTime
+      let matchedFills: BinanceTrade[] = [];
+      let fillsPrice = 0;
+      let totalRealizedPnl = 0;
+      let hasExplicitRealizedPnl = false;
+      let totalCommission = 0;
+      let hasExplicitCommission = false;
+      let maxFillTime = 0;
+
+      if (typeof (this.binanceClient.restAPI as any)?.accountTradeList === 'function') {
+        try {
+          const tradesRes = await this.binanceClient.restAPI.accountTradeList({ symbol, limit: 50 });
+          const trades = tradesRes && typeof tradesRes.data === 'function' ? ((await tradesRes.data()) as BinanceTrade[]) : [];
+          if (Array.isArray(trades) && trades.length > 0) {
+            const closeDirection = String(trade.direction || 'LONG').toUpperCase() === 'LONG' ? 'SELL' : 'BUY';
+            const nowMs = Date.now();
+            const closingTrades = trades
+              .filter(t => String(t?.side || '').toUpperCase() === closeDirection)
+              .filter(t => {
+                const tMs = Number(t?.time || 0);
+                if (!Number.isFinite(tMs) || tMs <= 0) return true;
+                if (entryMs > 0) return tMs >= entryMs - 5000;
+                return nowMs - tMs <= 72 * 3600 * 1000;
+              })
+              .sort((a, b) => Number(b.time || 0) - Number(a.time || 0));
+
+            const candidateOrderId = actualOrderId || orderId;
+            if (candidateOrderId) {
+              matchedFills = closingTrades.filter(t => String(t.orderId) === String(candidateOrderId));
             }
-            let orderData: any = null;
-            if (trade.binance_stop_order_type === 'algo' && orderId === trade.binance_stop_order_id) {
+            if (matchedFills.length === 0 && closingTrades.length > 0 && (!orderId || (algoOrderData && !actualOrderId))) {
+              const latestOrderId = closingTrades[0].orderId;
+              matchedFills = closingTrades.filter(t => String(t.orderId) === String(latestOrderId));
+              if (!orderId && latestOrderId !== undefined && latestOrderId !== null) {
+                orderId = String(latestOrderId);
+              } else if (algoOrderData && !actualOrderId && latestOrderId !== undefined && latestOrderId !== null) {
+                actualOrderId = String(latestOrderId);
+              }
+            }
+
+            let fillWeightedQty = 0;
+            let fillWeightedQuote = 0;
+            let fillSimpleSum = 0;
+            let fillSimpleCount = 0;
+
+            for (const f of matchedFills) {
+              const fPx = parseFloat(String(f.price || '0'));
+              const fQty = parseFloat(String(f.qty || '0'));
+              if (Number.isFinite(fPx) && fPx > 0) {
+                fillSimpleSum += fPx;
+                fillSimpleCount++;
+                if (Number.isFinite(fQty) && fQty > 0) {
+                  fillWeightedQty += fQty;
+                  fillWeightedQuote += fPx * fQty;
+                }
+              }
+              if (f.realizedPnl !== undefined && f.realizedPnl !== null && Number.isFinite(Number(f.realizedPnl))) {
+                hasExplicitRealizedPnl = true;
+                totalRealizedPnl += Number(f.realizedPnl);
+              }
+              if (f.commission !== undefined && f.commission !== null && Number.isFinite(Number(f.commission))) {
+                const asset = String(f.commissionAsset || 'USDT').toUpperCase();
+                if (asset === 'USDT' || asset === 'USDC' || asset === 'FDUSD') {
+                  hasExplicitCommission = true;
+                  totalCommission += Math.abs(Number(f.commission));
+                }
+              }
+              const fTime = Number(f.time || 0);
+              if (Number.isFinite(fTime) && fTime > maxFillTime) {
+                maxFillTime = fTime;
+              }
+            }
+
+            if (fillWeightedQty > 0) {
+              fillsPrice = fillWeightedQuote / fillWeightedQty;
+            } else if (fillSimpleCount > 0) {
+              fillsPrice = fillSimpleSum / fillSimpleCount;
+            }
+          }
+        } catch (tradesErr) {
+          this.logger.debug(`[${(trade.id || 'N/A').substring(0, 8)}] [Sync] Failed to query accountTradeList for ${symbol}: ${tradesErr instanceof Error ? tradesErr.message : String(tradesErr)}`);
+        }
+      }
+
+      let orderData: any = null;
+      if (orderId) {
+        try {
+          this.logger.log(`[Sync] Recovering authoritative order context for ID ${orderId}...`);
+          if (trade.binance_stop_order_type === 'algo' && orderId === trade.binance_stop_order_id) {
+            if (algoOrderData) {
+              orderData = algoOrderData;
+            } else if (typeof (this.binanceClient.restAPI as any).queryAlgoOrder === 'function') {
               try {
                 const queryRes = await (this.binanceClient.restAPI as any).queryAlgoOrder({ symbol, algoId: orderId });
                 orderData = (await queryRes.data()) as BinanceAlgoOrderReceipt;
               } catch (e) {}
             }
-            if (!orderData) {
-              const orderRes = await this.binanceClient.restAPI.queryOrder(queryParams);
-              orderData = (await orderRes.data()) as BinanceOrderReceipt;
+          }
+          if (!orderData && prefetchedOrderData) {
+            orderData = prefetchedOrderData;
+          }
+          const queryTargetId = (!orderData && actualOrderId) ? actualOrderId : orderId;
+          if (!orderData && typeof this.binanceClient.restAPI?.queryOrder === 'function') {
+            const queryParams: any = { symbol };
+            try {
+              if (/^\d+$/.test(queryTargetId)) {
+                queryParams.orderId = BigInt(queryTargetId);
+              } else {
+                queryParams.origClientOrderId = queryTargetId;
+              }
+            } catch (err) {
+              queryParams.origClientOrderId = queryTargetId;
             }
+            const orderRes = await this.binanceClient.restAPI.queryOrder(queryParams);
+            orderData = (await orderRes?.data?.()) as BinanceOrderReceipt;
+          }
+        } catch (orderErr) {
+          this.logger.debug(`[Sync] Order context recovery failed for ID ${orderId}: ${orderErr instanceof Error ? orderErr.message : String(orderErr)}`);
+        }
+      }
 
-            if (orderData && (orderData.type || (orderData as any).algoType)) {
-                const fillPrice = parseFloat(orderData.avgPrice || orderData.price || '0');
+      // If algoOrderData didn't include execution fill price and we have actualOrderId, query the child order
+      let orderFillPrice = this.extractOrderFillPrice(orderData);
+      if (!(orderFillPrice > 0) && actualOrderId && algoOrderData && typeof this.binanceClient.restAPI?.queryOrder === 'function') {
+        try {
+          const queryParams: any = /^\d+$/.test(actualOrderId)
+            ? { symbol, orderId: BigInt(actualOrderId) }
+            : { symbol, origClientOrderId: actualOrderId };
+          const actualRes = await this.binanceClient.restAPI.queryOrder(queryParams);
+          const actualData = (await actualRes?.data?.()) as BinanceOrderReceipt;
+          const actualPx = this.extractOrderFillPrice(actualData);
+          if (actualPx > 0) orderFillPrice = actualPx;
+        } catch (e) {}
+      }
 
-                // SRE: Price sanity check against estimate
-                if (estimate > 0 && fillPrice > 0 && Math.abs(fillPrice - estimate) / estimate > 0.05) {
-                   this.logger.warn(`[Sync] Recovered price ${fillPrice} for ${symbol} deviates significantly from estimate ${estimate}. Using authoritative price anyway.`);
+      const fillPrice = orderFillPrice > 0 ? orderFillPrice : fillsPrice;
+
+      // SRE: Price sanity check against estimate
+      if (estimate > 0 && fillPrice > 0 && Math.abs(fillPrice - estimate) / estimate > 0.05) {
+        this.logger.warn(`[Sync] Recovered price ${fillPrice} for ${symbol} deviates significantly from estimate ${estimate}. Using authoritative price anyway.`);
+      }
+
+      let reason: string | undefined = undefined;
+      if (orderData && (orderData.type || (orderData as any).algoType)) {
+        const type = ((orderData as any).type || (orderData as any).algoType || '').toUpperCase();
+        const clientOrderId = orderData.clientOrderId || (orderData as any).clientAlgoId;
+
+        // SRE: Map exchange order type to engine-specific EXIT_REASONS
+        if (type === 'TAKE_PROFIT' || type === 'TAKE_PROFIT_MARKET') {
+          reason = EXIT_REASONS.TP_HIT;
+        } else if (type === 'STOP' || type === 'STOP_MARKET' || type === 'CONDITIONAL') {
+          const stopPrice = parseFloat(orderData.stopPrice || orderData.triggerPrice || (orderData as any).sp || '0');
+          const isInitial = Math.abs(stopPrice - Number(trade.initial_sl)) < Number(trade.initial_sl) * 0.0001;
+          const slType = isInitial ? 'INITIAL_SL' : (trade.sl_adjustments?.length ? trade.sl_adjustments[trade.sl_adjustments.length - 1].reason : 'ADJUSTED_SL');
+
+          if (!isInitial && (slType === 'TRAILING_STOP' || slType === 'trailing')) {
+            reason = EXIT_REASONS.TRAILING_STOP;
+          } else {
+            reason = `${EXIT_REASONS.SL_HIT}_${slType}`;
+          }
+        } else if (clientOrderId && (clientOrderId.startsWith('sl-') || clientOrderId.startsWith('sl_'))) {
+          const currentSl = Number(trade.current_sl || (trade as any).sl_price || trade.initial_sl);
+          const initialSl = Number(trade.initial_sl);
+          const isInitial = Math.abs(currentSl - initialSl) <= initialSl * 0.0001;
+          const slType = isInitial ? 'INITIAL_SL' : (trade.sl_adjustments?.length ? trade.sl_adjustments[trade.sl_adjustments.length - 1].reason : 'ADJUSTED_SL');
+          if (!isInitial && (slType === 'TRAILING_STOP' || slType === 'trailing')) {
+            reason = EXIT_REASONS.TRAILING_STOP;
+          } else {
+            reason = `${EXIT_REASONS.SL_HIT}_${slType}`;
+          }
+        } else if (clientOrderId && clientOrderId.startsWith('cls-')) {
+          reason = EXIT_REASONS.MANUAL_CLOSE;
+        } else if (clientOrderId && clientOrderId.startsWith('tp-')) {
+          reason = EXIT_REASONS.TP_HIT;
+        } else if (clientOrderId && clientOrderId.startsWith('sig-')) {
+          let foundSignal = '';
+          if (trade && trade.exit_signals_status) {
+            for (const key in trade.exit_signals_status) {
+              if (Object.prototype.hasOwnProperty.call(trade.exit_signals_status, key)) {
+                const status = (trade.exit_signals_status as Record<string, any>)[key];
+                if (status && status.fired === true) {
+                  foundSignal = key;
+                  break;
                 }
-                   const type = ((orderData as any).type || (orderData as any).algoType || '').toUpperCase();
-                   const clientOrderId = orderData.clientOrderId || (orderData as any).clientAlgoId;
-                   let reason: string | undefined = undefined;
+              }
+            }
+          }
 
-                   // SRE: Map exchange order type to engine-specific EXIT_REASONS
-                   if (type === 'TAKE_PROFIT' || type === 'TAKE_PROFIT_MARKET') {
-                      reason = EXIT_REASONS.TP_HIT;
-                   } else if (type === 'STOP' || type === 'STOP_MARKET' || type === 'CONDITIONAL') {
-                      // Distinguish between initial SL and ratchet milestones if possible
-                      const stopPrice = parseFloat(orderData.stopPrice || orderData.triggerPrice || (orderData as any).sp || '0');
-                      const isInitial = Math.abs(stopPrice - Number(trade.initial_sl)) < Number(trade.initial_sl) * 0.0001;
-                      const slType = isInitial ? 'INITIAL_SL' : (trade.sl_adjustments?.length ? trade.sl_adjustments[trade.sl_adjustments.length - 1].reason : 'ADJUSTED_SL');
+          if (foundSignal) {
+            reason = `${EXIT_REASONS.SIGNAL}_${foundSignal.toUpperCase()}`;
+            this.logger.log(`[Sync] Recovered specific exit signal from status map: ${reason}`);
+          } else if (trade && trade.exit_reason && trade.exit_reason.startsWith(EXIT_REASONS.SIGNAL)) {
+            reason = trade.exit_reason;
+            this.logger.log(`[Sync] Retained specific exit signal from trade.exit_reason: ${reason}`);
+          } else {
+            reason = EXIT_REASONS.SIGNAL;
+            this.logger.log(`[Sync] Fallback to generic SIGNAL exit reason.`);
+          }
+        } else {
+          const currentExchangeSl = parseFloat(orderData.stopPrice || orderData.triggerPrice || '0');
+          const initialSl = Number(trade.initial_sl);
+          const isInitial = Math.abs(currentExchangeSl - initialSl) <= initialSl * 0.0001;
+          const slType = isInitial ? 'INITIAL_SL' : (trade.sl_adjustments?.length ? trade.sl_adjustments[trade.sl_adjustments.length - 1].reason : 'ADJUSTED_SL');
 
-                      // Explicitly preserve slType (e.g. SL_HIT_M1, SL_HIT_BREAKEVEN, SL_HIT_TRAILING_STOP)
-                      if (!isInitial && (slType === 'TRAILING_STOP' || slType === 'trailing')) {
-                        reason = EXIT_REASONS.TRAILING_STOP;
-                      } else {
-                        reason = `${EXIT_REASONS.SL_HIT}_${slType}`;
-                      }
-                   } else if (clientOrderId && (clientOrderId.startsWith('sl-') || clientOrderId.startsWith('sl_'))) {
-                      const currentSl = Number(trade.current_sl || trade.sl_price || trade.initial_sl);
-                      const initialSl = Number(trade.initial_sl);
-                      const isInitial = Math.abs(currentSl - initialSl) <= initialSl * 0.0001;
-                      const slType = isInitial ? 'INITIAL_SL' : (trade.sl_adjustments?.length ? trade.sl_adjustments[trade.sl_adjustments.length - 1].reason : 'ADJUSTED_SL');
-                      if (!isInitial && (slType === 'TRAILING_STOP' || slType === 'trailing')) {
-                        reason = EXIT_REASONS.TRAILING_STOP;
-                      } else {
-                        reason = `${EXIT_REASONS.SL_HIT}_${slType}`;
-                      }
-                   } else if (clientOrderId && clientOrderId.startsWith('cls-')) {
-                      reason = EXIT_REASONS.MANUAL_CLOSE;
-                   } else if (clientOrderId && clientOrderId.startsWith('tp-')) {
-                      reason = EXIT_REASONS.TP_HIT;
-                   } else if (clientOrderId && clientOrderId.startsWith('sig-')) {
-                      // Dynamically resolve exact exit signal indicator and params
-                      // BOLT OPTIMIZATION: Use for...in loop instead of Object.entries to eliminate key-value entry array and tuple allocations
-                      let foundSignal = '';
-                      if (trade && trade.exit_signals_status) {
-                         for (const key in trade.exit_signals_status) {
-                            if (Object.prototype.hasOwnProperty.call(trade.exit_signals_status, key)) {
-                               const status = (trade.exit_signals_status as Record<string, any>)[key];
-                               if (status && status.fired === true) {
-                                  foundSignal = key;
-                                  break;
-                               }
-                            }
-                         }
-                      }
+          if (currentExchangeSl > 0 && initialSl > 0 && !isInitial) {
+            if (slType === 'TRAILING_STOP' || slType === 'trailing') {
+              reason = EXIT_REASONS.TRAILING_STOP;
+            } else {
+              reason = `${EXIT_REASONS.SL_HIT}_${slType}`;
+            }
+          } else {
+            reason = EXIT_REASONS.EXCHANGE_SL_OR_MANUAL;
+          }
+        }
+      }
 
-                      if (foundSignal) {
-                         reason = `${EXIT_REASONS.SIGNAL}_${foundSignal.toUpperCase()}`;
-                         this.logger.log(`[Sync] Recovered specific exit signal from status map: ${reason}`);
-                      } else if (trade && trade.exit_reason && trade.exit_reason.startsWith(EXIT_REASONS.SIGNAL)) {
-                         reason = trade.exit_reason;
-                         this.logger.log(`[Sync] Retained specific exit signal from trade.exit_reason: ${reason}`);
-                      } else {
-                         reason = EXIT_REASONS.SIGNAL;
-                         this.logger.log(`[Sync] Fallback to generic SIGNAL exit reason.`);
-                      }
-                   } else {
-                      // Distinguish adjusted SL from initial SL hits
-                      const currentExchangeSl = parseFloat(orderData.stopPrice || orderData.triggerPrice || '0');
-                      const initialSl = Number(trade.initial_sl);
-                      const isInitial = Math.abs(currentExchangeSl - initialSl) <= initialSl * 0.0001;
-                      const slType = isInitial ? 'INITIAL_SL' : (trade.sl_adjustments?.length ? trade.sl_adjustments[trade.sl_adjustments.length - 1].reason : 'ADJUSTED_SL');
+      if (reason === EXIT_REASONS.EXCHANGE_SL_OR_MANUAL || !reason) {
+        const matchedReason = this.resolveReasonByPriceMatch(symbol, trade, fillPrice);
+        if (matchedReason) {
+          reason = matchedReason;
+        }
+      }
 
-                      if (currentExchangeSl > 0 && initialSl > 0 && !isInitial) {
-                        if (slType === 'TRAILING_STOP' || slType === 'trailing') {
-                          reason = EXIT_REASONS.TRAILING_STOP;
-                        } else {
-                          reason = `${EXIT_REASONS.SL_HIT}_${slType}`;
-                        }
-                      } else {
-                        reason = EXIT_REASONS.EXCHANGE_SL_OR_MANUAL;
-                      }
-                   }
+      const orderStatus = String(orderData?.status || orderData?.algoStatus || '').toUpperCase();
+      const isOrderFilled = orderStatus === 'FILLED' || orderStatus === 'PARTIALLY_FILLED' || orderStatus === 'FINISHED';
+      const verifiedExchangeFill = Boolean(
+        fillPrice > 0 &&
+        (matchedFills.length > 0 || isOrderFilled || Boolean(orderData && (orderData.type || orderData.algoType)))
+      );
 
-                   if (reason === EXIT_REASONS.EXCHANGE_SL_OR_MANUAL || !reason) {
-                      const currentSl = Number(trade.current_sl);
-                      const initialSl = Number(trade.initial_sl);
-                      const threshold = 0.005; // 0.5% tolerance for slippage
+      if (!reason && verifiedExchangeFill) {
+        reason = EXIT_REASONS.EXCHANGE_SL_OR_MANUAL;
+      }
 
-                      if (currentSl > 0 && Math.abs(fillPrice - currentSl) / currentSl <= threshold) {
-                         const isInitial = Math.abs(currentSl - initialSl) < initialSl * 0.0001;
-                         const slType = isInitial ? 'INITIAL_SL' : (trade.sl_adjustments?.length ? trade.sl_adjustments[trade.sl_adjustments.length - 1].reason : 'ADJUSTED_SL');
+      if (reason) {
+        this.logger.log(`[Sync] Successfully recovered exit reason for ${symbol}: ${reason}`);
+      }
 
-                         if (!isInitial && (slType === 'TRAILING_STOP' || slType === 'trailing')) {
-                            reason = EXIT_REASONS.TRAILING_STOP;
-                         } else {
-                            reason = `${EXIT_REASONS.SL_HIT}_${slType}`;
-                         }
-                         this.logger.log(`[Sync] Price match recovery: resolved ${symbol} exit as Stop Loss (${reason}) based on price ${fillPrice} close to SL ${currentSl}`);
-                      } else if (initialSl > 0 && Math.abs(fillPrice - initialSl) / initialSl <= threshold) {
-                         reason = `${EXIT_REASONS.SL_HIT}_INITIAL_SL`;
-                         this.logger.log(`[Sync] Price match recovery: resolved ${symbol} exit as Initial Stop Loss based on price ${fillPrice} close to Initial SL ${initialSl}`);
-                      } else {
-                         const tpPrice = Number((trade as any).tp_price || (trade as any).current_tp || 0);
-                         if (tpPrice > 0 && Math.abs(fillPrice - tpPrice) / tpPrice <= threshold) {
-                            reason = EXIT_REASONS.TP_HIT;
-                            this.logger.log(`[Sync] Price match recovery: resolved ${symbol} exit as Take Profit based on price ${fillPrice} close to TP ${tpPrice}`);
-                         }
-                      }
-                   }
+      const orderUpdateTime = Number(orderData?.updateTime || orderData?.time || 0);
+      const exitTime = maxFillTime > 0 ? maxFillTime : (Number.isFinite(orderUpdateTime) && orderUpdateTime > 0 ? orderUpdateTime : undefined);
 
-                   this.logger.log(`[Sync] Successfully recovered exit reason for ${symbol}: ${reason} (Order Type: ${type})`);
-
-                   if (fillPrice > 0) {
-                      this.logger.log(`[${(trade.id || 'N/A').substring(0, 8)}] Sync Recovery: Found authoritative price ${fillPrice} (Estimate: ${estimate})`);
-                      return { price: fillPrice, reason };
-                   }
-                }
-             } catch (orderErr) {
-                this.logger.debug(`[Sync] Order context recovery failed for ID ${orderId}: ${orderErr instanceof Error ? orderErr.message : String(orderErr)}`);
-             }
+      if (fillPrice > 0) {
+        this.logger.log(`[${(trade.id || 'N/A').substring(0, 8)}] Sync Recovery: Found authoritative price ${fillPrice} (Estimate: ${estimate}, VerifiedFill: ${verifiedExchangeFill})`);
+        return {
+          price: fillPrice,
+          reason,
+          realizedPnl: hasExplicitRealizedPnl ? roundEight(totalRealizedPnl) : undefined,
+          commission: hasExplicitCommission ? roundEight(totalCommission) : undefined,
+          exitTime,
+          orderId: actualOrderId || orderId,
+          verifiedExchangeFill,
+        };
       }
     } catch (e: any) {
       this.logger.debug(`[${(trade.id || 'N/A').substring(0, 8)}] Execution context recovery failed: ${e.message}`);
     }
-    return { price: estimate };
+    return { price: estimate, verifiedExchangeFill: false };
   }
 
   /** @deprecated Use recoverClosingContext */
@@ -3429,11 +3575,15 @@ export class OrderManagerService {
 
       // BOLT: Authoritative Price Recovery. If this is an external closure (localOnly) or we lack a price,
       // we attempt to fetch the canonical avgPrice from the exchange state.
+      let recoveredSyncCommission: number | undefined = undefined;
       if (!paperMode && this.binanceClient && (exitPrice === 0 || localOnly)) {
         const tickerPrice = this.tickerCache.getPrice(symbol);
         const estimate = exitPrice || tickerPrice || Number(trade.current_sl);
 
         const context = await this.recoverClosingContext(symbol, trade, estimate, options.orderId || stopOrderId);
+        if (context.commission !== undefined && Number.isFinite(context.commission) && context.commission >= 0) {
+          recoveredSyncCommission = context.commission;
+        }
 
         // Only update if we found a valid authoritative price
         if (context.price > 0 && Math.abs(context.price - exitPrice) > 0.00000001) {
@@ -3461,16 +3611,18 @@ export class OrderManagerService {
         }
       }
 
-      // DATA-CONSISTENCY: For localOnly syncs in live mode, we must still estimate the exit fee
+      // DATA-CONSISTENCY: For localOnly syncs in live mode, apply recovered exchange exit commission or estimate it
       // since the exchange actually collected it during the external SL/TP/Manual hit.
       // CHRONOS: Skip if fees were already accounted for via authoritative UDS 'n' events.
       if (!paperMode && localOnly && !options.feesAlreadyAccounted) {
          const feeRate = this.takerFeeRate || 0.0004;
-         const exitFee = roundEight(exitPrice * trade.qty * feeRate);
+         const exitFee = (recoveredSyncCommission !== undefined && recoveredSyncCommission >= 0)
+           ? roundEight(recoveredSyncCommission)
+           : roundEight(exitPrice * trade.qty * feeRate);
          if (!isNaN(exitFee) && exitFee > 0) {
-            this.logger.debug(`[${symbol}] [Sync] Estimating exit fee for local-only closure: ${exitFee}`);
+            this.logger.debug(`[${symbol}] [Sync] Applying exit fee for local-only closure: ${exitFee}`);
             trade.realized_fee = roundEight((Number(trade.realized_fee) || 0) + exitFee);
-            // CHRONOS: Subtract estimated fee from pnl
+            // CHRONOS: Subtract fee from pnl
             trade.pnl = roundEight((Number(trade.pnl) || 0) - exitFee);
          }
       }
@@ -3811,10 +3963,12 @@ export class OrderManagerService {
 
                   if (!options.feesAlreadyAccounted) {
                     const feeRate = this.takerFeeRate || 0.0004;
-                    let exitFee = exitPrice * trade.qty * feeRate;
+                    let exitFee = (context.commission !== undefined && Number.isFinite(context.commission) && context.commission >= 0)
+                      ? roundEight(context.commission)
+                      : exitPrice * trade.qty * feeRate;
                     if (isNaN(exitFee)) exitFee = 0;
                     trade.realized_fee = roundEight((Number(trade.realized_fee) || 0) + exitFee);
-                    // CHRONOS: Subtract estimated fee from pnl
+                    // CHRONOS: Subtract fee from pnl
                     trade.pnl = roundEight((Number(trade.pnl) || 0) - exitFee);
                   }
 

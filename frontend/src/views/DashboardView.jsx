@@ -2366,11 +2366,11 @@ export function DashboardView({ initialStrategy }) {
                         {fmtUSD(-netComm)} ({commPct.toFixed(2)}%)
                       </span>
                     </div>
-                    {lastUdsBalanceReason && (
+                    {(lastUdsBalanceReason || lastUdsBalanceTs) && (
                       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                         <span className="text-dim">Sync</span>
                         <span className="text-accent font-semibold">
-                          {lastUdsBalanceReason}{udsTimeAgo ? ` (${udsTimeAgo})` : ''}
+                          {lastUdsBalanceReason || 'STREAM'}{udsTimeAgo ? ` (${udsTimeAgo})` : ''}
                         </span>
                       </div>
                     )}

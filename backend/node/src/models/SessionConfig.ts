@@ -351,6 +351,22 @@ export class SessionConfig {
   @IsOptional()
   macd_pbc_max_continuation?: number = 2;
 
+  @IsEnum(['all', 'both', 'regular', 'hidden', 'convergence'])
+  @IsOptional()
+  macd_div_mode?: 'all' | 'both' | 'regular' | 'hidden' | 'convergence' = 'all';
+
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  @IsOptional()
+  macd_div_min_score?: number = 65;
+
+  @IsNumber()
+  @Min(2)
+  @Max(5)
+  @IsOptional()
+  macd_div_pivot_window?: number = 3;
+
   // HTF / Previous-Day Breakout Configuration
   @IsString()
   @IsOptional()
@@ -453,7 +469,7 @@ export class SessionConfig {
   sl_pct_limit?: number = 1.0;
 
   @IsNumber()
-  @Min(0.1)
+  @Min(0.05)
   @IsOptional()
   sl_min_pct?: number = 0.3;
 
@@ -878,7 +894,7 @@ export class SessionConfig {
   @IsNumber()
   @IsOptional()
   @Min(0.1)
-  @Max(5.0)
+  @Max(10.0)
   knife_auto_ratchet_be_rr?: number = 0.5;
 
   @IsNumber()

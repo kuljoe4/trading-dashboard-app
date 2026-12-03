@@ -356,6 +356,29 @@ describe('sanitizeSessionConfig', () => {
     assert.strictEqual(sanitized.strategy_variants[0].macd_impulse_max_entry_candle, undefined)
     assert.strictEqual(sanitized.strategy_variants[0].signal_params.macd_impulse_max_entry_candle, 2)
   })
+
+  it('preserves macd_div_* fields at root and inside strategy_variants', () => {
+    const config = {
+      macd_div_mode: 'all',
+      macd_div_min_score: 65,
+      macd_div_pivot_window: 3,
+      strategy_variants: [
+        {
+          strategy_label: 'MacdDiv25 14 50',
+          macd_div_mode: 'convergence',
+          macd_div_min_score: 50,
+          macd_div_pivot_window: 5,
+        },
+      ],
+    }
+    const sanitized = sanitizeSessionConfig(config)
+    assert.strictEqual(sanitized.macd_div_mode, 'all')
+    assert.strictEqual(sanitized.macd_div_min_score, 65)
+    assert.strictEqual(sanitized.macd_div_pivot_window, 3)
+    assert.strictEqual(sanitized.strategy_variants[0].macd_div_mode, 'convergence')
+    assert.strictEqual(sanitized.strategy_variants[0].macd_div_min_score, 50)
+    assert.strictEqual(sanitized.strategy_variants[0].macd_div_pivot_window, 5)
+  })
 })
 
 describe('presetsAPI', () => {

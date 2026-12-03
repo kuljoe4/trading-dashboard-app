@@ -1,6 +1,6 @@
 import { engineStorageKey } from '../utils/engineMode.js'
 import { useSelectedEngine } from '../hooks/useSelectedEngine'
-import React, { useEffect, useMemo, useState, useId, useRef } from 'react'
+import React, { useCallback, useEffect, useMemo, useState, useId, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, Plus, Trash2, Save, FolderOpen, Search, Settings2, ShieldCheck, Clock, CheckCircle2, Check, Zap, XCircle, Activity, LayoutGrid, Briefcase, TrendingUp, Target, ArrowRight, Copy, RefreshCw, ClipboardPaste, Download, Upload, Info, AlertTriangle, Lock, Sparkles, Award, MoreHorizontal, MoreVertical, SlidersHorizontal, ChevronDown, ChevronRight, Layers, Edit3, Filter, GitMerge } from 'lucide-react'
@@ -3682,6 +3682,8 @@ const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'engulfing_streak', 'engulfing_sequential', 'engulfing_max_expansion_pct',
       'macd_pbc_trend_ema', 'macd_pbc_lookback', 'macd_pbc_max_continuation',
       'macd_div_mode', 'macd_div_min_score', 'macd_div_pivot_window',
+      'trigger_candle_exit_n', 'trigger_candle_exit_offset_mode', 'trigger_candle_exit_mode',
+      'trigger_candle_exit_timeframe', 'trigger_candle_exit_buffer_pct',
     ];
     syncTopLevelKeys.forEach(k => {
       if (sp[k] !== undefined && sp[k] !== null && sp[k] !== '') {
@@ -3709,20 +3711,23 @@ const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'htf_breakout_lookback', 'htf_breakout_buffer_pct', 'htf_breakout_max_expansion_pct',
       'macd_pbc_trend_ema', 'macd_pbc_lookback', 'macd_pbc_max_continuation',
       'macd_div_min_score', 'macd_div_pivot_window',
+      'trigger_candle_exit_n', 'trigger_candle_exit_buffer_pct',
       'min_trade_interval_min', 'trades_jitter_pct', 'paper_starting_balance',
       'testnet_starting_balance', 'live_starting_balance', 'hot_loop_interval_ms',
       'main_loop_interval_ms', 'sl_lookback_period', 'sl_pct_limit',
       'max_open_trades_per_symbol', 'tod_min_winrate', 'leverage',
       'slippage_abort_threshold', 'max_fee_drag_pct', 'htf_ema_cross_count', 'htf_ema_fast_period',
-      'htf_ema_slow_period', 'htf_ema_cross_max_boost', 'htf_ema_cross_rr_weight',
+      'htf_ema_slow_period', 'htf_ema_cross_max_boost', 'htf_ema_cross_rr_weight', 'htf_ema_cross_max_bars',
       'watchlist_max_symbols', 'watchlist_rotate_interval_min', 'watchlist_min_score', 'watchlist_htf_min_score',
+      'macd_watchlist_min_score', 'macd_watchlist_pivot_window',
       'switched_sl_distance_pct', 'peak_rr_switch_threshold', 'peak_rr_switch_count',
       'trailing_activation_rr', 'auto_scale_max_overshoot',
       'auto_adjust_max_trades_min', 'auto_adjust_max_trades_max', 'auto_adjust_max_trades_step',
       'release_risk_est_pnl_min_usdt',
       'release_risk_est_pnl_min_rr',
       'scan_window_duration_sec', 'scan_check_interval_sec',
-      'martingale_multiplier', 'martingale_max_steps', 'martingale_reset_threshold_pct'
+      'martingale_multiplier', 'martingale_max_steps', 'martingale_reset_threshold_pct',
+      'rate_limit_warning_interval_min', 'log_retention_days', 'trade_retention_days',
     ];
 
     numericFields.forEach(f => {
@@ -5030,6 +5035,23 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     });
     c.signal_params = sp;
 
+    // Synchronize duplicate top-level signal keys with signal_params so signal_params is the single source of truth
+    const syncTopLevelKeys = [
+      'htf_breakout_ref_timeframe', 'htf_breakout_trigger_timeframe', 'htf_breakout_mode',
+      'htf_breakout_reference_level', 'htf_breakout_lookback', 'htf_breakout_buffer_pct', 'htf_breakout_max_expansion_pct',
+      'engulfing_mode', 'engulfing_timing', 'engulfing_volume_confirm', 'engulfing_lookback',
+      'engulfing_streak', 'engulfing_sequential', 'engulfing_max_expansion_pct',
+      'macd_pbc_trend_ema', 'macd_pbc_lookback', 'macd_pbc_max_continuation',
+      'macd_div_mode', 'macd_div_min_score', 'macd_div_pivot_window',
+      'trigger_candle_exit_n', 'trigger_candle_exit_offset_mode', 'trigger_candle_exit_mode',
+      'trigger_candle_exit_timeframe', 'trigger_candle_exit_buffer_pct',
+    ];
+    syncTopLevelKeys.forEach(k => {
+      if (sp[k] !== undefined && sp[k] !== null && sp[k] !== '') {
+        c[k] = sp[k];
+      }
+    });
+
     // Ensure numeric values where expected
     const numericFields = [
       'risk_pct_per_trade', 'max_total_risk_pct', 'max_open_trades', 'total_sl_guard_usdt',
@@ -5049,13 +5071,15 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       'engulfing_lookback', 'engulfing_streak', 'engulfing_max_expansion_pct',
       'htf_breakout_lookback', 'htf_breakout_buffer_pct', 'htf_breakout_max_expansion_pct',
       'macd_pbc_trend_ema', 'macd_pbc_lookback', 'macd_pbc_max_continuation',
+      'macd_div_min_score', 'macd_div_pivot_window',
+      'trigger_candle_exit_n', 'trigger_candle_exit_buffer_pct',
       'min_trade_interval_min', 'trades_jitter_pct', 'paper_starting_balance',
       'testnet_starting_balance', 'live_starting_balance', 'hot_loop_interval_ms',
       'main_loop_interval_ms', 'sl_lookback_period', 'sl_pct_limit',
       'max_open_trades_per_symbol', 'tod_min_winrate', 'leverage',
       'slippage_abort_threshold', 'max_fee_drag_pct', 'htf_ema_cross_count', 'htf_ema_fast_period',
       'htf_ema_slow_period', 'htf_ema_cross_max_boost', 'htf_ema_cross_rr_weight', 'htf_ema_cross_max_bars',
-      'watchlist_max_symbols', 'watchlist_rotate_interval_min', 'watchlist_min_score',
+      'watchlist_max_symbols', 'watchlist_rotate_interval_min', 'watchlist_min_score', 'watchlist_htf_min_score',
       'switched_sl_distance_pct', 'peak_rr_switch_threshold', 'peak_rr_switch_count',
       'trailing_activation_rr', 'auto_scale_max_overshoot',
       'auto_adjust_max_trades_min', 'auto_adjust_max_trades_max', 'auto_adjust_max_trades_step',
@@ -5063,7 +5087,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       'release_risk_est_pnl_min_rr',
       'scan_window_duration_sec', 'scan_check_interval_sec',
       'martingale_multiplier', 'martingale_max_steps', 'martingale_reset_threshold_pct',
-      'macd_watchlist_min_score', 'macd_watchlist_pivot_window'
+      'macd_watchlist_min_score', 'macd_watchlist_pivot_window',
+      'rate_limit_warning_interval_min', 'log_retention_days', 'trade_retention_days',
     ];
 
     numericFields.forEach(f => {

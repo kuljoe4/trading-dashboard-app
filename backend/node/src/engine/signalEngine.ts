@@ -7,6 +7,15 @@ import {
   MacdDivConvMode,
   MacdPatternResult,
 } from './macd_divergence';
+import {
+  MacdPullbackCountMode,
+  MacdPullbackEvaluation,
+  normalizeMacdPullbackMode,
+  findLatestEmaDualCross,
+  countMacdPullbacksSince,
+  buildPullbackLimitGate,
+  parseIntervalToMs,
+} from './macd_pullback_limit';
 
 interface SignalDetail {
   fired: boolean;
@@ -221,7 +230,8 @@ export class SignalEngineService {
         maxReq = Math.max(maxReq, Math.max(fast, slow) * 2);
 
         const macdFilter = resolveParam(signalType, baseType, 'ema_dual_macd_filter', false);
-        if (macdFilter === true || macdFilter === 'true') {
+        const pullbackLimit = this.resolvePullbackLimitConfig(params, config, signalType, baseType, 'zero_trough').maxPullbacks;
+        if (macdFilter === true || macdFilter === 'true' || pullbackLimit > 0) {
           const mFast = parseInt(String(resolveParam(signalType, baseType, 'macd_fast', '12')), 10);
           const mSlow = parseInt(String(resolveParam(signalType, baseType, 'macd_slow', '26')), 10);
           const mSig = parseInt(String(resolveParam(signalType, baseType, 'macd_signal', '9')), 10);
@@ -343,7 +353,10 @@ export class SignalEngineService {
         : Math.max(parseInt(String(entrySlowVal), 10), parseInt(String(exitSlowVal), 10));
       let req = Math.max(fast, slow) * 2;
       const macdFilter = resolveParam(signalType, baseType, 'ema_dual_macd_filter', false);
-      if (macdFilter === true || macdFilter === 'true') {
+      const pullbackLimit = purpose !== 'exit'
+        ? this.resolvePullbackLimitConfig(params, config, signalType, baseType, 'zero_trough').maxPullbacks
+        : 0;
+      if (macdFilter === true || macdFilter === 'true' || pullbackLimit > 0) {
         const mFast = parseInt(String(resolveParam(signalType, baseType, 'macd_fast', '12')), 10);
         const mSlow = parseInt(String(resolveParam(signalType, baseType, 'macd_slow', '26')), 10);
         const mSig = parseInt(String(resolveParam(signalType, baseType, 'macd_signal', '9')), 10);
@@ -1254,14 +1267,20 @@ export class SignalEngineService {
       }
 
       const macdFilter = this.resolveSignalParam(params, signalTypeKey, 'ema_dual', 'ema_dual_macd_filter', false);
+      const macdFilterEnabled = macdFilter === true || macdFilter === 'true';
+      const { maxPullbacks } = this.resolvePullbackLimitConfig(params, config, signalTypeKey, 'ema_dual', 'zero_trough');
+      const pullbackLimitActive = purpose !== 'exit' && maxPullbacks > 0 && (side === 'LONG' || side === 'SHORT');
+
       let macdRejected = false;
+      let pullbackRejected = false;
+      let pullbackEval: MacdPullbackEvaluation | null = null;
       let macdHistValue = 0;
       let macdFilterMeta: any = undefined;
 
-      if ((fired || !minimal) && (macdFilter === true || macdFilter === 'true')) {
-        const mFast = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual', 'macd_fast', '12')), 10);
-        const mSlow = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual', 'macd_slow', '26')), 10);
-        const mSig = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual', 'macd_signal', '9')), 10);
+      if ((fired || !minimal) && (macdFilterEnabled || pullbackLimitActive)) {
+        const mFast = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual', 'macd_fast', '12')), 10) || 12;
+        const mSlow = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual', 'macd_slow', '26')), 10) || 26;
+        const mSig = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual', 'macd_signal', '9')), 10) || 9;
 
         const macdRes = this.calculateMACD(candles, mFast, mSlow, mSig, symbol, interval);
         if (!macdRes.insufficientData && macdRes.histogram.length > 0) {
@@ -1272,7 +1291,7 @@ export class SignalEngineService {
           const expectPositive = isExit ? side === 'SHORT' : side !== 'SHORT';
           const isMacdAligned = expectPositive ? macdHistValue > 0 : macdHistValue < 0;
 
-          if (fired) {
+          if (macdFilterEnabled && fired) {
             if (!isExit) {
               if (side === 'SHORT' && macdHistValue >= 0) {
                 fired = false;
@@ -1292,7 +1311,44 @@ export class SignalEngineService {
             }
           }
 
+          if (pullbackLimitActive) {
+            pullbackEval = this.evaluateMacdPullbackLimitAfterEmaDual({
+              symbol,
+              config,
+              interval,
+              candles,
+              histogram: macdRes.histogram,
+              slowPeriod: mSlow,
+              signalPeriod: mSig,
+              side,
+              purpose,
+              signalType: signalTypeKey,
+              baseType: 'ema_dual',
+              endBarIdx: idx,
+              defaultMode: 'zero_trough',
+              selfEmaDual: { fastPeriod, slowPeriod, useClosedOnly: false },
+            });
+            if (pullbackEval?.exceeded && fired) {
+              fired = false;
+              macdRejected = true;
+              pullbackRejected = true;
+            }
+          }
+
           if (!minimal) {
+            const gates: any[] = [];
+            if (macdFilterEnabled) {
+              gates.push({
+                key: 'macd_hist',
+                label: `MACD(${mFast}/${mSlow}/${mSig}) ${expectPositive ? '> 0 (Green)' : '< 0 (Red)'}`,
+                passed: isMacdAligned,
+                rejected: macdRejected && !pullbackRejected,
+                value: this.formatAdaptiveNumber(macdHistValue, true),
+              });
+            }
+            if (pullbackEval) {
+              gates.push(pullbackEval.gate);
+            }
             macdFilterMeta = {
               enabled: true,
               mode: 'ema_filter',
@@ -1302,19 +1358,19 @@ export class SignalEngineService {
               histogram: roundTo(macdHistValue, 8),
               prev_histogram: roundTo(prevHistVal, 8),
               recent_hist: macdRes.histogram.slice(Math.max(0, idx - 5), idx + 1).map((v) => roundTo(v, 8)),
-              aligned: isMacdAligned,
-              rejected: macdRejected,
+              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded),
+              rejected: macdRejected || Boolean(pullbackEval?.exceeded),
               expected_sign: expectPositive ? 'positive' : 'negative',
               expected_label: expectPositive ? 'Green (+Hist)' : 'Red (-Hist)',
-              gates: [
-                {
-                  key: 'macd_hist',
-                  label: `MACD(${mFast}/${mSlow}/${mSig}) ${expectPositive ? '> 0 (Green)' : '< 0 (Red)'}`,
-                  passed: isMacdAligned,
-                  rejected: macdRejected,
-                  value: this.formatAdaptiveNumber(macdHistValue, true),
-                },
-              ],
+              ...(pullbackEval
+                ? {
+                    pullback_count: pullbackEval.count,
+                    max_pullbacks: pullbackEval.maxPullbacks,
+                    pullback_mode: pullbackEval.mode,
+                    pullback_anchor: pullbackEval.anchorLabel,
+                  }
+                : {}),
+              gates,
             };
           }
         }
@@ -1330,9 +1386,11 @@ export class SignalEngineService {
         threshold: currSlow,
         unit: 'price',
         metric: purpose === 'exit' ? 'Exit EMA Dual' : 'Entry EMA Dual',
-        description: macdRejected
-          ? `Rejected by MACD (${this.formatAdaptiveNumber(macdHistValue, false)})`
-          : `Fast (${fastPeriod}): ${this.formatAdaptiveNumber(currFast)}, Slow (${slowPeriod}): ${this.formatAdaptiveNumber(currSlow)}`,
+        description: pullbackRejected && pullbackEval
+          ? this.formatPullbackRejectionDescription(pullbackEval)
+          : macdRejected
+            ? `Rejected by MACD (${this.formatAdaptiveNumber(macdHistValue, false)})`
+            : `Fast (${fastPeriod}): ${this.formatAdaptiveNumber(currFast)}, Slow (${slowPeriod}): ${this.formatAdaptiveNumber(currSlow)}`,
         threshold_is_price: true,
         ...(macdFilterMeta ? { macd_filter: macdFilterMeta } : {}),
       };
@@ -1413,14 +1471,20 @@ export class SignalEngineService {
       const isCrossEvent = fired;
 
       const macdFilter = this.resolveSignalParam(params, signalTypeKey, 'ema_dual_cross', 'ema_dual_macd_filter', false);
+      const macdFilterEnabled = macdFilter === true || macdFilter === 'true';
+      const { maxPullbacks } = this.resolvePullbackLimitConfig(params, config, signalTypeKey, 'ema_dual_cross', 'zero_trough');
+      const pullbackLimitActive = purpose !== 'exit' && maxPullbacks > 0 && (side === 'LONG' || side === 'SHORT');
+
       let macdRejected = false;
+      let pullbackRejected = false;
+      let pullbackEval: MacdPullbackEvaluation | null = null;
       let macdHistValue = 0;
       let macdFilterMeta: any = undefined;
 
-      if ((fired || !minimal) && (macdFilter === true || macdFilter === 'true')) {
-        const mFast = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_cross', 'macd_fast', '12')), 10);
-        const mSlow = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_cross', 'macd_slow', '26')), 10);
-        const mSig = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_cross', 'macd_signal', '9')), 10);
+      if ((fired || !minimal) && (macdFilterEnabled || pullbackLimitActive)) {
+        const mFast = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_cross', 'macd_fast', '12')), 10) || 12;
+        const mSlow = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_cross', 'macd_slow', '26')), 10) || 26;
+        const mSig = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_cross', 'macd_signal', '9')), 10) || 9;
 
         const macdRes = this.calculateMACD(candles, mFast, mSlow, mSig, symbol, interval);
         if (!macdRes.insufficientData && macdRes.histogram.length > 0) {
@@ -1431,7 +1495,7 @@ export class SignalEngineService {
           const expectPositive = isExit ? side === 'SHORT' : side !== 'SHORT';
           const isMacdAligned = expectPositive ? macdHistValue > 0 : macdHistValue < 0;
 
-          if (fired) {
+          if (macdFilterEnabled && fired) {
             if (!isExit) {
               if (side === 'SHORT' && macdHistValue >= 0) {
                 fired = false;
@@ -1451,7 +1515,44 @@ export class SignalEngineService {
             }
           }
 
+          if (pullbackLimitActive) {
+            pullbackEval = this.evaluateMacdPullbackLimitAfterEmaDual({
+              symbol,
+              config,
+              interval,
+              candles,
+              histogram: macdRes.histogram,
+              slowPeriod: mSlow,
+              signalPeriod: mSig,
+              side,
+              purpose,
+              signalType: signalTypeKey,
+              baseType: 'ema_dual_cross',
+              endBarIdx: idx,
+              defaultMode: 'zero_trough',
+              selfEmaDual: { fastPeriod, slowPeriod, useClosedOnly: false },
+            });
+            if (pullbackEval?.exceeded && fired) {
+              fired = false;
+              macdRejected = true;
+              pullbackRejected = true;
+            }
+          }
+
           if (!minimal) {
+            const gates: any[] = [];
+            if (macdFilterEnabled) {
+              gates.push({
+                key: 'macd_hist',
+                label: `MACD(${mFast}/${mSlow}/${mSig}) ${expectPositive ? '> 0 (Green)' : '< 0 (Red)'}`,
+                passed: isMacdAligned,
+                rejected: macdRejected && !pullbackRejected,
+                value: this.formatAdaptiveNumber(macdHistValue, true),
+              });
+            }
+            if (pullbackEval) {
+              gates.push(pullbackEval.gate);
+            }
             macdFilterMeta = {
               enabled: true,
               mode: 'ema_filter',
@@ -1461,19 +1562,19 @@ export class SignalEngineService {
               histogram: roundTo(macdHistValue, 8),
               prev_histogram: roundTo(prevHistVal, 8),
               recent_hist: macdRes.histogram.slice(Math.max(0, idx - 5), idx + 1).map((v) => roundTo(v, 8)),
-              aligned: isMacdAligned,
-              rejected: macdRejected,
+              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded),
+              rejected: macdRejected || Boolean(pullbackEval?.exceeded),
               expected_sign: expectPositive ? 'positive' : 'negative',
               expected_label: expectPositive ? 'Green (+Hist)' : 'Red (-Hist)',
-              gates: [
-                {
-                  key: 'macd_hist',
-                  label: `MACD(${mFast}/${mSlow}/${mSig}) ${expectPositive ? '> 0 (Green)' : '< 0 (Red)'}`,
-                  passed: isMacdAligned,
-                  rejected: macdRejected,
-                  value: this.formatAdaptiveNumber(macdHistValue, true),
-                },
-              ],
+              ...(pullbackEval
+                ? {
+                    pullback_count: pullbackEval.count,
+                    max_pullbacks: pullbackEval.maxPullbacks,
+                    pullback_mode: pullbackEval.mode,
+                    pullback_anchor: pullbackEval.anchorLabel,
+                  }
+                : {}),
+              gates,
             };
           }
         }
@@ -1493,7 +1594,9 @@ export class SignalEngineService {
       }
 
       let description = `EMA(${fastPeriod}) crossed EMA(${slowPeriod})`;
-      if (macdRejected) {
+      if (pullbackRejected && pullbackEval) {
+        description = this.formatPullbackRejectionDescription(pullbackEval);
+      } else if (macdRejected) {
         const expectedColor = purpose === 'exit'
           ? (side === 'SHORT' ? 'Green' : 'Red')
           : (side === 'SHORT' ? 'Red' : 'Green');
@@ -1606,14 +1709,20 @@ export class SignalEngineService {
       const closedEmaAligned = fired;
 
       const macdFilter = this.resolveSignalParam(params, signalTypeKey, 'ema_dual_close', 'ema_dual_macd_filter', false);
+      const macdFilterEnabled = macdFilter === true || macdFilter === 'true';
+      const { maxPullbacks } = this.resolvePullbackLimitConfig(params, config, signalTypeKey, 'ema_dual_close', 'zero_trough');
+      const pullbackLimitActive = purpose !== 'exit' && maxPullbacks > 0 && (side === 'LONG' || side === 'SHORT');
+
       let macdRejected = false;
+      let pullbackRejected = false;
+      let pullbackEval: MacdPullbackEvaluation | null = null;
       let macdHistValue = 0;
       let macdFilterMeta: any = undefined;
 
-      if ((fired || !minimal) && (macdFilter === true || macdFilter === 'true')) {
-        const mFast = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_close', 'macd_fast', '12')), 10);
-        const mSlow = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_close', 'macd_slow', '26')), 10);
-        const mSig = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_close', 'macd_signal', '9')), 10);
+      if ((fired || !minimal) && (macdFilterEnabled || pullbackLimitActive)) {
+        const mFast = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_close', 'macd_fast', '12')), 10) || 12;
+        const mSlow = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_close', 'macd_slow', '26')), 10) || 26;
+        const mSig = parseInt(String(this.resolveSignalParam(params, signalTypeKey, 'ema_dual_close', 'macd_signal', '9')), 10) || 9;
 
         const macdRes = this.calculateMACD(candles, mFast, mSlow, mSig, symbol, interval);
         if (!macdRes.insufficientData && macdRes.histogram.length > 1) {
@@ -1624,7 +1733,7 @@ export class SignalEngineService {
           const expectPositive = isExit ? side === 'SHORT' : side !== 'SHORT';
           const isMacdAligned = expectPositive ? macdHistValue > 0 : macdHistValue < 0;
 
-          if (fired) {
+          if (macdFilterEnabled && fired) {
             if (!isExit) {
               if (side === 'SHORT' && macdHistValue >= 0) {
                 fired = false;
@@ -1644,7 +1753,44 @@ export class SignalEngineService {
             }
           }
 
+          if (pullbackLimitActive) {
+            pullbackEval = this.evaluateMacdPullbackLimitAfterEmaDual({
+              symbol,
+              config,
+              interval,
+              candles,
+              histogram: macdRes.histogram,
+              slowPeriod: mSlow,
+              signalPeriod: mSig,
+              side,
+              purpose,
+              signalType: signalTypeKey,
+              baseType: 'ema_dual_close',
+              endBarIdx: idx,
+              defaultMode: 'zero_trough',
+              selfEmaDual: { fastPeriod, slowPeriod, useClosedOnly: true },
+            });
+            if (pullbackEval?.exceeded && fired) {
+              fired = false;
+              macdRejected = true;
+              pullbackRejected = true;
+            }
+          }
+
           if (!minimal) {
+            const gates: any[] = [];
+            if (macdFilterEnabled) {
+              gates.push({
+                key: 'macd_hist',
+                label: `MACD(${mFast}/${mSlow}/${mSig}) ${expectPositive ? '> 0 (Green)' : '< 0 (Red)'}`,
+                passed: isMacdAligned,
+                rejected: macdRejected && !pullbackRejected,
+                value: this.formatAdaptiveNumber(macdHistValue, true),
+              });
+            }
+            if (pullbackEval) {
+              gates.push(pullbackEval.gate);
+            }
             macdFilterMeta = {
               enabled: true,
               mode: 'ema_filter',
@@ -1654,19 +1800,19 @@ export class SignalEngineService {
               histogram: roundTo(macdHistValue, 8),
               prev_histogram: roundTo(prevHistVal, 8),
               recent_hist: macdRes.histogram.slice(Math.max(0, idx - 5), idx + 1).map((v) => roundTo(v, 8)),
-              aligned: isMacdAligned,
-              rejected: macdRejected,
+              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded),
+              rejected: macdRejected || Boolean(pullbackEval?.exceeded),
               expected_sign: expectPositive ? 'positive' : 'negative',
               expected_label: expectPositive ? 'Green (+Hist)' : 'Red (-Hist)',
-              gates: [
-                {
-                  key: 'macd_hist',
-                  label: `MACD(${mFast}/${mSlow}/${mSig}) ${expectPositive ? '> 0 (Green)' : '< 0 (Red)'}`,
-                  passed: isMacdAligned,
-                  rejected: macdRejected,
-                  value: this.formatAdaptiveNumber(macdHistValue, true),
-                },
-              ],
+              ...(pullbackEval
+                ? {
+                    pullback_count: pullbackEval.count,
+                    max_pullbacks: pullbackEval.maxPullbacks,
+                    pullback_mode: pullbackEval.mode,
+                    pullback_anchor: pullbackEval.anchorLabel,
+                  }
+                : {}),
+              gates,
             };
           }
         }
@@ -1675,7 +1821,9 @@ export class SignalEngineService {
       if (minimal) return fired;
 
       let description = `Last closed candle (${this.formatAdaptiveNumber(completedClose)}) ${fired ? 'is' : 'not'} favorably aligned with EMA(${fastPeriod}) and EMA(${slowPeriod})`;
-      if (macdRejected) {
+      if (pullbackRejected && pullbackEval) {
+        description = this.formatPullbackRejectionDescription(pullbackEval);
+      } else if (macdRejected) {
         const expectedColor = purpose === 'exit'
           ? (side === 'SHORT' ? 'Green' : 'Red')
           : (side === 'SHORT' ? 'Red' : 'Green');
@@ -2337,6 +2485,256 @@ export class SignalEngineService {
     return result;
   }
 
+  private resolvePullbackLimitConfig(
+    params: any,
+    config: any,
+    signalType: string,
+    baseType: string,
+    defaultMode: MacdPullbackCountMode = 'zero_trough',
+  ): { maxPullbacks: number; mode: MacdPullbackCountMode } {
+    const isDiv = baseType === 'macd_divergence' || baseType === 'macd_convergence';
+    const rawMax =
+      this.resolveSignalParam(params, signalType, baseType, `${baseType}_max_pullbacks`, undefined) ??
+      (isDiv ? this.resolveSignalParam(params, signalType, baseType, 'macd_div_max_pullbacks', undefined) : undefined) ??
+      this.resolveSignalParam(params, signalType, baseType, 'macd_max_pullbacks_after_ema_dual', undefined) ??
+      config?.[`${baseType}_max_pullbacks`] ??
+      (isDiv ? config?.macd_div_max_pullbacks : undefined) ??
+      config?.macd_max_pullbacks_after_ema_dual ??
+      0;
+
+    const parsedMax = parseInt(String(rawMax), 10);
+    const maxPullbacks = Number.isFinite(parsedMax) ? Math.min(20, Math.max(0, parsedMax)) : 0;
+
+    const rawMode =
+      this.resolveSignalParam(params, signalType, baseType, `${baseType}_pullback_mode`, undefined) ??
+      (isDiv ? this.resolveSignalParam(params, signalType, baseType, 'macd_div_pullback_mode', undefined) : undefined) ??
+      this.resolveSignalParam(params, signalType, baseType, 'macd_pullback_count_mode', undefined) ??
+      config?.[`${baseType}_pullback_mode`] ??
+      (isDiv ? config?.macd_div_pullback_mode : undefined) ??
+      config?.macd_pullback_count_mode;
+
+    const mode = normalizeMacdPullbackMode(rawMode, defaultMode);
+    return { maxPullbacks, mode };
+  }
+
+  private formatPullbackRejectionDescription(evalRes: MacdPullbackEvaluation): string {
+    const noun = evalRes.mode === 'slope_pullback' ? 'histogram slope pullbacks' : 'MACD zero-line troughs';
+    return `Rejected: ${noun} after ${evalRes.anchorLabel} is #${evalRes.count} (Max: ${evalRes.maxPullbacks})`;
+  }
+
+  private evaluateMacdPullbackLimitAfterEmaDual(opts: {
+    symbol: string;
+    config: any;
+    interval: string;
+    candles: Candle[];
+    histogram: number[];
+    slowPeriod: number;
+    signalPeriod: number;
+    side?: 'LONG' | 'SHORT';
+    purpose?: 'entry' | 'exit';
+    signalType: string;
+    baseType: string;
+    endBarIdx?: number;
+    defaultMode?: MacdPullbackCountMode;
+    selfEmaDual?: { fastPeriod: number; slowPeriod: number; useClosedOnly: boolean };
+  }): MacdPullbackEvaluation | null {
+    const {
+      symbol,
+      config,
+      interval,
+      candles,
+      histogram,
+      slowPeriod,
+      signalPeriod,
+      side,
+      purpose,
+      signalType,
+      baseType,
+      endBarIdx,
+      defaultMode = 'zero_trough',
+      selfEmaDual,
+    } = opts;
+
+    if (purpose === 'exit' || (side !== 'LONG' && side !== 'SHORT')) {
+      return null;
+    }
+
+    const params = config?.signal_params || {};
+    const { maxPullbacks, mode } = this.resolvePullbackLimitConfig(
+      params,
+      config,
+      signalType,
+      baseType,
+      defaultMode,
+    );
+
+    if (maxPullbacks <= 0) {
+      return null;
+    }
+
+    const btCandlesByInterval: Map<string, Candle[]> | undefined = (config as any)?._bt_candles_by_interval;
+
+    let anchorAligned = false;
+    let anchorFound = false;
+    let anchorStartTime: number | undefined;
+    let anchorCrossTime: number | undefined;
+    let anchorLabel = 'EMA Dual';
+
+    if (selfEmaDual) {
+      const anchor = findLatestEmaDualCross(
+        candles,
+        selfEmaDual.fastPeriod,
+        selfEmaDual.slowPeriod,
+        side,
+        selfEmaDual.useClosedOnly,
+      );
+      anchorLabel = `EMA(${selfEmaDual.fastPeriod}/${selfEmaDual.slowPeriod}) ${interval}`;
+      anchorAligned = anchor.aligned;
+      anchorFound = anchor.crossFound;
+      anchorCrossTime = anchor.crossTime;
+      if (anchor.crossTime !== undefined) {
+        anchorStartTime = selfEmaDual.useClosedOnly
+          ? anchor.crossTime + parseIntervalToMs(interval)
+          : anchor.crossTime;
+      }
+    } else {
+      const enabledSignals: string[] = Array.isArray(config?.enabled_signals) ? config.enabled_signals : [];
+      const emaDualCandidates = enabledSignals.filter((sig) => {
+        const b = this.resolveBaseSignalType(sig);
+        return b === 'ema_dual' || b === 'ema_dual_close' || b === 'ema_dual_cross';
+      });
+
+      if (emaDualCandidates.length > 0) {
+        let bestAligned: {
+          startTime: number;
+          crossTime: number;
+          label: string;
+        } | null = null;
+        let firstLabel = 'EMA Dual';
+
+        for (let cIdx = 0; cIdx < emaDualCandidates.length; cIdx++) {
+          const emaSig = emaDualCandidates[cIdx];
+          const emaBase = this.resolveBaseSignalType(emaSig);
+          const useClosedOnly = emaBase === 'ema_dual_close';
+          const emaFastVal = this.resolveSignalParam(
+            params,
+            emaSig,
+            emaBase,
+            'entry_ema_fast',
+            this.resolveSignalParam(params, emaSig, emaBase, 'exit_ema_fast', '9'),
+          );
+          const emaSlowVal = this.resolveSignalParam(
+            params,
+            emaSig,
+            emaBase,
+            'entry_ema_slow',
+            this.resolveSignalParam(params, emaSig, emaBase, 'exit_ema_slow', '21'),
+          );
+          const emaFast = parseInt(String(emaFastVal || '9'), 10) || 9;
+          const emaSlow = parseInt(String(emaSlowVal || '21'), 10) || 21;
+
+          let emaTf =
+            config?.signal_timeframes?.[emaSig] ||
+            config?.signal_timeframes?.[emaBase] ||
+            config?.interval ||
+            interval;
+          if (!emaTf || emaTf === 'default') {
+            emaTf = config?.interval || interval;
+          }
+
+          const label = `EMA(${emaFast}/${emaSlow}) ${emaTf}`;
+          if (cIdx === 0) firstLabel = label;
+
+          const emaCandles =
+            emaTf === interval
+              ? candles
+              : btCandlesByInterval
+                ? btCandlesByInterval.get(emaTf) || []
+                : this.klineStore.getRawCandles(symbol, emaTf);
+
+          if (!emaCandles || emaCandles.length < Math.max(emaFast, emaSlow) + (useClosedOnly ? 2 : 1)) {
+            continue;
+          }
+
+          const anchor = findLatestEmaDualCross(emaCandles, emaFast, emaSlow, side, useClosedOnly);
+          if (anchor.aligned && anchor.crossFound && anchor.crossTime !== undefined) {
+            const effectiveStart = useClosedOnly
+              ? anchor.crossTime + parseIntervalToMs(emaTf)
+              : anchor.crossTime;
+            if (!bestAligned || effectiveStart > bestAligned.startTime) {
+              bestAligned = {
+                startTime: effectiveStart,
+                crossTime: anchor.crossTime,
+                label,
+              };
+            }
+          }
+        }
+
+        if (bestAligned) {
+          anchorAligned = true;
+          anchorFound = true;
+          anchorStartTime = bestAligned.startTime;
+          anchorCrossTime = bestAligned.crossTime;
+          anchorLabel = bestAligned.label;
+        } else {
+          anchorAligned = false;
+          anchorFound = false;
+          anchorLabel = firstLabel;
+        }
+      } else {
+        // Standalone fallback when no EMA Dual signal is explicitly enabled in enabled_signals
+        const fallbackFast = parseInt(String(params.entry_ema_fast ?? params.exit_ema_fast ?? '9'), 10) || 9;
+        const fallbackSlow = parseInt(String(params.entry_ema_slow ?? params.exit_ema_slow ?? '21'), 10) || 21;
+        anchorLabel = `EMA(${fallbackFast}/${fallbackSlow}) ${interval}`;
+        const anchor = findLatestEmaDualCross(candles, fallbackFast, fallbackSlow, side, false);
+        anchorAligned = anchor.aligned;
+        anchorFound = anchor.crossFound;
+        anchorCrossTime = anchor.crossTime;
+        anchorStartTime = anchor.crossTime;
+      }
+    }
+
+    let count = 0;
+    let exceeded = false;
+    if (anchorAligned && anchorFound && anchorStartTime !== undefined) {
+      const macdStartIdx = Math.max(0, slowPeriod + signalPeriod - 1);
+      count = countMacdPullbacksSince(
+        candles,
+        histogram,
+        macdStartIdx,
+        anchorStartTime,
+        side,
+        mode,
+        endBarIdx,
+      );
+      exceeded = count > maxPullbacks;
+    }
+
+    const gate = buildPullbackLimitGate({
+      mode,
+      maxPullbacks,
+      count,
+      exceeded,
+      anchorAligned,
+      anchorFound,
+      anchorLabel,
+    });
+
+    return {
+      enabled: true,
+      mode,
+      maxPullbacks,
+      count,
+      exceeded,
+      anchorFound,
+      anchorAligned,
+      anchorLabel,
+      anchorCrossTime,
+      gate,
+    };
+  }
+
   /**
    * Premium MACD Impulse Signal. Matches Phase 4 of the institutional momentum pullback strategy.
    * Enforces exact sequence color counts and optional strict expanding checks.
@@ -2402,6 +2800,29 @@ export class SignalEngineService {
       const prevHist = histogram[histogram.length - 2] ?? 0;
       const recentHist = histogram.slice(-6).map((v) => roundTo(v, 8));
 
+      const pullbackEval = this.evaluateMacdPullbackLimitAfterEmaDual({
+        symbol,
+        config,
+        interval,
+        candles,
+        histogram,
+        slowPeriod,
+        signalPeriod,
+        side,
+        purpose,
+        signalType,
+        baseType: 'macd_impulse',
+        defaultMode: 'zero_trough',
+      });
+      const pullbackMeta = pullbackEval
+        ? {
+            pullback_count: pullbackEval.count,
+            max_pullbacks: pullbackEval.maxPullbacks,
+            pullback_mode: pullbackEval.mode,
+            pullback_anchor: pullbackEval.anchorLabel,
+          }
+        : {};
+
       let fired = false;
       let count = 0;
       let description = '';
@@ -2412,13 +2833,18 @@ export class SignalEngineService {
       if (side === 'LONG') {
         if (currHist <= 0) {
           if (minimal) return false;
+          const earlyRejected = Boolean(pullbackEval?.exceeded);
           return {
             fired: false,
+            rejected: earlyRejected,
+            status: earlyRejected ? 'blocked' : 'approaching',
             value: 0,
             threshold: 1,
             unit: 'bars',
             metric: 'MACD Impulse',
-            description: `Histogram is not bullish (Green) | Value: ${roundTo(currHist, 8)}`,
+            description: earlyRejected && pullbackEval
+              ? this.formatPullbackRejectionDescription(pullbackEval)
+              : `Histogram is not bullish (Green) | Value: ${roundTo(currHist, 8)}`,
             macd_filter: {
               enabled: true,
               mode: 'macd_impulse',
@@ -2429,9 +2855,10 @@ export class SignalEngineService {
               prev_histogram: roundTo(prevHist, 8),
               recent_hist: recentHist,
               aligned: false,
-              rejected: false,
+              rejected: earlyRejected,
               expected_sign: 'positive',
               expected_label: 'Green (+Hist)',
+              ...pullbackMeta,
               gates: [
                 {
                   key: 'hist_color',
@@ -2455,6 +2882,7 @@ export class SignalEngineService {
                       },
                     ]
                   : []),
+                ...(pullbackEval ? [pullbackEval.gate] : []),
               ],
             },
           };
@@ -2500,13 +2928,18 @@ export class SignalEngineService {
       } else if (side === 'SHORT') {
         if (currHist >= 0) {
           if (minimal) return false;
+          const earlyRejected = Boolean(pullbackEval?.exceeded);
           return {
             fired: false,
+            rejected: earlyRejected,
+            status: earlyRejected ? 'blocked' : 'approaching',
             value: 0,
             threshold: 1,
             unit: 'bars',
             metric: 'MACD Impulse',
-            description: `Histogram is not bearish (Red) | Value: ${roundTo(currHist, 8)}`,
+            description: earlyRejected && pullbackEval
+              ? this.formatPullbackRejectionDescription(pullbackEval)
+              : `Histogram is not bearish (Red) | Value: ${roundTo(currHist, 8)}`,
             macd_filter: {
               enabled: true,
               mode: 'macd_impulse',
@@ -2517,9 +2950,10 @@ export class SignalEngineService {
               prev_histogram: roundTo(prevHist, 8),
               recent_hist: recentHist,
               aligned: false,
-              rejected: false,
+              rejected: earlyRejected,
               expected_sign: 'negative',
               expected_label: 'Red (-Hist)',
+              ...pullbackMeta,
               gates: [
                 {
                   key: 'hist_color',
@@ -2543,6 +2977,7 @@ export class SignalEngineService {
                       },
                     ]
                   : []),
+                ...(pullbackEval ? [pullbackEval.gate] : []),
               ],
             },
           };
@@ -2587,6 +3022,14 @@ export class SignalEngineService {
         }
       }
 
+      if (pullbackEval?.exceeded) {
+        if (fired) {
+          description = this.formatPullbackRejectionDescription(pullbackEval);
+        }
+        fired = false;
+        rejected = true;
+      }
+
       if (minimal) return fired;
 
       const isAlignedColor = side === 'SHORT' ? currHist < 0 : currHist > 0;
@@ -2618,6 +3061,7 @@ export class SignalEngineService {
           rejected,
           expected_sign: side === 'SHORT' ? 'negative' : 'positive',
           expected_label: side === 'SHORT' ? 'Red (-Hist)' : 'Green (+Hist)',
+          ...pullbackMeta,
           gates: [
             {
               key: 'hist_color',
@@ -2643,6 +3087,7 @@ export class SignalEngineService {
                   },
                 ]
               : []),
+            ...(pullbackEval ? [pullbackEval.gate] : []),
           ],
         },
       };
@@ -2724,6 +3169,20 @@ export class SignalEngineService {
         const eCurrHist = eLen > 0 ? earlyHist[eLen - 1] : 0;
         const ePrevHist = eLen > 1 ? earlyHist[eLen - 2] : 0;
         const eSlopeExpanding = side === 'SHORT' ? eCurrHist < ePrevHist : eCurrHist > ePrevHist;
+        const earlyPullbackEval = this.evaluateMacdPullbackLimitAfterEmaDual({
+          symbol,
+          config,
+          interval,
+          candles,
+          histogram: earlyHist,
+          slowPeriod,
+          signalPeriod,
+          side,
+          purpose,
+          signalType,
+          baseType: 'macd_pbc',
+          defaultMode: 'slope_pullback',
+        });
         return {
           fired: false,
           value: roundTo(currentCandle.close, 8),
@@ -2745,9 +3204,17 @@ export class SignalEngineService {
             prev_histogram: roundTo(ePrevHist, 8),
             recent_hist: earlyHist.slice(-6).map((v) => roundTo(v, 8)),
             aligned: false,
-            rejected: false,
+            rejected: Boolean(earlyPullbackEval?.exceeded),
             expected_sign: side === 'SHORT' ? 'negative' : 'positive',
             expected_label: side === 'SHORT' ? 'Expanding -Slope' : 'Expanding +Slope',
+            ...(earlyPullbackEval
+              ? {
+                  pullback_count: earlyPullbackEval.count,
+                  max_pullbacks: earlyPullbackEval.maxPullbacks,
+                  pullback_mode: earlyPullbackEval.mode,
+                  pullback_anchor: earlyPullbackEval.anchorLabel,
+                }
+              : {}),
             gates: [
               {
                 key: 'trend_ema',
@@ -2773,6 +3240,7 @@ export class SignalEngineService {
                 passed: false,
                 value: `0 / ${maxContinuation}`,
               },
+              ...(earlyPullbackEval ? [earlyPullbackEval.gate] : []),
             ],
           },
         };
@@ -2879,6 +3347,28 @@ export class SignalEngineService {
         }
       }
 
+      const pullbackEval = this.evaluateMacdPullbackLimitAfterEmaDual({
+        symbol,
+        config,
+        interval,
+        candles,
+        histogram,
+        slowPeriod,
+        signalPeriod,
+        side,
+        purpose,
+        signalType,
+        baseType: 'macd_pbc',
+        defaultMode: 'slope_pullback',
+      });
+      if (pullbackEval?.exceeded) {
+        if (fired) {
+          description = this.formatPullbackRejectionDescription(pullbackEval);
+        }
+        fired = false;
+        rejected = true;
+      }
+
       if (minimal) return fired;
 
       const triggerPatternHigh = roundTo(currentCandle.high, 8);
@@ -2914,6 +3404,14 @@ export class SignalEngineService {
           rejected,
           expected_sign: side === 'SHORT' ? 'negative' : 'positive',
           expected_label: side === 'SHORT' ? 'Expanding -Slope' : 'Expanding +Slope',
+          ...(pullbackEval
+            ? {
+                pullback_count: pullbackEval.count,
+                max_pullbacks: pullbackEval.maxPullbacks,
+                pullback_mode: pullbackEval.mode,
+                pullback_anchor: pullbackEval.anchorLabel,
+              }
+            : {}),
           gates: [
             {
               key: 'trend_ema',
@@ -2937,9 +3435,10 @@ export class SignalEngineService {
               key: 'cont_window',
               label: `Window (1–${maxContinuation}b)`,
               passed: continuationCount >= 1 && continuationCount <= maxContinuation,
-              rejected,
+              rejected: purpose !== 'exit' && continuationCount > maxContinuation,
               value: continuationCount > 0 ? `Bar #${continuationCount} / ${maxContinuation}` : `0 / ${maxContinuation}`,
             },
+            ...(pullbackEval ? [pullbackEval.gate] : []),
           ],
         },
       };
@@ -3124,21 +3623,77 @@ export class SignalEngineService {
 
       const score = pattern ? pattern.score : 0;
       const sideMatches = !side || (pattern ? pattern.direction === side : false);
-      const fired = Boolean(pattern && sideMatches && score >= minScore);
+      let fired = Boolean(pattern && sideMatches && score >= minScore);
+      let rejected = false;
+      let pullbackEval: MacdPullbackEvaluation | null = null;
+      let macdFilterMeta: any = undefined;
+
+      const { maxPullbacks } = this.resolvePullbackLimitConfig(params, config, signalType, baseKey, 'zero_trough');
+      if (purpose !== 'exit' && maxPullbacks > 0 && (side === 'LONG' || side === 'SHORT')) {
+        const macdRes = this.calculateMACD(candles, fastPeriod, slowPeriod, signalPeriod, symbol, interval);
+        if (!macdRes.insufficientData && macdRes.histogram.length > 0) {
+          pullbackEval = this.evaluateMacdPullbackLimitAfterEmaDual({
+            symbol,
+            config,
+            interval,
+            candles,
+            histogram: macdRes.histogram,
+            slowPeriod,
+            signalPeriod,
+            side,
+            purpose,
+            signalType,
+            baseType: baseKey,
+            defaultMode: 'zero_trough',
+          });
+          if (pullbackEval?.exceeded) {
+            fired = false;
+            rejected = true;
+          }
+          if (!minimal && pullbackEval) {
+            const hLen = macdRes.histogram.length;
+            const currHist = macdRes.histogram[hLen - 1] ?? 0;
+            const prevHist = hLen >= 2 ? macdRes.histogram[hLen - 2] : 0;
+            macdFilterMeta = {
+              enabled: true,
+              mode: baseKey,
+              fast: fastPeriod,
+              slow: slowPeriod,
+              signal: signalPeriod,
+              histogram: roundTo(currHist, 8),
+              prev_histogram: roundTo(prevHist, 8),
+              recent_hist: macdRes.histogram.slice(-6).map((v) => roundTo(v, 8)),
+              aligned: fired,
+              rejected,
+              expected_sign: side === 'SHORT' ? 'negative' : 'positive',
+              expected_label: side === 'SHORT' ? 'Bearish Div/Conv' : 'Bullish Div/Conv',
+              pullback_count: pullbackEval.count,
+              max_pullbacks: pullbackEval.maxPullbacks,
+              pullback_mode: pullbackEval.mode,
+              pullback_anchor: pullbackEval.anchorLabel,
+              gates: [pullbackEval.gate],
+            };
+          }
+        }
+      }
 
       if (minimal) return fired;
 
       return {
         fired,
-        status: fired ? 'fired' : score >= minScore * 0.75 ? 'approaching' : undefined,
+        rejected,
+        status: fired ? 'fired' : rejected ? 'blocked' : score >= minScore * 0.75 ? 'approaching' : undefined,
         value: score,
         threshold: minScore,
         unit: 'pts',
         metric: 'MACD Div/Conv Score',
-        description: pattern
-          ? pattern.description
-          : `No MACD ${mode === 'all' ? 'Div/Conv' : mode} pattern ≥ ${minScore} pts`,
+        description: rejected && pullbackEval
+          ? this.formatPullbackRejectionDescription(pullbackEval)
+          : pattern
+            ? pattern.description
+            : `No MACD ${mode === 'all' ? 'Div/Conv' : mode} pattern ≥ ${minScore} pts`,
         macd_pattern: pattern,
+        ...(macdFilterMeta ? { macd_filter: macdFilterMeta } : {}),
       };
     } catch (error) {
       this.logger.debug(`MACD Div/Conv signal error: ${error instanceof Error ? error.message : String(error)}`);

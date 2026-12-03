@@ -108,6 +108,13 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
       const mSig = p('macd_signal', 9);
       tokens.push(`MACD Filter(${mF}/${mS}/${mSig})`);
     }
+    if (purpose !== 'exit') {
+      const maxPb = Number(p(`${baseType}_max_pullbacks`, p('macd_max_pullbacks_after_ema_dual', 0))) || 0;
+      if (maxPb > 0) {
+        const pbMode = p(`${baseType}_pullback_mode`, p('macd_pullback_count_mode', 'zero_trough'));
+        tokens.push(pbMode === 'slope_pullback' ? `PB≤${maxPb}` : `Troughs≤${maxPb}`);
+      }
+    }
   } else if (baseType === 'engulfing') {
     const mode = p('engulfing_mode', config.engulfing_mode || 'range');
     const lookback = p('engulfing_lookback', config.engulfing_lookback || 1);
@@ -141,6 +148,14 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
       const minScore = p('macd_div_min_score', config.macd_div_min_score ?? 65);
       const piv = p('macd_div_pivot_window', config.macd_div_pivot_window ?? 3);
       tokens.push(`${String(mode).toUpperCase()} · ≥${minScore}pts · W${piv}`);
+    }
+    if (purpose !== 'exit' && baseType !== 'macd_fade') {
+      const maxPb = Number(p(`${baseType}_max_pullbacks`, p('macd_max_pullbacks_after_ema_dual', 0))) || 0;
+      if (maxPb > 0) {
+        const defaultMode = baseType === 'macd_pbc' ? 'slope_pullback' : 'zero_trough';
+        const pbMode = p(`${baseType}_pullback_mode`, p('macd_pullback_count_mode', defaultMode));
+        tokens.push(pbMode === 'slope_pullback' ? `PB≤${maxPb}` : `Troughs≤${maxPb}`);
+      }
     }
   } else if (baseType === 'supertrend') {
     const period = p('supertrend_period', 10);

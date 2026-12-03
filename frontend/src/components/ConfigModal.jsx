@@ -484,6 +484,11 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
     });
   };
 
+  const PULLBACK_MODE_OPTS = [
+    { value: 'zero_trough', label: 'Zero-Line Troughs (Color Flips)' },
+    { value: 'slope_pullback', label: 'Histogram Slope Pullbacks' },
+  ];
+
   if (baseType === 'ma') {
     addParam('ma_period', 'number', 20, null, { min: 1 }, 'MA Period');
   } else if (['ema', 'ema_cross', 'ema_price_cross', 'ema_close'].includes(baseType)) {
@@ -503,6 +508,10 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
     addParam('macd_fast', 'number', 12, null, { min: 1 }, 'MACD Fast');
     addParam('macd_slow', 'number', 26, null, { min: 1 }, 'MACD Slow');
     addParam('macd_signal', 'number', 9, null, { min: 1 }, 'MACD Signal');
+    if (isEntry || (!isEntry && !isExit)) {
+      addParam(`${baseType}_max_pullbacks`, 'number', 0, null, { min: 0, max: 20, step: 1 }, 'Max Pullbacks After Cross');
+      addParam(`${baseType}_pullback_mode`, 'text', 'zero_trough', PULLBACK_MODE_OPTS, {}, 'Pullback Count Mode');
+    }
   } else if (baseType === 'engulfing') {
     addParam('engulfing_lookback', 'number', 1, null, { min: 1, max: 20 }, 'Search Window');
     addParam('engulfing_streak', 'number', 1, null, { min: 1, max: 10 }, 'Required Streak');
@@ -532,11 +541,19 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
         { value: 1, label: 'First color-change candle only' },
         { value: 2, label: 'First or second color-change candle' },
       ], {}, 'Latest Entry Candle');
+      if (isEntry || (!isEntry && !isExit)) {
+        addParam('macd_impulse_max_pullbacks', 'number', 0, null, { min: 0, max: 20, step: 1 }, 'Max Pullbacks After EMA Dual');
+        addParam('macd_impulse_pullback_mode', 'text', 'zero_trough', PULLBACK_MODE_OPTS, {}, 'Pullback Count Mode');
+      }
     }
     if (sigKey.includes('pbc')) {
       addParam('macd_pbc_trend_ema', 'number', 50, null, { min: 1 }, 'PBC Trend EMA');
       addParam('macd_pbc_lookback', 'number', 10, null, { min: 1 }, 'PBC Lookback');
       addParam('macd_pbc_max_continuation', 'number', 2, null, { min: 1, max: 50 }, 'Max Continuation Window');
+      if (isEntry || (!isEntry && !isExit)) {
+        addParam('macd_pbc_max_pullbacks', 'number', 0, null, { min: 0, max: 20, step: 1 }, 'Max Pullbacks After EMA Dual');
+        addParam('macd_pbc_pullback_mode', 'text', 'slope_pullback', PULLBACK_MODE_OPTS, {}, 'Pullback Count Mode');
+      }
     }
     if (sigKey.includes('divergence') || sigKey.includes('convergence')) {
       addParam('macd_div_mode', 'text', sigKey.includes('convergence') ? 'convergence' : 'all', [
@@ -551,6 +568,10 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
         { value: 3, label: '3 bars (Balanced)' },
         { value: 5, label: '5 bars (Wide)' },
       ], {}, 'Pivot Sensitivity');
+      if (isEntry || (!isEntry && !isExit)) {
+        addParam(`${baseType}_max_pullbacks`, 'number', 0, null, { min: 0, max: 20, step: 1 }, 'Max Pullbacks After EMA Dual');
+        addParam(`${baseType}_pullback_mode`, 'text', 'zero_trough', PULLBACK_MODE_OPTS, {}, 'Pullback Count Mode');
+      }
     }
   } else if (baseType === 'supertrend') {
     addParam('supertrend_period', 'number', 10, null, { min: 1, max: 39 }, 'ATR Period');
@@ -643,9 +664,23 @@ const TOOLTIPS = {
   macd_signal: "The signal line EMA period.",
   macd_strict_expansion: "When enabled, consecutive MACD histogram bars must strictly increase (bullish) or decrease (bearish) in magnitude.",
   macd_impulse_max_entry_candle: "Limits MACD Impulse entry to the first histogram color-change candle, or allows the first and second candles. Later same-color bars are rejected as late entries.",
+  macd_impulse_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after the latest aligned EMA Dual crossover before entry (0 = disabled, 1 = 1st pullback only, 2 = up to 2nd). Anchors automatically to your enabled EMA Dual timeframe.",
+  macd_impulse_pullback_mode: "Zero-Line Troughs counts each separate opposite-color histogram wave (Red for LONG, Green for SHORT). Histogram Slope Pullbacks counts each histogram contraction wave even without crossing zero.",
   macd_pbc_trend_ema: "The EMA period used as the trend filter. Price must be above this for long entries, and below for short entries.",
   macd_pbc_lookback: "The number of previous candles scanned to find a valid histogram contraction pullback.",
   macd_pbc_max_continuation: "Maximum allowed continuation candle index after MACD histogram slope reversal (e.g. 1 limits entry strictly to the 1st candle of continuation, 2 allows 1st or 2nd candle).",
+  macd_pbc_max_pullbacks: "Caps how many MACD histogram pullbacks or troughs may occur after the latest aligned EMA Dual crossover before entry (0 = disabled, 1 = 1st pullback only, 2 = up to 2nd).",
+  macd_pbc_pullback_mode: "Histogram Slope Pullbacks counts each histogram contraction wave even without crossing zero. Zero-Line Troughs counts only opposite-color histogram waves across zero.",
+  macd_divergence_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after the latest aligned EMA Dual crossover before entry (0 = disabled).",
+  macd_divergence_pullback_mode: "Choose whether to count opposite-color Zero-Line Troughs or any Histogram Slope Pullback contraction waves since the EMA Dual crossover.",
+  macd_convergence_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after the latest aligned EMA Dual crossover before entry (0 = disabled).",
+  macd_convergence_pullback_mode: "Choose whether to count opposite-color Zero-Line Troughs or any Histogram Slope Pullback contraction waves since the EMA Dual crossover.",
+  ema_dual_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after this EMA Dual crossover before entry (0 = disabled, 1 = 1st pullback only).",
+  ema_dual_pullback_mode: "Choose whether to count opposite-color Zero-Line Troughs or any Histogram Slope Pullback contraction waves since this EMA Dual crossover.",
+  ema_dual_close_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after this closed-candle EMA Dual crossover before entry (0 = disabled, 1 = 1st pullback only).",
+  ema_dual_close_pullback_mode: "Choose whether to count opposite-color Zero-Line Troughs or any Histogram Slope Pullback contraction waves since this EMA Dual Close crossover.",
+  ema_dual_cross_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after this EMA Dual crossover (0 = disabled).",
+  ema_dual_cross_pullback_mode: "Choose whether to count opposite-color Zero-Line Troughs or any Histogram Slope Pullback contraction waves since this EMA Dual crossover.",
   supertrend_period: "The ATR lookback period for calculating band offsets.",
   supertrend_multiplier: "The multiplier value applied to the ATR.",
   supertrend_mode: "Trend State: Signal fires while trend matches side. Crossover Trigger: Signal fires only on the crossover candle.",

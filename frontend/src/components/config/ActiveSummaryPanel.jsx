@@ -258,15 +258,28 @@ export const ActiveSummaryPanel = React.memo(({
 
   // Prune dormant parameters inside an active signal (e.g. hide MACD periods on ema_dual when MACD filter is off)
   const filterActiveSignalParams = React.useCallback((sigKey, baseType, schema) => {
+    const suffix = sigKey === baseType ? '' : sigKey.substring(baseType.length);
+    const maxPullbacksKey = suffix
+      ? `signal_params_${sigKey}_max_pullbacks`
+      : `signal_params_${baseType}_max_pullbacks`;
+    const maxPullbacksVal = Number(cfg[maxPullbacksKey]) || 0;
+
+    let filtered = schema;
     if (['ema_dual', 'ema_dual_cross', 'ema_dual_close'].includes(baseType)) {
-      const suffix = sigKey === baseType ? '' : sigKey.substring(baseType.length);
       const macdFilterKey = `signal_params_ema_dual_macd_filter${suffix}`;
       const macdFilterEnabled = cfg[macdFilterKey] === true || cfg[macdFilterKey] === 'true';
-      if (!macdFilterEnabled) {
-        return schema.filter((f) => !['macd_fast', 'macd_slow', 'macd_signal'].includes(f.baseParamKey));
+      if (!macdFilterEnabled && maxPullbacksVal <= 0) {
+        filtered = filtered.filter(
+          (f) => !['macd_fast', 'macd_slow', 'macd_signal', `${baseType}_pullback_mode`].includes(f.baseParamKey),
+        );
       }
     }
-    return schema;
+
+    if (maxPullbacksVal <= 0) {
+      filtered = filtered.filter((f) => f.baseParamKey !== `${baseType}_pullback_mode`);
+    }
+
+    return filtered;
   }, [cfg]);
 
   const renderSchemaFields = React.useCallback((sigKey, schema, isLayered, accentColor = 'bg-accent') => {

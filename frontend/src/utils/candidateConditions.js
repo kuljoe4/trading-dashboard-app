@@ -1264,6 +1264,10 @@ export function buildMacdFilterModel({
       barCount: Number.isFinite(Number(raw.bar_count)) ? Number(raw.bar_count) : null,
       maxEntryCandle: Number.isFinite(Number(raw.max_entry_candle)) ? Number(raw.max_entry_candle) : null,
       strictExpansion: raw.strict_expansion === true,
+      pullbackCount: Number.isFinite(Number(raw.pullback_count)) ? Number(raw.pullback_count) : null,
+      maxPullbacks: Number.isFinite(Number(raw.max_pullbacks)) ? Number(raw.max_pullbacks) : null,
+      pullbackMode: raw.pullback_mode || null,
+      pullbackAnchor: raw.pullback_anchor || null,
     };
   }
 
@@ -1289,9 +1293,17 @@ export function buildMacdFilterModel({
 
   const isEmaDual = baseType === 'ema_dual' || baseType === 'ema_dual_cross' || baseType === 'ema_dual_close';
   const desc = String(signalDetail?.description || '');
+  const fallbackMaxPullbacks = !isExit
+    ? (Number(resolveParam(`${baseType}_max_pullbacks`, resolveParam('macd_max_pullbacks_after_ema_dual', 0))) || 0)
+    : 0;
+  const fallbackDefaultMode = baseType === 'macd_pbc' ? 'slope_pullback' : 'zero_trough';
+  const fallbackPullbackMode = fallbackMaxPullbacks > 0
+    ? String(resolveParam(`${baseType}_pullback_mode`, resolveParam('macd_pullback_count_mode', fallbackDefaultMode)))
+    : null;
   const emaMacdEnabled = isEmaDual && (
     resolveParam('ema_dual_macd_filter', false) === true ||
     resolveParam('ema_dual_macd_filter', false) === 'true' ||
+    fallbackMaxPullbacks > 0 ||
     /rejected by macd/i.test(desc)
   );
 
@@ -1300,7 +1312,7 @@ export function buildMacdFilterModel({
     const slow = Number(resolveParam('macd_slow', 26)) || 26;
     const sig = Number(resolveParam('macd_signal', 9)) || 9;
     const expectPositive = isExit ? !isLong : isLong;
-    const rejectedByMacd = Boolean(signalDetail?.rejected && /macd/i.test(desc));
+    const rejectedByMacd = Boolean(signalDetail?.rejected && /macd|trough|pullback/i.test(desc));
     const matchHist = desc.match(/MACD(?: histogram)? \(([+-]?\d+(?:\.\d+)?)/i);
     const parsedHist = matchHist ? Number(matchHist[1]) : null;
     const aligned = parsedHist !== null
@@ -1324,6 +1336,10 @@ export function buildMacdFilterModel({
       rejected: rejectedByMacd,
       expectedSign: expectPositive ? 'positive' : 'negative',
       expectedLabel: expectPositive ? 'Green (+Hist)' : 'Red (-Hist)',
+      pullbackCount: null,
+      maxPullbacks: fallbackMaxPullbacks > 0 ? fallbackMaxPullbacks : null,
+      pullbackMode: fallbackPullbackMode,
+      pullbackAnchor: null,
       gates: [
         {
           key: 'macd_hist',
@@ -1336,7 +1352,12 @@ export function buildMacdFilterModel({
     };
   }
 
-  if (baseType === 'macd_impulse' || baseType === 'macd_pbc' || baseType === 'macd_fade') {
+  if (
+    baseType === 'macd_impulse' ||
+    baseType === 'macd_pbc' ||
+    baseType === 'macd_fade' ||
+    ((baseType === 'macd_divergence' || baseType === 'macd_convergence') && fallbackMaxPullbacks > 0)
+  ) {
     const fast = Number(resolveParam('macd_fast', 12)) || 12;
     const slow = Number(resolveParam('macd_slow', 26)) || 26;
     const sig = Number(resolveParam('macd_signal', 9)) || 9;
@@ -1363,6 +1384,10 @@ export function buildMacdFilterModel({
       rejected,
       expectedSign,
       expectedLabel: expectedSign === 'negative' ? 'Red (-Hist)' : 'Green (+Hist)',
+      pullbackCount: null,
+      maxPullbacks: fallbackMaxPullbacks > 0 ? fallbackMaxPullbacks : null,
+      pullbackMode: fallbackPullbackMode,
+      pullbackAnchor: null,
       gates: [],
     };
   }

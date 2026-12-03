@@ -406,7 +406,9 @@ const getSignalInfo = (key, config) => {
   switch (base) {
     case 'macd_fade':
     case 'macd_impulse':
-    case 'macd_pbc': {
+    case 'macd_pbc':
+    case 'macd_divergence':
+    case 'macd_convergence': {
       const fast = resolve('macd_fast', 12);
       const slow = resolve('macd_slow', 26);
       const sig = resolve('macd_signal', 9);
@@ -425,6 +427,25 @@ const getSignalInfo = (key, config) => {
         params.push({ label: 'Strict', value: strict ? 'Yes' : 'No', rawValue: strict, key: 'macd_strict_expansion', type: 'boolean' });
         const maxEntryCandle = resolve('macd_impulse_max_entry_candle', 2);
         params.push({ label: 'Latest Entry Candle', value: maxEntryCandle, key: 'macd_impulse_max_entry_candle', type: 'number' });
+      }
+      if (base !== 'macd_fade') {
+        const maxPb = Number(resolve(`${base}_max_pullbacks`, resolve('macd_max_pullbacks_after_ema_dual', 0))) || 0;
+        if (maxPb > 0) {
+          const defaultMode = base === 'macd_pbc' ? 'slope_pullback' : 'zero_trough';
+          const pbMode = resolve(`${base}_pullback_mode`, resolve('macd_pullback_count_mode', defaultMode));
+          params.push({ label: 'Max Pullbacks', value: maxPb, key: `${base}_max_pullbacks`, type: 'number' });
+          params.push({
+            label: 'Pullback Mode',
+            value: pbMode === 'slope_pullback' ? 'Slope Pullbacks' : 'Zero-Line Troughs',
+            rawValue: pbMode,
+            key: `${base}_pullback_mode`,
+            type: 'select',
+            options: [
+              { value: 'zero_trough', label: 'Zero-Line Troughs' },
+              { value: 'slope_pullback', label: 'Slope Pullbacks' },
+            ],
+          });
+        }
       }
       break;
     }
@@ -482,6 +503,7 @@ const getSignalInfo = (key, config) => {
       params.push({ label: 'Period', value: period, key: 'exit_ema_period', type: 'number' });
       break;
     }
+    case 'ema_dual':
     case 'ema_dual_cross':
     case 'ema_dual_close': {
       const fast = resolve('exit_ema_fast', resolve('entry_ema_fast', 9));
@@ -497,6 +519,22 @@ const getSignalInfo = (key, config) => {
         params.push({ label: 'MACD Fast', value: mFast, key: 'macd_fast', type: 'number' });
         params.push({ label: 'MACD Slow', value: mSlow, key: 'macd_slow', type: 'number' });
         params.push({ label: 'MACD Signal', value: mSig, key: 'macd_signal', type: 'number' });
+      }
+      const maxPb = Number(resolve(`${base}_max_pullbacks`, resolve('macd_max_pullbacks_after_ema_dual', 0))) || 0;
+      if (maxPb > 0) {
+        const pbMode = resolve(`${base}_pullback_mode`, resolve('macd_pullback_count_mode', 'zero_trough'));
+        params.push({ label: 'Max Pullbacks', value: maxPb, key: `${base}_max_pullbacks`, type: 'number' });
+        params.push({
+          label: 'Pullback Mode',
+          value: pbMode === 'slope_pullback' ? 'Slope Pullbacks' : 'Zero-Line Troughs',
+          rawValue: pbMode,
+          key: `${base}_pullback_mode`,
+          type: 'select',
+          options: [
+            { value: 'zero_trough', label: 'Zero-Line Troughs' },
+            { value: 'slope_pullback', label: 'Slope Pullbacks' },
+          ],
+        });
       }
       break;
     }

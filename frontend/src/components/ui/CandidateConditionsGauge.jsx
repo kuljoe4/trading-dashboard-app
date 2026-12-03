@@ -1252,10 +1252,20 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
       : 'text-red';
 
   const isImpulse = macdFilter.mode === 'macd_impulse';
+  const isPbc = macdFilter.mode === 'macd_pbc';
+  const isDiv = macdFilter.mode === 'macd_divergence' || macdFilter.mode === 'macd_convergence';
   const barCount = Number(macdFilter.barCount ?? macdFilter.gates?.find((g) => g.key === 'bar_window')?.value?.match?.(/#(\d+)/)?.[1]);
   const maxEntryCandle = Number(macdFilter.maxEntryCandle ?? macdFilter.gates?.find((g) => g.key === 'bar_window')?.value?.match?.(/\/\s*(\d+)/)?.[1]) || 2;
   const isLate = isImpulse && Number.isFinite(barCount) && barCount > maxEntryCandle;
-  const statusLabel = macdFilter.aligned ? (isImpulse ? 'ENTRY OPEN' : 'ALIGNED') : isLate ? 'LATE' : macdFilter.rejected ? 'BLOCKED' : 'WAITING';
+  const pullbackGate = macdFilter.gates?.find((g) => g.key === 'pullback_limit');
+  const awaitingAnchor = pullbackGate?.value === 'Awaiting EMA Dual';
+  const pullbackExceeded =
+    Number.isFinite(macdFilter.maxPullbacks) &&
+    macdFilter.maxPullbacks > 0 &&
+    Number.isFinite(macdFilter.pullbackCount) &&
+    macdFilter.pullbackCount > macdFilter.maxPullbacks;
+  const statusLabel = macdFilter.aligned ? (isImpulse ? 'ENTRY OPEN' : 'ALIGNED') : (isLate || pullbackExceeded) ? 'LATE' : macdFilter.rejected ? 'BLOCKED' : 'WAITING';
+  const stripHeader = isEmaFilter ? 'MACD filter' : isImpulse ? 'MACD impulse' : isPbc ? 'MACD PBC' : isDiv ? 'MACD Div/Conv' : 'MACD histogram';
   const bars = (Array.isArray(macdFilter.recentHist) ? macdFilter.recentHist : []).slice(-6);
   const maxAbs = Math.max(0.00000001, ...bars.map((v) => Math.abs(Number(v) || 0)));
   void changeInfo;
@@ -1266,7 +1276,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
       data-testid="macd-filter-strip"
     >
       <div className="flex items-center justify-between gap-2 min-w-0">
-        <span className="text-dim truncate">{isEmaFilter ? 'MACD filter' : isImpulse ? 'MACD impulse' : 'MACD histogram'}</span>
+        <span className="text-dim truncate">{stripHeader}</span>
         <span className={cn('font-black tracking-wider transition-colors duration-300', statusColorClass)}>{statusLabel}</span>
       </div>
       <div className="flex items-end gap-1 h-7" aria-label={`${histColorLabel}; ${statusLabel}`}>
@@ -1294,6 +1304,36 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
           <span className="text-dim">{macdFilter.histogramText || '---'}</span>
         )}
       </div>
+      {Number.isFinite(macdFilter.maxPullbacks) && macdFilter.maxPullbacks > 0 && (
+        <div
+          className="flex items-center justify-between gap-2 border-t border-border/25 pt-1 text-[9px]"
+          title={`Post-EMA Dual anchor: ${macdFilter.pullbackAnchor || 'EMA Dual'}`}
+          data-testid="macd-pullback-limit-row"
+        >
+          <span className="text-dim truncate">
+            {macdFilter.pullbackMode === 'slope_pullback' ? 'Pullbacks' : 'Troughs'}
+            {macdFilter.pullbackAnchor ? ` · ${macdFilter.pullbackAnchor}` : ''}
+          </span>
+          <span
+            className={cn(
+              'font-bold shrink-0',
+              awaitingAnchor
+                ? 'text-dim'
+                : pullbackExceeded
+                  ? 'text-purple-400'
+                  : Number.isFinite(macdFilter.pullbackCount)
+                    ? 'text-green'
+                    : 'text-dim',
+            )}
+          >
+            {awaitingAnchor
+              ? 'Awaiting EMA'
+              : Number.isFinite(macdFilter.pullbackCount)
+                ? `#${macdFilter.pullbackCount} / ${macdFilter.maxPullbacks}`
+                : `— / ${macdFilter.maxPullbacks}`}
+          </span>
+        </div>
+      )}
     </div>
   );
 });
@@ -1512,7 +1552,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
 
   const valueSignature = useMemo(
     () => `${model.markPrice}:${model.compositeDialPct}:` + model.conditions.map(
-      c => `${c.key}:${c.stateLabel}:${c.liveText}:${c.dialPct}:${c.rawDialPct ?? ''}:${c.ladder?.livePrice ?? ''}:${c.closeConfirm?.state ?? ''}:${c.closeConfirm?.liveValText ?? ''}:${c.macdFilter?.histogram ?? ''}:${c.macdFilter?.aligned ? 1 : 0}:${c.engulfingPattern?.state ?? ''}:${c.engulfingPattern?.streakFound ?? ''}`
+      c => `${c.key}:${c.stateLabel}:${c.liveText}:${c.dialPct}:${c.rawDialPct ?? ''}:${c.ladder?.livePrice ?? ''}:${c.closeConfirm?.state ?? ''}:${c.closeConfirm?.liveValText ?? ''}:${c.macdFilter?.histogram ?? ''}:${c.macdFilter?.aligned ? 1 : 0}:${c.macdFilter?.pullbackCount ?? ''}:${c.macdFilter?.maxPullbacks ?? ''}:${c.engulfingPattern?.state ?? ''}:${c.engulfingPattern?.streakFound ?? ''}`
     ).join('|'),
     [model.markPrice, model.compositeDialPct, model.conditions]
   );

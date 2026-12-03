@@ -430,4 +430,245 @@ describe('MACD Pullback / Trough Limit After EMA Dual', () => {
       expect(res.details?.macd_impulse_2?.macd_filter?.pullback_count).toBe(2);
     });
   });
+
+  describe('Historical EMA Dual Cross Lookup & Stitching', () => {
+    it('reports exactCrossFound: false when EMA Dual is aligned across the entire loaded buffer and true on crossover', () => {
+      const alwaysAlignedCandles = makeCandles(
+        Array.from({ length: 40 }, (_, i) => 100 + i * 1.2),
+        1_700_000_000_000,
+        300_000,
+      );
+      const noCrossRes = findLatestEmaDualCross(alwaysAlignedCandles, 5, 12, 'LONG', false);
+      expect(noCrossRes.aligned).toBe(true);
+      expect(noCrossRes.crossFound).toBe(true);
+      expect(noCrossRes.exactCrossFound).toBe(false);
+      expect(noCrossRes.crossIndex).toBe(11);
+
+      const withCrossCandles = makeCandles(
+        [
+          ...Array.from({ length: 18 }, (_, i) => 120 - i * 0.8),
+          ...Array.from({ length: 22 }, (_, i) => 105 + i * 1.5),
+        ],
+        1_700_000_000_000,
+        300_000,
+      );
+      const exactRes = findLatestEmaDualCross(withCrossCandles, 5, 12, 'LONG', false);
+      expect(exactRes.aligned).toBe(true);
+      expect(exactRes.exactCrossFound).toBe(true);
+      expect(exactRes.crossIndex).toBeGreaterThan(17);
+    });
+
+    it('fails closed while locating an older cross, then stitches extended candles to count earlier troughs accurately', () => {
+      const stepMs = 300_000;
+      const startTime = 1_700_000_000_000;
+      // Full 240-bar history:
+      // 0..24: downtrend so EMA(9) < EMA(21)
+      // 25..149: strong uptrend (EMA(9) crosses above EMA(21) around bar 30 and stays aligned!) with 2 mild pullbacks (65..74, 115..124) -> 2 MACD red troughs before bar 150
+      // 150..235: steadily accelerating climb (histogram stays strictly > 0 with 0 troughs)
+      // 236..238: 1 mild dip inside hotWindow -> 239 jumps green (only 1 trough in hotWindow, 3 total since cross!)
+      const closes: number[] = [];
+      let p = 120;
+      for (let i = 0; i < 240; i++) {
+        if (i < 25) p -= 0.6;
+        else if (i < 65) p += 1.5;
+        else if (i < 75) p -= 0.15; // Trough #1 (EMA9 stays > EMA21, MACD Hist flips red)
+        else if (i < 115) p += 1.5;
+        else if (i < 125) p -= 0.15; // Trough #2 (EMA9 stays > EMA21, MACD Hist flips red)
+        else if (i < 150) p += 1.5;
+        else if (i < 236) p += 0.8 + (i - 150) * 0.025; // accelerating -> stays green > 0
+        else if (i < 239) p -= 0.2; // 1 trough inside hotWindow
+        else p += 3.0; // Green #1 entry trigger on bar 239
+        closes.push(p);
+      }
+      const fullCandles = makeCandles(closes, startTime, stepMs);
+      const hotWindow = fullCandles.slice(150); // last 90 bars (missing cross at ~30 & both earlier troughs)
+
+      const mockKlineStore: Partial<KlineStoreService> = {
+        getRawCandles: jest.fn().mockReturnValue(hotWindow),
+      };
+      const service = new SignalEngineService(mockKlineStore as KlineStoreService);
+
+      let stitchedReady = false;
+      let exhausted = false;
+      const backfillCalls: any[] = [];
+      service.setExtendedHistoryProvider({
+        getStitchedCandles: (_sym, _tf, live) => (stitchedReady ? fullCandles : live),
+        requestHistoryBackfill: (sym, tf, opts) => {
+          backfillCalls.push({ sym, tf, opts });
+          return { pending: !exhausted && !stitchedReady, exhausted };
+        },
+      });
+
+      const cfg = new SessionConfig();
+      cfg.enabled_signals = ['ema_dual', 'macd_impulse'];
+      cfg.signal_logic = 'all';
+      cfg.signal_params = {
+        entry_ema_fast: 9,
+        entry_ema_slow: 21,
+        macd_fast: 5,
+        macd_slow: 12,
+        macd_signal: 4,
+        macd_strict_expansion: false,
+        macd_impulse_max_entry_candle: 2,
+        macd_impulse_max_pullbacks: 1,
+        macd_impulse_pullback_mode: 'zero_trough',
+      };
+
+      // Phase 1: Hot buffer only -> cross not in buffer -> triggers async backfill & fails closed ("Locating cross…")
+      const searchingRes = service.checkEntry('BTCUSDT', cfg, '5m', 'LONG', 'entry');
+      expect(backfillCalls.length).toBeGreaterThan(0);
+      expect(searchingRes.allFired).toBe(false);
+      expect(searchingRes.details?.macd_impulse?.macd_filter?.searching_cross).toBe(true);
+      expect(searchingRes.details?.macd_impulse?.macd_filter?.gates?.some((g: any) => g.value === 'Locating cross…')).toBe(true);
+
+      // Phase 2: Extended history fetched & stitched -> real MACD recomputed -> exact cross found & >=2 troughs caught -> REJECTED!
+      stitchedReady = true;
+      const resolvedRes = service.checkEntry('BTCUSDT', cfg, '5m', 'LONG', 'entry');
+      expect(resolvedRes.allFired).toBe(false);
+      expect(resolvedRes.details?.macd_impulse?.rejected).toBe(true);
+      expect(resolvedRes.details?.macd_impulse?.macd_filter?.exact_cross_found).toBe(true);
+      expect(resolvedRes.details?.macd_impulse?.macd_filter?.pullback_count).toBeGreaterThanOrEqual(2);
+      expect(resolvedRes.details?.macd_impulse?.macd_filter?.history_bars_checked).toBe(240);
+
+      // Phase 3: If exchange hits ceiling / exhausted before finding any cross, unlocks with #count+
+      stitchedReady = false;
+      exhausted = true;
+      const exhaustedRes = service.checkEntry('BTCUSDT', cfg, '5m', 'LONG', 'entry');
+      expect(exhaustedRes.details?.macd_impulse?.macd_filter?.searching_cross).toBeUndefined();
+      expect(exhaustedRes.details?.macd_impulse?.macd_filter?.exact_cross_found).toBe(false);
+      expect(exhaustedRes.details?.macd_impulse?.macd_filter?.gates?.some((g: any) => String(g.value).includes('+ / 1'))).toBe(true);
+
+      // Phase 4: Backtest symbol bypasses live extendedHistoryProvider completely
+      exhausted = false;
+      const btCallsBefore = backfillCalls.length;
+      service.checkEntry('__bt__:BTCUSDT', cfg, '5m', 'LONG', 'entry', false, hotWindow);
+      expect(backfillCalls.length).toBe(btCallsBefore);
+    });
+
+    it('requests MACD timeframe backfill when higher-timeframe EMA Dual cross predates lower-timeframe buffer', () => {
+      const hourMs = 3_600_000;
+      const fiveMinMs = 300_000;
+      const baseTime = 1_700_000_000_000;
+
+      // 1h candles (60 bars): downtrend first 25 bars then uptrend -> exact cross around bar 28 (32h ago)
+      const closes1h: number[] = [];
+      for (let i = 0; i < 60; i++) {
+        closes1h.push(i < 25 ? 120 - i * 0.5 : 107.5 + (i - 24) * 1.2);
+      }
+      const candles1h = makeCandles(closes1h, baseTime, hourMs);
+      const endTime = candles1h[candles1h.length - 1].time;
+
+      // 5m hot buffer only has last 60 bars (5 hours!), which starts LONG AFTER the 1h cross 32h ago
+      const short5m = makeCandles(
+        Array.from({ length: 60 }, (_, i) => 150 + i * 0.2),
+        endTime - 59 * fiveMinMs,
+        fiveMinMs,
+      );
+
+      const mockKlineStore: Partial<KlineStoreService> = {
+        getRawCandles: jest.fn((_sym: string, tf: string) => (tf === '1h' ? candles1h : short5m)),
+      };
+      const service = new SignalEngineService(mockKlineStore as KlineStoreService);
+
+      const requests: Array<{ tf: string; targetStartTime?: number }> = [];
+      service.setExtendedHistoryProvider({
+        getStitchedCandles: (_sym, _tf, live) => live,
+        requestHistoryBackfill: (_sym, tf, opts) => {
+          requests.push({ tf, targetStartTime: opts.targetStartTime });
+          return { pending: true, exhausted: false };
+        },
+      });
+
+      const cfg = new SessionConfig();
+      cfg.enabled_signals = ['ema_dual', 'macd_impulse'];
+      cfg.signal_logic = 'all';
+      cfg.signal_timeframes = { ema_dual: '1h', macd_impulse: '5m' };
+      cfg.signal_params = {
+        entry_ema_fast: 5,
+        entry_ema_slow: 12,
+        macd_fast: 5,
+        macd_slow: 12,
+        macd_signal: 4,
+        macd_impulse_max_pullbacks: 1,
+      };
+
+      const res = service.checkEntry('ETHUSDT', cfg, '5m', 'LONG', 'entry');
+      expect(requests.some((r) => r.tf === '5m' && typeof r.targetStartTime === 'number')).toBe(true);
+      expect(res.details?.macd_impulse?.macd_filter?.searching_cross).toBe(true);
+      expect(res.details?.macd_impulse?.macd_filter?.exact_cross_found).toBe(true);
+    });
+
+    it('MarketFeedService fetches extended history DB-first then weight-2 REST and bridges rolling ring-buffer seams', async () => {
+      const { MarketFeedService } = require('./market_feed.service');
+      const { KlineStoreService: RealKlineStore } = require('./kline_store.service');
+
+      const stepMs = 300_000;
+      const startTime = 1_700_000_000_000;
+      const olderCandles = makeCandles(new Array(60).fill(100), startTime, stepMs);
+      const liveCandles = makeCandles(new Array(40).fill(105), startTime + 60 * stepMs, stepMs);
+
+      const klineStore = {
+        getRawCandles: jest.fn().mockReturnValue(liveCandles),
+        getMaxCandles: jest.fn().mockReturnValue(200),
+        queryHistoricalFromDb: jest.fn().mockResolvedValue(olderCandles),
+        persistHistoricalCandles: jest.fn().mockResolvedValue(undefined),
+      };
+      const sessionState = {
+        config: null,
+        isBanned: jest.fn().mockReturnValue(false),
+        isGeoBlocked: jest.fn().mockReturnValue(false),
+        getBinanceRateLimit: jest.fn().mockReturnValue({ used_weight_1m: 10, weight_limit: 2400 }),
+      };
+      const genericRequest = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => [],
+      });
+      const signalEngine = new SignalEngineService(klineStore as any);
+
+      const feed = new MarketFeedService(
+        {} as any,
+        klineStore as any,
+        sessionState as any,
+        signalEngine,
+        {} as any,
+        { emit: jest.fn() } as any,
+        { genericRequest, proxyFetch: jest.fn() } as any,
+        { findOne: jest.fn() } as any,
+      );
+
+      // 1. Trigger DB-first backfill
+      const req1 = feed.requestExtendedHistoryBackfill('BTCUSDT', '5m', {
+        earliestLoadedTime: liveCandles[0].time,
+        currentCount: liveCandles.length,
+      });
+      expect(req1.pending).toBe(true);
+      await (feed as any).extendedHistoryInFlight.get('BTCUSDT_5m');
+
+      expect(klineStore.queryHistoricalFromDb).toHaveBeenCalledTimes(1);
+      expect(genericRequest).not.toHaveBeenCalled(); // Zero REST weight when DB satisfies!
+
+      // 2. Stitching merges older + live cleanly with zero gap & O(1) memo hit
+      const stitched1 = feed.getStitchedCandlesForSignal('BTCUSDT', '5m', liveCandles);
+      expect(stitched1.length).toBe(100);
+      expect(stitched1[0].time).toBe(olderCandles[0].time);
+      expect(stitched1[99].time).toBe(liveCandles[liveCandles.length - 1].time);
+      const stitchedAgain = feed.getStitchedCandlesForSignal('BTCUSDT', '5m', liveCandles);
+      expect(stitchedAgain).toBe(stitched1);
+
+      // 3. Simulate hot ring buffer evicting its oldest 3 bars as new bars arrive -> seam bridge preserves zero gap!
+      const rolledLive = [
+        ...liveCandles.slice(3),
+        { ...liveCandles[liveCandles.length - 1], time: liveCandles[liveCandles.length - 1].time + stepMs },
+        { ...liveCandles[liveCandles.length - 1], time: liveCandles[liveCandles.length - 1].time + stepMs * 2 },
+        { ...liveCandles[liveCandles.length - 1], time: liveCandles[liveCandles.length - 1].time + stepMs * 3 },
+      ];
+      const stitchedRolled = feed.getStitchedCandlesForSignal('BTCUSDT', '5m', rolledLive);
+      expect(stitchedRolled.length).toBe(103);
+      for (let i = 1; i < stitchedRolled.length; i++) {
+        expect(stitchedRolled[i].time - stitchedRolled[i - 1].time).toBe(stepMs);
+      }
+
+      void RealKlineStore;
+    });
+  });
 });

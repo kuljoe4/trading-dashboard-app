@@ -733,6 +733,11 @@ export class KlineStoreService {
     }
   }
 
+  async persistHistoricalCandles(symbol: string, interval: string, candles: Candle[]): Promise<void> {
+    if (!candles || candles.length === 0 || interval === '1m') return;
+    await this.bulkPersist(symbol, interval, candles);
+  }
+
   getStats(): { keys: string[]; counts: Record<string, number> } {
     const counts: Record<string, number> = {};
     for (const [key, candles] of this.klines) {

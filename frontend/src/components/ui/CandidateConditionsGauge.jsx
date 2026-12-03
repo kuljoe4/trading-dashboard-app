@@ -1259,12 +1259,13 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
   const isLate = isImpulse && Number.isFinite(barCount) && barCount > maxEntryCandle;
   const pullbackGate = macdFilter.gates?.find((g) => g.key === 'pullback_limit');
   const awaitingAnchor = pullbackGate?.value === 'Awaiting EMA Dual';
+  const searchingCross = Boolean(macdFilter.searchingCross || pullbackGate?.value === 'Locating cross…');
   const pullbackExceeded =
     Number.isFinite(macdFilter.maxPullbacks) &&
     macdFilter.maxPullbacks > 0 &&
     Number.isFinite(macdFilter.pullbackCount) &&
     macdFilter.pullbackCount > macdFilter.maxPullbacks;
-  const statusLabel = macdFilter.aligned ? (isImpulse ? 'ENTRY OPEN' : 'ALIGNED') : (isLate || pullbackExceeded) ? 'LATE' : macdFilter.rejected ? 'BLOCKED' : 'WAITING';
+  const statusLabel = searchingCross ? 'WAITING' : macdFilter.aligned ? (isImpulse ? 'ENTRY OPEN' : 'ALIGNED') : (isLate || pullbackExceeded) ? 'LATE' : macdFilter.rejected ? 'BLOCKED' : 'WAITING';
   const stripHeader = isEmaFilter ? 'MACD filter' : isImpulse ? 'MACD impulse' : isPbc ? 'MACD PBC' : isDiv ? 'MACD Div/Conv' : 'MACD histogram';
   const bars = (Array.isArray(macdFilter.recentHist) ? macdFilter.recentHist : []).slice(-6);
   const maxAbs = Math.max(0.00000001, ...bars.map((v) => Math.abs(Number(v) || 0)));
@@ -1307,7 +1308,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
       {Number.isFinite(macdFilter.maxPullbacks) && macdFilter.maxPullbacks > 0 && (
         <div
           className="flex items-center justify-between gap-2 border-t border-border/25 pt-1 text-[9px]"
-          title={`Post-EMA Dual anchor: ${macdFilter.pullbackAnchor || 'EMA Dual'}`}
+          title={`Post-EMA Dual anchor: ${macdFilter.pullbackAnchor || 'EMA Dual'}${Number.isFinite(macdFilter.historyBarsChecked) ? ` · Checked ${macdFilter.historyBarsChecked} bars` : ''}`}
           data-testid="macd-pullback-limit-row"
         >
           <span className="text-dim truncate">
@@ -1319,18 +1320,22 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
               'font-bold shrink-0',
               awaitingAnchor
                 ? 'text-dim'
-                : pullbackExceeded
-                  ? 'text-purple-400'
-                  : Number.isFinite(macdFilter.pullbackCount)
-                    ? 'text-green'
-                    : 'text-dim',
+                : searchingCross && !pullbackExceeded
+                  ? 'text-amber'
+                  : pullbackExceeded
+                    ? 'text-purple-400'
+                    : Number.isFinite(macdFilter.pullbackCount)
+                      ? 'text-green'
+                      : 'text-dim',
             )}
           >
             {awaitingAnchor
               ? 'Awaiting EMA'
-              : Number.isFinite(macdFilter.pullbackCount)
-                ? `#${macdFilter.pullbackCount} / ${macdFilter.maxPullbacks}`
-                : `— / ${macdFilter.maxPullbacks}`}
+              : searchingCross && !pullbackExceeded
+                ? 'Locating cross…'
+                : Number.isFinite(macdFilter.pullbackCount)
+                  ? `#${macdFilter.pullbackCount}${macdFilter.exactCrossFound === false ? '+' : ''} / ${macdFilter.maxPullbacks}`
+                  : `— / ${macdFilter.maxPullbacks}`}
           </span>
         </div>
       )}

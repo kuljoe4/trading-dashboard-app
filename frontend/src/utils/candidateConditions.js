@@ -1268,6 +1268,9 @@ export function buildMacdFilterModel({
       maxPullbacks: Number.isFinite(Number(raw.max_pullbacks)) ? Number(raw.max_pullbacks) : null,
       pullbackMode: raw.pullback_mode || null,
       pullbackAnchor: raw.pullback_anchor || null,
+      searchingCross: Boolean(raw.searching_cross),
+      exactCrossFound: raw.exact_cross_found !== undefined ? Boolean(raw.exact_cross_found) : null,
+      historyBarsChecked: Number.isFinite(Number(raw.history_bars_checked)) ? Number(raw.history_bars_checked) : null,
     };
   }
 
@@ -1340,6 +1343,9 @@ export function buildMacdFilterModel({
       maxPullbacks: fallbackMaxPullbacks > 0 ? fallbackMaxPullbacks : null,
       pullbackMode: fallbackPullbackMode,
       pullbackAnchor: null,
+      searchingCross: false,
+      exactCrossFound: null,
+      historyBarsChecked: null,
       gates: [
         {
           key: 'macd_hist',
@@ -1388,6 +1394,9 @@ export function buildMacdFilterModel({
       maxPullbacks: fallbackMaxPullbacks > 0 ? fallbackMaxPullbacks : null,
       pullbackMode: fallbackPullbackMode,
       pullbackAnchor: null,
+      searchingCross: false,
+      exactCrossFound: null,
+      historyBarsChecked: null,
       gates: [],
     };
   }

@@ -17,6 +17,23 @@ import {
   parseIntervalToMs,
 } from './macd_pullback_limit';
 
+export interface ExtendedHistoryProvider {
+  /**
+   * Synchronously prepends cached finalized historical candles strictly older than `liveCandles[0].time`,
+   * or returns `liveCandles` when no cached extended history exists.
+   */
+  getStitchedCandles(symbol: string, interval: string, liveCandles: Candle[]): Candle[];
+  /**
+   * Requests an asynchronous, deduplicated DB-first -> single-shot REST backfill back toward `targetStartTime`
+   * (or the latest EMA cross if `targetStartTime` is omitted).
+   */
+  requestHistoryBackfill(
+    symbol: string,
+    interval: string,
+    opts: { earliestLoadedTime?: number; targetStartTime?: number; currentCount: number },
+  ): { pending: boolean; exhausted: boolean };
+}
+
 interface SignalDetail {
   fired: boolean;
   status?: 'approaching' | 'fired' | 'blocked' | 'stale';
@@ -76,6 +93,7 @@ export class SignalEngineService {
 
   // BOLT OPTIMIZATION: Cache resolved base signal types and handlers to eliminate redundant string manipulation
   private readonly handlerResolutionCache = new Map<string, { baseType: string; handler: Function | null }>();
+  private extendedHistoryProvider: ExtendedHistoryProvider | null = null;
 
   private readonly signalHandlers: Record<
     string,
@@ -106,6 +124,10 @@ export class SignalEngineService {
   };
 
   constructor(private readonly klineStore: KlineStoreService) {}
+
+  public setExtendedHistoryProvider(provider: ExtendedHistoryProvider | null) {
+    this.extendedHistoryProvider = provider;
+  }
 
   private formatAdaptiveNumber(value: number, signed = false): string {
     if (!Number.isFinite(value)) return '0';
@@ -1318,6 +1340,7 @@ export class SignalEngineService {
               interval,
               candles,
               histogram: macdRes.histogram,
+              fastPeriod: mFast,
               slowPeriod: mSlow,
               signalPeriod: mSig,
               side,
@@ -1332,6 +1355,8 @@ export class SignalEngineService {
               fired = false;
               macdRejected = true;
               pullbackRejected = true;
+            } else if (pullbackEval?.searchingCross && fired) {
+              fired = false;
             }
           }
 
@@ -1358,18 +1383,11 @@ export class SignalEngineService {
               histogram: roundTo(macdHistValue, 8),
               prev_histogram: roundTo(prevHistVal, 8),
               recent_hist: macdRes.histogram.slice(Math.max(0, idx - 5), idx + 1).map((v) => roundTo(v, 8)),
-              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded),
+              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded) && !(pullbackEval?.searchingCross),
               rejected: macdRejected || Boolean(pullbackEval?.exceeded),
               expected_sign: expectPositive ? 'positive' : 'negative',
               expected_label: expectPositive ? 'Green (+Hist)' : 'Red (-Hist)',
-              ...(pullbackEval
-                ? {
-                    pullback_count: pullbackEval.count,
-                    max_pullbacks: pullbackEval.maxPullbacks,
-                    pullback_mode: pullbackEval.mode,
-                    pullback_anchor: pullbackEval.anchorLabel,
-                  }
-                : {}),
+              ...this.buildPullbackFilterMeta(pullbackEval),
               gates,
             };
           }
@@ -1388,9 +1406,11 @@ export class SignalEngineService {
         metric: purpose === 'exit' ? 'Exit EMA Dual' : 'Entry EMA Dual',
         description: pullbackRejected && pullbackEval
           ? this.formatPullbackRejectionDescription(pullbackEval)
-          : macdRejected
-            ? `Rejected by MACD (${this.formatAdaptiveNumber(macdHistValue, false)})`
-            : `Fast (${fastPeriod}): ${this.formatAdaptiveNumber(currFast)}, Slow (${slowPeriod}): ${this.formatAdaptiveNumber(currSlow)}`,
+          : pullbackEval?.searchingCross && !macdRejected && !fired
+            ? `Locating ${pullbackEval.anchorLabel} cross in extended history…`
+            : macdRejected
+              ? `Rejected by MACD (${this.formatAdaptiveNumber(macdHistValue, false)})`
+              : `Fast (${fastPeriod}): ${this.formatAdaptiveNumber(currFast)}, Slow (${slowPeriod}): ${this.formatAdaptiveNumber(currSlow)}`,
         threshold_is_price: true,
         ...(macdFilterMeta ? { macd_filter: macdFilterMeta } : {}),
       };
@@ -1522,6 +1542,7 @@ export class SignalEngineService {
               interval,
               candles,
               histogram: macdRes.histogram,
+              fastPeriod: mFast,
               slowPeriod: mSlow,
               signalPeriod: mSig,
               side,
@@ -1536,6 +1557,8 @@ export class SignalEngineService {
               fired = false;
               macdRejected = true;
               pullbackRejected = true;
+            } else if (pullbackEval?.searchingCross && fired) {
+              fired = false;
             }
           }
 
@@ -1562,18 +1585,11 @@ export class SignalEngineService {
               histogram: roundTo(macdHistValue, 8),
               prev_histogram: roundTo(prevHistVal, 8),
               recent_hist: macdRes.histogram.slice(Math.max(0, idx - 5), idx + 1).map((v) => roundTo(v, 8)),
-              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded),
+              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded) && !(pullbackEval?.searchingCross),
               rejected: macdRejected || Boolean(pullbackEval?.exceeded),
               expected_sign: expectPositive ? 'positive' : 'negative',
               expected_label: expectPositive ? 'Green (+Hist)' : 'Red (-Hist)',
-              ...(pullbackEval
-                ? {
-                    pullback_count: pullbackEval.count,
-                    max_pullbacks: pullbackEval.maxPullbacks,
-                    pullback_mode: pullbackEval.mode,
-                    pullback_anchor: pullbackEval.anchorLabel,
-                  }
-                : {}),
+              ...this.buildPullbackFilterMeta(pullbackEval),
               gates,
             };
           }
@@ -1587,6 +1603,8 @@ export class SignalEngineService {
         status = 'fired';
       } else if (macdRejected) {
         status = 'blocked';
+      } else if (pullbackEval?.searchingCross && isCrossEvent) {
+        status = 'approaching';
       } else if (isOnSatisfiedSide && !isCrossEvent) {
         status = 'stale';
       } else {
@@ -1596,6 +1614,8 @@ export class SignalEngineService {
       let description = `EMA(${fastPeriod}) crossed EMA(${slowPeriod})`;
       if (pullbackRejected && pullbackEval) {
         description = this.formatPullbackRejectionDescription(pullbackEval);
+      } else if (pullbackEval?.searchingCross && !macdRejected && isCrossEvent) {
+        description = `Locating ${pullbackEval.anchorLabel} cross in extended history…`;
       } else if (macdRejected) {
         const expectedColor = purpose === 'exit'
           ? (side === 'SHORT' ? 'Green' : 'Red')
@@ -1760,6 +1780,7 @@ export class SignalEngineService {
               interval,
               candles,
               histogram: macdRes.histogram,
+              fastPeriod: mFast,
               slowPeriod: mSlow,
               signalPeriod: mSig,
               side,
@@ -1774,6 +1795,8 @@ export class SignalEngineService {
               fired = false;
               macdRejected = true;
               pullbackRejected = true;
+            } else if (pullbackEval?.searchingCross && fired) {
+              fired = false;
             }
           }
 
@@ -1800,18 +1823,11 @@ export class SignalEngineService {
               histogram: roundTo(macdHistValue, 8),
               prev_histogram: roundTo(prevHistVal, 8),
               recent_hist: macdRes.histogram.slice(Math.max(0, idx - 5), idx + 1).map((v) => roundTo(v, 8)),
-              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded),
+              aligned: (macdFilterEnabled ? isMacdAligned : true) && !(pullbackEval?.exceeded) && !(pullbackEval?.searchingCross),
               rejected: macdRejected || Boolean(pullbackEval?.exceeded),
               expected_sign: expectPositive ? 'positive' : 'negative',
               expected_label: expectPositive ? 'Green (+Hist)' : 'Red (-Hist)',
-              ...(pullbackEval
-                ? {
-                    pullback_count: pullbackEval.count,
-                    max_pullbacks: pullbackEval.maxPullbacks,
-                    pullback_mode: pullbackEval.mode,
-                    pullback_anchor: pullbackEval.anchorLabel,
-                  }
-                : {}),
+              ...this.buildPullbackFilterMeta(pullbackEval),
               gates,
             };
           }
@@ -1823,6 +1839,8 @@ export class SignalEngineService {
       let description = `Last closed candle (${this.formatAdaptiveNumber(completedClose)}) ${fired ? 'is' : 'not'} favorably aligned with EMA(${fastPeriod}) and EMA(${slowPeriod})`;
       if (pullbackRejected && pullbackEval) {
         description = this.formatPullbackRejectionDescription(pullbackEval);
+      } else if (pullbackEval?.searchingCross && !macdRejected && !fired) {
+        description = `Locating ${pullbackEval.anchorLabel} cross in extended history…`;
       } else if (macdRejected) {
         const expectedColor = purpose === 'exit'
           ? (side === 'SHORT' ? 'Green' : 'Red')
@@ -2522,12 +2540,27 @@ export class SignalEngineService {
     return `Rejected: ${noun} after ${evalRes.anchorLabel} is #${evalRes.count} (Max: ${evalRes.maxPullbacks})`;
   }
 
+  private buildPullbackFilterMeta(pullbackEval: MacdPullbackEvaluation | null) {
+    if (!pullbackEval) return {};
+    return {
+      pullback_count: pullbackEval.count,
+      max_pullbacks: pullbackEval.maxPullbacks,
+      pullback_mode: pullbackEval.mode,
+      pullback_anchor: pullbackEval.anchorLabel,
+      exact_cross_found: pullbackEval.exactCrossFound,
+      ...(pullbackEval.searchingCross ? { searching_cross: true } : {}),
+      ...(pullbackEval.historyExhausted ? { history_exhausted: true } : {}),
+      ...(pullbackEval.historyBarsChecked ? { history_bars_checked: pullbackEval.historyBarsChecked } : {}),
+    };
+  }
+
   private evaluateMacdPullbackLimitAfterEmaDual(opts: {
     symbol: string;
     config: any;
     interval: string;
     candles: Candle[];
     histogram: number[];
+    fastPeriod?: number;
     slowPeriod: number;
     signalPeriod: number;
     side?: 'LONG' | 'SHORT';
@@ -2544,6 +2577,7 @@ export class SignalEngineService {
       interval,
       candles,
       histogram,
+      fastPeriod = 12,
       slowPeriod,
       signalPeriod,
       side,
@@ -2573,16 +2607,28 @@ export class SignalEngineService {
     }
 
     const btCandlesByInterval: Map<string, Candle[]> | undefined = (config as any)?._bt_candles_by_interval;
+    const isBacktest = symbol.startsWith('__bt__:') || Boolean(btCandlesByInterval);
+    const historyProvider = !isBacktest ? this.extendedHistoryProvider : null;
+    const stitchCandles = (tf: string, base: Candle[]): Candle[] =>
+      historyProvider ? historyProvider.getStitchedCandles(symbol, tf, base) : base;
 
     let anchorAligned = false;
     let anchorFound = false;
+    let exactCrossFound = false;
+    let searchingCross = false;
+    let historyExhausted = false;
+    let historyBarsChecked = candles.length;
     let anchorStartTime: number | undefined;
     let anchorCrossTime: number | undefined;
     let anchorLabel = 'EMA Dual';
+    let bestEmaTf: string | undefined;
+    let bestEmaCandles: Candle[] | undefined;
 
     if (selfEmaDual) {
+      const emaFullCandles = stitchCandles(interval, candles);
+      historyBarsChecked = emaFullCandles.length;
       const anchor = findLatestEmaDualCross(
-        candles,
+        emaFullCandles,
         selfEmaDual.fastPeriod,
         selfEmaDual.slowPeriod,
         side,
@@ -2591,7 +2637,10 @@ export class SignalEngineService {
       anchorLabel = `EMA(${selfEmaDual.fastPeriod}/${selfEmaDual.slowPeriod}) ${interval}`;
       anchorAligned = anchor.aligned;
       anchorFound = anchor.crossFound;
+      exactCrossFound = anchor.exactCrossFound;
       anchorCrossTime = anchor.crossTime;
+      bestEmaTf = interval;
+      bestEmaCandles = emaFullCandles;
       if (anchor.crossTime !== undefined) {
         anchorStartTime = selfEmaDual.useClosedOnly
           ? anchor.crossTime + parseIntervalToMs(interval)
@@ -2608,6 +2657,9 @@ export class SignalEngineService {
         let bestAligned: {
           startTime: number;
           crossTime: number;
+          exactCrossFound: boolean;
+          emaTf: string;
+          emaCandles: Candle[];
           label: string;
         } | null = null;
         let firstLabel = 'EMA Dual';
@@ -2645,12 +2697,14 @@ export class SignalEngineService {
           const label = `EMA(${emaFast}/${emaSlow}) ${emaTf}`;
           if (cIdx === 0) firstLabel = label;
 
-          const emaCandles =
+          const baseEmaCandles =
             emaTf === interval
               ? candles
               : btCandlesByInterval
                 ? btCandlesByInterval.get(emaTf) || []
                 : this.klineStore.getRawCandles(symbol, emaTf);
+          const emaCandles = btCandlesByInterval ? baseEmaCandles : stitchCandles(emaTf, baseEmaCandles);
+          historyBarsChecked = Math.max(historyBarsChecked, emaCandles.length);
 
           if (!emaCandles || emaCandles.length < Math.max(emaFast, emaSlow) + (useClosedOnly ? 2 : 1)) {
             continue;
@@ -2665,6 +2719,9 @@ export class SignalEngineService {
               bestAligned = {
                 startTime: effectiveStart,
                 crossTime: anchor.crossTime,
+                exactCrossFound: anchor.exactCrossFound,
+                emaTf,
+                emaCandles,
                 label,
               };
             }
@@ -2674,12 +2731,16 @@ export class SignalEngineService {
         if (bestAligned) {
           anchorAligned = true;
           anchorFound = true;
+          exactCrossFound = bestAligned.exactCrossFound;
           anchorStartTime = bestAligned.startTime;
           anchorCrossTime = bestAligned.crossTime;
           anchorLabel = bestAligned.label;
+          bestEmaTf = bestAligned.emaTf;
+          bestEmaCandles = bestAligned.emaCandles;
         } else {
           anchorAligned = false;
           anchorFound = false;
+          exactCrossFound = false;
           anchorLabel = firstLabel;
         }
       } else {
@@ -2687,28 +2748,93 @@ export class SignalEngineService {
         const fallbackFast = parseInt(String(params.entry_ema_fast ?? params.exit_ema_fast ?? '9'), 10) || 9;
         const fallbackSlow = parseInt(String(params.entry_ema_slow ?? params.exit_ema_slow ?? '21'), 10) || 21;
         anchorLabel = `EMA(${fallbackFast}/${fallbackSlow}) ${interval}`;
-        const anchor = findLatestEmaDualCross(candles, fallbackFast, fallbackSlow, side, false);
+        const emaFullCandles = stitchCandles(interval, candles);
+        historyBarsChecked = Math.max(historyBarsChecked, emaFullCandles.length);
+        const anchor = findLatestEmaDualCross(emaFullCandles, fallbackFast, fallbackSlow, side, false);
         anchorAligned = anchor.aligned;
         anchorFound = anchor.crossFound;
+        exactCrossFound = anchor.exactCrossFound;
         anchorCrossTime = anchor.crossTime;
         anchorStartTime = anchor.crossTime;
+        bestEmaTf = interval;
+        bestEmaCandles = emaFullCandles;
       }
     }
 
     let count = 0;
     let exceeded = false;
     if (anchorAligned && anchorFound && anchorStartTime !== undefined) {
+      const macdFullCandles = stitchCandles(interval, candles);
+      historyBarsChecked = Math.max(historyBarsChecked, macdFullCandles.length);
+
+      let evalCandles = macdFullCandles;
+      let evalHistogram = histogram;
+      let evalEndBarIdx = endBarIdx;
+
+      if (macdFullCandles.length > candles.length) {
+        const safeFast = Math.max(1, Math.floor(fastPeriod || 12));
+        const extMacd = this.calculateMACD(
+          macdFullCandles,
+          safeFast,
+          slowPeriod,
+          signalPeriod,
+          symbol,
+          interval,
+        );
+        if (!extMacd.insufficientData && extMacd.histogram.length === macdFullCandles.length) {
+          evalHistogram = extMacd.histogram;
+          if (endBarIdx !== undefined) {
+            const offsetFromEnd = Math.max(0, histogram.length - 1 - endBarIdx);
+            evalEndBarIdx = Math.max(0, evalHistogram.length - 1 - offsetFromEnd);
+          }
+        } else {
+          evalCandles = candles;
+        }
+      }
+
       const macdStartIdx = Math.max(0, slowPeriod + signalPeriod - 1);
       count = countMacdPullbacksSince(
-        candles,
-        histogram,
+        evalCandles,
+        evalHistogram,
         macdStartIdx,
         anchorStartTime,
         side,
         mode,
-        endBarIdx,
+        evalEndBarIdx,
       );
       exceeded = count > maxPullbacks;
+
+      // Only trigger extended historical backfill when aligned & not already exceeded
+      if (!exceeded && historyProvider) {
+        let triggeredEmaOnSameTf = false;
+        if (!exactCrossFound && bestEmaTf && bestEmaCandles && bestEmaCandles.length > 0) {
+          const reqEma = historyProvider.requestHistoryBackfill(symbol, bestEmaTf, {
+            earliestLoadedTime: bestEmaCandles[0]?.time,
+            currentCount: bestEmaCandles.length,
+          });
+          if (reqEma.pending) searchingCross = true;
+          if (reqEma.exhausted) historyExhausted = true;
+          if (bestEmaTf === interval) triggeredEmaOnSameTf = true;
+        }
+
+        const macdStepMs = parseIntervalToMs(interval);
+        const macdWarmupBars = Math.max(slowPeriod + signalPeriod + 15, 50);
+        const requiredMacdStartTime = anchorStartTime - macdWarmupBars * macdStepMs;
+        const earliestMacdTime = evalCandles[0]?.time;
+        if (
+          !triggeredEmaOnSameTf &&
+          earliestMacdTime !== undefined &&
+          earliestMacdTime > requiredMacdStartTime
+        ) {
+          const reqMacd = historyProvider.requestHistoryBackfill(symbol, interval, {
+            earliestLoadedTime: earliestMacdTime,
+            targetStartTime: requiredMacdStartTime,
+            currentCount: evalCandles.length,
+          });
+          if (reqMacd.pending) searchingCross = true;
+          if (reqMacd.exhausted) historyExhausted = true;
+        }
+      }
     }
 
     const gate = buildPullbackLimitGate({
@@ -2718,6 +2844,8 @@ export class SignalEngineService {
       exceeded,
       anchorAligned,
       anchorFound,
+      exactCrossFound,
+      searchingCross,
       anchorLabel,
     });
 
@@ -2729,6 +2857,10 @@ export class SignalEngineService {
       exceeded,
       anchorFound,
       anchorAligned,
+      exactCrossFound,
+      searchingCross,
+      historyExhausted,
+      historyBarsChecked,
       anchorLabel,
       anchorCrossTime,
       gate,
@@ -2806,6 +2938,7 @@ export class SignalEngineService {
         interval,
         candles,
         histogram,
+        fastPeriod,
         slowPeriod,
         signalPeriod,
         side,
@@ -2814,14 +2947,7 @@ export class SignalEngineService {
         baseType: 'macd_impulse',
         defaultMode: 'zero_trough',
       });
-      const pullbackMeta = pullbackEval
-        ? {
-            pullback_count: pullbackEval.count,
-            max_pullbacks: pullbackEval.maxPullbacks,
-            pullback_mode: pullbackEval.mode,
-            pullback_anchor: pullbackEval.anchorLabel,
-          }
-        : {};
+      const pullbackMeta = this.buildPullbackFilterMeta(pullbackEval);
 
       let fired = false;
       let count = 0;
@@ -3028,6 +3154,11 @@ export class SignalEngineService {
         }
         fired = false;
         rejected = true;
+      } else if (pullbackEval?.searchingCross) {
+        if (fired) {
+          description = `Locating ${pullbackEval.anchorLabel} cross in extended history…`;
+        }
+        fired = false;
       }
 
       if (minimal) return fired;
@@ -3175,6 +3306,7 @@ export class SignalEngineService {
           interval,
           candles,
           histogram: earlyHist,
+          fastPeriod,
           slowPeriod,
           signalPeriod,
           side,
@@ -3207,14 +3339,7 @@ export class SignalEngineService {
             rejected: Boolean(earlyPullbackEval?.exceeded),
             expected_sign: side === 'SHORT' ? 'negative' : 'positive',
             expected_label: side === 'SHORT' ? 'Expanding -Slope' : 'Expanding +Slope',
-            ...(earlyPullbackEval
-              ? {
-                  pullback_count: earlyPullbackEval.count,
-                  max_pullbacks: earlyPullbackEval.maxPullbacks,
-                  pullback_mode: earlyPullbackEval.mode,
-                  pullback_anchor: earlyPullbackEval.anchorLabel,
-                }
-              : {}),
+            ...this.buildPullbackFilterMeta(earlyPullbackEval),
             gates: [
               {
                 key: 'trend_ema',
@@ -3353,6 +3478,7 @@ export class SignalEngineService {
         interval,
         candles,
         histogram,
+        fastPeriod,
         slowPeriod,
         signalPeriod,
         side,
@@ -3367,6 +3493,11 @@ export class SignalEngineService {
         }
         fired = false;
         rejected = true;
+      } else if (pullbackEval?.searchingCross) {
+        if (fired) {
+          description = `Locating ${pullbackEval.anchorLabel} cross in extended history…`;
+        }
+        fired = false;
       }
 
       if (minimal) return fired;
@@ -3404,14 +3535,7 @@ export class SignalEngineService {
           rejected,
           expected_sign: side === 'SHORT' ? 'negative' : 'positive',
           expected_label: side === 'SHORT' ? 'Expanding -Slope' : 'Expanding +Slope',
-          ...(pullbackEval
-            ? {
-                pullback_count: pullbackEval.count,
-                max_pullbacks: pullbackEval.maxPullbacks,
-                pullback_mode: pullbackEval.mode,
-                pullback_anchor: pullbackEval.anchorLabel,
-              }
-            : {}),
+          ...this.buildPullbackFilterMeta(pullbackEval),
           gates: [
             {
               key: 'trend_ema',
@@ -3638,6 +3762,7 @@ export class SignalEngineService {
             interval,
             candles,
             histogram: macdRes.histogram,
+            fastPeriod,
             slowPeriod,
             signalPeriod,
             side,
@@ -3649,6 +3774,8 @@ export class SignalEngineService {
           if (pullbackEval?.exceeded) {
             fired = false;
             rejected = true;
+          } else if (pullbackEval?.searchingCross) {
+            fired = false;
           }
           if (!minimal && pullbackEval) {
             const hLen = macdRes.histogram.length;
@@ -3667,10 +3794,7 @@ export class SignalEngineService {
               rejected,
               expected_sign: side === 'SHORT' ? 'negative' : 'positive',
               expected_label: side === 'SHORT' ? 'Bearish Div/Conv' : 'Bullish Div/Conv',
-              pullback_count: pullbackEval.count,
-              max_pullbacks: pullbackEval.maxPullbacks,
-              pullback_mode: pullbackEval.mode,
-              pullback_anchor: pullbackEval.anchorLabel,
+              ...this.buildPullbackFilterMeta(pullbackEval),
               gates: [pullbackEval.gate],
             };
           }
@@ -3682,16 +3806,18 @@ export class SignalEngineService {
       return {
         fired,
         rejected,
-        status: fired ? 'fired' : rejected ? 'blocked' : score >= minScore * 0.75 ? 'approaching' : undefined,
+        status: fired ? 'fired' : rejected ? 'blocked' : (pullbackEval?.searchingCross || score >= minScore * 0.75) ? 'approaching' : undefined,
         value: score,
         threshold: minScore,
         unit: 'pts',
         metric: 'MACD Div/Conv Score',
         description: rejected && pullbackEval
           ? this.formatPullbackRejectionDescription(pullbackEval)
-          : pattern
-            ? pattern.description
-            : `No MACD ${mode === 'all' ? 'Div/Conv' : mode} pattern ≥ ${minScore} pts`,
+          : pullbackEval?.searchingCross
+            ? `Locating ${pullbackEval.anchorLabel} cross in extended history…`
+            : pattern
+              ? pattern.description
+              : `No MACD ${mode === 'all' ? 'Div/Conv' : mode} pattern ≥ ${minScore} pts`,
         macd_pattern: pattern,
         ...(macdFilterMeta ? { macd_filter: macdFilterMeta } : {}),
       };

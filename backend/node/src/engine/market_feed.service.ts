@@ -111,6 +111,25 @@ export class MarketFeedService {
   >();
   private readonly historicalInFlight = new Map<string, Promise<any>>();
 
+  private static readonly EXTENDED_HISTORY_CACHE_MAX = 64;
+  private static readonly EXTENDED_HISTORY_MAX_BARS = 1500;
+  private static readonly EXTENDED_HISTORY_PAGE_LIMIT = 499; // Binance Futures weight=2 for [100,500)
+  private static readonly EXTENDED_HISTORY_TTL_MS = 20 * 60 * 1000;
+  private static readonly EXTENDED_HISTORY_REST_COOLDOWN_MS = 1200;
+  private static readonly EXTENDED_HISTORY_DB_COOLDOWN_MS = 50;
+  private static readonly EXTENDED_HISTORY_ERROR_BACKOFF_MS = 15000;
+  private readonly extendedHistoryCache = new Map<
+    string,
+    { candles: Candle[]; ts: number; version: number; exhausted: boolean }
+  >();
+  private readonly extendedHistoryInFlight = new Map<string, Promise<void>>();
+  private readonly extendedHistoryCooldownMap = new Map<string, number>();
+  private readonly extendedHistoryErrorUntilMap = new Map<string, number>();
+  private readonly stitchedMemoCache = new Map<
+    string,
+    { version: number; liveFirstTime: number; liveLastTime: number; liveLen: number; stitched: Candle[] }
+  >();
+
   private getWatchlistConfigSignature(
     config: SessionConfig,
     activeSymbolList: string[],
@@ -153,7 +172,23 @@ export class MarketFeedService {
     private binanceClientFactory: BinanceClientFactory,
     @InjectRepository(SettingsEntity)
     private readonly settingsRepository: Repository<SettingsEntity>,
-  ) {}
+  ) {
+    this.registerExtendedHistoryProvider();
+  }
+
+  private registerExtendedHistoryProvider() {
+    if (typeof (this.signalEngine as any)?.setExtendedHistoryProvider === 'function') {
+      (this.signalEngine as any).setExtendedHistoryProvider({
+        getStitchedCandles: (symbol: string, interval: string, liveCandles: Candle[]) =>
+          this.getStitchedCandlesForSignal(symbol, interval, liveCandles),
+        requestHistoryBackfill: (
+          symbol: string,
+          interval: string,
+          opts: { earliestLoadedTime?: number; targetStartTime?: number; currentCount: number },
+        ) => this.requestExtendedHistoryBackfill(symbol, interval, opts),
+      });
+    }
+  }
 
   setCandleCloseCallback(cb: (symbol: string) => Promise<void>) {
     this.onCandleClose = cb;
@@ -168,6 +203,7 @@ export class MarketFeedService {
     this.binanceClient = this.sharedMarket ? null : bc ?? null;
     if (this.running) await this.stop();
     this.running = true;
+    this.registerExtendedHistoryProvider();
     this.sharedMarket?.attach(this);
     this.forceRawDiscovery = false;
     this.consecutiveDiscoveryFailures = 0;
@@ -708,6 +744,11 @@ export class MarketFeedService {
     // BOLT: Do not clear the static exchangeInfo cache on stop.
     // It should persist for resumption or other sessions.
     this.activeWatchlist.clear();
+    this.extendedHistoryCache.clear();
+    this.extendedHistoryInFlight.clear();
+    this.extendedHistoryCooldownMap.clear();
+    this.extendedHistoryErrorUntilMap.clear();
+    this.stitchedMemoCache.clear();
     this.logger.verbose('MarketFeedService: Resources cleared (Static exchangeInfo preserved)');
   }
 
@@ -1420,6 +1461,14 @@ export class MarketFeedService {
         for (const [cacheKey, ts] of Array.from(this.ensureKlinesCooldownMap.entries())) {
           if (!activeCacheKeys.has(cacheKey) && nowPrune - ts >= 60 * 1000) {
             this.ensureKlinesCooldownMap.delete(cacheKey);
+          }
+        }
+        for (const [extKey, extEntry] of Array.from(this.extendedHistoryCache.entries())) {
+          if (!activeKeys.has(extKey) && nowPrune - extEntry.ts >= MarketFeedService.EXTENDED_HISTORY_TTL_MS) {
+            this.extendedHistoryCache.delete(extKey);
+            this.stitchedMemoCache.delete(extKey);
+            this.extendedHistoryCooldownMap.delete(extKey);
+            this.extendedHistoryErrorUntilMap.delete(extKey);
           }
         }
 
@@ -2209,6 +2258,26 @@ export class MarketFeedService {
       };
     }
 
+    if (endTime !== undefined) {
+      const extEntry = this.extendedHistoryCache.get(`${cleanSymbol}_${resolvedInterval}`);
+      if (extEntry && extEntry.candles.length > 0) {
+        const extWindow = filterWindow(extEntry.candles);
+        if (
+          extWindow.length >= minRequiredForHistorical &&
+          this.isWindowContiguous(extWindow, stepMs, endTime) &&
+          (startTime === undefined || extWindow[0].time <= startTime + stepMs * 2)
+        ) {
+          return {
+            symbol: cleanSymbol,
+            interval: resolvedInterval,
+            source: "cache",
+            hasMore: true,
+            candles: extWindow,
+          };
+        }
+      }
+    }
+
     // 2. Local DB fallback (0 API weight, read-only for historical ranges so hot RAM buffer stays intact)
     if (endTime !== undefined && typeof (this.klineStore as any).queryHistoricalFromDb === "function") {
       try {
@@ -2372,6 +2441,342 @@ export class MarketFeedService {
     }
 
     return executeExchangeFetch();
+  }
+
+  /**
+   * Synchronously stitches cached finalized older candles strictly before `liveCandles[0].time`.
+   * Uses a seam bridge + O(1) memoization so intra-candle ticks allocate zero arrays and hot ring-buffer
+   * rotations never create 1-bar seam gaps.
+   */
+  public getStitchedCandlesForSignal(symbol: string, interval: string, liveCandles: Candle[]): Candle[] {
+    if (!Array.isArray(liveCandles) || liveCandles.length === 0) return liveCandles;
+    const cleanSymbol = String(symbol || '').trim().toUpperCase();
+    const resolvedInterval = this.resolveInterval(interval, this.sessionState?.config) || interval;
+    const cacheKey = `${cleanSymbol}_${resolvedInterval}`;
+    const entry = this.extendedHistoryCache.get(cacheKey);
+    if (!entry || entry.candles.length === 0) return liveCandles;
+
+    const now = Date.now();
+    if (now - entry.ts > MarketFeedService.EXTENDED_HISTORY_TTL_MS) {
+      this.extendedHistoryCache.delete(cacheKey);
+      this.stitchedMemoCache.delete(cacheKey);
+      return liveCandles;
+    }
+
+    const stepMs = this.resolveIntervalStepMs(resolvedInterval);
+    const liveFirstTime = liveCandles[0].time;
+    const liveLastTime = liveCandles[liveCandles.length - 1].time;
+
+    // Seam bridge: absorb up to 10 finalized older candles from liveCandles so ring-buffer eviction keeps zero gap
+    if (liveCandles.length >= 2) {
+      const extLast = entry.candles[entry.candles.length - 1];
+      if (extLast && extLast.time >= liveFirstTime - stepMs * 1.5) {
+        const maxBridgeIdx = Math.min(liveCandles.length - 2, 10);
+        let appended = false;
+        for (let i = 0; i <= maxBridgeIdx; i++) {
+          const c = liveCandles[i];
+          const currTail = entry.candles[entry.candles.length - 1];
+          if (c && currTail && c.time > currTail.time && c.time - currTail.time <= stepMs * 2.5) {
+            entry.candles.push(c);
+            appended = true;
+          }
+        }
+        if (appended) {
+          const capWithBridge = MarketFeedService.EXTENDED_HISTORY_MAX_BARS + 16;
+          if (entry.candles.length > capWithBridge) {
+            entry.candles = entry.candles.slice(entry.candles.length - capWithBridge);
+          }
+          entry.version++;
+        }
+      }
+    }
+
+    const memo = this.stitchedMemoCache.get(cacheKey);
+    if (
+      memo &&
+      memo.version === entry.version &&
+      memo.liveFirstTime === liveFirstTime &&
+      memo.liveLastTime === liveLastTime &&
+      memo.liveLen === liveCandles.length
+    ) {
+      memo.stitched[memo.stitched.length - 1] = liveCandles[liveCandles.length - 1];
+      return memo.stitched;
+    }
+
+    let cutoff = entry.candles.length;
+    while (cutoff > 0 && entry.candles[cutoff - 1].time >= liveFirstTime) {
+      cutoff--;
+    }
+    if (cutoff <= 0) return liveCandles;
+
+    const lastOlderTime = entry.candles[cutoff - 1].time;
+    if (liveFirstTime - lastOlderTime > stepMs * 2.5) {
+      return liveCandles;
+    }
+
+    const olderSlice = cutoff === entry.candles.length ? entry.candles : entry.candles.slice(0, cutoff);
+    const stitched = olderSlice.concat(liveCandles);
+
+    if (this.stitchedMemoCache.has(cacheKey)) this.stitchedMemoCache.delete(cacheKey);
+    this.stitchedMemoCache.set(cacheKey, {
+      version: entry.version,
+      liveFirstTime,
+      liveLastTime,
+      liveLen: liveCandles.length,
+      stitched,
+    });
+    while (this.stitchedMemoCache.size > MarketFeedService.EXTENDED_HISTORY_CACHE_MAX) {
+      const oldestMemo = this.stitchedMemoCache.keys().next().value;
+      if (oldestMemo === undefined) break;
+      this.stitchedMemoCache.delete(oldestMemo);
+    }
+
+    // Touch LRU order
+    this.extendedHistoryCache.delete(cacheKey);
+    entry.ts = now;
+    this.extendedHistoryCache.set(cacheKey, entry);
+
+    return stitched;
+  }
+
+  /**
+   * Triggers a deduplicated DB-first -> single-shot REST backfill for historical EMA Dual cross lookup.
+   * Respects IP bans, geo-blocking, 65% rate-limit ceilings, and bounded history caps.
+   */
+  public requestExtendedHistoryBackfill(
+    symbol: string,
+    interval: string,
+    opts: { earliestLoadedTime?: number; targetStartTime?: number; currentCount: number },
+  ): { pending: boolean; exhausted: boolean } {
+    const cleanSymbol = String(symbol || '').trim().toUpperCase();
+    const resolvedInterval = this.resolveInterval(interval, this.sessionState?.config) || interval;
+    const cacheKey = `${cleanSymbol}_${resolvedInterval}`;
+    const existing = this.extendedHistoryCache.get(cacheKey);
+    const maxTotalBars =
+      MarketFeedService.EXTENDED_HISTORY_MAX_BARS + (this.klineStore?.getMaxCandles?.() || 200);
+
+    if (
+      existing?.exhausted ||
+      opts.currentCount >= maxTotalBars ||
+      (existing && existing.candles.length >= MarketFeedService.EXTENDED_HISTORY_MAX_BARS)
+    ) {
+      return { pending: false, exhausted: true };
+    }
+
+    if (
+      opts.targetStartTime !== undefined &&
+      opts.earliestLoadedTime !== undefined &&
+      opts.earliestLoadedTime <= opts.targetStartTime
+    ) {
+      return { pending: false, exhausted: false };
+    }
+
+    if (
+      this.sessionState.isBanned() ||
+      (typeof (this.sessionState as any).isGeoBlocked === 'function' && (this.sessionState as any).isGeoBlocked())
+    ) {
+      return { pending: false, exhausted: false };
+    }
+
+    const now = Date.now();
+    const errorUntil = this.extendedHistoryErrorUntilMap.get(cacheKey) || 0;
+    if (now < errorUntil) {
+      return { pending: false, exhausted: false };
+    }
+
+    if (this.extendedHistoryInFlight.has(cacheKey)) {
+      return { pending: true, exhausted: false };
+    }
+
+    const rateLimit = this.sessionState.getBinanceRateLimit();
+    const usedWeight = Number(rateLimit.used_weight_1m || 0);
+    const weightLimit = Number(rateLimit.weight_limit || ENGINE_CONSTANTS.BINANCE_RATE_LIMIT_DEFAULT);
+    if (weightLimit > 0 && usedWeight > Math.floor(weightLimit * 0.65)) {
+      return { pending: false, exhausted: false };
+    }
+
+    const nextAllowedAt = this.extendedHistoryCooldownMap.get(cacheKey) || 0;
+    if (now < nextAllowedAt) {
+      return { pending: true, exhausted: false };
+    }
+
+    const earliestTime =
+      existing && existing.candles.length > 0 && opts.earliestLoadedTime !== undefined
+        ? Math.min(existing.candles[0].time, opts.earliestLoadedTime)
+        : (existing?.candles[0]?.time ?? opts.earliestLoadedTime);
+
+    if (earliestTime === undefined || !Number.isFinite(earliestTime)) {
+      return { pending: false, exhausted: false };
+    }
+
+    const task = this.fetchExtendedHistoryPage(cleanSymbol, resolvedInterval, earliestTime)
+      .catch((err) => {
+        this.extendedHistoryErrorUntilMap.set(
+          cacheKey,
+          Date.now() + MarketFeedService.EXTENDED_HISTORY_ERROR_BACKOFF_MS,
+        );
+        this.logger.debug(`[ExtendedCrossHistory] Backfill failed for ${cacheKey}: ${err?.message || err}`);
+      })
+      .finally(() => {
+        this.extendedHistoryInFlight.delete(cacheKey);
+      });
+    this.extendedHistoryInFlight.set(cacheKey, task);
+    return { pending: true, exhausted: false };
+  }
+
+  private async fetchExtendedHistoryPage(
+    cleanSymbol: string,
+    resolvedInterval: string,
+    earliestTime: number,
+  ): Promise<void> {
+    const cacheKey = `${cleanSymbol}_${resolvedInterval}`;
+    const pageLimit = MarketFeedService.EXTENDED_HISTORY_PAGE_LIMIT;
+    const stepMs = this.resolveIntervalStepMs(resolvedInterval);
+    const endTime = Math.floor(earliestTime) - 1;
+    let fetched: Candle[] = [];
+    let fromDb = false;
+
+    // 1. DB-first (0 Binance API weight)
+    if (
+      resolvedInterval !== '1m' &&
+      typeof (this.klineStore as any).queryHistoricalFromDb === 'function'
+    ) {
+      try {
+        const dbRows = await (this.klineStore as any).queryHistoricalFromDb(
+          cleanSymbol,
+          resolvedInterval,
+          pageLimit,
+          endTime,
+        );
+        if (
+          Array.isArray(dbRows) &&
+          dbRows.length >= 20 &&
+          this.isWindowContiguous(dbRows, stepMs, earliestTime - stepMs)
+        ) {
+          fetched = dbRows
+            .filter((c: Candle) => Number.isFinite(c.time) && c.time < earliestTime)
+            .sort((a: Candle, b: Candle) => a.time - b.time);
+          fromDb = fetched.length >= 20;
+        }
+      } catch (_) {}
+    }
+
+    let exhausted = false;
+    // 2. Single-shot Binance REST page (limit=499, weight=2) via BinanceRequestQueue
+    if (!fromDb) {
+      let klines: any[][] | null = null;
+      if (this.binanceClient) {
+        const response = await this.binanceClient.restAPI.klineCandlestickData({
+          symbol: cleanSymbol,
+          interval: resolvedInterval as any,
+          limit: pageLimit,
+          endTime,
+        } as any);
+        this.updateWeight(response.headers);
+        klines = (await response.data()) as any[][];
+      } else {
+        const qs = new URLSearchParams({
+          symbol: cleanSymbol,
+          interval: resolvedInterval,
+          limit: String(pageLimit),
+          endTime: String(endTime),
+        });
+        const url = `${this.currentRestBase}/fapi/v1/klines?${qs.toString()}`;
+        const response = await this.binanceClientFactory.genericRequest(
+          () => this.binanceClientFactory.proxyFetch(url, { signal: AbortSignal.timeout(10000) }, this.currentProxyUrl),
+          'klineCandlestickData',
+          false,
+          { estimatedWeight: 2 },
+        );
+        if (!response.ok) {
+          this.extendedHistoryErrorUntilMap.set(
+            cacheKey,
+            Date.now() + MarketFeedService.EXTENDED_HISTORY_ERROR_BACKOFF_MS,
+          );
+          return;
+        }
+        klines = (await response.json()) as any[][];
+      }
+
+      if (!Array.isArray(klines)) {
+        this.extendedHistoryErrorUntilMap.set(
+          cacheKey,
+          Date.now() + MarketFeedService.EXTENDED_HISTORY_ERROR_BACKOFF_MS,
+        );
+        return;
+      }
+
+      fetched = klines
+        .map((k) => ({
+          time: Number(k[0]),
+          open: Number(k[1]),
+          high: Number(k[2]),
+          low: Number(k[3]),
+          close: Number(k[4]),
+          volume: Number(k[7] ?? k[5] ?? 0),
+        }))
+        .filter(
+          (c) =>
+            Number.isFinite(c.time) &&
+            c.time < earliestTime &&
+            Number.isFinite(c.open) &&
+            c.open > 0 &&
+            Number.isFinite(c.high) &&
+            Number.isFinite(c.low) &&
+            Number.isFinite(c.close),
+        )
+        .sort((a, b) => a.time - b.time);
+
+      if (klines.length < pageLimit - 2 || fetched.length === 0) {
+        exhausted = true;
+      }
+
+      if (fetched.length > 0 && resolvedInterval !== '1m') {
+        (this.klineStore as any).persistHistoricalCandles?.(cleanSymbol, resolvedInterval, fetched).catch(() => {});
+      }
+    }
+
+    const existing = this.extendedHistoryCache.get(cacheKey);
+    const mergedMap = new Map<number, Candle>();
+    for (const c of fetched) {
+      mergedMap.set(c.time, c);
+    }
+    if (existing) {
+      for (const c of existing.candles) {
+        if (!mergedMap.has(c.time)) {
+          mergedMap.set(c.time, c);
+        }
+      }
+    }
+    let merged = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
+    if (merged.length > MarketFeedService.EXTENDED_HISTORY_MAX_BARS) {
+      merged = merged.slice(merged.length - MarketFeedService.EXTENDED_HISTORY_MAX_BARS);
+    }
+
+    if (this.extendedHistoryCache.has(cacheKey)) {
+      this.extendedHistoryCache.delete(cacheKey);
+    }
+    this.extendedHistoryCache.set(cacheKey, {
+      candles: merged,
+      ts: Date.now(),
+      version: (existing?.version || 0) + 1,
+      exhausted: Boolean(existing?.exhausted || exhausted),
+    });
+    while (this.extendedHistoryCache.size > MarketFeedService.EXTENDED_HISTORY_CACHE_MAX) {
+      const oldestKey = this.extendedHistoryCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.extendedHistoryCache.delete(oldestKey);
+      this.stitchedMemoCache.delete(oldestKey);
+    }
+
+    this.extendedHistoryErrorUntilMap.delete(cacheKey);
+    this.extendedHistoryCooldownMap.set(
+      cacheKey,
+      Date.now() +
+        (fromDb
+          ? MarketFeedService.EXTENDED_HISTORY_DB_COOLDOWN_MS
+          : MarketFeedService.EXTENDED_HISTORY_REST_COOLDOWN_MS),
+    );
   }
 
   /**

@@ -6,6 +6,7 @@ export type MacdPullbackCountMode = 'zero_trough' | 'slope_pullback';
 export interface EmaDualCrossAnchorResult {
   aligned: boolean;
   crossFound: boolean;
+  exactCrossFound: boolean;
   crossIndex: number;
   crossTime?: number;
 }
@@ -26,6 +27,10 @@ export interface MacdPullbackEvaluation {
   exceeded: boolean;
   anchorFound: boolean;
   anchorAligned: boolean;
+  exactCrossFound: boolean;
+  searchingCross?: boolean;
+  historyExhausted?: boolean;
+  historyBarsChecked?: number;
   anchorLabel: string;
   anchorCrossTime?: number;
   gate: MacdPullbackGate;
@@ -69,7 +74,8 @@ export function normalizeMacdPullbackMode(
 /**
  * Finds the most recent EMA Dual crossover candle matching `side` ('LONG' = fast > slow, 'SHORT' = fast < slow).
  * Returns `aligned: false` if the current (or last closed when `useClosedOnly` is true) EMA Dual is not on `side`.
- * If EMA Dual has remained aligned for the entire loaded candle history, anchors at the earliest valid EMA bar.
+ * When `exactCrossFound` is true, an actual crossover occurred within the loaded candle window;
+ * when `exactCrossFound` is false, EMA Dual remained aligned from `minIdx` through `endIdx` (cross predates buffer).
  */
 export function findLatestEmaDualCross(
   candles: Candle[],
@@ -84,7 +90,7 @@ export function findLatestEmaDualCross(
   const minIdx = Math.max(safeFast, safeSlow) - 1;
 
   if (!candles || endIdx < minIdx || endIdx < 0) {
-    return { aligned: false, crossFound: false, crossIndex: -1 };
+    return { aligned: false, crossFound: false, exactCrossFound: false, crossIndex: -1 };
   }
 
   const { fastEma, slowEma } = computeDualEmaArrays(candles, safeFast, safeSlow);
@@ -92,7 +98,7 @@ export function findLatestEmaDualCross(
     side === 'SHORT' ? fastEma[i] < slowEma[i] : fastEma[i] > slowEma[i];
 
   if (!isAlignedAt(endIdx)) {
-    return { aligned: false, crossFound: false, crossIndex: -1 };
+    return { aligned: false, crossFound: false, exactCrossFound: false, crossIndex: -1 };
   }
 
   for (let i = endIdx; i > minIdx; i--) {
@@ -102,6 +108,7 @@ export function findLatestEmaDualCross(
       return {
         aligned: true,
         crossFound: true,
+        exactCrossFound: true,
         crossIndex: i,
         crossTime: candles[i]?.time,
       };
@@ -112,6 +119,7 @@ export function findLatestEmaDualCross(
   return {
     aligned: true,
     crossFound: true,
+    exactCrossFound: false,
     crossIndex: minIdx,
     crossTime: candles[minIdx]?.time,
   };
@@ -228,6 +236,8 @@ export function buildPullbackLimitGate(params: {
   exceeded: boolean;
   anchorAligned: boolean;
   anchorFound: boolean;
+  exactCrossFound?: boolean;
+  searchingCross?: boolean;
   anchorLabel: string;
 }): MacdPullbackGate {
   const unitWord = params.mode === 'slope_pullback' ? 'Pullbacks' : 'Troughs';
@@ -241,6 +251,15 @@ export function buildPullbackLimitGate(params: {
       value: 'Awaiting EMA Dual',
     };
   }
+  if (params.searchingCross && !params.exceeded) {
+    return {
+      key: 'pullback_limit',
+      label,
+      passed: false,
+      rejected: false,
+      value: 'Locating cross…',
+    };
+  }
   if (!params.anchorFound) {
     return {
       key: 'pullback_limit',
@@ -250,11 +269,12 @@ export function buildPullbackLimitGate(params: {
       value: `0 / ${params.maxPullbacks}`,
     };
   }
+  const approxPrefix = params.exactCrossFound === false ? '+' : '';
   return {
     key: 'pullback_limit',
     label,
     passed: !params.exceeded,
     rejected: params.exceeded,
-    value: `#${params.count} / ${params.maxPullbacks}`,
+    value: `#${params.count}${approxPrefix} / ${params.maxPullbacks}`,
   };
 }

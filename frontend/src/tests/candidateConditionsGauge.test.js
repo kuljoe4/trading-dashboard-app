@@ -636,6 +636,13 @@ test('CandidateConditionsGauge helper suite', async (t) => {
           bar_count: 2,
           max_entry_candle: 1,
           strict_expansion: true,
+          pullback_count: 1,
+          max_pullbacks: 1,
+          pullback_mode: 'zero_trough',
+          pullback_anchor: 'EMA(9/21) 15m',
+          searching_cross: true,
+          exact_cross_found: false,
+          history_bars_checked: 699,
         },
       },
       isLong: true,
@@ -643,6 +650,9 @@ test('CandidateConditionsGauge helper suite', async (t) => {
     assert.strictEqual(impulse.barCount, 2);
     assert.strictEqual(impulse.maxEntryCandle, 1);
     assert.strictEqual(impulse.strictExpansion, true);
+    assert.strictEqual(impulse.searchingCross, true);
+    assert.strictEqual(impulse.exactCrossFound, false);
+    assert.strictEqual(impulse.historyBarsChecked, 699);
 
     const engulfing = buildEngulfingPatternModel({
       sigKey: 'engulfing',

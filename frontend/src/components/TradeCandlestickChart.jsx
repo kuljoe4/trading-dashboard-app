@@ -27,6 +27,10 @@ import {
   findNearestCandleIndex,
   buildTradeChartMarkers,
   mergePrependCandles,
+  computeRightPadBars,
+  clampFloatViewport,
+  computeAnchoredFloatZoom,
+  resolveVerticalBadgePositions,
 } from '../utils/candlestickIndicators';
 import { resolveStrategyConfig } from '../utils/strategyConfig.js';
 
@@ -378,22 +382,28 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     }
   }, [macdPattern]);
 
-  // Visible candle slice [start, end]
+  // Visible candle slice [start, end] (React coarse sync) + authoritative sub-pixel float viewport ref
   const [viewRange, setViewRange] = useState({ start: 0, end: 0 });
   const [containerWidth, setContainerWidth] = useState(0);
 
-  // Dual-canvas & RAF refs (ZERO React state churn during cursor movement or touch gestures!)
+  // Dual-canvas & RAF refs (ZERO React state churn during cursor movement, panning, inertia, or touch gestures!)
   const containerRef = useRef(null);
   const baseCanvasRef = useRef(null);
   const overlayCanvasRef = useRef(null);
   const scaleRef = useRef(null);
   const viewRangeRef = useRef(viewRange);
   viewRangeRef.current = viewRange;
+  const floatViewRef = useRef({ start: 0, span: 75 });
+  const paintBaseRef = useRef(null);
   const viewRangeRafRef = useRef(0);
+  const panRafRef = useRef(0);
+  const inertiaRafRef = useRef(0);
+  const zoomAnimRafRef = useRef(0);
+  const velocitySamplesRef = useRef([]);
   const pendingViewRangeRef = useRef(null);
   const hoverStateRef = useRef({ active: false, idx: -1, x: 0, y: 0 });
   const rafIdRef = useRef(0);
-  const dragRef = useRef({ active: false, startX: 0, origStart: 0, origEnd: 0, origSlotW: 8 });
+  const dragRef = useRef({ active: false, startX: 0, origStart: 0, origSpan: 75, origSlotW: 8 });
   const loadingMoreRef = useRef(false);
   loadingMoreRef.current = loadingMore;
   const hasMoreHistoryRef = useRef(true);
@@ -410,7 +420,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     startX: 0,
     startY: 0,
     origStart: 0,
-    origEnd: 0,
+    origSpan: 75,
     origSlotW: 8,
     pinchStartDist: 0,
     pinchStartMidX: 0,
@@ -482,6 +492,19 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     historyCooldownUntilRef.current = 0;
     userNavigatedRef.current = false;
     pendingViewRangeRef.current = null;
+    velocitySamplesRef.current = [];
+    if (inertiaRafRef.current) {
+      cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = 0;
+    }
+    if (zoomAnimRafRef.current) {
+      cancelAnimationFrame(zoomAnimRafRef.current);
+      zoomAnimRafRef.current = 0;
+    }
+    if (panRafRef.current) {
+      cancelAnimationFrame(panRafRef.current);
+      panRafRef.current = 0;
+    }
     if (viewRangeRafRef.current) {
       cancelAnimationFrame(viewRangeRafRef.current);
       viewRangeRafRef.current = 0;
@@ -770,9 +793,26 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   const rawCandlesRef = useRef(rawCandles);
   rawCandlesRef.current = rawCandles;
 
+  const stopInertia = useCallback(() => {
+    if (inertiaRafRef.current) {
+      cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = 0;
+    }
+  }, []);
+
+  const stopZoomAnim = useCallback(() => {
+    if (zoomAnimRafRef.current) {
+      cancelAnimationFrame(zoomAnimRafRef.current);
+      zoomAnimRafRef.current = 0;
+    }
+  }, []);
+
   // Reset pan/zoom ONLY for primary dataset loads (NEVER on historical prepends or live tick updates)
   useEffect(() => {
     if (rawCandles.length === 0) {
+      stopInertia();
+      stopZoomAnim();
+      floatViewRef.current = { start: 0, span: 0 };
       setViewRange({ start: 0, end: 0 });
       hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
       return;
@@ -782,10 +822,17 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       appliedResetKeyRef.current !== seriesSessionKey
     ) {
       appliedResetKeyRef.current = seriesSessionKey;
-      setViewRange(computeDefaultRange(rawCandles, markersPinsRef.current));
+      stopInertia();
+      stopZoomAnim();
+      const next = computeDefaultRange(rawCandles, markersPinsRef.current);
+      floatViewRef.current = {
+        start: next.start,
+        span: Math.max(1, next.end - next.start + 1),
+      };
+      setViewRange(next);
       hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
     }
-  }, [rawCandles, seriesSessionKey, computeDefaultRange]);
+  }, [rawCandles, seriesSessionKey, computeDefaultRange, stopInertia, stopZoomAnim]);
 
   // Smooth RAF-coalesced viewRange updater so 120Hz trackpad/drag/pinch never queues redundant renders
   const commitViewRange = useCallback((nextOrUpdater) => {
@@ -805,6 +852,51 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       );
     });
   }, []);
+
+  // Imperative RAF base canvas paint trigger (60/120fps scrolling & inertia without React render latency)
+  const schedulePanRender = useCallback(() => {
+    if (panRafRef.current) return;
+    panRafRef.current = requestAnimationFrame(() => {
+      panRafRef.current = 0;
+      paintBaseRef.current?.();
+    });
+  }, []);
+
+  const applyFloatViewport = useCallback(
+    (nextFloat, totalBars) => {
+      const n = Number(totalBars) || 0;
+      if (n <= 0) return null;
+      const clamped = clampFloatViewport({
+        start: nextFloat.start,
+        span: nextFloat.span,
+        totalBars: n,
+        minSpan: 12,
+      });
+      const prevFloat = floatViewRef.current;
+      if (
+        Math.abs(clamped.start - prevFloat.start) < 1e-5 &&
+        Math.abs(clamped.span - prevFloat.span) < 1e-5
+      ) {
+        return clamped;
+      }
+      floatViewRef.current = clamped;
+
+      if (userNavigatedRef.current) {
+        const prefetchEdge = Math.min(HISTORY_PREFETCH_EDGE, Math.max(6, Math.round(clamped.span * 0.25)));
+        if (clamped.start <= prefetchEdge) {
+          loadOlderCandlesRef.current?.();
+        }
+      }
+
+      schedulePanRender();
+      commitViewRange({
+        start: Math.max(0, Math.floor(clamped.start)),
+        end: Math.max(0, Math.min(n - 1, Math.ceil(clamped.start + clamped.span - 1))),
+      });
+      return clamped;
+    },
+    [schedulePanRender, commitViewRange]
+  );
 
   // Auto-fade transient history boundary notices
   useEffect(() => {
@@ -849,6 +941,10 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       );
 
       if (addedCount > 0) {
+        floatViewRef.current = {
+          start: floatViewRef.current.start + addedCount,
+          span: floatViewRef.current.span,
+        };
         viewRangeRef.current = {
           start: viewRangeRef.current.start + addedCount,
           end: viewRangeRef.current.end + addedCount,
@@ -861,11 +957,9 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         }
         if (dragRef.current.active) {
           dragRef.current.origStart += addedCount;
-          dragRef.current.origEnd += addedCount;
         }
         if (touchGestureRef.current.mode === 'pan' || touchGestureRef.current.mode === 'pinch') {
           touchGestureRef.current.origStart += addedCount;
-          touchGestureRef.current.origEnd += addedCount;
         }
         if (hoverStateRef.current.active && hoverStateRef.current.idx >= 0) {
           hoverStateRef.current.idx += addedCount;
@@ -957,9 +1051,10 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     if (loading || loadingMore || !hasMoreHistory) return;
     const n = rawCandles.length;
     if (n === 0 || n >= MAX_RETAINED_CANDLES) return;
-    const visCount = Math.max(1, viewRange.end - viewRange.start + 1);
+    const fv = floatViewRef.current;
+    const visCount = Math.max(1, fv.span || viewRange.end - viewRange.start + 1);
     const prefetchEdge = Math.min(HISTORY_PREFETCH_EDGE, Math.max(6, Math.round(visCount * 0.25)));
-    if (viewRange.start <= prefetchEdge) {
+    if (Math.min(fv.start, viewRange.start) <= prefetchEdge) {
       loadOlderCandles();
     }
   }, [viewRange.start, viewRange.end, rawCandles.length, loading, loadingMore, hasMoreHistory, loadOlderCandles]);
@@ -974,24 +1069,46 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     return () => cancelAnimationFrame(id);
   }, [isFullscreen]);
 
-  // Observe container width & live fullscreen viewport height for crisp HiDPI rendering
+  // Observe container width & live fullscreen viewport height using unscaled layout dimensions
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return undefined;
     const measure = () => {
-      const rect = el.getBoundingClientRect();
-      const w = Math.floor(rect.width);
-      const h = Math.floor(rect.height);
+      const w = Math.floor(el.clientWidth || el.getBoundingClientRect().width || 0);
+      const h = Math.floor(el.clientHeight || el.getBoundingClientRect().height || 0);
       if (w > 0) setContainerWidth((prev) => (prev === w ? prev : w));
       if (isFullscreen && h >= MIN_CHART_HEIGHT) {
         setFullscreenBoxHeight((prev) => (prev === h ? prev : h));
       }
     };
     measure();
-    if (typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(measure);
+    const rafId = requestAnimationFrame(measure);
+    window.addEventListener('resize', measure);
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', measure);
+      };
+    }
+    const ro = new ResizeObserver((entries) => {
+      const cr = entries?.[0]?.contentRect;
+      if (cr && cr.width > 0) {
+        const w = Math.floor(cr.width);
+        const h = Math.floor(cr.height);
+        setContainerWidth((prev) => (prev === w ? prev : w));
+        if (isFullscreen && h >= MIN_CHART_HEIGHT) {
+          setFullscreenBoxHeight((prev) => (prev === h ? prev : h));
+        }
+      } else {
+        measure();
+      }
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', measure);
+      ro.disconnect();
+    };
   }, [isFullscreen, fullscreenEntered]);
 
   const updateHeight = useCallback((nextPx) => {
@@ -1050,48 +1167,96 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   );
 
   const handleZoom = useCallback(
-    (factor, anchorIdxOverride = null) => {
+    (factor, anchorRatioOverride = null, animate = false) => {
       const n = candles.length;
       if (n < 10) return;
       userNavigatedRef.current = true;
-      commitViewRange((prev) => {
-        const curSpan = Math.max(12, prev.end - prev.start + 1);
-        const nextSpan = Math.max(16, Math.min(n, Math.round(curSpan * factor)));
-        const anchor =
-          anchorIdxOverride !== null
-            ? anchorIdxOverride
-            : hoverStateRef.current.active && hoverStateRef.current.idx >= 0
-              ? hoverStateRef.current.idx
-              : Math.round((prev.start + prev.end) / 2);
-        const ratio = (anchor - prev.start) / Math.max(1, curSpan - 1);
-        let start = Math.round(anchor - ratio * (nextSpan - 1));
-        let end = start + nextSpan - 1;
-        if (end >= n) {
-          end = n - 1;
-          start = Math.max(0, end - nextSpan + 1);
-        }
-        if (start < 0) {
-          start = 0;
-          end = Math.min(n - 1, nextSpan - 1);
-        }
-        if (start <= HISTORY_PREFETCH_EDGE) {
-          loadOlderCandlesRef.current?.();
-        }
-        return { start, end };
+      stopInertia();
+      stopZoomAnim();
+
+      const cur = clampFloatViewport({
+        start: floatViewRef.current.start,
+        span: floatViewRef.current.span || Math.max(12, viewRangeRef.current.end - viewRangeRef.current.start + 1),
+        totalBars: n,
+        minSpan: 12,
       });
+
+      let anchorRatio = 0.5;
+      if (typeof anchorRatioOverride === 'number' && Number.isFinite(anchorRatioOverride)) {
+        if (anchorRatioOverride >= 0 && anchorRatioOverride <= 1) {
+          anchorRatio = anchorRatioOverride;
+        } else {
+          const sc = scaleRef.current;
+          const totalSlots = cur.span + computeRightPadBars(cur.span);
+          anchorRatio = sc
+            ? Math.max(0, Math.min(1, (anchorRatioOverride - cur.start + 0.5) / Math.max(1, totalSlots)))
+            : 0.5;
+        }
+      } else if (hoverStateRef.current.active && scaleRef.current?.plotW > 0) {
+        const sc = scaleRef.current;
+        anchorRatio = Math.max(0, Math.min(1, (hoverStateRef.current.x - sc.padLeft) / sc.plotW));
+      }
+
+      const targetSpan = Math.max(12, Math.min(n, cur.span * factor));
+
+      if (!animate) {
+        const nextFloat = computeAnchoredFloatZoom({
+          currentStart: cur.start,
+          currentSpan: cur.span,
+          nextSpan: targetSpan,
+          anchorRatio,
+          totalBars: n,
+          minSpan: 12,
+        });
+        applyFloatViewport(nextFloat, n);
+        return;
+      }
+
+      const startSpan = cur.span;
+      const startTime = performance.now();
+      const durationMs = 140;
+      const step = (now) => {
+        const t = Math.min(1, (now - startTime) / durationMs);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const interpSpan = startSpan + (targetSpan - startSpan) * eased;
+        const latestCur = floatViewRef.current;
+        const nextFloat = computeAnchoredFloatZoom({
+          currentStart: latestCur.start,
+          currentSpan: latestCur.span,
+          nextSpan: interpSpan,
+          anchorRatio,
+          totalBars: candlesLenRef.current,
+          minSpan: 12,
+        });
+        applyFloatViewport(nextFloat, candlesLenRef.current);
+        if (t < 1) {
+          zoomAnimRafRef.current = requestAnimationFrame(step);
+        } else {
+          zoomAnimRafRef.current = 0;
+        }
+      };
+      zoomAnimRafRef.current = requestAnimationFrame(step);
     },
-    [candles.length, commitViewRange]
+    [candles.length, applyFloatViewport, stopInertia, stopZoomAnim]
   );
 
   const handleResetView = useCallback(() => {
     userNavigatedRef.current = false;
+    stopInertia();
+    stopZoomAnim();
     pendingViewRangeRef.current = null;
     if (viewRangeRafRef.current) {
       cancelAnimationFrame(viewRangeRafRef.current);
       viewRangeRafRef.current = 0;
     }
-    setViewRange(computeDefaultRange(candles, markers.pins));
-  }, [candles, markers.pins, computeDefaultRange]);
+    const next = computeDefaultRange(candles, markers.pins);
+    floatViewRef.current = {
+      start: next.start,
+      span: Math.max(1, next.end - next.start + 1),
+    };
+    setViewRange(next);
+    schedulePanRender();
+  }, [candles, markers.pins, computeDefaultRange, stopInertia, stopZoomAnim, schedulePanRender]);
 
   const hasOscillator = Boolean(indicators.oscillator && showOscillator);
 
@@ -1218,20 +1383,26 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     ctx.clearRect(0, 0, containerWidth, activeChartHeight);
 
     const hv = hoverStateRef.current;
-    if (!hv.active || hv.idx < sc.start || hv.idx > sc.end) {
+    if (!hv.active || hv.idx < 0 || hv.idx >= candles.length) {
       ctx.restore();
       return;
     }
 
-    const { padLeft, padRight, padTop, plotW, priceH, oscTop, oscHeight, pMin, pMax, start, slotW } = sc;
+    const { padLeft, padRight, padTop, plotW, priceH, oscTop, oscHeight, pMin, pMax, floatStart, slotW } = sc;
     const c = candles[hv.idx];
     if (!c) {
       ctx.restore();
       return;
     }
 
+    const cx = padLeft + (hv.idx - floatStart + 0.5) * slotW;
+    if (cx < padLeft - slotW * 0.5 || cx > padLeft + plotW + slotW * 0.5) {
+      ctx.restore();
+      return;
+    }
+
     const bottomY = hasOscillator ? oscTop + oscHeight : padTop + priceH;
-    const cx = Math.round(padLeft + (hv.idx - start + 0.5) * slotW) + 0.5;
+    const clampedCx = Math.max(padLeft, Math.min(padLeft + plotW, cx));
     const clampedY = Math.max(padTop, Math.min(padTop + priceH, hv.y));
     const cy = Math.round(clampedY) + 0.5;
 
@@ -1240,8 +1411,8 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
-    ctx.moveTo(cx, padTop);
-    ctx.lineTo(cx, bottomY);
+    ctx.moveTo(clampedCx, padTop);
+    ctx.lineTo(clampedCx, bottomY);
     if (hv.y >= padTop && hv.y <= padTop + priceH) {
       ctx.moveTo(padLeft, cy);
       ctx.lineTo(padLeft + plotW, cy);
@@ -1251,10 +1422,12 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
     // 2. Highlight dot on candle close
     const closeY = padTop + ((pMax - c.close) / Math.max(1e-12, pMax - pMin)) * priceH;
-    ctx.fillStyle = c.close >= c.open ? BINANCE_UP : BINANCE_DOWN;
-    ctx.beginPath();
-    ctx.arc(cx, closeY, 2.8, 0, Math.PI * 2);
-    ctx.fill();
+    if (cx >= padLeft && cx <= padLeft + plotW && closeY >= padTop && closeY <= padTop + priceH) {
+      ctx.fillStyle = c.close >= c.open ? BINANCE_UP : BINANCE_DOWN;
+      ctx.beginPath();
+      ctx.arc(cx, closeY, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // 3. Binance Right-Axis Cursor Price Pill
     if (hv.y >= padTop && hv.y <= padTop + priceH) {
@@ -1280,7 +1453,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     const timeStr = formatFullKlineTime(c.time).slice(5); // MM/DD HH:MM
     ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     const tw = ctx.measureText(timeStr).width + 12;
-    const tx = Math.max(padLeft, Math.min(padLeft + plotW - tw, cx - tw / 2));
+    const tx = Math.max(padLeft, Math.min(padLeft + plotW - tw, clampedCx - tw / 2));
     const ty = bottomY + 3;
     ctx.fillStyle = '#2b3139';
     ctx.strokeStyle = '#474d57';
@@ -1297,8 +1470,8 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     ctx.restore();
   }, [candles, containerWidth, activeChartHeight, hasOscillator]);
 
-  // Paint Base Canvas Layer (Grid, Volume, Indicators, Candles, Last Price Line, Markers, Oscillator)
-  useEffect(() => {
+  // Imperative Base Canvas Paint Callback (reads continuous `floatViewRef` so 120fps pan/zoom/inertia bypasses React!)
+  const paintBase = useCallback(() => {
     const canvas = baseCanvasRef.current;
     if (!canvas || containerWidth <= 0 || candles.length === 0) return;
 
@@ -1319,15 +1492,28 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
     const { padLeft, padRight, padTop, plotW, priceH, oscTop, oscHeight } = layout;
     const n = candles.length;
-    const start = Math.max(0, Math.min(viewRange.start, n - 1));
-    const end = Math.max(start, Math.min(viewRange.end, n - 1));
-    const visCount = Math.max(1, end - start + 1);
-    // Reserve smooth Binance-style right-side whitespace between the last candle and the right price axis
-    // (fades out cleanly 1 bar at a time as the user pans left into history — zero jump)
-    const rightPadBars = Math.max(4, Math.min(8, Math.round(visCount * 0.09)));
-    const rightGapSlots = Math.max(0, rightPadBars - (n - 1 - end));
+    const rawFv = floatViewRef.current;
+    const fallbackSpan = Math.max(1, viewRangeRef.current.end - viewRangeRef.current.start + 1);
+    const clampedFv = clampFloatViewport({
+      start: rawFv.span > 0 ? rawFv.start : viewRangeRef.current.start,
+      span: rawFv.span > 0 ? rawFv.span : fallbackSpan,
+      totalBars: n,
+      minSpan: 12,
+    });
+    const floatStart = clampedFv.start;
+    const visCount = Math.max(1, clampedFv.span);
+    // Reserve smooth Bybit/Binance-style right-side whitespace with constant candle width during horizontal pan
+    const rightPadBars = computeRightPadBars(visCount);
+    const rightGapSlots = rightPadBars;
     const slotW = plotW / (visCount + rightGapSlots);
-    const bodyW = Math.max(2, Math.min(13, Math.floor(slotW * 0.68)));
+    const bodyW = Math.max(2, Math.min(13, slotW * 0.68));
+    const totalVisibleSlots = visCount + rightGapSlots;
+
+    // Draw bounds include 1 extra offscreen bar on each edge so candles glide pixel-for-pixel behind clipped plot edges
+    const start = Math.max(0, Math.min(n - 1, Math.floor(floatStart)));
+    const end = Math.max(start, Math.min(n - 1, Math.ceil(floatStart + totalVisibleSlots - 1)));
+    const drawStart = Math.max(0, start - 1);
+    const drawEnd = Math.min(n - 1, end + 1);
 
     let minP = Infinity;
     let maxP = -Infinity;
@@ -1384,7 +1570,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     const pMax = maxP + pricePad;
     const pRange = Math.max(1e-12, pMax - pMin);
 
-    // Save scale projection for zero-overhead 60fps overlay crosshair
+    // Save scale projection for zero-overhead 60fps overlay crosshair & wheel/drag/inertia gestures
     scaleRef.current = {
       padLeft,
       padRight,
@@ -1397,13 +1583,16 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       pMax,
       start,
       end,
+      floatStart,
+      span: visCount,
+      rightGapSlots,
       slotW,
     };
 
-    const xOf = (idx) => padLeft + (idx - start + 0.5) * slotW;
+    const xOf = (idx) => padLeft + (idx - floatStart + 0.5) * slotW;
     const yOf = (val) => padTop + ((pMax - val) / pRange) * priceH;
 
-    // 1. Subtle right-axis divider & Binance grid
+    // 1. Subtle right-axis divider & Binance bottom border
     const axisX = Math.round(padLeft + plotW) + 0.5;
     const bottomY = hasOscillator ? oscTop + oscHeight : padTop + priceH;
     ctx.strokeStyle = 'rgba(132, 142, 156, 0.16)';
@@ -1414,6 +1603,52 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     ctx.moveTo(padLeft, Math.round(bottomY) + 0.5);
     ctx.lineTo(containerWidth, Math.round(bottomY) + 0.5);
     ctx.stroke();
+
+    // Prepare right-axis badges BEFORE static Y-grid text so badges resolve cleanly and never overlap ticks
+    const lastBar = candles[n - 1];
+    const badgeSpecs = [];
+    if (lastBar) {
+      const rawLastY = yOf(lastBar.close);
+      if (rawLastY >= padTop - 4 && rawLastY <= padTop + priceH + 4) {
+        badgeSpecs.push({
+          id: '__last_close__',
+          kind: 'last',
+          y: rawLastY,
+          rawY: rawLastY,
+          halfH: 8,
+          priority: 10,
+          color: lastBar.close >= lastBar.open ? BINANCE_UP : BINANCE_DOWN,
+          text: formatPricePrecise(lastBar.close),
+          subtle: false,
+        });
+      }
+    }
+    if (showMarkers && markers.levels.length > 0) {
+      const sortedLevels = markers.sortedLevels || markers.levels;
+      for (let i = 0; i < sortedLevels.length; i++) {
+        const lv = sortedLevels[i];
+        const rawY = yOf(lv.price);
+        if (rawY < padTop - 4 || rawY > padTop + priceH + 4) continue;
+        badgeSpecs.push({
+          id: lv.id || `lvl-${i}`,
+          kind: 'level',
+          y: rawY,
+          rawY,
+          halfH: 7,
+          priority: 5,
+          color: lv.color,
+          text: lv.label,
+          dashed: lv.dashed,
+          subtle: lv.subtle,
+        });
+      }
+    }
+    const resolvedBadges = resolveVerticalBadgePositions(
+      badgeSpecs,
+      padTop + 9,
+      padTop + priceH - 9,
+      3
+    );
 
     const gridRows = priceH < 180 ? 4 : 5;
     ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -1431,18 +1666,27 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       ctx.lineTo(padLeft + plotW, y);
       ctx.stroke();
 
-      ctx.fillStyle = BINANCE_AXIS_TEXT;
-      ctx.textAlign = 'left';
-      ctx.fillText(formatPricePrecise(priceVal), padLeft + plotW + 6, y);
+      const collidesWithBadge = resolvedBadges.some((b) => Math.abs(b.y - y) < b.halfH + 6);
+      if (!collidesWithBadge) {
+        ctx.fillStyle = BINANCE_AXIS_TEXT;
+        ctx.textAlign = 'left';
+        ctx.fillText(formatPricePrecise(priceVal), padLeft + plotW + 6, y);
+      }
     }
 
-    // 2. Vertical time grid & bottom ticks
-    const xTicks = Math.max(3, Math.min(7, Math.floor(plotW / 92)));
-    const tickStep = Math.max(1, Math.floor(visCount / xTicks));
+    // 2. Stable-Index Vertical Time Grid & Non-Overlapping X-Axis Ticks
+    const xTicks = Math.max(3, Math.min(7, Math.floor(plotW / 96)));
+    const tickStep = Math.max(1, Math.round(visCount / xTicks));
+    const firstTickIdx = Math.ceil(drawStart / tickStep) * tickStep;
     const timeAxisY = bottomY + 12;
+    let lastLabelRight = padLeft - 8;
+    const maxLabelRight = padLeft + plotW - 2;
 
-    for (let idx = start; idx <= end; idx += tickStep) {
-      const x = Math.round(xOf(idx)) + 0.5;
+    for (let idx = firstTickIdx; idx <= drawEnd; idx += tickStep) {
+      if (idx < 0 || idx >= n) continue;
+      const x = xOf(idx);
+      if (x < padLeft || x > padLeft + plotW) continue;
+
       ctx.strokeStyle = 'rgba(132, 142, 156, 0.06)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -1450,19 +1694,32 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       ctx.lineTo(x, bottomY);
       ctx.stroke();
 
-      ctx.fillStyle = BINANCE_AXIS_TEXT;
-      ctx.textAlign = 'center';
-      ctx.fillText(formatAxisTime(candles[idx].time, interval), x, timeAxisY);
+      const label = formatAxisTime(candles[idx].time, interval);
+      const tw = ctx.measureText(label).width;
+      const leftEdge = x - tw / 2;
+      const rightEdge = x + tw / 2;
+      if (leftEdge >= lastLabelRight + 10 && rightEdge <= maxLabelRight) {
+        ctx.fillStyle = BINANCE_AXIS_TEXT;
+        ctx.textAlign = 'center';
+        ctx.fillText(label, x, timeAxisY);
+        lastLabelRight = rightEdge;
+      }
     }
+
+    // Clip all price-pane bands, volume, indicators, candlesticks, and candle pins cleanly to plot area!
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padLeft, padTop, plotW, priceH);
+    ctx.clip();
 
     // 3. Subtle Entry <-> Exit shaded P&L band for closed trades
     if (showMarkers) {
       const entryPin = markers.pins.find((p) => p.kind === 'entry');
       const exitPin = markers.pins.find((p) => p.kind === 'exit');
       if (entryPin && exitPin) {
-        const i1 = Math.max(start, Math.min(entryPin.index, exitPin.index));
-        const i2 = Math.min(end, Math.max(entryPin.index, exitPin.index));
-        if (i2 >= i1) {
+        const i1 = Math.min(entryPin.index, exitPin.index);
+        const i2 = Math.max(entryPin.index, exitPin.index);
+        if (i2 >= drawStart && i1 <= drawEnd) {
           const x1 = xOf(i1) - slotW * 0.35;
           const x2 = xOf(i2) + slotW * 0.35;
           const y1 = Math.max(padTop, Math.min(padTop + priceH, yOf(entryPin.price)));
@@ -1478,7 +1735,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     if (maxVol > 0) {
       const volMaxH = Math.max(14, priceH * 0.15);
       const volBaseY = padTop + priceH;
-      for (let i = start; i <= end; i++) {
+      for (let i = drawStart; i <= drawEnd; i++) {
         const c = candles[i];
         const vh = (c.volume / maxVol) * volMaxH;
         const x = xOf(i);
@@ -1487,12 +1744,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       }
     }
 
-    // 5. Strategy Indicator Overlays (clipped to price pane)
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(padLeft, padTop, plotW, priceH);
-    ctx.clip();
-
+    // 5. Strategy Indicator Overlays
     const drawLine = (arr, color, width = 1.35, dashed = false) => {
       if (!arr) return;
       ctx.strokeStyle = color;
@@ -1500,7 +1752,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       ctx.setLineDash(dashed ? [4, 3] : []);
       ctx.beginPath();
       let started = false;
-      for (let i = start; i <= end; i++) {
+      for (let i = drawStart; i <= drawEnd; i++) {
         const v = arr[i];
         if (v === null || v === undefined || !Number.isFinite(v)) {
           started = false;
@@ -1526,7 +1778,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         ctx.beginPath();
         let firstIdx = -1;
         let lastIdx = -1;
-        for (let i = start; i <= end; i++) {
+        for (let i = drawStart; i <= drawEnd; i++) {
           if (ov.upper[i] !== null && ov.lower[i] !== null) {
             if (firstIdx === -1) {
               firstIdx = i;
@@ -1552,7 +1804,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         drawLine(ov.lower, 'rgba(56, 189, 248, 0.65)', 1.1, true);
       } else if (ov.type === 'supertrend') {
         ctx.lineWidth = 1.6;
-        for (let i = Math.max(start + 1, 1); i <= end; i++) {
+        for (let i = Math.max(drawStart + 1, 1); i <= drawEnd; i++) {
           const prevV = ov.values[i - 1];
           const currV = ov.values[i];
           if (prevV === null || currV === null || ov.dirs[i] !== ov.dirs[i - 1]) continue;
@@ -1567,10 +1819,10 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       }
     }
 
-    // 6. Binance Candlesticks (crisp 1px wicks + solid flat bodies)
-    for (let i = start; i <= end; i++) {
+    // 6. Sub-pixel Smooth Binance Candlesticks (wicks aligned cleanly to fractional candle centers)
+    for (let i = drawStart; i <= drawEnd; i++) {
       const c = candles[i];
-      const x = Math.round(xOf(i)) + 0.5;
+      const cx = xOf(i);
       const isUp = c.close >= c.open;
       const color = isUp ? BINANCE_UP : BINANCE_DOWN;
 
@@ -1582,108 +1834,90 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       ctx.strokeStyle = color;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(x, yHigh);
-      ctx.lineTo(x, yLow);
+      ctx.moveTo(cx, yHigh);
+      ctx.lineTo(cx, yLow);
       ctx.stroke();
 
       const top = Math.min(yOpen, yClose);
       const bh = Math.max(1.5, Math.abs(yClose - yOpen));
       ctx.fillStyle = color;
-      ctx.fillRect(x - bodyW / 2, top, bodyW, bh);
+      ctx.fillRect(cx - bodyW / 2, top, bodyW, bh);
     }
 
-    ctx.restore(); // unclip price pane
-
-    // 7. Binance Latest Close Dotted Price Line + Right-Axis Badge
-    const lastBar = candles[end];
-    if (lastBar) {
-      const ly = Math.round(yOf(lastBar.close)) + 0.5;
-      const lastColor = lastBar.close >= lastBar.open ? BINANCE_UP : BINANCE_DOWN;
-      if (ly >= padTop && ly <= padTop + priceH) {
-        ctx.save();
-        ctx.strokeStyle = lastColor;
+    // 7 & 8 (Plot Lines Only). Dotted Last Close + Trade Level Lines inside plot clip
+    for (let b = 0; b < badgeSpecs.length; b++) {
+      const lv = badgeSpecs[b];
+      const ly = Math.round(lv.rawY) + 0.5;
+      if (ly < padTop || ly > padTop + priceH) continue;
+      ctx.save();
+      ctx.strokeStyle = lv.color;
+      if (lv.kind === 'last') {
         ctx.globalAlpha = 0.55;
         ctx.lineWidth = 1;
         ctx.setLineDash([2, 2]);
-        ctx.beginPath();
-        ctx.moveTo(padLeft, ly);
-        ctx.lineTo(padLeft + plotW, ly);
-        ctx.stroke();
-        ctx.restore();
-
-        const bx = padLeft + plotW + 1;
-        const bw = padRight - 2;
-        ctx.fillStyle = lastColor;
-        drawRoundedRect(ctx, bx, ly - 8, bw, 16, 2);
-        ctx.fill();
-        ctx.fillStyle = '#0b0e11';
-        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(formatPricePrecise(lastBar.close), bx + 4, ly + 0.5);
-      }
-    }
-
-    // 8. Trade Level Lines (Entry / Exit / SL / TP) + Anti-Overlap Right-Axis Tags
-    if (showMarkers && markers.levels.length > 0) {
-      const placedBadgeYs = [];
-      if (lastBar) placedBadgeYs.push(yOf(lastBar.close));
-      const sortedLevels = markers.sortedLevels || markers.levels;
-
-      for (let i = 0; i < sortedLevels.length; i++) {
-        const lv = sortedLevels[i];
-        const rawY = yOf(lv.price);
-        if (rawY < padTop - 4 || rawY > padTop + priceH + 4) continue;
-        const y = Math.round(rawY) + 0.5;
-
-        ctx.save();
-        ctx.strokeStyle = lv.color;
+      } else {
         ctx.globalAlpha = lv.subtle ? 0.5 : 0.85;
         ctx.lineWidth = lv.subtle ? 1 : 1.15;
         if (lv.dashed) ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(padLeft, y);
-        ctx.lineTo(padLeft + plotW, y);
-        ctx.stroke();
-        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.moveTo(padLeft, ly);
+      ctx.lineTo(padLeft + plotW, ly);
+      ctx.stroke();
+      ctx.restore();
+    }
 
-        let badgeY = rawY;
-        for (let p = 0; p < placedBadgeYs.length; p++) {
-          if (Math.abs(badgeY - placedBadgeYs[p]) < 16) {
-            badgeY = placedBadgeYs[p] + 16;
+    // 9. Clean Binance-style Candle-Pinned Directional Markers with collision avoidance
+    const placedTagBoxes = [];
+    const reserveNonOverlappingTagY = (boxX, boxW, preferredY, boxH, pushUpFirst) => {
+      const minCenter = padTop + boxH / 2 + 2;
+      const maxCenter = padTop + priceH - boxH / 2 - 2;
+      let y = Math.max(minCenter, Math.min(maxCenter, preferredY));
+      const collides = (candY) => {
+        const y1 = candY - boxH / 2 - 2;
+        const y2 = candY + boxH / 2 + 2;
+        return placedTagBoxes.some(
+          (r) => !(boxX + boxW + 2 < r.x1 || boxX - 2 > r.x2 || y2 < r.y1 || y1 > r.y2)
+        );
+      };
+      if (collides(y)) {
+        const step = boxH + 3;
+        for (let k = 1; k <= 4; k++) {
+          const dirA = pushUpFirst ? y - k * step : y + k * step;
+          if (dirA >= minCenter && dirA <= maxCenter && !collides(dirA)) {
+            y = dirA;
+            break;
+          }
+          const dirB = pushUpFirst ? y + k * step : y - k * step;
+          if (dirB >= minCenter && dirB <= maxCenter && !collides(dirB)) {
+            y = dirB;
+            break;
           }
         }
-        badgeY = Math.max(padTop + 8, Math.min(padTop + priceH - 8, badgeY));
-        placedBadgeYs.push(badgeY);
-
-        const badgeX = padLeft + plotW + 1;
-        const badgeW = padRight - 2;
-        ctx.fillStyle = lv.color;
-        ctx.globalAlpha = lv.subtle ? 0.8 : 0.96;
-        drawRoundedRect(ctx, badgeX, badgeY - 7, badgeW, 14, 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-
-        ctx.fillStyle = lv.color === '#f8fafc' ? '#0b0e11' : '#ffffff';
-        ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(lv.label, badgeX + 4, badgeY + 0.5);
       }
+      placedTagBoxes.push({
+        x1: boxX,
+        x2: boxX + boxW,
+        y1: y - boxH / 2,
+        y2: y + boxH / 2,
+      });
+      return y;
+    };
 
-      // 9. Clean Binance-style Candle-Pinned Directional Markers
+    if (showMarkers) {
       for (let i = 0; i < markers.pins.length; i++) {
         const pin = markers.pins[i];
-        if (pin.index < start || pin.index > end) continue;
+        if (pin.index < drawStart || pin.index > drawEnd) continue;
         const c = candles[pin.index];
         const x = xOf(pin.index);
+        if (x < padLeft - 24 || x > padLeft + plotW + 24) continue;
         const isEntry = pin.kind === 'entry';
         const isExit = pin.kind === 'exit';
         const placeBelow = isEntry ? pin.isLong : isExit ? !pin.isLong : pin.isLong;
 
         const anchorY = placeBelow
-          ? Math.min(padTop + priceH - 16, yOf(c.low) + 8)
-          : Math.max(padTop + 14, yOf(c.high) - 8);
+          ? Math.min(padTop + priceH - 22, yOf(c.low) + 8)
+          : Math.max(padTop + 22, yOf(c.high) - 8);
 
         ctx.fillStyle = pin.color;
         ctx.beginPath();
@@ -1702,12 +1936,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         }
         ctx.fill();
 
-        const tagY = placeBelow ? anchorY + 11 : anchorY - 11;
+        const boxH = 13;
         ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         const txtW = ctx.measureText(pin.label).width;
         const boxW = txtW + 8;
-        const boxH = 13;
         const boxX = Math.max(padLeft + 2, Math.min(padLeft + plotW - boxW - 2, x - boxW / 2));
+        const rawTagY = placeBelow ? anchorY + 11 : anchorY - 11;
+        const tagY = reserveNonOverlappingTagY(boxX, boxW, rawTagY, boxH, placeBelow);
 
         ctx.fillStyle = 'rgba(11, 14, 17, 0.9)';
         ctx.strokeStyle = pin.color;
@@ -1728,7 +1963,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       const pat = activeDivConvPattern;
       const i1 = pat.pivot1.index;
       const i2 = pat.pivot2.index;
-      if (i1 >= 0 && i2 >= 0 && i1 < candles.length && i2 < candles.length && (i2 >= start && i1 <= end)) {
+      if (i1 >= 0 && i2 >= 0 && i1 < candles.length && i2 < candles.length && i2 >= drawStart && i1 <= drawEnd) {
         const patColor =
           pat.category === 'convergence'
             ? '#a855f7'
@@ -1740,11 +1975,6 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         const x2 = xOf(i2);
         const y2 = yOf(pat.pivot2.price);
 
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(padLeft, padTop, plotW, priceH);
-        ctx.clip();
-
         ctx.strokeStyle = patColor;
         ctx.lineWidth = 1.75;
         ctx.setLineDash([5, 3]);
@@ -1754,7 +1984,6 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Crisp pivot anchor dots + P1/P2 micro-labels
         const drawPivotNode = (px, py, tag) => {
           ctx.fillStyle = '#0b0e11';
           ctx.strokeStyle = patColor;
@@ -1764,38 +1993,79 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           ctx.fill();
           ctx.stroke();
 
-          const offsetY = pat.direction === 'LONG' ? 11 : -11;
           ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+          const tw = ctx.measureText(tag).width + 6;
+          const bx = Math.max(padLeft + 2, Math.min(padLeft + plotW - tw - 2, px - tw / 2));
+          const offsetY = pat.direction === 'LONG' ? 11 : -11;
+          const labelY = reserveNonOverlappingTagY(bx, tw, py + offsetY, 12, pat.direction === 'LONG');
+
+          ctx.fillStyle = 'rgba(11, 14, 17, 0.85)';
+          drawRoundedRect(ctx, bx, labelY - 6, tw, 12, 2);
+          ctx.fill();
+
           ctx.fillStyle = patColor;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(tag, px, Math.max(padTop + 8, Math.min(padTop + priceH - 8, py + offsetY)));
+          ctx.fillText(tag, bx + tw / 2, labelY + 0.5);
         };
         drawPivotNode(x1, y1, 'P1');
         drawPivotNode(x2, y2, `P2 · ${pat.score}`);
-        ctx.restore();
       }
     }
 
-    // 10. Optional Single Oscillator Sub-Pane (RSI or MACD)
+    ctx.restore(); // unclip price pane
+
+    // 7 & 8 (Right-Axis Badges Only — drawn unclipped on right axis with guaranteed zero overlap!)
+    for (let i = 0; i < resolvedBadges.length; i++) {
+      const b = resolvedBadges[i];
+      const bx = padLeft + plotW + 1;
+      const bw = padRight - 2;
+      const halfH = b.halfH;
+      ctx.fillStyle = b.color;
+      ctx.globalAlpha = b.subtle ? 0.82 : 0.98;
+      drawRoundedRect(ctx, bx, b.y - halfH, bw, halfH * 2, 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      if (b.kind === 'last') {
+        ctx.fillStyle = '#0b0e11';
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      } else {
+        ctx.fillStyle = b.color === '#f8fafc' ? '#0b0e11' : '#ffffff';
+        ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      }
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(b.text, bx + 4, b.y + 0.5);
+    }
+
+    // 10. Optional Single Oscillator Sub-Pane (RSI or MACD) — strictly clipped with dedicated header clearance
     if (hasOscillator && indicators.oscillator) {
       const osc = indicators.oscillator;
+      const oscHeaderH = 13;
+      const oscPlotTop = oscTop + oscHeaderH;
+      const oscPlotH = Math.max(22, oscHeight - oscHeaderH);
 
       ctx.strokeStyle = 'rgba(132, 142, 156, 0.2)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(padLeft, oscTop - 4.5);
-      ctx.lineTo(padLeft + plotW, oscTop - 4.5);
+      ctx.moveTo(padLeft, Math.round(oscTop - 4.5) + 0.5);
+      ctx.lineTo(padLeft + plotW, Math.round(oscTop - 4.5) + 0.5);
       ctx.stroke();
 
-      ctx.fillStyle = BINANCE_AXIS_TEXT;
+      // Label sits in its dedicated header strip above oscPlotTop (never overlapping MACD/RSI bars or lines)
       ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const labelW = ctx.measureText(osc.label).width + 8;
+      ctx.fillStyle = 'rgba(11, 14, 17, 0.88)';
+      drawRoundedRect(ctx, padLeft + 2, oscTop, labelW, 11, 2);
+      ctx.fill();
+      ctx.fillStyle = BINANCE_AXIS_TEXT;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(osc.label, padLeft + 4, oscTop + 1);
+      ctx.fillText(osc.label, padLeft + 5, oscTop + 1);
 
       if (osc.type === 'rsi') {
-        const yOsc = (v) => oscTop + ((100 - Math.max(0, Math.min(100, v))) / 100) * oscHeight;
+        const yOsc = (v) => oscPlotTop + ((100 - Math.max(0, Math.min(100, v))) / 100) * oscPlotH;
         const ob = osc.overbought ?? 70;
         const os = osc.oversold ?? 30;
         [ob, 50, os].forEach((lvl) => {
@@ -1815,11 +2085,16 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           }
         });
 
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padLeft, oscPlotTop - 1, plotW, oscPlotH + 2);
+        ctx.clip();
+
         ctx.strokeStyle = '#a855f7';
         ctx.lineWidth = 1.35;
         ctx.beginPath();
         let started = false;
-        for (let i = start; i <= end; i++) {
+        for (let i = drawStart; i <= drawEnd; i++) {
           const v = osc.series[i];
           if (v === null || v === undefined) continue;
           const x = xOf(i);
@@ -1832,6 +2107,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           }
         }
         ctx.stroke();
+        ctx.restore();
       } else if (osc.type === 'macd') {
         let maxAbs = 0;
         for (let i = start; i <= end; i++) {
@@ -1843,8 +2119,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           if (h > maxAbs) maxAbs = h;
         }
         const bound = Math.max(1e-9, maxAbs * 1.15);
-        const zeroY = oscTop + oscHeight / 2;
-        const yMacd = (v) => zeroY - (v / bound) * (oscHeight / 2 - 4);
+        const zeroY = oscPlotTop + oscPlotH / 2;
+        const yMacd = (v) => zeroY - (v / bound) * (oscPlotH / 2 - 2);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padLeft, oscPlotTop - 1, plotW, oscPlotH + 2);
+        ctx.clip();
 
         ctx.strokeStyle = 'rgba(132, 142, 156, 0.18)';
         ctx.beginPath();
@@ -1852,7 +2133,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         ctx.lineTo(padLeft + plotW, Math.round(zeroY) + 0.5);
         ctx.stroke();
 
-        for (let i = start; i <= end; i++) {
+        for (let i = drawStart; i <= drawEnd; i++) {
           const h = osc.histogram[i];
           if (h === null || h === undefined) continue;
           const x = xOf(i);
@@ -1866,11 +2147,11 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           ctx.lineWidth = 1.25;
           ctx.beginPath();
           let started = false;
-          for (let i = start; i <= end; i++) {
+          for (let i = drawStart; i <= drawEnd; i++) {
             const v = arr[i];
             if (v === null || v === undefined) continue;
             const x = xOf(i);
-            const y = yMacd(v);
+            const y = yOscOrMacd(v);
             if (!started) {
               ctx.moveTo(x, y);
               started = true;
@@ -1880,6 +2161,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           }
           ctx.stroke();
         };
+        const yOscOrMacd = (v) => yMacd(v);
         drawOscLine(osc.macdLine, '#f0b90b');
         drawOscLine(osc.signalLine, '#e040fb');
 
@@ -1890,7 +2172,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           const i2 = pat.pivot2.index;
           const m1 = Number.isFinite(osc.macdLine[i1]) ? osc.macdLine[i1] : pat.pivot1.macd;
           const m2 = Number.isFinite(osc.macdLine[i2]) ? osc.macdLine[i2] : pat.pivot2.macd;
-          if (Number.isFinite(m1) && Number.isFinite(m2) && i2 >= start && i1 <= end) {
+          if (Number.isFinite(m1) && Number.isFinite(m2) && i2 >= drawStart && i1 <= drawEnd) {
             const patColor =
               pat.category === 'convergence'
                 ? '#a855f7'
@@ -1901,11 +2183,6 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             const y1 = yMacd(m1);
             const x2 = xOf(i2);
             const y2 = yMacd(m2);
-
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(padLeft, oscTop, plotW, oscHeight);
-            ctx.clip();
 
             ctx.strokeStyle = patColor;
             ctx.lineWidth = 1.75;
@@ -1928,13 +2205,24 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
               ctx.fill();
               ctx.stroke();
             });
-            ctx.restore();
           }
         }
+        ctx.restore();
       }
     }
 
     ctx.restore();
+
+    // Keep hover candle synced smoothly under stationary cursor during trackpad/kinetic pan!
+    if (hoverStateRef.current.active && scaleRef.current) {
+      const relX = hoverStateRef.current.x - padLeft;
+      if (relX >= 0 && relX <= plotW) {
+        hoverStateRef.current.idx = Math.max(
+          0,
+          Math.min(n - 1, Math.floor(floatStart + relX / Math.max(0.5, slotW)))
+        );
+      }
+    }
 
     // Sync top stats overlay & crosshair overlay after base repaint
     updateStatsOverlayDOM(hoverStateRef.current.active ? hoverStateRef.current.idx : candles.length - 1);
@@ -1944,7 +2232,6 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     containerWidth,
     activeChartHeight,
     layout,
-    viewRange,
     indicators,
     disabledOverlays,
     showMarkers,
@@ -1956,8 +2243,14 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     trade?.pnl,
     updateStatsOverlayDOM,
     paintOverlay,
-    isFullscreen,
   ]);
+
+  paintBaseRef.current = paintBase;
+
+  // Trigger Base Canvas Paint on structural data/layout changes
+  useEffect(() => {
+    paintBase();
+  }, [paintBase, viewRange, isFullscreen]);
 
   // Sync imperative top stats overlay immediately when candles, indicators, or oscillator pane mount/change
   useEffect(() => {
@@ -1971,6 +2264,9 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     return () => {
       if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
       if (viewRangeRafRef.current) cancelAnimationFrame(viewRangeRafRef.current);
+      if (panRafRef.current) cancelAnimationFrame(panRafRef.current);
+      if (inertiaRafRef.current) cancelAnimationFrame(inertiaRafRef.current);
+      if (zoomAnimRafRef.current) cancelAnimationFrame(zoomAnimRafRef.current);
     };
   }, []);
 
@@ -1993,18 +2289,93 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   handleResetViewRef.current = handleResetView;
   const scheduleHoverFrameRef = useRef(scheduleHoverFrame);
   scheduleHoverFrameRef.current = scheduleHoverFrame;
+  const applyFloatViewportRef = useRef(applyFloatViewport);
+  applyFloatViewportRef.current = applyFloatViewport;
+  const stopInertiaRef = useRef(stopInertia);
+  stopInertiaRef.current = stopInertia;
+  const stopZoomAnimRef = useRef(stopZoomAnim);
+  stopZoomAnimRef.current = stopZoomAnim;
 
-  const handleMouseDown = useCallback((e) => {
-    if (candlesLenRef.current === 0) return;
-    const sc = scaleRef.current;
-    dragRef.current = {
-      active: true,
-      startX: e.clientX,
-      origStart: viewRangeRef.current.start,
-      origEnd: viewRangeRef.current.end,
-      origSlotW: Math.max(2, sc?.slotW || 8),
-    };
+  const recordVelocitySample = useCallback((clientX) => {
+    const now = performance.now();
+    const arr = velocitySamplesRef.current;
+    arr.push({ x: clientX, t: now });
+    while (arr.length > 6 || (arr.length > 2 && now - arr[0].t > 90)) {
+      arr.shift();
+    }
   }, []);
+
+  const launchKineticInertia = useCallback(() => {
+    stopInertiaRef.current?.();
+    const arr = velocitySamplesRef.current;
+    velocitySamplesRef.current = [];
+    if (arr.length < 2) return;
+    const now = performance.now();
+    const last = arr[arr.length - 1];
+    if (now - last.t > 75) return;
+    let first = arr[0];
+    for (let i = 0; i < arr.length - 1; i++) {
+      if (last.t - arr[i].t <= 85) {
+        first = arr[i];
+        break;
+      }
+    }
+    const dt = last.t - first.t;
+    if (dt < 6) return;
+    const vxPxPerMs = (last.x - first.x) / dt;
+    if (Math.abs(vxPxPerMs) < 0.08) return;
+
+    const slotW = Math.max(2, scaleRef.current?.slotW || 8);
+    let velBarsPerMs = Math.max(-0.28, Math.min(0.28, -vxPxPerMs / slotW));
+    let prevTs = now;
+
+    const tick = (ts) => {
+      const n = candlesLenRef.current;
+      const curSlotW = Math.max(2, scaleRef.current?.slotW || 8);
+      if (n === 0 || Math.abs(velBarsPerMs * curSlotW) < 0.015) {
+        inertiaRafRef.current = 0;
+        return;
+      }
+      const frameDt = Math.min(34, Math.max(4, ts - prevTs));
+      prevTs = ts;
+
+      const cur = floatViewRef.current;
+      const maxStart = Math.max(0, n - cur.span);
+      const rawNextStart = cur.start + velBarsPerMs * frameDt;
+      const clampedStart = Math.max(0, Math.min(maxStart, rawNextStart));
+
+      applyFloatViewportRef.current?.({ start: clampedStart, span: cur.span }, n);
+
+      if ((rawNextStart <= 0 && velBarsPerMs < 0) || (rawNextStart >= maxStart && velBarsPerMs > 0)) {
+        if (rawNextStart <= 0) loadOlderCandlesRef.current?.();
+        inertiaRafRef.current = 0;
+        return;
+      }
+
+      velBarsPerMs *= Math.pow(0.925, frameDt / 16.667);
+      inertiaRafRef.current = requestAnimationFrame(tick);
+    };
+    inertiaRafRef.current = requestAnimationFrame(tick);
+  }, []);
+
+  const handleMouseDown = useCallback(
+    (e) => {
+      if (candlesLenRef.current === 0) return;
+      stopInertiaRef.current?.();
+      stopZoomAnimRef.current?.();
+      const sc = scaleRef.current;
+      velocitySamplesRef.current = [];
+      recordVelocitySample(e.clientX);
+      dragRef.current = {
+        active: true,
+        startX: e.clientX,
+        origStart: floatViewRef.current.start,
+        origSpan: floatViewRef.current.span || Math.max(1, viewRangeRef.current.end - viewRangeRef.current.start + 1),
+        origSlotW: Math.max(2, sc?.slotW || 8),
+      };
+    },
+    [recordVelocitySample]
+  );
 
   const handleMouseMove = useCallback(
     (e) => {
@@ -2019,28 +2390,25 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
       if (dragRef.current.active) {
         userNavigatedRef.current = true;
+        recordVelocitySample(e.clientX);
         const dx = e.clientX - dragRef.current.startX;
-        const barsDelta = Math.round(-dx / Math.max(2, dragRef.current.origSlotW));
-        let nextStart = dragRef.current.origStart + barsDelta;
-        let nextEnd = dragRef.current.origEnd + barsDelta;
-        if (nextStart <= 0) {
-          nextEnd -= nextStart;
-          nextStart = 0;
-          if (barsDelta <= 0) loadOlderCandlesRef.current?.();
+        const barsDelta = -dx / Math.max(2, dragRef.current.origSlotW);
+        const rawStart = dragRef.current.origStart + barsDelta;
+        if (rawStart <= 0 && barsDelta <= 0) {
+          loadOlderCandlesRef.current?.();
         }
-        if (nextEnd >= n) {
-          nextStart -= nextEnd - (n - 1);
-          nextEnd = n - 1;
-        }
-        nextStart = Math.max(0, nextStart);
-        commitViewRange({ start: nextStart, end: Math.min(n - 1, nextEnd) });
+        applyFloatViewportRef.current?.(
+          { start: rawStart, span: dragRef.current.origSpan },
+          n
+        );
       }
 
-      const relX = localX - sc.padLeft;
-      if (relX >= 0 && relX <= sc.plotW && localY >= 0 && localY <= activeChartHeight) {
+      const activeSc = scaleRef.current || sc;
+      const relX = localX - activeSc.padLeft;
+      if (relX >= 0 && relX <= activeSc.plotW && localY >= 0 && localY <= activeChartHeight) {
         const idx = Math.max(
-          sc.start,
-          Math.min(sc.end, sc.start + Math.floor(relX / Math.max(0.5, sc.slotW)))
+          0,
+          Math.min(n - 1, Math.floor(floatViewRef.current.start + relX / Math.max(0.5, activeSc.slotW)))
         );
         hoverStateRef.current = { active: true, idx, x: localX, y: localY };
       } else {
@@ -2048,21 +2416,27 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       }
       scheduleHoverFrame();
     },
-    [activeChartHeight, commitViewRange, scheduleHoverFrame]
+    [activeChartHeight, scheduleHoverFrame, recordVelocitySample]
   );
 
   const handleMouseUp = useCallback(() => {
-    dragRef.current.active = false;
-  }, []);
+    if (dragRef.current.active) {
+      dragRef.current.active = false;
+      launchKineticInertia();
+    }
+  }, [launchKineticInertia]);
 
   const handleMouseLeave = useCallback(() => {
-    dragRef.current.active = false;
+    if (dragRef.current.active) {
+      dragRef.current.active = false;
+      launchKineticInertia();
+    }
     hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
     scheduleHoverFrame();
-  }, [scheduleHoverFrame]);
+  }, [scheduleHoverFrame, launchKineticInertia]);
 
-  // Native non-passive Touch (1-finger pan, 2-finger pinch-to-zoom, tap/hold crosshair, double-tap zoom)
-  // & Wheel/Trackpad (pinch zoom, Shift+scroll zoom, 2-finger horizontal pan) gesture engine
+  // Native non-passive Touch (1-finger sub-pixel pan + flick inertia, 2-finger pinch-to-zoom, tap/hold crosshair, double-tap zoom)
+  // & Wheel/Trackpad (pinch zoom, Shift+scroll zoom, 2-finger sub-pixel horizontal pan) gesture engine
   const hasCanvasMounted = !(loading && candles.length === 0) && !(error && candles.length === 0);
   useEffect(() => {
     const canvas = overlayCanvasRef.current;
@@ -2072,15 +2446,16 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
     const setHoverAtClientPoint = (clientX, clientY) => {
       const sc = scaleRef.current;
-      if (!sc) return -1;
+      const n = candlesLenRef.current;
+      if (!sc || n === 0) return -1;
       const rect = canvas.getBoundingClientRect();
       const localX = clientX - rect.left;
       const localY = clientY - rect.top;
       const relX = localX - sc.padLeft;
       if (relX >= 0 && relX <= sc.plotW && localY >= 0 && localY <= activeChartHeight) {
         const idx = Math.max(
-          sc.start,
-          Math.min(sc.end, sc.start + Math.floor(relX / Math.max(0.5, sc.slotW)))
+          0,
+          Math.min(n - 1, Math.floor(floatViewRef.current.start + relX / Math.max(0.5, sc.slotW)))
         );
         hoverStateRef.current = { active: true, idx, x: localX, y: localY };
         scheduleHoverFrameRef.current();
@@ -2090,6 +2465,9 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     };
 
     const startPinch = (t1, t2) => {
+      stopInertiaRef.current?.();
+      stopZoomAnimRef.current?.();
+      velocitySamplesRef.current = [];
       const sc = scaleRef.current;
       const rect = canvas.getBoundingClientRect();
       const midX = (t1.clientX + t2.clientX) / 2;
@@ -2104,8 +2482,8 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       g.pinchStartDist = dist;
       g.pinchStartMidX = midX;
       g.pinchAnchorRatio = Math.max(0, Math.min(1, relMid));
-      g.origStart = viewRangeRef.current.start;
-      g.origEnd = viewRangeRef.current.end;
+      g.origStart = floatViewRef.current.start;
+      g.origSpan = floatViewRef.current.span || Math.max(1, viewRangeRef.current.end - viewRangeRef.current.start + 1);
       g.origSlotW = Math.max(2, sc?.slotW || 8);
       hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
       scheduleHoverFrameRef.current();
@@ -2114,6 +2492,8 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     const onTouchStart = (e) => {
       const n = candlesLenRef.current;
       if (n === 0) return;
+      stopInertiaRef.current?.();
+      stopZoomAnimRef.current?.();
       const g = touchGestureRef.current;
       if (g.holdTimer) {
         clearTimeout(g.holdTimer);
@@ -2129,11 +2509,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       if (e.touches.length === 1) {
         const t = e.touches[0];
         const sc = scaleRef.current;
+        velocitySamplesRef.current = [];
+        recordVelocitySample(t.clientX);
         g.mode = 'undecided';
         g.startX = t.clientX;
         g.startY = t.clientY;
-        g.origStart = viewRangeRef.current.start;
-        g.origEnd = viewRangeRef.current.end;
+        g.origStart = floatViewRef.current.start;
+        g.origSpan = floatViewRef.current.span || Math.max(1, viewRangeRef.current.end - viewRangeRef.current.start + 1);
         g.origSlotW = Math.max(2, sc?.slotW || 8);
 
         // Press-and-hold (260ms) enters smooth crosshair inspection scrub on mobile
@@ -2153,7 +2535,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       if (n === 0 || !sc) return;
       const g = touchGestureRef.current;
 
-      // 2-Finger Pinch-to-Zoom + Simultaneous Midpoint Pan
+      // 2-Finger Sub-Pixel Pinch-to-Zoom + Simultaneous Midpoint Pan
       if (e.touches.length >= 2) {
         e.preventDefault();
         const t1 = e.touches[0];
@@ -2165,24 +2547,23 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         userNavigatedRef.current = true;
         const currDist = Math.max(12, getTouchDist(t1, t2));
         const currMidX = (t1.clientX + t2.clientX) / 2;
-        const origSpan = Math.max(12, g.origEnd - g.origStart + 1);
         const zoomFactor = g.pinchStartDist / currDist;
-        const nextSpan = Math.max(14, Math.min(n, Math.round(origSpan * zoomFactor)));
-        const anchorIdx = g.origStart + g.pinchAnchorRatio * (origSpan - 1);
+        const nextSpan = Math.max(12, Math.min(n, g.origSpan * zoomFactor));
         const midPanBars = -(currMidX - g.pinchStartMidX) / Math.max(2, g.origSlotW);
 
-        let nextStart = Math.round(anchorIdx - g.pinchAnchorRatio * (nextSpan - 1) + midPanBars);
-        let nextEnd = nextStart + nextSpan - 1;
-        if (nextEnd >= n) {
-          nextEnd = n - 1;
-          nextStart = Math.max(0, nextEnd - nextSpan + 1);
-        }
-        if (nextStart <= 0) {
-          nextStart = 0;
-          nextEnd = Math.min(n - 1, nextSpan - 1);
+        const nextFloat = computeAnchoredFloatZoom({
+          currentStart: g.origStart,
+          currentSpan: g.origSpan,
+          nextSpan,
+          anchorRatio: g.pinchAnchorRatio,
+          panDeltaBars: midPanBars,
+          totalBars: n,
+          minSpan: 12,
+        });
+        if (nextFloat.start <= 0) {
           loadOlderCandlesRef.current?.();
         }
-        commitViewRange({ start: nextStart, end: nextEnd });
+        applyFloatViewportRef.current?.(nextFloat, n);
         return;
       }
 
@@ -2206,6 +2587,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           // Favor horizontal chart pan; yield cleanly to native vertical page scroll
           if (Math.abs(dx) >= Math.abs(dy) * 0.75) {
             g.mode = 'pan';
+            recordVelocitySample(t.clientX);
             hoverStateRef.current = { active: false, idx: -1, x: 0, y: 0 };
             scheduleHoverFrameRef.current();
           } else {
@@ -2217,20 +2599,16 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         if (g.mode === 'pan') {
           e.preventDefault();
           userNavigatedRef.current = true;
-          const barsDelta = Math.round(-dx / Math.max(2, g.origSlotW));
-          let nextStart = g.origStart + barsDelta;
-          let nextEnd = g.origEnd + barsDelta;
-          if (nextStart <= 0) {
-            nextEnd -= nextStart;
-            nextStart = 0;
-            if (barsDelta <= 0) loadOlderCandlesRef.current?.();
+          recordVelocitySample(t.clientX);
+          const barsDelta = -dx / Math.max(2, g.origSlotW);
+          const rawStart = g.origStart + barsDelta;
+          if (rawStart <= 0 && barsDelta <= 0) {
+            loadOlderCandlesRef.current?.();
           }
-          if (nextEnd >= n) {
-            nextStart -= nextEnd - (n - 1);
-            nextEnd = n - 1;
-          }
-          nextStart = Math.max(0, nextStart);
-          commitViewRange({ start: nextStart, end: Math.min(n - 1, nextEnd) });
+          applyFloatViewportRef.current?.(
+            { start: rawStart, span: g.origSpan },
+            n
+          );
         }
       }
     };
@@ -2246,29 +2624,33 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       if (g.mode === 'pinch' && e.touches.length === 1) {
         const t = e.touches[0];
         const sc = scaleRef.current;
+        velocitySamplesRef.current = [];
+        recordVelocitySample(t.clientX);
         g.mode = 'pan';
         g.startX = t.clientX;
         g.startY = t.clientY;
-        g.origStart = viewRangeRef.current.start;
-        g.origEnd = viewRangeRef.current.end;
+        g.origStart = floatViewRef.current.start;
+        g.origSpan = floatViewRef.current.span || Math.max(1, viewRangeRef.current.end - viewRangeRef.current.start + 1);
         g.origSlotW = Math.max(2, sc?.slotW || 8);
         return;
       }
 
       if (e.touches.length === 0) {
-        if (g.mode === 'undecided' && e.changedTouches.length > 0) {
+        if (g.mode === 'pan') {
+          launchKineticInertia();
+        } else if (g.mode === 'undecided' && e.changedTouches.length > 0) {
           const t = e.changedTouches[0];
           const now = Date.now();
           const tappedIdx = setHoverAtClientPoint(t.clientX, t.clientY);
           if (now - g.lastTapTs < 300) {
-            // Double-tap toggles zoom in / reset
+            // Double-tap toggles smooth zoom in / reset
             g.lastTapTs = 0;
-            const curSpan = viewRangeRef.current.end - viewRangeRef.current.start + 1;
+            const curSpan = floatViewRef.current.span || viewRangeRef.current.end - viewRangeRef.current.start + 1;
             const n = candlesLenRef.current;
             if (curSpan < Math.min(n, 48)) {
               handleResetViewRef.current();
             } else {
-              handleZoomRef.current(0.68, tappedIdx >= 0 ? tappedIdx : null);
+              handleZoomRef.current(0.68, tappedIdx >= 0 ? tappedIdx : null, true);
             }
           } else {
             g.lastTapTs = now;
@@ -2283,39 +2665,35 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       const sc = scaleRef.current;
       if (n < 10 || !sc) return;
 
-      // Trackpad pinch (ctrlKey/metaKey) or Shift+Scroll -> cursor-anchored zoom
+      // Trackpad pinch (ctrlKey/metaKey) or Shift+Scroll -> smooth cursor-anchored zoom
       if (e.ctrlKey || e.metaKey || e.shiftKey) {
         e.preventDefault();
+        stopInertiaRef.current?.();
         const rect = canvas.getBoundingClientRect();
         const relX = e.clientX - rect.left - sc.padLeft;
-        const anchorIdx =
-          relX >= 0 && relX <= sc.plotW
-            ? Math.max(sc.start, Math.min(sc.end, sc.start + Math.floor(relX / Math.max(0.5, sc.slotW))))
-            : null;
-        const zoomStep = e.deltaY > 0 ? 1.15 : 0.87;
-        handleZoomRef.current(zoomStep, anchorIdx);
+        const anchorRatio =
+          relX >= 0 && relX <= sc.plotW ? Math.max(0, Math.min(1, relX / sc.plotW)) : 0.5;
+        const rawDy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const clampedDy = Math.max(-70, Math.min(70, rawDy));
+        const zoomStep = Math.exp(clampedDy * 0.0026);
+        handleZoomRef.current(zoomStep, anchorRatio, false);
         return;
       }
 
-      // Horizontal 2-finger trackpad scroll -> smooth horizontal pan
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 1.5) {
+      // Horizontal 2-finger trackpad scroll -> butter-smooth sub-pixel panning (ZERO whole-bar quantization)
+      if (Math.abs(e.deltaX) >= Math.abs(e.deltaY) * 0.65 && Math.abs(e.deltaX) > 0.2) {
         e.preventDefault();
+        stopInertiaRef.current?.();
+        stopZoomAnimRef.current?.();
         userNavigatedRef.current = true;
-        const barsDelta = Math.sign(e.deltaX) * Math.max(1, Math.round(Math.abs(e.deltaX) / Math.max(4, sc.slotW)));
-        commitViewRange((prev) => {
-          let nextStart = prev.start + barsDelta;
-          let nextEnd = prev.end + barsDelta;
-          if (nextStart <= 0) {
-            nextEnd -= nextStart;
-            nextStart = 0;
-            if (barsDelta < 0) loadOlderCandlesRef.current?.();
-          }
-          if (nextEnd >= n) {
-            nextStart -= nextEnd - (n - 1);
-            nextEnd = n - 1;
-          }
-          return { start: Math.max(0, nextStart), end: Math.min(n - 1, nextEnd) };
-        });
+        const rawDx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
+        const barsDelta = rawDx / Math.max(2, sc.slotW);
+        const cur = floatViewRef.current;
+        const rawNextStart = cur.start + barsDelta;
+        if (rawNextStart <= 0 && barsDelta < 0) {
+          loadOlderCandlesRef.current?.();
+        }
+        applyFloatViewportRef.current?.({ start: rawNextStart, span: cur.span }, n);
       }
     };
 
@@ -2337,7 +2715,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       canvas.removeEventListener('touchcancel', onTouchEnd);
       canvas.removeEventListener('wheel', onWheel);
     };
-  }, [hasCanvasMounted, activeChartHeight, isFullscreen, commitViewRange]);
+  }, [hasCanvasMounted, activeChartHeight, isFullscreen, recordVelocitySample, launchKineticInertia]);
 
   const chartContent = (
     <div
@@ -2350,36 +2728,20 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       )}
       data-testid="trade-candlestick-chart"
     >
-      {/* Compact Binance-style Header Toolbar */}
-      <div className="px-2.5 sm:px-3 py-1.5 border-b border-[#1e2329] bg-[#161a1e] flex items-center justify-between gap-2 flex-wrap min-w-0 shrink-0">
-        <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1 sm:flex-initial">
+      {/* Compact Non-Overlapping Binance-style Header Toolbar */}
+      <div className="px-2.5 sm:px-3 py-1.5 border-b border-[#1e2329] bg-[#161a1e] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 min-w-0 shrink-0">
+        {/* Top/Left Identity Row: Symbol & Mobile Quick Actions (never squeezed or overlapped by intervals) */}
+        <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 shrink-0 sm:max-w-[34%]">
           <div className="flex items-center gap-1.5 min-w-0">
             <CandlestickChart size={14} className="text-[#f0b90b] shrink-0" />
             <span className="font-mono font-bold text-xs text-[#eaecef] tracking-tight truncate">
               {cleanSymbol || 'Chart'}
             </span>
             {contextLabel && (
-              <span className="hidden sm:inline text-[10px] font-mono text-[#848e9c] truncate">
+              <span className="hidden md:inline text-[10px] font-mono text-[#848e9c] truncate">
                 · {contextLabel}
               </span>
             )}
-            <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 ml-1">
-              {QUICK_INTERVALS.map((tf) => (
-                <button
-                  key={tf}
-                  type="button"
-                  onClick={() => setIntervalState(tf)}
-                  className={cn(
-                    'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
-                    interval === tf
-                      ? 'bg-[#2b3139] text-[#f0b90b]'
-                      : 'text-[#848e9c] hover:text-[#eaecef]'
-                  )}
-                >
-                  {tf}
-                </button>
-              ))}
-            </div>
           </div>
           <div className="flex items-center gap-1 sm:hidden shrink-0">
             <button
@@ -2411,13 +2773,31 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           </div>
         </div>
 
-        {/* Right Controls: Markers · Div/Conv · Height Presets · Zoom · Refresh · Fullscreen · Close */}
-        <div className="flex items-center gap-1.5 flex-wrap">
+        {/* Intervals + Right Controls (clean flex-wrap with shrink-0 items prevents all overlap on mobile/tablet) */}
+        <div className="flex items-center gap-1.5 flex-wrap sm:justify-end min-w-0">
+          <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0 max-w-full overflow-x-auto no-scrollbar">
+            {QUICK_INTERVALS.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => setIntervalState(tf)}
+                className={cn(
+                  'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
+                  interval === tf
+                    ? 'bg-[#2b3139] text-[#f0b90b]'
+                    : 'text-[#848e9c] hover:text-[#eaecef]'
+                )}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
             onClick={() => setShowMarkers((v) => !v)}
             className={cn(
-              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
               showMarkers
                 ? 'bg-[#f0b90b]/12 border-[#f0b90b]/40 text-[#f0b90b]'
                 : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef]'
@@ -2440,7 +2820,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             }}
             data-testid="chart-div-conv-toggle"
             className={cn(
-              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
               showDivConv
                 ? 'bg-purple-500/15 border-purple-400/50 text-purple-300'
                 : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef]'
@@ -2454,7 +2834,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
           {!isFullscreen && (
             <div
-              className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5"
+              className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0"
               role="group"
               aria-label="Chart height"
             >
@@ -2480,10 +2860,10 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             </div>
           )}
 
-          <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5">
+          <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => handleZoom(0.75)}
+              onClick={() => handleZoom(0.75, null, true)}
               className="p-1 text-[#848e9c] hover:text-[#eaecef] rounded cursor-pointer"
               title="Zoom in"
               aria-label="Zoom in"
@@ -2492,7 +2872,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             </button>
             <button
               type="button"
-              onClick={() => handleZoom(1.33)}
+              onClick={() => handleZoom(1.33, null, true)}
               className="p-1 text-[#848e9c] hover:text-[#eaecef] rounded cursor-pointer"
               title="Zoom out"
               aria-label="Zoom out"
@@ -2524,7 +2904,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             onClick={() => setIsFullscreen((v) => !v)}
             data-testid="chart-fullscreen-toggle"
             className={cn(
-              'hidden sm:inline-flex items-center justify-center p-1 rounded-md border transition-colors cursor-pointer',
+              'hidden sm:inline-flex items-center justify-center p-1 rounded-md border transition-colors cursor-pointer shrink-0',
               isFullscreen
                 ? 'bg-[#f0b90b]/15 border-[#f0b90b]/45 text-[#f0b90b]'
                 : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139]'
@@ -2540,7 +2920,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             <button
               type="button"
               onClick={onClose}
-              className="hidden sm:inline-flex p-1 rounded-md border border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139] transition-colors cursor-pointer"
+              className="hidden sm:inline-flex p-1 rounded-md border border-[#2b3139] text-[#848e9c] hover:text-[#eaecef] hover:bg-[#2b3139] transition-colors cursor-pointer shrink-0"
               aria-label="Close chart"
               title="Hide chart"
             >
@@ -2781,15 +3161,15 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         <Dialog.Portal>
           <Dialog.Overlay
             className={cn(
-              'fixed inset-0 z-[10119] bg-black/80 backdrop-blur-sm transition-opacity duration-200',
+              'fixed inset-0 z-[10134] bg-black/80 backdrop-blur-sm transition-opacity duration-200',
               fullscreenEntered ? 'opacity-100' : 'opacity-0'
             )}
           />
           <Dialog.Content
             aria-describedby={undefined}
             className={cn(
-              'fixed inset-0 z-[10120] p-0 sm:p-3 md:p-4 flex flex-col focus:outline-none transition-[opacity,transform] duration-200 ease-out',
-              fullscreenEntered ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.985]'
+              'fixed inset-0 z-[10135] p-0 sm:p-3 md:p-4 flex flex-col focus:outline-none transition-opacity duration-200 ease-out',
+              fullscreenEntered ? 'opacity-100' : 'opacity-0'
             )}
           >
             <VisuallyHidden>

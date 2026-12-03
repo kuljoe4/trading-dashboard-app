@@ -1117,3 +1117,115 @@ export function mergePrependCandles(olderCandles = [], existingCandles = [], max
     reachedCap: merged.length >= maxCandles,
   };
 }
+
+/**
+ * Reserves subtle Binance/Bybit-style right-side whitespace proportional to visible bar count.
+ */
+export function computeRightPadBars(span) {
+  const safeSpan = Math.max(1, Number(span) || 1);
+  return Math.max(4, Math.min(8, Math.round(safeSpan * 0.09)));
+}
+
+/**
+ * Clamps a continuous floating-point viewport `{ start, span }` cleanly to [0, totalBars].
+ */
+export function clampFloatViewport({ start = 0, span = 75, totalBars = 0, minSpan = 12 } = {}) {
+  const safeTotal = Math.max(0, Math.floor(Number(totalBars) || 0));
+  if (safeTotal === 0) return { start: 0, span: 0 };
+  const effectiveMin = Math.min(Math.max(1, minSpan), safeTotal);
+  const clampedSpan = Math.max(effectiveMin, Math.min(safeTotal, Number(span) || effectiveMin));
+  const maxStart = Math.max(0, safeTotal - clampedSpan);
+  const clampedStart = Math.max(0, Math.min(maxStart, Number(start) || 0));
+  return { start: clampedStart, span: clampedSpan };
+}
+
+/**
+ * Computes a sub-pixel cursor-anchored zoom viewport so the hovered candle/coordinate
+ * remains pixel-locked under the cursor or pinch midpoint.
+ */
+export function computeAnchoredFloatZoom({
+  currentStart = 0,
+  currentSpan = 75,
+  nextSpan = 75,
+  anchorRatio = 0.5,
+  totalBars = 0,
+  panDeltaBars = 0,
+  minSpan = 12,
+} = {}) {
+  const safeTotal = Math.max(0, Math.floor(Number(totalBars) || 0));
+  if (safeTotal === 0) return { start: 0, span: 0 };
+  const clampedCurrent = clampFloatViewport({ start: currentStart, span: currentSpan, totalBars: safeTotal, minSpan });
+  const clampedNext = clampFloatViewport({ start: 0, span: nextSpan, totalBars: safeTotal, minSpan });
+
+  const oldEffective = clampedCurrent.span + computeRightPadBars(clampedCurrent.span);
+  const newEffective = clampedNext.span + computeRightPadBars(clampedNext.span);
+  const ratio = Math.max(0, Math.min(1, Number.isFinite(anchorRatio) ? anchorRatio : 0.5));
+  const cursorIdx = clampedCurrent.start + ratio * oldEffective - 0.5;
+  const rawStart = cursorIdx + 0.5 - ratio * newEffective + (Number(panDeltaBars) || 0);
+
+  return clampFloatViewport({
+    start: rawStart,
+    span: clampedNext.span,
+    totalBars: safeTotal,
+    minSpan,
+  });
+}
+
+/**
+ * Resolves vertical collisions among right-axis badges inside `[minY, maxY]` using a
+ * bounded bidirectional sweep so clustered levels near top/bottom edges never stack.
+ */
+export function resolveVerticalBadgePositions(items = [], minY = 0, maxY = 400, gap = 3) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const safeMin = Number(minY) || 0;
+  const safeMax = Math.max(safeMin + 20, Number(maxY) || safeMin + 20);
+  const safeGap = Math.max(0, Number(gap) || 0);
+
+  const sorted = items
+    .map((item, idx) => ({
+      ...item,
+      origOrder: idx,
+      halfH: Math.max(4, Number(item.halfH) || 7),
+      y: Math.max(
+        safeMin + Math.max(4, Number(item.halfH) || 7),
+        Math.min(safeMax - Math.max(4, Number(item.halfH) || 7), Number(item.y) || 0)
+      ),
+    }))
+    .sort((a, b) => a.y - b.y || (b.priority || 0) - (a.priority || 0) || a.origOrder - b.origOrder);
+
+  // Pass 1: push overlapping lower badges downward
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    const minAllowed = prev.y + prev.halfH + curr.halfH + safeGap;
+    if (curr.y < minAllowed) {
+      curr.y = minAllowed;
+    }
+  }
+
+  // Pass 2: clamp bottom boundary and cascade upward so bottom-clustered badges separate cleanly
+  const last = sorted[sorted.length - 1];
+  last.y = Math.min(safeMax - last.halfH, last.y);
+  for (let i = sorted.length - 2; i >= 0; i--) {
+    const next = sorted[i + 1];
+    const curr = sorted[i];
+    const maxAllowed = next.y - (next.halfH + curr.halfH + safeGap);
+    if (curr.y > maxAllowed) {
+      curr.y = maxAllowed;
+    }
+  }
+
+  // Pass 3: enforce top ceiling fallback
+  sorted[0].y = Math.max(safeMin + sorted[0].halfH, sorted[0].y);
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    const minAllowed = prev.y + prev.halfH + curr.halfH + safeGap;
+    if (curr.y < minAllowed) {
+      curr.y = Math.min(safeMax - curr.halfH, minAllowed);
+    }
+  }
+
+  return sorted;
+}
+

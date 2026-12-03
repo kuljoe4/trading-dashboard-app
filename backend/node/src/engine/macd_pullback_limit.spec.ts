@@ -670,5 +670,153 @@ describe('MACD Pullback / Trough Limit After EMA Dual', () => {
 
       void RealKlineStore;
     });
+
+    it('memoizes EMA cross anchors, gates backfill on signal prerequisites, and caps small trough lookups without REST storms', async () => {
+      const { MarketFeedService } = require('./market_feed.service');
+      const stepMs = 300_000;
+      const startTime = 1_700_000_000_000;
+      const uptrend = makeCandles(
+        Array.from({ length: 190 }, (_, i) => 100 + i * 0.4),
+        startTime,
+        stepMs,
+      );
+
+      // 1. EMA cross anchor memoization & cache cleanup
+      const klineStoreMemo: Partial<KlineStoreService> = {
+        getRawCandles: jest.fn().mockReturnValue(uptrend),
+      };
+      const memoEngine = new SignalEngineService(klineStoreMemo as KlineStoreService);
+      const memoCfg = new SessionConfig();
+      memoCfg.enabled_signals = ['ema_dual', 'macd_impulse'];
+      memoCfg.signal_params = {
+        entry_ema_fast: 5,
+        entry_ema_slow: 12,
+        macd_fast: 5,
+        macd_slow: 12,
+        macd_signal: 4,
+        macd_impulse_max_pullbacks: 2,
+      };
+
+      memoEngine.checkEntry('SOLUSDT', memoCfg, '5m', 'LONG', 'entry');
+      const sizeAfterFirst = (memoEngine as any).emaCrossAnchorCache.size;
+      expect(sizeAfterFirst).toBeGreaterThan(0);
+
+      // Second identical tick reuses cached anchor entries without growing cache
+      memoEngine.checkEntry('SOLUSDT', memoCfg, '5m', 'LONG', 'entry');
+      expect((memoEngine as any).emaCrossAnchorCache.size).toBe(sizeAfterFirst);
+
+      memoEngine.pruneCaches(new Set(['ETHUSDT']));
+      expect((memoEngine as any).emaCrossAnchorCache.size).toBe(0);
+
+      // 2. Prerequisite gating: Trend EMA failing on macd_pbc & stale ema_dual_cross & _skip_history_backfill suppress backfill calls
+      const shortDowntrend = makeCandles(
+        Array.from({ length: 80 }, (_, i) => 200 - i * 0.5),
+        startTime,
+        stepMs,
+      );
+      const gatedKlineStore: Partial<KlineStoreService> = {
+        getRawCandles: jest.fn().mockReturnValue(shortDowntrend),
+      };
+      const gatedEngine = new SignalEngineService(gatedKlineStore as KlineStoreService);
+      const gatedRequests: any[] = [];
+      gatedEngine.setExtendedHistoryProvider({
+        getStitchedCandles: (_s, _tf, live) => live,
+        requestHistoryBackfill: (sym, tf, opts) => {
+          gatedRequests.push({ sym, tf, opts });
+          return { pending: true, exhausted: false };
+        },
+      });
+
+      const pbcCfg = new SessionConfig();
+      pbcCfg.enabled_signals = ['macd_pbc'];
+      pbcCfg.signal_params = {
+        macd_pbc_trend_ema: 20,
+        macd_pbc_max_pullbacks: 2,
+      };
+      // LONG check on downtrend fails Trend EMA(20) early -> never requests history backfill!
+      gatedEngine.checkEntry('XRPUSDT', pbcCfg, '5m', 'LONG', 'entry');
+      expect(gatedRequests.length).toBe(0);
+
+      // Stale ema_dual_cross (already aligned, no cross on current bar) skips history backfill
+      const staleCrossCfg = new SessionConfig();
+      staleCrossCfg.enabled_signals = ['ema_dual_cross'];
+      staleCrossCfg.signal_params = {
+        entry_ema_fast: 5,
+        entry_ema_slow: 12,
+        ema_dual_cross_max_pullbacks: 1,
+      };
+      gatedEngine.checkEntry('XRPUSDT', staleCrossCfg, '5m', 'SHORT', 'entry');
+      expect(gatedRequests.length).toBe(0);
+
+      // 3. MarketFeedService: small trough cap (maxPullbacks <= 2) with >= 180 candles checks DB once and invokes 0 REST weight
+      const genericRequest = jest.fn().mockResolvedValue({ ok: true, json: async () => [] });
+      const dbMock = jest.fn().mockResolvedValue([]);
+      const feedStore = {
+        getRawCandles: jest.fn().mockReturnValue(uptrend),
+        getMaxCandles: jest.fn().mockReturnValue(200),
+        getRecentCandles: jest.fn().mockResolvedValue([]),
+        loadFromDb: jest.fn().mockResolvedValue(0),
+        seedFromRest: jest.fn().mockResolvedValue(undefined),
+        queryHistoricalFromDb: dbMock,
+        persistHistoricalCandles: jest.fn().mockResolvedValue(undefined),
+      };
+      const pullbackSessionCfg = new SessionConfig();
+      pullbackSessionCfg.signal_params = { macd_impulse_max_pullbacks: 1 };
+      const feedState = {
+        config: pullbackSessionCfg,
+        activeTrades: [],
+        isBanned: jest.fn().mockReturnValue(false),
+        isGeoBlocked: jest.fn().mockReturnValue(false),
+        getBinanceRateLimit: jest.fn().mockReturnValue({ used_weight_1m: 10, weight_limit: 2400 }),
+      };
+      const feed = new MarketFeedService(
+        {} as any,
+        feedStore as any,
+        feedState as any,
+        memoEngine,
+        {} as any,
+        { emit: jest.fn() } as any,
+        { genericRequest, proxyFetch: jest.fn() } as any,
+        { findOne: jest.fn() } as any,
+      );
+
+      const smallCapReq = feed.requestExtendedHistoryBackfill('SOLUSDT', '5m', {
+        earliestLoadedTime: uptrend[0].time,
+        currentCount: uptrend.length, // 190 >= 180
+        maxPullbacks: 1,
+      });
+      expect(smallCapReq.pending).toBe(true);
+      await (feed as any).extendedHistoryInFlight.get('SOLUSDT_5m');
+      expect(dbMock).toHaveBeenCalledTimes(1);
+      expect(genericRequest).not.toHaveBeenCalled(); // Zero REST calls when small cap + empty DB!
+
+      // Subsequent call immediately returns exhausted (no "Locating cross…" stall!)
+      const smallCapAfter = feed.requestExtendedHistoryBackfill('SOLUSDT', '5m', {
+        earliestLoadedTime: uptrend[0].time,
+        currentCount: uptrend.length,
+        maxPullbacks: 1,
+      });
+      expect(smallCapAfter).toEqual({ pending: false, exhausted: true });
+
+      // 4. Weight-2 499-bar startup piggyback in loadKlines keeps latest 200 in KlineStore & spills older 299 to extendedHistoryCache
+      const raw499 = Array.from({ length: 499 }, (_, idx) => {
+        const t = startTime - (499 - idx) * stepMs;
+        return [t, '100', '101', '99', String(100 + idx * 0.1), '500'];
+      });
+      const restLoadMock = jest.fn().mockResolvedValue({
+        headers: {},
+        data: async () => raw499,
+      });
+      (feed as any).binanceClient = { restAPI: { klineCandlestickData: restLoadMock } };
+
+      await (feed as any).loadKlines('ADAUSDT', '5m');
+      expect(restLoadMock).toHaveBeenCalledWith(expect.objectContaining({ symbol: 'ADAUSDT', interval: '5m', limit: 499 }));
+      expect(feedStore.seedFromRest).toHaveBeenCalledWith('ADAUSDT', '5m', expect.any(Array));
+      expect(feedStore.seedFromRest.mock.calls[0][2].length).toBe(200);
+      const cachedExt = (feed as any).extendedHistoryCache.get('ADAUSDT_5m');
+      expect(cachedExt).toBeDefined();
+      expect(cachedExt.candles.length).toBe(299);
+      expect(feedStore.persistHistoricalCandles).toHaveBeenCalledWith('ADAUSDT', '5m', expect.any(Array));
+    });
   });
 });

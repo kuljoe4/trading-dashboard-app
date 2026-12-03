@@ -27,6 +27,15 @@ export interface Opportunity {
   sl_dist_pct?: number;
   raw_sl_dist_pct?: number;
   sl_price?: number;
+  sl_max_pct?: number;
+  sl_min_pct?: number;
+  sl_cap_used_pct?: number;
+  sl_cap_room_pct?: number;
+  sl_exceeds_max?: boolean;
+  sl_below_min?: boolean;
+  sl_clamped?: boolean;
+  sl_rejected?: boolean;
+  sl_lookback_ready?: boolean;
   prospect_rr?: number;
   score_breakdown?: {
     momentum: number;
@@ -675,6 +684,15 @@ export class MomentumScannerService {
         sl_dist_pct: slCheck.slDistPct,
         raw_sl_dist_pct: slCheck.rawSlDistPct,
         sl_price: slCheck.slPrice,
+        sl_max_pct: slCheck.slMaxPct,
+        sl_min_pct: slCheck.slMinPct,
+        sl_cap_used_pct: slCheck.slCapUsedPct,
+        sl_cap_room_pct: slCheck.slCapRoomPct,
+        sl_exceeds_max: slCheck.exceedsMax,
+        sl_below_min: slCheck.belowMin,
+        sl_clamped: slCheck.clamped,
+        sl_rejected: slCheck.rejected,
+        sl_lookback_ready: slCheck.lookbackReady,
         prospect_rr: prospectRr,
         score_breakdown: {
           ...breakdown,
@@ -774,7 +792,21 @@ export class MomentumScannerService {
     direction: 'LONG' | 'SHORT',
     config: SessionConfig,
     candles: Candle[],
-  ): { slDistPct: number; rawSlDistPct: number; slPrice?: number; rejected: boolean; reason?: string } {
+  ): {
+    slDistPct: number;
+    rawSlDistPct: number;
+    slPrice?: number;
+    rejected: boolean;
+    reason?: string;
+    slMaxPct?: number;
+    slMinPct?: number;
+    slCapUsedPct?: number;
+    slCapRoomPct?: number;
+    exceedsMax?: boolean;
+    belowMin?: boolean;
+    clamped?: boolean;
+    lookbackReady?: boolean;
+  } {
     const slDistancePct = config.sl_distance_pct ?? 0.8;
     const slType = config.sl_type ?? 'pct';
 
@@ -783,7 +815,16 @@ export class MomentumScannerService {
       const fixedSlPrice = entryPrice > 0
         ? (direction === 'LONG' ? entryPrice * (1 - slDistancePct / 100) : entryPrice * (1 + slDistancePct / 100))
         : undefined;
-      return { slDistPct: slDistancePct, rawSlDistPct: slDistancePct, slPrice: fixedSlPrice, rejected: false };
+      return {
+        slDistPct: slDistancePct,
+        rawSlDistPct: slDistancePct,
+        slPrice: fixedSlPrice,
+        rejected: false,
+        exceedsMax: false,
+        belowMin: false,
+        clamped: false,
+        lookbackReady: true,
+      };
     }
 
     const hasMin = config.sl_min_pct !== undefined && config.sl_min_pct !== null && (config.sl_min_pct as any) !== '' && Number.isFinite(Number(config.sl_min_pct));
@@ -804,7 +845,8 @@ export class MomentumScannerService {
       ? this.klineStore.getRawCandles(symbol, slTf)
       : candles;
 
-    const evalCandles = targetCandles.length > 0 ? targetCandles : candles;
+    const lookbackReady = targetCandles.length > 0;
+    const evalCandles = lookbackReady ? targetCandles : candles;
 
     if (slType === 'lookback_low/high' && evalCandles.length > 0) {
       const rawPeriod = (config.sl_lookback_period !== undefined && config.sl_lookback_period !== null && Number.isFinite(Number(config.sl_lookback_period)) && Number(config.sl_lookback_period) >= 0)
@@ -851,24 +893,44 @@ export class MomentumScannerService {
     }
 
     const rawSlDistPct = calculatedDistPct;
+    const belowMin = rawSlDistPct < minPct;
+    const exceedsMax = rawSlDistPct > maxPct;
+    const slCapUsedPct = maxPct > 0 ? Number(((rawSlDistPct / maxPct) * 100).toFixed(1)) : 0;
+    const slCapRoomPct = Number((maxPct - rawSlDistPct).toFixed(2));
 
-    if (calculatedDistPct < minPct) {
+    if (belowMin) {
       if (shouldReject) {
         return {
           slDistPct: rawSlDistPct,
           rawSlDistPct,
           rejected: true,
           reason: `Prospective SL ${calculatedDistPct.toFixed(2)}% < sl_min_pct ${minPct}%`,
+          slMaxPct: maxPct,
+          slMinPct: minPct,
+          slCapUsedPct,
+          slCapRoomPct,
+          exceedsMax: false,
+          belowMin: true,
+          clamped: false,
+          lookbackReady,
         };
       }
       calculatedDistPct = minPct;
-    } else if (calculatedDistPct > maxPct) {
+    } else if (exceedsMax) {
       if (shouldReject) {
         return {
           slDistPct: rawSlDistPct,
           rawSlDistPct,
           rejected: true,
           reason: `Prospective SL ${calculatedDistPct.toFixed(2)}% > sl_max_pct ${maxPct}%`,
+          slMaxPct: maxPct,
+          slMinPct: minPct,
+          slCapUsedPct,
+          slCapRoomPct,
+          exceedsMax: true,
+          belowMin: false,
+          clamped: false,
+          lookbackReady,
         };
       }
       // Clamping: Cap calculatedDistPct at maxPct
@@ -879,7 +941,20 @@ export class MomentumScannerService {
       ? (direction === 'LONG' ? entryPrice * (1 - calculatedDistPct / 100) : entryPrice * (1 + calculatedDistPct / 100))
       : undefined;
 
-    return { slDistPct: calculatedDistPct, rawSlDistPct, slPrice, rejected: false };
+    return {
+      slDistPct: calculatedDistPct,
+      rawSlDistPct,
+      slPrice,
+      rejected: false,
+      slMaxPct: maxPct,
+      slMinPct: minPct,
+      slCapUsedPct,
+      slCapRoomPct,
+      exceedsMax,
+      belowMin,
+      clamped: belowMin || exceedsMax,
+      lookbackReady,
+    };
   }
 
   /**

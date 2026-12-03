@@ -113,6 +113,7 @@ export class MarketFeedService {
 
   private static readonly EXTENDED_HISTORY_CACHE_MAX = 64;
   private static readonly EXTENDED_HISTORY_MAX_BARS = 1500;
+  private static readonly EXTENDED_HISTORY_SMALL_CAP_BARS = 499;
   private static readonly EXTENDED_HISTORY_PAGE_LIMIT = 499; // Binance Futures weight=2 for [100,500)
   private static readonly EXTENDED_HISTORY_TTL_MS = 20 * 60 * 1000;
   private static readonly EXTENDED_HISTORY_REST_COOLDOWN_MS = 1200;
@@ -2539,21 +2540,137 @@ export class MarketFeedService {
     return stitched;
   }
 
+  private strategyNeedsPullbackCrossHistory(config: SessionConfig | null | undefined): boolean {
+    if (!config) return false;
+    const configs: SessionConfig[] = [
+      config,
+      ...((Array.isArray(config.strategy_variants) ? config.strategy_variants : []).filter(
+        (v: any) => v && v.enabled !== false,
+      ) as SessionConfig[]),
+    ];
+    for (const sc of configs) {
+      const candidates = [
+        (sc as any).macd_impulse_max_pullbacks,
+        (sc as any).macd_pbc_max_pullbacks,
+        (sc as any).macd_divergence_max_pullbacks,
+        (sc as any).macd_convergence_max_pullbacks,
+        (sc as any).macd_div_max_pullbacks,
+        (sc as any).ema_dual_max_pullbacks,
+        (sc as any).ema_dual_cross_max_pullbacks,
+        (sc as any).ema_dual_close_max_pullbacks,
+        (sc as any).macd_max_pullbacks_after_ema_dual,
+      ];
+      const sp = (sc as any).signal_params;
+      if (sp && typeof sp === 'object') {
+        for (const key of Object.keys(sp)) {
+          if (key.includes('max_pullback')) {
+            candidates.push(sp[key]);
+          }
+        }
+      }
+      if (candidates.some((v) => Number(v) > 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private seedExtendedHistoryCache(
+    cleanSymbol: string,
+    resolvedInterval: string,
+    olderCandles: Candle[],
+    exhausted: boolean,
+    fromDb: boolean,
+  ): void {
+    const cacheKey = `${cleanSymbol}_${resolvedInterval}`;
+    const existing = this.extendedHistoryCache.get(cacheKey);
+    const mergedMap = new Map<number, Candle>();
+    for (const c of olderCandles) {
+      if (c && Number.isFinite(c.time)) {
+        mergedMap.set(c.time, c);
+      }
+    }
+    if (existing) {
+      for (const c of existing.candles) {
+        if (!mergedMap.has(c.time)) {
+          mergedMap.set(c.time, c);
+        }
+      }
+    }
+    let merged = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
+    if (merged.length > MarketFeedService.EXTENDED_HISTORY_MAX_BARS) {
+      merged = merged.slice(merged.length - MarketFeedService.EXTENDED_HISTORY_MAX_BARS);
+    }
+
+    if (this.extendedHistoryCache.has(cacheKey)) {
+      this.extendedHistoryCache.delete(cacheKey);
+    }
+    this.extendedHistoryCache.set(cacheKey, {
+      candles: merged,
+      ts: Date.now(),
+      version: (existing?.version || 0) + 1,
+      exhausted: Boolean(existing?.exhausted || exhausted),
+    });
+    while (this.extendedHistoryCache.size > MarketFeedService.EXTENDED_HISTORY_CACHE_MAX) {
+      const oldestKey = this.extendedHistoryCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.extendedHistoryCache.delete(oldestKey);
+      this.stitchedMemoCache.delete(oldestKey);
+    }
+
+    this.extendedHistoryErrorUntilMap.delete(cacheKey);
+    this.extendedHistoryCooldownMap.set(
+      cacheKey,
+      Date.now() +
+        (fromDb
+          ? MarketFeedService.EXTENDED_HISTORY_DB_COOLDOWN_MS
+          : MarketFeedService.EXTENDED_HISTORY_REST_COOLDOWN_MS),
+    );
+  }
+
   /**
    * Triggers a deduplicated DB-first -> single-shot REST backfill for historical EMA Dual cross lookup.
-   * Respects IP bans, geo-blocking, 65% rate-limit ceilings, and bounded history caps.
+   * Respects IP bans, geo-blocking, 65% rate-limit ceilings, and trough-scaled history caps.
    */
   public requestExtendedHistoryBackfill(
     symbol: string,
     interval: string,
-    opts: { earliestLoadedTime?: number; targetStartTime?: number; currentCount: number },
+    opts: {
+      earliestLoadedTime?: number;
+      targetStartTime?: number;
+      currentCount: number;
+      maxPullbacks?: number;
+      allowRestBackfill?: boolean;
+    },
   ): { pending: boolean; exhausted: boolean } {
     const cleanSymbol = String(symbol || '').trim().toUpperCase();
     const resolvedInterval = this.resolveInterval(interval, this.sessionState?.config) || interval;
     const cacheKey = `${cleanSymbol}_${resolvedInterval}`;
     const existing = this.extendedHistoryCache.get(cacheKey);
-    const maxTotalBars =
-      MarketFeedService.EXTENDED_HISTORY_MAX_BARS + (this.klineStore?.getMaxCandles?.() || 200);
+    const hotCap = this.klineStore?.getMaxCandles?.() || 200;
+    const fullMaxTotalBars = MarketFeedService.EXTENDED_HISTORY_MAX_BARS + hotCap;
+
+    const maxPullbacks = Number.isFinite(Number(opts.maxPullbacks)) && Number(opts.maxPullbacks) > 0
+      ? Number(opts.maxPullbacks)
+      : undefined;
+    const isSmallPullbackCap = maxPullbacks !== undefined && maxPullbacks <= 2;
+
+    // Trough-scaled lookup depth:
+    // - Small caps (<= 2) cap at ~499 bars (covered free at weight=2 by startup piggyback)
+    // - Larger caps (>= 3) scale dynamically up to EXTENDED_HISTORY_MAX_BARS + hotCap
+    const maxTotalBars = isSmallPullbackCap
+      ? MarketFeedService.EXTENDED_HISTORY_SMALL_CAP_BARS
+      : maxPullbacks !== undefined
+        ? Math.min(fullMaxTotalBars, MarketFeedService.EXTENDED_HISTORY_SMALL_CAP_BARS + maxPullbacks * 150)
+        : fullMaxTotalBars;
+
+    // Avoid redundant multi-page REST cross-chasing when trough limit is small (<= 2) and standard buffer (>= 180)
+    // is already loaded without locating an EMA cross: allow DB-only lookup once (0 REST weight) then mark exhausted.
+    const restChasingDisabledBySmallCap =
+      isSmallPullbackCap &&
+      opts.targetStartTime === undefined &&
+      opts.currentCount >= 180;
+    const allowRest = opts.allowRestBackfill !== false && !restChasingDisabledBySmallCap;
 
     if (
       existing?.exhausted ||
@@ -2591,7 +2708,7 @@ export class MarketFeedService {
     const rateLimit = this.sessionState.getBinanceRateLimit();
     const usedWeight = Number(rateLimit.used_weight_1m || 0);
     const weightLimit = Number(rateLimit.weight_limit || ENGINE_CONSTANTS.BINANCE_RATE_LIMIT_DEFAULT);
-    if (weightLimit > 0 && usedWeight > Math.floor(weightLimit * 0.65)) {
+    if (allowRest && weightLimit > 0 && usedWeight > Math.floor(weightLimit * 0.65)) {
       return { pending: false, exhausted: false };
     }
 
@@ -2609,7 +2726,7 @@ export class MarketFeedService {
       return { pending: false, exhausted: false };
     }
 
-    const task = this.fetchExtendedHistoryPage(cleanSymbol, resolvedInterval, earliestTime)
+    const task = this.fetchExtendedHistoryPage(cleanSymbol, resolvedInterval, earliestTime, allowRest)
       .catch((err) => {
         this.extendedHistoryErrorUntilMap.set(
           cacheKey,
@@ -2628,6 +2745,7 @@ export class MarketFeedService {
     cleanSymbol: string,
     resolvedInterval: string,
     earliestTime: number,
+    allowRest: boolean = true,
   ): Promise<void> {
     const cacheKey = `${cleanSymbol}_${resolvedInterval}`;
     const pageLimit = MarketFeedService.EXTENDED_HISTORY_PAGE_LIMIT;
@@ -2662,6 +2780,12 @@ export class MarketFeedService {
     }
 
     let exhausted = false;
+    if (!fromDb && !allowRest) {
+      // Small trough cap DB-only mode: do not invoke Binance REST when DB didn't have contiguous older bars
+      this.seedExtendedHistoryCache(cleanSymbol, resolvedInterval, [], true, true);
+      return;
+    }
+
     // 2. Single-shot Binance REST page (limit=499, weight=2) via BinanceRequestQueue
     if (!fromDb) {
       let klines: any[][] | null = null;
@@ -2736,47 +2860,7 @@ export class MarketFeedService {
       }
     }
 
-    const existing = this.extendedHistoryCache.get(cacheKey);
-    const mergedMap = new Map<number, Candle>();
-    for (const c of fetched) {
-      mergedMap.set(c.time, c);
-    }
-    if (existing) {
-      for (const c of existing.candles) {
-        if (!mergedMap.has(c.time)) {
-          mergedMap.set(c.time, c);
-        }
-      }
-    }
-    let merged = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
-    if (merged.length > MarketFeedService.EXTENDED_HISTORY_MAX_BARS) {
-      merged = merged.slice(merged.length - MarketFeedService.EXTENDED_HISTORY_MAX_BARS);
-    }
-
-    if (this.extendedHistoryCache.has(cacheKey)) {
-      this.extendedHistoryCache.delete(cacheKey);
-    }
-    this.extendedHistoryCache.set(cacheKey, {
-      candles: merged,
-      ts: Date.now(),
-      version: (existing?.version || 0) + 1,
-      exhausted: Boolean(existing?.exhausted || exhausted),
-    });
-    while (this.extendedHistoryCache.size > MarketFeedService.EXTENDED_HISTORY_CACHE_MAX) {
-      const oldestKey = this.extendedHistoryCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.extendedHistoryCache.delete(oldestKey);
-      this.stitchedMemoCache.delete(oldestKey);
-    }
-
-    this.extendedHistoryErrorUntilMap.delete(cacheKey);
-    this.extendedHistoryCooldownMap.set(
-      cacheKey,
-      Date.now() +
-        (fromDb
-          ? MarketFeedService.EXTENDED_HISTORY_DB_COOLDOWN_MS
-          : MarketFeedService.EXTENDED_HISTORY_REST_COOLDOWN_MS),
-    );
+    this.seedExtendedHistoryCache(cleanSymbol, resolvedInterval, fetched, exhausted, fromDb);
   }
 
   /**
@@ -2929,10 +3013,16 @@ export class MarketFeedService {
       }
 
       const maxCandles = this.klineStore.getMaxCandles();
-      const requestLimit = Math.min(
+      const baseLimit = Math.min(
         maxCandles,
         requiredWarmup <= 89 ? 99 : Math.max(requiredWarmup + 10, 100),
       );
+      const needsPullbackCrossHistory = this.strategyNeedsPullbackCrossHistory(this.sessionState.config);
+      // Weight-2 Startup Piggyback: Binance charges weight=2 for any limit in [100, 499].
+      // When pullback caps are active, request 499 bars at the same API weight and spill older bars into extendedHistoryCache.
+      const requestLimit = needsPullbackCrossHistory
+        ? Math.max(baseLimit, MarketFeedService.EXTENDED_HISTORY_PAGE_LIMIT)
+        : baseLimit;
       this.logger.log(`Backfilling klines for ${symbol} ${resolvedInterval}: Have ${existingCandles.length}, need ${requiredWarmup} (limit=${requestLimit}).`);
 
       await new Promise(resolve => setTimeout(resolve, Math.random() * ENGINE_CONSTANTS.BACKFILL_MAX_JITTER_MS));
@@ -2972,7 +3062,47 @@ export class MarketFeedService {
             this.shortHistoryMap.delete(cacheKey);
           }
           if (klines.length > 0) {
-            await this.klineStore.seedFromRest(symbol, resolvedInterval, klines);
+            const hotKlines = klines.length > maxCandles
+              ? klines.slice(klines.length - maxCandles)
+              : klines;
+            await this.klineStore.seedFromRest(symbol, resolvedInterval, hotKlines);
+
+            if (klines.length > maxCandles) {
+              const olderRaw = klines.slice(0, klines.length - maxCandles);
+              const olderNormalized: Candle[] = olderRaw
+                .map((k: any) => ({
+                  time: Number(k[0]),
+                  open: Number(k[1]),
+                  high: Number(k[2]),
+                  low: Number(k[3]),
+                  close: Number(k[4]),
+                  volume: Number(k[7] ?? k[5] ?? 0),
+                }))
+                .filter(
+                  (c) =>
+                    Number.isFinite(c.time) &&
+                    Number.isFinite(c.open) &&
+                    c.open > 0 &&
+                    Number.isFinite(c.high) &&
+                    Number.isFinite(c.low) &&
+                    Number.isFinite(c.close),
+                )
+                .sort((a, b) => a.time - b.time);
+
+              if (olderNormalized.length > 0) {
+                const cleanSym = String(symbol || '').trim().toUpperCase();
+                this.seedExtendedHistoryCache(
+                  cleanSym,
+                  resolvedInterval,
+                  olderNormalized,
+                  klines.length < requestLimit - 2,
+                  false,
+                );
+                if (resolvedInterval !== '1m' && typeof (this.klineStore as any).persistHistoricalCandles === 'function') {
+                  (this.klineStore as any).persistHistoricalCandles(cleanSym, resolvedInterval, olderNormalized).catch(() => {});
+                }
+              }
+            }
           }
         } else {
           this.failureBackoffMap.set(cacheKey, Date.now() + (isActiveTrade ? 15000 : 30000));

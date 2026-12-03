@@ -47,6 +47,12 @@ export function scannerResultsFingerprint(results: any[]): string {
     roundTo(Number(result.pct ?? result.momentum) || 0, 4),
     signalFingerprint(result.signalResult),
     result.breakout_rank || null,
+    result.candidate_rank ? [
+      result.candidate_rank.tier,
+      result.candidate_rank.sl_status,
+      result.candidate_rank.pullback_status,
+      result.candidate_rank.sl_cap_room_pct ?? null,
+    ] : null,
   ]));
 }
 

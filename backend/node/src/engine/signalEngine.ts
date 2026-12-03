@@ -30,7 +30,13 @@ export interface ExtendedHistoryProvider {
   requestHistoryBackfill(
     symbol: string,
     interval: string,
-    opts: { earliestLoadedTime?: number; targetStartTime?: number; currentCount: number },
+    opts: {
+      earliestLoadedTime?: number;
+      targetStartTime?: number;
+      currentCount: number;
+      maxPullbacks?: number;
+      allowRestBackfill?: boolean;
+    },
   ): { pending: boolean; exhausted: boolean };
 }
 
@@ -90,6 +96,10 @@ export class SignalEngineService {
 
   // BOLT OPTIMIZATION: Stable cache for Supertrend calculations to bypass redundant passes on same dataset
   private readonly supertrendCache = new Map<string, { supertrend: number[]; direction: ('up' | 'down')[]; insufficientData: boolean }>();
+
+  // BOLT OPTIMIZATION: Bounded cache for latest EMA Dual crossover anchors (reused across intra-candle ticks & co-active signals)
+  private readonly emaCrossAnchorCache = new Map<string, ReturnType<typeof findLatestEmaDualCross>>();
+  private static readonly EMA_CROSS_ANCHOR_CACHE_MAX = 500;
 
   // BOLT OPTIMIZATION: Cache resolved base signal types and handlers to eliminate redundant string manipulation
   private readonly handlerResolutionCache = new Map<string, { baseType: string; handler: Function | null }>();
@@ -1350,6 +1360,7 @@ export class SignalEngineService {
               endBarIdx: idx,
               defaultMode: 'zero_trough',
               selfEmaDual: { fastPeriod, slowPeriod, useClosedOnly: false },
+              allowHistoryFetch: !macdRejected,
             });
             if (pullbackEval?.exceeded && fired) {
               fired = false;
@@ -1536,6 +1547,7 @@ export class SignalEngineService {
           }
 
           if (pullbackLimitActive) {
+            const staleCrossState = isOnSatisfiedSide && !isCrossEvent;
             pullbackEval = this.evaluateMacdPullbackLimitAfterEmaDual({
               symbol,
               config,
@@ -1552,6 +1564,7 @@ export class SignalEngineService {
               endBarIdx: idx,
               defaultMode: 'zero_trough',
               selfEmaDual: { fastPeriod, slowPeriod, useClosedOnly: false },
+              allowHistoryFetch: !macdRejected && !staleCrossState,
             });
             if (pullbackEval?.exceeded && fired) {
               fired = false;
@@ -1790,6 +1803,7 @@ export class SignalEngineService {
               endBarIdx: idx,
               defaultMode: 'zero_trough',
               selfEmaDual: { fastPeriod, slowPeriod, useClosedOnly: true },
+              allowHistoryFetch: !macdRejected,
             });
             if (pullbackEval?.exceeded && fired) {
               fired = false;
@@ -2554,6 +2568,41 @@ export class SignalEngineService {
     };
   }
 
+  private findLatestEmaDualCrossCached(
+    symbol: string,
+    interval: string,
+    candles: Candle[],
+    fastPeriod: number,
+    slowPeriod: number,
+    side: 'LONG' | 'SHORT',
+    useClosedOnly: boolean,
+  ): ReturnType<typeof findLatestEmaDualCross> {
+    if (!candles || candles.length === 0) {
+      return { aligned: false, crossFound: false, exactCrossFound: false, crossIndex: -1 };
+    }
+    const len = candles.length;
+    const firstTime = candles[0]?.time || 0;
+    const evalIdx = useClosedOnly ? len - 2 : len - 1;
+    const evalCandle = evalIdx >= 0 ? candles[evalIdx] : undefined;
+    const tailSig = useClosedOnly
+      ? `${evalCandle?.time || 0}`
+      : `${evalCandle?.time || 0}:${evalCandle?.close || 0}`;
+    const cacheKey = `${symbol}:${interval}:${fastPeriod}:${slowPeriod}:${side}:${useClosedOnly ? 1 : 0}:${len}:${firstTime}:${tailSig}`;
+
+    const cached = this.emaCrossAnchorCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const result = findLatestEmaDualCross(candles, fastPeriod, slowPeriod, side, useClosedOnly);
+    if (this.emaCrossAnchorCache.size >= SignalEngineService.EMA_CROSS_ANCHOR_CACHE_MAX) {
+      const oldestKey = this.emaCrossAnchorCache.keys().next().value;
+      if (oldestKey !== undefined) this.emaCrossAnchorCache.delete(oldestKey);
+    }
+    this.emaCrossAnchorCache.set(cacheKey, result);
+    return result;
+  }
+
   private evaluateMacdPullbackLimitAfterEmaDual(opts: {
     symbol: string;
     config: any;
@@ -2570,6 +2619,7 @@ export class SignalEngineService {
     endBarIdx?: number;
     defaultMode?: MacdPullbackCountMode;
     selfEmaDual?: { fastPeriod: number; slowPeriod: number; useClosedOnly: boolean };
+    allowHistoryFetch?: boolean;
   }): MacdPullbackEvaluation | null {
     const {
       symbol,
@@ -2587,6 +2637,7 @@ export class SignalEngineService {
       endBarIdx,
       defaultMode = 'zero_trough',
       selfEmaDual,
+      allowHistoryFetch = true,
     } = opts;
 
     if (purpose === 'exit' || (side !== 'LONG' && side !== 'SHORT')) {
@@ -2609,6 +2660,7 @@ export class SignalEngineService {
     const btCandlesByInterval: Map<string, Candle[]> | undefined = (config as any)?._bt_candles_by_interval;
     const isBacktest = symbol.startsWith('__bt__:') || Boolean(btCandlesByInterval);
     const historyProvider = !isBacktest ? this.extendedHistoryProvider : null;
+    const shouldFetchHistory = allowHistoryFetch && !(config as any)?._skip_history_backfill;
     const stitchCandles = (tf: string, base: Candle[]): Candle[] =>
       historyProvider ? historyProvider.getStitchedCandles(symbol, tf, base) : base;
 
@@ -2627,7 +2679,9 @@ export class SignalEngineService {
     if (selfEmaDual) {
       const emaFullCandles = stitchCandles(interval, candles);
       historyBarsChecked = emaFullCandles.length;
-      const anchor = findLatestEmaDualCross(
+      const anchor = this.findLatestEmaDualCrossCached(
+        symbol,
+        interval,
         emaFullCandles,
         selfEmaDual.fastPeriod,
         selfEmaDual.slowPeriod,
@@ -2710,7 +2764,15 @@ export class SignalEngineService {
             continue;
           }
 
-          const anchor = findLatestEmaDualCross(emaCandles, emaFast, emaSlow, side, useClosedOnly);
+          const anchor = this.findLatestEmaDualCrossCached(
+            symbol,
+            emaTf,
+            emaCandles,
+            emaFast,
+            emaSlow,
+            side,
+            useClosedOnly,
+          );
           if (anchor.aligned && anchor.crossFound && anchor.crossTime !== undefined) {
             const effectiveStart = useClosedOnly
               ? anchor.crossTime + parseIntervalToMs(emaTf)
@@ -2750,7 +2812,15 @@ export class SignalEngineService {
         anchorLabel = `EMA(${fallbackFast}/${fallbackSlow}) ${interval}`;
         const emaFullCandles = stitchCandles(interval, candles);
         historyBarsChecked = Math.max(historyBarsChecked, emaFullCandles.length);
-        const anchor = findLatestEmaDualCross(emaFullCandles, fallbackFast, fallbackSlow, side, false);
+        const anchor = this.findLatestEmaDualCrossCached(
+          symbol,
+          interval,
+          emaFullCandles,
+          fallbackFast,
+          fallbackSlow,
+          side,
+          false,
+        );
         anchorAligned = anchor.aligned;
         anchorFound = anchor.crossFound;
         exactCrossFound = anchor.exactCrossFound;
@@ -2804,13 +2874,14 @@ export class SignalEngineService {
       );
       exceeded = count > maxPullbacks;
 
-      // Only trigger extended historical backfill when aligned & not already exceeded
-      if (!exceeded && historyProvider) {
+      // Only trigger extended historical backfill when aligned, not exceeded, and upstream prerequisites permit REST/DB lookup
+      if (!exceeded && historyProvider && shouldFetchHistory) {
         let triggeredEmaOnSameTf = false;
         if (!exactCrossFound && bestEmaTf && bestEmaCandles && bestEmaCandles.length > 0) {
           const reqEma = historyProvider.requestHistoryBackfill(symbol, bestEmaTf, {
             earliestLoadedTime: bestEmaCandles[0]?.time,
             currentCount: bestEmaCandles.length,
+            maxPullbacks,
           });
           if (reqEma.pending) searchingCross = true;
           if (reqEma.exhausted) historyExhausted = true;
@@ -2830,6 +2901,7 @@ export class SignalEngineService {
             earliestLoadedTime: earliestMacdTime,
             targetStartTime: requiredMacdStartTime,
             currentCount: evalCandles.length,
+            maxPullbacks,
           });
           if (reqMacd.pending) searchingCross = true;
           if (reqMacd.exhausted) historyExhausted = true;
@@ -3314,6 +3386,7 @@ export class SignalEngineService {
           signalType,
           baseType: 'macd_pbc',
           defaultMode: 'slope_pullback',
+          allowHistoryFetch: false,
         });
         return {
           fired: false,
@@ -3486,6 +3559,7 @@ export class SignalEngineService {
         signalType,
         baseType: 'macd_pbc',
         defaultMode: 'slope_pullback',
+        allowHistoryFetch: trendAligned && hadPullback && slopeExpanding,
       });
       if (pullbackEval?.exceeded) {
         if (fired) {
@@ -3770,6 +3844,7 @@ export class SignalEngineService {
             signalType,
             baseType: baseKey,
             defaultMode: 'zero_trough',
+            allowHistoryFetch: Boolean(pattern && sideMatches && score >= minScore),
           });
           if (pullbackEval?.exceeded) {
             fired = false;
@@ -4830,6 +4905,7 @@ export class SignalEngineService {
     pruneMapBySymbolPrefix(this.smaStableCache);
     pruneMapBySymbolPrefix(this.macdCache);
     pruneMapBySymbolPrefix(this.macdDivCache);
+    pruneMapBySymbolPrefix(this.emaCrossAnchorCache);
     pruneMapBySymbolPrefix(this.supertrendCache);
   }
 
@@ -4844,6 +4920,7 @@ export class SignalEngineService {
     this.smaStableCache.clear();
     this.macdCache.clear();
     this.macdDivCache.clear();
+    this.emaCrossAnchorCache.clear();
     this.supertrendCache.clear();
   }
 
@@ -4864,6 +4941,7 @@ export class SignalEngineService {
     purgeBacktestKeys(this.smaStableCache);
     purgeBacktestKeys(this.macdCache);
     purgeBacktestKeys(this.macdDivCache);
+    purgeBacktestKeys(this.emaCrossAnchorCache);
     purgeBacktestKeys(this.supertrendCache);
   }
 }

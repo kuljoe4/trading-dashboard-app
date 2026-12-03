@@ -43,6 +43,7 @@ import { MaintenanceService } from "./maintenance.service";
 import { AuditLogService } from "../trading/audit-log.service";
 import { TradeSerializationDto } from "../trading/dto/trade-serialization.dto";
 import { rankByBreakoutOpportunity } from "./breakout-ranking";
+import { rankCandidatesWithLookbackAndPullbacks } from "./candidate-ranking";
 import { scannerResultsFingerprint, scannerVariantsFingerprint } from "./scanner-fingerprint";
 
 function monitoringChangedInternal(curr: any, prev: any): boolean {
@@ -1395,23 +1396,18 @@ export class TradingSessionService implements OnApplicationShutdown {
             if (livePrice && livePrice > 0 && typeof (this.klineStore as any)?.syncLivePrice === "function") {
               (this.klineStore as any).syncLivePrice(opp.symbol, livePrice);
             }
+            const evalConfig = opp.sl_rejected ? ({ ...c, _skip_history_backfill: true } as any) : c;
             const signalResult = this.signalEngine.checkEntry(
               opp.symbol,
-              c,
+              evalConfig,
               c.scan_interval || "1m",
               opp.direction.toUpperCase() as "LONG" | "SHORT",
               "entry",
             );
             return { ...opp, price: livePrice || opp.price, signalResult, last_update: scanEvalTs };
           });
-        const rankedOpportunities = rankByBreakoutOpportunity(opportunitiesWithSignals, c);
-        // Ensure fully-fired candidates always float ahead of unfired candidates within same breakout cap tier
-        rankedOpportunities.sort((a: any, b: any) => {
-          const aFired = a.signalResult?.allFired ? 1 : 0;
-          const bFired = b.signalResult?.allFired ? 1 : 0;
-          if (aFired !== bFired) return bFired - aFired;
-          return 0;
-        });
+        const breakoutRanked = rankByBreakoutOpportunity(opportunitiesWithSignals, c);
+        const rankedOpportunities = rankCandidatesWithLookbackAndPullbacks(breakoutRanked, c);
         rankedOpportunitiesByConfig.set(c, rankedOpportunities);
         return {
           strategy_label: label,
@@ -1584,6 +1580,7 @@ export class TradingSessionService implements OnApplicationShutdown {
       candle_count: o.candle_count,
       signalResult: o.signalResult,
       breakout_rank: o.breakout_rank,
+      candidate_rank: o.candidate_rank,
       last_update: o.last_update,
       score_breakdown: o.score_breakdown ? {
         ...o.score_breakdown,

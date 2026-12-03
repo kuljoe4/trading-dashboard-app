@@ -13,6 +13,7 @@ import { shallow } from 'zustand/shallow'
 import { WatchlistManager } from './WatchlistManager'
 import { ScannerRowsSkeleton } from './ui/Skeletons'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating'
+import { compareCandidatesByRank, formatCandidateRankMeta } from '../utils/candidateRankFormat'
 import { lazyWithRetry } from '../lib/lazy'
 
 const LazyMacdDivConvRankPanel = lazyWithRetry(() => import('./MacdDivConvRankPanel'))
@@ -649,6 +650,25 @@ const ScannerRow = React.memo(({ opp, i, config, isInPosition, isMonitored, effe
   };
 
   const status = getStatus();
+  const rankMeta = formatCandidateRankMeta(opp);
+  const toneClass = (tone) => (
+    tone === 'green'
+      ? 'text-green'
+      : tone === 'accent'
+        ? 'text-accent'
+        : tone === 'amber'
+          ? 'text-amber'
+          : tone === 'red'
+            ? 'text-red'
+            : 'text-dim/75'
+  );
+  const barColorClass = rankMeta.slTone === 'red'
+    ? 'bg-red/85'
+    : rankMeta.slTone === 'amber'
+      ? 'bg-amber/85'
+      : rankMeta.slTone === 'green'
+        ? 'bg-green/85'
+        : 'bg-accent/85';
 
   return (
     <div className="relative focus-within:z-30 flex flex-col border-b border-border/40 w-full max-w-full min-w-0">
@@ -662,7 +682,12 @@ const ScannerRow = React.memo(({ opp, i, config, isInPosition, isMonitored, effe
           isSingleMonitor && "bg-accent/5",
           passing && "hover:bg-white/5"
         )}>
-        <div className="w-5 md:w-auto shrink-0 flex items-center text-[9px] text-dim font-black font-mono leading-none opacity-45 group-hover:opacity-100 transition-opacity">
+        <div className={cn(
+          "w-5 md:w-auto shrink-0 flex items-center text-[9px] font-black font-mono leading-none tabular-nums group-hover:opacity-100 transition-opacity",
+          rankMeta.hasRankData
+            ? cn(toneClass(rankMeta.tierTone), rankMeta.tier === 6 ? "opacity-90" : "opacity-70")
+            : "text-dim opacity-45"
+        )}>
           {(i + 1).toString().padStart(2, '0')}
         </div>
 
@@ -696,11 +721,43 @@ const ScannerRow = React.memo(({ opp, i, config, isInPosition, isMonitored, effe
           </span>
         </div>
 
-        <div className="hidden md:flex items-center justify-between gap-3 overflow-hidden pr-2 min-w-0">
-          <span className="text-[10px] text-dim font-mono font-bold leading-none truncate">{fmtVol(opp.vol)}</span>
+        <div className="hidden md:flex items-center justify-between gap-2 overflow-hidden pr-2 min-w-0">
+          <div className="flex flex-col justify-center min-w-0">
+            <span className="text-[10px] text-dim font-mono font-bold leading-none truncate">{fmtVol(opp.vol)}</span>
+            {rankMeta.hasRankData && rankMeta.summaryLine && (
+              <div className="flex items-center gap-1 mt-0.5 text-[8.5px] font-mono tabular-nums leading-none min-w-0">
+                {rankMeta.hasSlCap && (
+                  <>
+                    <span className={cn("font-semibold truncate", toneClass(rankMeta.slTone))}>
+                      {rankMeta.slShortLabel}
+                    </span>
+                    <span className="w-5 h-[2px] bg-white/10 overflow-hidden shrink-0" aria-hidden="true">
+                      <span
+                        className={cn("block w-full h-full origin-left", barColorClass)}
+                        style={{ transform: `scaleX(${rankMeta.slBarScale})` }}
+                      />
+                    </span>
+                  </>
+                )}
+                {rankMeta.hasSlCap && rankMeta.crossShortLabel && (
+                  <span className="text-dim/40 shrink-0" aria-hidden="true">·</span>
+                )}
+                {rankMeta.crossShortLabel && (
+                  <span className={cn("font-semibold truncate", toneClass(rankMeta.crossTone))}>
+                    {rankMeta.crossShortLabel}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
           <Tooltip content={
-            <div className="flex flex-col gap-1.5 p-1 min-w-[120px]">
-              <div className="text-[9px] font-black uppercase tracking-widest border-b border-white/10 pb-1">Score Breakdown</div>
+            <div className="flex flex-col gap-1.5 p-1 min-w-[148px]">
+              <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-widest border-b border-white/10 pb-1">
+                <span>Rank Breakdown</span>
+                {rankMeta.tierLabel && (
+                  <span className={cn("font-mono", toneClass(rankMeta.tierTone))}>{rankMeta.tierLabel}</span>
+                )}
+              </div>
               <div className="flex justify-between items-center text-[9px]">
                 <span className="text-dim uppercase font-bold">Momentum</span>
                 <span className="font-mono text-accent">{Number(opp.score_breakdown?.momentum || 0).toFixed(1)}</span>
@@ -709,6 +766,27 @@ const ScannerRow = React.memo(({ opp, i, config, isInPosition, isMonitored, effe
                 <span className="text-dim uppercase font-bold">Trend</span>
                 <span className="font-mono text-purple-400">{Number(opp.score_breakdown?.trend || 0).toFixed(1)}</span>
               </div>
+              {rankMeta.hasSlCap && (
+                <div className="flex justify-between items-center text-[9px] gap-2">
+                  <span className="text-dim uppercase font-bold">SL Lookback</span>
+                  <span className={cn("font-mono tabular-nums", toneClass(rankMeta.slTone))}>
+                    {rankMeta.slShortLabel}
+                    {rankMeta.slRoomPct !== null && rankMeta.slRoomPct >= 0 ? ` (+${rankMeta.slRoomPct.toFixed(2)}% room)` : ''}
+                    {rankMeta.slStatus === 'clamped' ? ' (Clamped)' : ''}
+                  </span>
+                </div>
+              )}
+              {rankMeta.hasPullback && (
+                <div className="flex justify-between items-center text-[9px] gap-2">
+                  <span className="text-dim uppercase font-bold">EMA Cross</span>
+                  <span className={cn("font-mono tabular-nums", toneClass(rankMeta.crossTone))}>
+                    {rankMeta.crossLongLabel}
+                    {rankMeta.pullbackCount !== null && rankMeta.maxPullbacks !== null
+                      ? ` (${rankMeta.pullbackCount}/${rankMeta.maxPullbacks})`
+                      : ''}
+                  </span>
+                </div>
+              )}
               <div className="border-t border-white/10 pt-1 flex justify-between items-center font-black">
                 <span className="text-[8px] uppercase tracking-tighter">Total</span>
                 <span className={cn("text-[10px] font-mono", opp.score > 85 ? "text-accent" : "text-white")}>{Number(opp.score || 0).toFixed(1)}</span>
@@ -730,10 +808,15 @@ const ScannerRow = React.memo(({ opp, i, config, isInPosition, isMonitored, effe
           </Tooltip>
         </div>
 
-        <div className="flex justify-end items-center w-16 sm:w-18 shrink-0 md:w-auto md:shrink">
+        <div className="flex flex-col justify-center items-end w-16 sm:w-18 shrink-0 md:w-auto md:shrink">
           <span className={cn("px-1.5 py-0.5 rounded text-[7.5px] sm:text-[8px] font-black uppercase tracking-wider border w-full md:w-auto md:min-w-[64px] text-center transition-colors leading-none truncate", status.color)}>
             {status.label}
           </span>
+          {rankMeta.hasRankData && rankMeta.compactLine && (
+            <span className={cn("md:hidden text-[7.5px] font-mono tabular-nums leading-none mt-0.5 truncate max-w-full", toneClass(rankMeta.tierTone))}>
+              {rankMeta.compactLine}
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -1020,7 +1103,9 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
         proxMap.set(r.symbol, calculateOpportunityProximity(r, strategyConfig));
       }
       results = [...results].sort((a, b) => proxMap.get(a.symbol) - proxMap.get(b.symbol));
-    } else if (sortBy === 'score' || sortBy === 'score_desc') {
+    } else if (sortBy === 'score') {
+      results = [...results].sort((a, b) => compareCandidatesByRank(a, b, 'score'));
+    } else if (sortBy === 'score_desc') {
       results = [...results].sort((a, b) => (b.score || 0) - (a.score || 0));
     } else if (sortBy === 'score_asc') {
       results = [...results].sort((a, b) => (a.score || 0) - (b.score || 0));
@@ -1050,12 +1135,19 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
     return set;
   }, [strategyConfig?.single_symbol_configs]);
 
-  // O(N) live counts for each read-only filter option
+  // Single O(N) live pass for filter counts + lookback/cross rank tier breakdown
   const filterCounts = useMemo(() => {
     const list = Array.isArray(strategyScannerResults) ? strategyScannerResults : [];
     let gainers = 0;
     let losers = 0;
     let total = 0;
+    let qualified = 0;
+    let awaiting = 0;
+    let deranked = 0;
+    let clamped = 0;
+    let blocked = 0;
+    let hasRankData = false;
+
     for (let i = 0; i < list.length; i++) {
       const r = list[i];
       if (!r) continue;
@@ -1063,12 +1155,33 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
       const pct = Number(r.pct || 0);
       if (pct > 0) gainers += 1;
       else if (pct < 0) losers += 1;
+
+      const cr = r.candidate_rank;
+      if (cr) {
+        if (
+          cr.sl_max_pct !== undefined ||
+          (cr.pullback_status && cr.pullback_status !== 'disabled') ||
+          cr.tier <= 3 ||
+          cr.tier >= 5
+        ) {
+          hasRankData = true;
+        }
+        if (cr.tier >= 4) qualified += 1;
+        else if (cr.tier === 3) awaiting += 1;
+        else if (cr.tier === 2) deranked += 1;
+        else if (cr.tier === 1) clamped += 1;
+        else if (cr.tier === 0) blocked += 1;
+      } else if (r.sl_max_pct !== undefined) {
+        hasRankData = true;
+        qualified += 1;
+      }
     }
     return {
       all: total,
       volume: Math.min(total, 15),
       change_pct: Math.min(gainers, 15),
       losers: Math.min(losers, 15),
+      rankStats: { hasRankData, qualified, awaiting, deranked, clamped, blocked },
     };
   }, [strategyScannerResults]);
 
@@ -1304,6 +1417,48 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             {(sortBy === 'score' || sortBy === 'score_desc') && <ChevronDown size={10} className="text-accent" />}
           </button>
         </div>
+
+        {/* Unboxed Rank Order Summary Strip (only when SL Lookback or Trough/Cross ranking is active) */}
+        {filterCounts.rankStats.hasRankData && strategyScannerResults.length > 0 && sortBy === 'score' && (
+          <div
+            data-testid="scanner-rank-strip"
+            className="h-[22px] px-2.5 sm:px-3.5 border-t border-border/30 bg-background/35 flex items-center justify-between gap-3 text-[9px] font-mono tabular-nums text-dim overflow-x-auto no-scrollbar whitespace-nowrap"
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[8.5px] font-bold uppercase tracking-wider text-dim/70 shrink-0">Order</span>
+              {filterCounts.rankStats.qualified > 0 && (
+                <span className="text-green font-semibold">Qualified {filterCounts.rankStats.qualified}</span>
+              )}
+              {filterCounts.rankStats.awaiting > 0 && (
+                <>
+                  {filterCounts.rankStats.qualified > 0 && <span className="text-dim/40" aria-hidden="true">›</span>}
+                  <span className="text-amber">Wait EMA {filterCounts.rankStats.awaiting}</span>
+                </>
+              )}
+              {filterCounts.rankStats.deranked > 0 && (
+                <>
+                  <span className="text-dim/40" aria-hidden="true">›</span>
+                  <span className="text-amber/80">Deranked {filterCounts.rankStats.deranked}</span>
+                </>
+              )}
+              {filterCounts.rankStats.clamped > 0 && (
+                <>
+                  <span className="text-dim/40" aria-hidden="true">›</span>
+                  <span className="text-amber/75">Over Cap {filterCounts.rankStats.clamped}</span>
+                </>
+              )}
+              {filterCounts.rankStats.blocked > 0 && (
+                <>
+                  <span className="text-dim/40" aria-hidden="true">›</span>
+                  <span className="text-red/85">Blocked {filterCounts.rankStats.blocked}</span>
+                </>
+              )}
+            </div>
+            <span className="hidden sm:inline text-[8.5px] text-dim/65 shrink-0">
+              SL cap headroom + cross priority
+            </span>
+          </div>
+        )}
       </div>
 
       {/* ==================== SCROLLABLE BODY (NON-STICKY WATCHLIST BAR + CANDIDATE ROWS) ==================== */}

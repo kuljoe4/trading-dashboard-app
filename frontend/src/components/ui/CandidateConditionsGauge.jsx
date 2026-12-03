@@ -1308,7 +1308,13 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
       {Number.isFinite(macdFilter.maxPullbacks) && macdFilter.maxPullbacks > 0 && (
         <div
           className="flex items-center justify-between gap-2 border-t border-border/25 pt-1 text-[9px]"
-          title={`Post-EMA Dual anchor: ${macdFilter.pullbackAnchor || 'EMA Dual'}${Number.isFinite(macdFilter.historyBarsChecked) ? ` · Checked ${macdFilter.historyBarsChecked} bars` : ''}`}
+          title={
+            awaitingAnchor
+              ? `Awaiting EMA: ${macdFilter.pullbackAnchor || 'EMA Dual'} is not aligned for this direction yet — trough counter resets on next cross`
+              : macdFilter.exactCrossFound === false
+                ? `Post-EMA Dual anchor: ${macdFilter.pullbackAnchor || 'EMA Dual'} · Cross predates ${macdFilter.historyBarsChecked || 'loaded'} bars (deranked below verified crosses)`
+                : `Post-EMA Dual anchor: ${macdFilter.pullbackAnchor || 'EMA Dual'}${Number.isFinite(macdFilter.historyBarsChecked) ? ` · Checked ${macdFilter.historyBarsChecked} bars` : ''}`
+          }
           data-testid="macd-pullback-limit-row"
         >
           <span className="text-dim truncate">

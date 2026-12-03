@@ -17,6 +17,7 @@ import {
 } from '../utils/strategyDiagnostics'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating.js'
+import { compareCandidatesByRank, formatCandidateRankMeta } from '../utils/candidateRankFormat'
 import {
   evaluateStrategyAntiWhipsawLocks,
   evaluateCounterpartModeAntiWhipsaw,
@@ -592,7 +593,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         proximity
       };
     })
-    .sort((a, b) => b.proximity - a.proximity);
+    .sort((a, b) => compareCandidatesByRank(a, b, 'proximity'));
   }, [strategyScannerResults, strategyConfig]);
 
   // Deterministic ordered pool of live candidates for transparent rotation
@@ -602,11 +603,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     for (const opp of proximityLeaderboard) {
       if (opp?.symbol && !seen.has(opp.symbol)) {
         seen.add(opp.symbol);
+        const rankMeta = formatCandidateRankMeta(opp);
         pool.push({
           symbol: opp.symbol,
           proximity: opp.proximity ?? 0,
           fired: Boolean(opp.signalResult?.allFired),
           inPos: strategyActiveTrades.some(t => t.symbol === opp.symbol),
+          rankSummary: rankMeta.hasRankData ? rankMeta.summaryLine : '',
+          compactRank: rankMeta.hasRankData ? rankMeta.compactLine : '',
+          tierLabel: rankMeta.tierLabel,
         });
       }
     }
@@ -618,6 +623,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           proximity: 100,
           fired: true,
           inPos: true,
+          rankSummary: '',
+          compactRank: '',
+          tierLabel: '',
         });
       }
     }
@@ -636,13 +644,14 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     const exists = autoHeldSymbol && rotatableLivePool.some(item => item.symbol === autoHeldSymbol);
     if (!exists) {
       const first = rotatableLivePool[0];
+      const rankSuffix = first.rankSummary ? ` · ${first.rankSummary}` : '';
       setAutoHeldSymbol(first.symbol);
       setLastRotationReason(
         first.inPos
           ? 'Active open position'
           : first.fired
-            ? 'Signal fired (#1)'
-            : `Top proximity #1 (${first.proximity}%)`
+            ? `Signal fired (#1${rankSuffix})`
+            : `Top #1 (${first.proximity}%${rankSuffix})`
       );
       setRotationNextSwitchAt(Date.now() + ROTATION_INTERVAL_SEC * 1000);
     }
@@ -664,12 +673,14 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         const idx = pool.findIndex(item => item.symbol === currentSym);
         const nextIdx = idx >= 0 ? (idx + 1) % pool.length : 0;
         const nextItem = pool[nextIdx];
+        const nextSuffix = nextItem.compactRank ? ` · ${nextItem.compactRank}` : '';
         setAutoHeldSymbol(nextItem.symbol);
-        setLastRotationReason(`Auto-cycled (${nextIdx + 1}/${pool.length} · ${nextItem.inPos ? 'In Pos' : `${nextItem.proximity}%`})`);
+        setLastRotationReason(`Auto-cycled (${nextIdx + 1}/${pool.length} · ${nextItem.inPos ? 'In Pos' : `${nextItem.proximity}%${nextSuffix}`})`);
       } else {
-        // Auto mode: promote #1 proximity leader on each scheduled window
+        // Auto mode: promote #1 ranked/proximity leader on each scheduled window
         const top = pool[0];
         const currEntry = pool.find(item => item.symbol === currentSym);
+        const rankSuffix = top.rankSummary ? ` · ${top.rankSummary}` : '';
         if (top.symbol !== currentSym) {
           setAutoHeldSymbol(top.symbol);
           const prevLabel = currEntry ? ` > ${currEntry.proximity}%` : '';
@@ -677,16 +688,16 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
             top.inPos
               ? 'Promoted: active position'
               : top.fired
-                ? 'Promoted: signal fired'
-                : `Promoted #1 (${top.proximity}%${prevLabel})`
+                ? `Promoted: signal fired${rankSuffix}`
+                : `Promoted #1 (${top.proximity}%${prevLabel}${rankSuffix})`
           );
         } else {
           setLastRotationReason(
             top.inPos
               ? 'Holding active position'
               : top.fired
-                ? 'Holding #1 · signal fired'
-                : `Holding #1 (${top.proximity}% proximity)`
+                ? `Holding #1 · signal fired${rankSuffix}`
+                : `Holding #1 (${top.proximity}%${rankSuffix})`
           );
         }
       }
@@ -1983,21 +1994,29 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         seenLive.add(opp.symbol);
         const block = getCooldownBadge(opp.symbol, opp.lastUpdate);
         const otherTrade = otherStrategyActiveTradeBySymbol.get(opp.symbol) || null;
+        const rankMeta = formatCandidateRankMeta(opp);
         const proxTag = opp.signalResult?.allFired ? 'Fired' : `${opp.proximity ?? 0}%`;
+        const rankChipSuffix = rankMeta.hasRankData && rankMeta.compactLine ? ` · ${rankMeta.compactLine}` : '';
         const otherLabel = otherTrade ? `Held (${otherTrade.direction || 'OPEN'})` : null;
         const otherTitle = otherTrade
           ? `Open ${otherTrade.direction || 'OPEN'} position held by ${otherTrade.strategy_label || 'another strategy'} — entries on ${opp.symbol} pause until closed`
           : undefined;
+        const rankTitle = rankMeta.hasRankData
+          ? [rankMeta.tierLabel, rankMeta.summaryLine].filter(Boolean).join(' · ')
+          : undefined;
+        const chipTone = otherLabel || block
+          ? 'text-amber'
+          : rankMeta.hasRankData && rankMeta.tier <= 2
+            ? (rankMeta.tier === 0 ? 'text-red' : 'text-amber')
+            : (opp.signalResult?.allFired ? 'text-green' : opp.proximity >= 80 ? 'text-accent' : 'text-dim');
         live.push({
           symbol: opp.symbol,
           focusKey: opp.symbol,
           tag: otherLabel
             ? `${otherLabel} · ${proxTag}`
-            : (block ? `${block.label} · ${proxTag}` : proxTag),
-          tone: otherLabel || block
-            ? 'text-amber'
-            : (opp.signalResult?.allFired ? 'text-green' : opp.proximity >= 80 ? 'text-accent' : 'text-dim'),
-          title: otherTitle || block?.reason || undefined
+            : (block ? `${block.label} · ${proxTag}` : `${proxTag}${rankChipSuffix}`),
+          tone: chipTone,
+          title: otherTitle || block?.reason || rankTitle || undefined
         });
       }
     }
@@ -2108,11 +2127,13 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     setSelectedFocusSymbol(null);
     setRotationMode(nextMode);
     if (nextMode === 'auto' && rotatableLivePool[0]) {
-      setAutoHeldSymbol(rotatableLivePool[0].symbol);
+      const top = rotatableLivePool[0];
+      const rankSuffix = top.rankSummary ? ` · ${top.rankSummary}` : '';
+      setAutoHeldSymbol(top.symbol);
       setLastRotationReason(
-        rotatableLivePool[0].inPos
+        top.inPos
           ? 'Active open position'
-          : `Top proximity #1 (${rotatableLivePool[0].proximity}%)`
+          : `Top #1 (${top.proximity}%${rankSuffix})`
       );
     } else if (nextMode === 'cycle' && rotatableLivePool.length > 0) {
       const curIdx = rotatableLivePool.findIndex(item => item.symbol === bestOpp?.symbol);
@@ -2151,7 +2172,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       pendingNext = {
         symbol: nextItem.symbol,
         willSwitch: nextItem.symbol !== currSym,
-        reason: nextItem.inPos ? 'In Pos' : `${nextItem.proximity}% proximity`,
+        reason: nextItem.inPos ? 'In Pos' : `${nextItem.proximity}%${nextItem.compactRank ? ` · ${nextItem.compactRank}` : ''}`,
       };
     } else if (rotationMode === 'auto' && pool.length > 0) {
       const top = pool[0];
@@ -2159,7 +2180,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         pendingNext = {
           symbol: top.symbol,
           willSwitch: true,
-          reason: top.inPos ? 'active position' : top.fired ? 'signal fired' : `higher proximity ${top.proximity}%`,
+          reason: top.inPos
+            ? 'active position'
+            : top.fired
+              ? `signal fired${top.compactRank ? ` · ${top.compactRank}` : ''}`
+              : `rank #1 · ${top.proximity}%${top.compactRank ? ` · ${top.compactRank}` : ''}`,
         };
       }
     }

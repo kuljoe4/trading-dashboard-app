@@ -8,6 +8,7 @@ import { SignalEngineService } from './signalEngine';
 import { KlineStoreService, Candle } from './kline_store.service';
 import { BinanceClientFactory } from '../lib/binanceClientFactory';
 import { roundTo } from '../lib/math';
+import { AdaptiveRiskTracker, AdaptiveRiskDecision, RiskScalingMode, RegimeState } from './adaptive-risk.util';
 import { IsOptional, IsObject, ValidateNested, IsArray, IsString, IsNumber, Min, Max, IsBoolean, ArrayMaxSize, MaxLength, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -30,6 +31,13 @@ export interface BacktestTradeDto {
   rr: number;
   exit_reason: string;
   is_knife?: boolean;
+  risk_scaling_mode?: RiskScalingMode;
+  risk_multiplier?: number;
+  risk_step?: number;
+  regime_state?: RegimeState;
+  martingale_multiplier?: number;
+  martingale_step?: number;
+  martingale_threshold_reset?: boolean;
   candles?: Candle[];
 }
 
@@ -177,6 +185,11 @@ interface SimulatedPosition {
   trigger_candle_high?: number;
   trigger_candle_time?: number;
   trigger_candle_timeframe?: string;
+  risk_scaling_mode?: RiskScalingMode;
+  risk_multiplier?: number;
+  risk_step?: number;
+  regime_state?: RegimeState;
+  martingale_threshold_reset?: boolean;
 }
 
 interface HistoricalFetchResult {
@@ -461,6 +474,18 @@ export class BacktestService {
     let lastYieldMs = simStartMs;
     const activeSymbolsCount = symbolCandlesMap.size;
 
+    // O(1)-step adaptive risk trackers keyed by strategy label (zero extra memory per bar)
+    const adaptiveTrackers = new Map<string, AdaptiveRiskTracker>();
+    const getAdaptiveTracker = (cfgForSymbol: SessionConfig): AdaptiveRiskTracker => {
+      const label = cfgForSymbol.strategy_label || 'Momentum Strategy';
+      let tracker = adaptiveTrackers.get(label);
+      if (!tracker) {
+        tracker = new AdaptiveRiskTracker(cfgForSymbol);
+        adaptiveTrackers.set(label, tracker);
+      }
+      return tracker;
+    };
+
     emitProgress({
       phase: 'simulating',
       pct: 36,
@@ -711,9 +736,17 @@ export class BacktestService {
                 rr,
                 exit_reason: exitReason,
                 is_knife: pos.is_knife || false,
+                risk_scaling_mode: pos.risk_scaling_mode,
+                risk_multiplier: pos.risk_multiplier,
+                risk_step: pos.risk_step,
+                regime_state: pos.regime_state,
+                martingale_multiplier: pos.risk_multiplier && pos.risk_multiplier !== 1 ? pos.risk_multiplier : undefined,
+                martingale_step: pos.risk_step || undefined,
+                martingale_threshold_reset: pos.martingale_threshold_reset || undefined,
                 candles: candleSlice,
               });
 
+              getAdaptiveTracker(symCfg).recordClosedTrade(netPnl, rr, pos.martingale_threshold_reset);
               activePositions.delete(symbol);
             } else {
               // Track unrealized PnL for open trade
@@ -749,9 +782,10 @@ export class BacktestService {
             ? activeTotalSlRisk >= symCfg.total_sl_guard_usdt
             : false;
 
-          const riskPct = symCfg.risk_pct_per_trade ?? 1.0;
+          const adaptiveDecision = getAdaptiveTracker(symCfg).getNextDecision();
+          const riskPct = adaptiveDecision.effectiveRiskPct;
           const prospectiveRiskUsdt = Math.max(0, balance * (riskPct / 100));
-          const maxTotalRiskPct = symCfg.max_total_risk_pct ?? 5.0;
+          const maxTotalRiskPct = adaptiveDecision.effectiveMaxTotalRiskPct;
           const totalRiskCeilingBreached = maxTotalRiskPct > 0 && balance > 0
             ? ((activeTotalSlRisk + prospectiveRiskUsdt) / balance) * 100 > maxTotalRiskPct + 0.0001
             : false;
@@ -799,6 +833,7 @@ export class BacktestService {
                     i,
                     alignedTfMap,
                     scanInterval,
+                    adaptiveDecision,
                   );
                   if (opened) continue;
                 }
@@ -832,6 +867,7 @@ export class BacktestService {
                     i,
                     alignedTfMap,
                     scanInterval,
+                    adaptiveDecision,
                   );
                 }
               }
@@ -943,6 +979,13 @@ export class BacktestService {
         rr,
         exit_reason: 'BACKTEST_END_FORCE_CLOSE',
         is_knife: pos.is_knife || false,
+        risk_scaling_mode: pos.risk_scaling_mode,
+        risk_multiplier: pos.risk_multiplier,
+        risk_step: pos.risk_step,
+        regime_state: pos.regime_state,
+        martingale_multiplier: pos.risk_multiplier && pos.risk_multiplier !== 1 ? pos.risk_multiplier : undefined,
+        martingale_step: pos.risk_step || undefined,
+        martingale_threshold_reset: pos.martingale_threshold_reset || undefined,
         candles: candleSlice,
       });
     }
@@ -1295,6 +1338,7 @@ export class BacktestService {
     currentIndex?: number,
     alignedTfMap?: Map<string, Candle[]>,
     scanInterval?: string,
+    adaptiveDecision?: AdaptiveRiskDecision,
   ): boolean {
     const entryPrice = currentCandle.close;
     if (!entryPrice || entryPrice <= 0) return false;
@@ -1414,7 +1458,7 @@ export class BacktestService {
       }
     }
 
-    const riskPct = config.risk_pct_per_trade ?? 1.0;
+    const riskPct = adaptiveDecision ? adaptiveDecision.effectiveRiskPct : (config.risk_pct_per_trade ?? 1.0);
     const riskUsdt = balance * (riskPct / 100);
     if (riskUsdt <= 0) return false;
 
@@ -1449,6 +1493,11 @@ export class BacktestService {
       trigger_candle_high: currentCandle.high,
       trigger_candle_time: currentCandle.time,
       trigger_candle_timeframe: scanInterval || config.scan_interval || '5m',
+      risk_scaling_mode: adaptiveDecision?.mode && adaptiveDecision.mode !== 'fixed' ? adaptiveDecision.mode : undefined,
+      risk_multiplier: adaptiveDecision?.activeMultiplier ?? 1.0,
+      risk_step: adaptiveDecision?.step ?? 0,
+      regime_state: adaptiveDecision?.regimeState ?? 'neutral',
+      martingale_threshold_reset: adaptiveDecision?.thresholdReset || false,
     });
 
     return true;

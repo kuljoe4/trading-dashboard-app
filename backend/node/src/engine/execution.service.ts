@@ -1095,11 +1095,18 @@ export class ExecutionService {
             if (sizeResult.martingaleActive) {
               trade.is_martingale = true;
               trade.martingale_multiplier = sizeResult.activeMultiplier;
-              trade.martingale_step = sizeResult.consecutiveLosses;
+              trade.martingale_step = sizeResult.riskStep ?? sizeResult.consecutiveLosses;
             }
 
             if (sizeResult.martingaleThresholdReset) {
               trade.martingale_threshold_reset = true;
+            }
+
+            if (sizeResult.riskScalingMode && sizeResult.riskScalingMode !== 'fixed') {
+              trade.risk_scaling_mode = sizeResult.riskScalingMode;
+              trade.risk_multiplier = sizeResult.riskMultiplier ?? sizeResult.activeMultiplier ?? 1.0;
+              trade.risk_step = sizeResult.riskStep ?? 0;
+              trade.regime_state = sizeResult.regimeState ?? 'neutral';
             }
 
             this.positionTracker.addTrade(trade);

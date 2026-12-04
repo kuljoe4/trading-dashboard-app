@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, Plus, Trash2, Save, FolderOpen, Search, Settings2, ShieldCheck, Clock, CheckCircle2, Check, Zap, XCircle, Activity, LayoutGrid, Briefcase, TrendingUp, Target, ArrowRight, Copy, RefreshCw, ClipboardPaste, Download, Upload, Info, AlertTriangle, Lock, Sparkles, Award, MoreHorizontal, MoreVertical, SlidersHorizontal, ChevronDown, ChevronRight, Layers, Edit3, Filter, GitMerge } from 'lucide-react'
 import { cn, Btn, Tooltip, PaperBadge, DemoBadge, LiveBadge, CopyButton, VisuallyHidden, ModalAlertTicker, StatCard } from './ui/primitives'
-import { SmoothCollapse, SmoothSwap, MotionSegmentedPill } from './ui/SmoothMotion'
+import { SmoothCollapse, SmoothSwap, SmoothHeightContainer, MotionSegmentedPill } from './ui/SmoothMotion'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
 import * as Switch from '@radix-ui/react-switch'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -329,10 +329,29 @@ const TAB_ERROR_MAP = {
   scan_mode: 'scan',
   trading_mode: 'env',
   risk_pct_per_trade: 'risk',
+  risk_scaling_mode: 'risk',
+  adaptive_scale_max_total_risk: 'risk',
   martingale_multiplier: 'risk',
   martingale_reset_threshold_pct: 'risk',
   martingale_max_steps: 'risk',
   martingale_post_reset_behavior: 'risk',
+  anti_martingale_multiplier: 'risk',
+  anti_martingale_max_steps: 'risk',
+  anti_martingale_max_risk_pct: 'risk',
+  cold_throttle_step_factor: 'risk',
+  cold_throttle_min_multiplier: 'risk',
+  cold_throttle_recovery_wins: 'risk',
+  regime_window_trades: 'risk',
+  regime_pf_boost_threshold: 'risk',
+  regime_pf_cut_threshold: 'risk',
+  regime_wr_boost_pct: 'risk',
+  regime_boost_multiplier: 'risk',
+  regime_throttle_multiplier: 'risk',
+  regime_max_risk_pct: 'risk',
+  kelly_fraction: 'risk',
+  kelly_window_trades: 'risk',
+  kelly_min_risk_pct: 'risk',
+  kelly_max_risk_pct: 'risk',
   max_open_trades: 'risk',
   sl_distance_pct: 'risk',
   scanner_weights_momentum: 'scan',
@@ -356,10 +375,29 @@ const SECTION_ERROR_MAP = {
   release_risk_est_pnl_min_rr: 'risk_guards',
   risk_pct_per_trade: 'risk_guards',
   max_open_trades: 'risk_guards',
+  risk_scaling_mode: 'risk_martingale',
+  adaptive_scale_max_total_risk: 'risk_martingale',
   martingale_multiplier: 'risk_martingale',
   martingale_reset_threshold_pct: 'risk_martingale',
   martingale_max_steps: 'risk_martingale',
   martingale_post_reset_behavior: 'risk_martingale',
+  anti_martingale_multiplier: 'risk_martingale',
+  anti_martingale_max_steps: 'risk_martingale',
+  anti_martingale_max_risk_pct: 'risk_martingale',
+  cold_throttle_step_factor: 'risk_martingale',
+  cold_throttle_min_multiplier: 'risk_martingale',
+  cold_throttle_recovery_wins: 'risk_martingale',
+  regime_window_trades: 'risk_martingale',
+  regime_pf_boost_threshold: 'risk_martingale',
+  regime_pf_cut_threshold: 'risk_martingale',
+  regime_wr_boost_pct: 'risk_martingale',
+  regime_boost_multiplier: 'risk_martingale',
+  regime_throttle_multiplier: 'risk_martingale',
+  regime_max_risk_pct: 'risk_martingale',
+  kelly_fraction: 'risk_martingale',
+  kelly_window_trades: 'risk_martingale',
+  kelly_min_risk_pct: 'risk_martingale',
+  kelly_max_risk_pct: 'risk_martingale',
   sl_distance_pct: 'risk_sl',
   trading_mode: 'adv_env',
 };
@@ -389,7 +427,7 @@ const SECTION_LABELS = {
   strategy_knife: 'Strategy → Knife Catch',
   strategy_timeframes: 'Strategy → Timeframes',
   risk_guards: 'Risk → Capital Guards',
-  risk_martingale: 'Risk → Martingale Recovery',
+  risk_martingale: 'Risk → Adaptive Risk & Streak Sizing',
   risk_sl: 'Risk → Stop Loss Strategy',
   risk_tp: 'Risk → Take Profit & Trailing',
   risk_temporal: 'Risk → Session & Cooldowns',
@@ -3728,6 +3766,10 @@ const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'release_risk_est_pnl_min_rr',
       'scan_window_duration_sec', 'scan_check_interval_sec',
       'martingale_multiplier', 'martingale_max_steps', 'martingale_reset_threshold_pct',
+      'anti_martingale_multiplier', 'anti_martingale_max_steps', 'anti_martingale_max_risk_pct',
+      'cold_throttle_step_factor', 'cold_throttle_min_multiplier', 'cold_throttle_recovery_wins',
+      'regime_window_trades', 'regime_pf_boost_threshold', 'regime_pf_cut_threshold',
+      'regime_wr_boost_pct', 'regime_boost_multiplier', 'regime_throttle_multiplier', 'regime_max_risk_pct',
       'rate_limit_warning_interval_min', 'log_retention_days', 'trade_retention_days',
     ];
 
@@ -4494,10 +4536,31 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       }
     }
 
-    if (c.martingale_enabled) {
+    const resolvedRiskMode = c.risk_scaling_mode || (c.martingale_enabled ? 'martingale' : 'fixed');
+    if (resolvedRiskMode === 'martingale') {
       if (c.martingale_multiplier < 1 || c.martingale_multiplier > 10) errs.martingale_multiplier = 'Must be 1-10';
       if (c.martingale_reset_threshold_pct < CONFIG_LIMITS.RISK_PER_TRADE_MIN || c.martingale_reset_threshold_pct > CONFIG_LIMITS.RISK_PER_TRADE_MAX) errs.martingale_reset_threshold_pct = `Must be ${CONFIG_LIMITS.RISK_PER_TRADE_MIN}-${CONFIG_LIMITS.RISK_PER_TRADE_MAX}`;
       if (c.martingale_max_steps < 1 || c.martingale_max_steps > 20) errs.martingale_max_steps = 'Must be 1-20';
+    } else if (resolvedRiskMode === 'anti_martingale') {
+      if (c.anti_martingale_multiplier != null && (c.anti_martingale_multiplier < 1.05 || c.anti_martingale_multiplier > 3)) errs.anti_martingale_multiplier = 'Must be 1.05-3';
+      if (c.anti_martingale_max_steps != null && (c.anti_martingale_max_steps < 1 || c.anti_martingale_max_steps > 10)) errs.anti_martingale_max_steps = 'Must be 1-10';
+      if (c.anti_martingale_max_risk_pct != null && (c.anti_martingale_max_risk_pct < CONFIG_LIMITS.RISK_PER_TRADE_MIN || c.anti_martingale_max_risk_pct > 20)) errs.anti_martingale_max_risk_pct = `Must be ${CONFIG_LIMITS.RISK_PER_TRADE_MIN}-20`;
+    } else if (resolvedRiskMode === 'cold_throttle') {
+      if (c.cold_throttle_step_factor != null && (c.cold_throttle_step_factor < 0.3 || c.cold_throttle_step_factor > 0.95)) errs.cold_throttle_step_factor = 'Must be 0.3-0.95';
+      if (c.cold_throttle_min_multiplier != null && (c.cold_throttle_min_multiplier < 0.1 || c.cold_throttle_min_multiplier > 0.95)) errs.cold_throttle_min_multiplier = 'Must be 0.1-0.95';
+      if (c.cold_throttle_recovery_wins != null && (c.cold_throttle_recovery_wins < 1 || c.cold_throttle_recovery_wins > 5)) errs.cold_throttle_recovery_wins = 'Must be 1-5';
+    } else if (resolvedRiskMode === 'regime_scaler') {
+      if (c.regime_window_trades != null && (c.regime_window_trades < 5 || c.regime_window_trades > 100)) errs.regime_window_trades = 'Must be 5-100';
+      if (c.regime_pf_boost_threshold != null && (c.regime_pf_boost_threshold < 1.0 || c.regime_pf_boost_threshold > 5.0)) errs.regime_pf_boost_threshold = 'Must be 1.0-5.0';
+      if (c.regime_pf_cut_threshold != null && (c.regime_pf_cut_threshold < 0.2 || c.regime_pf_cut_threshold > 2.0)) errs.regime_pf_cut_threshold = 'Must be 0.2-2.0';
+      if (c.regime_boost_multiplier != null && (c.regime_boost_multiplier < 1.0 || c.regime_boost_multiplier > 3.0)) errs.regime_boost_multiplier = 'Must be 1.0-3.0';
+      if (c.regime_throttle_multiplier != null && (c.regime_throttle_multiplier < 0.1 || c.regime_throttle_multiplier > 1.0)) errs.regime_throttle_multiplier = 'Must be 0.1-1.0';
+      if (c.regime_max_risk_pct != null && (c.regime_max_risk_pct < CONFIG_LIMITS.RISK_PER_TRADE_MIN || c.regime_max_risk_pct > 20)) errs.regime_max_risk_pct = `Must be ${CONFIG_LIMITS.RISK_PER_TRADE_MIN}-20`;
+    } else if (resolvedRiskMode === 'fractional_kelly') {
+      if (c.kelly_fraction != null && (c.kelly_fraction < 0.05 || c.kelly_fraction > 1.0)) errs.kelly_fraction = 'Must be 0.05-1.0';
+      if (c.kelly_window_trades != null && (c.kelly_window_trades < 10 || c.kelly_window_trades > 200)) errs.kelly_window_trades = 'Must be 10-200';
+      if (c.kelly_min_risk_pct != null && (c.kelly_min_risk_pct < 0.05 || c.kelly_min_risk_pct > 5.0)) errs.kelly_min_risk_pct = 'Must be 0.05-5.0';
+      if (c.kelly_max_risk_pct != null && (c.kelly_max_risk_pct < 0.5 || c.kelly_max_risk_pct > 20.0)) errs.kelly_max_risk_pct = 'Must be 0.5-20.0';
     }
 
     if (c.sl_distance_pct > 5) {
@@ -5088,6 +5151,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       'release_risk_est_pnl_min_rr',
       'scan_window_duration_sec', 'scan_check_interval_sec',
       'martingale_multiplier', 'martingale_max_steps', 'martingale_reset_threshold_pct',
+      'anti_martingale_multiplier', 'anti_martingale_max_steps', 'anti_martingale_max_risk_pct',
+      'cold_throttle_step_factor', 'cold_throttle_min_multiplier', 'cold_throttle_recovery_wins',
+      'regime_window_trades', 'regime_pf_boost_threshold', 'regime_pf_cut_threshold',
+      'regime_wr_boost_pct', 'regime_boost_multiplier', 'regime_throttle_multiplier', 'regime_max_risk_pct',
       'macd_watchlist_min_score', 'macd_watchlist_pivot_window',
       'rate_limit_warning_interval_min', 'log_retention_days', 'trade_retention_days',
     ];
@@ -8533,41 +8600,275 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             </CollapsibleSection>
             ),
 
-            risk_martingale: (
+            risk_martingale: (() => {
+              const activeRiskMode = cfg.risk_scaling_mode || (cfg.martingale_enabled === true ? 'martingale' : 'fixed');
+              const baseRisk = Math.max(0.1, Number(cfg.risk_pct_per_trade) || 1.0);
+              const baseMaxTotalRisk = Math.max(0.1, Math.min(100, Number(cfg.max_total_risk_pct) || 5.0));
+              const scaleMaxTotalRisk = cfg.adaptive_scale_max_total_risk !== false;
+              const calcStepMaxRisk = (m, r) => (
+                scaleMaxTotalRisk ? Math.min(100, Math.max(r, baseMaxTotalRisk * m)) : baseMaxTotalRisk
+              );
+              const setRiskScalingMode = (nextMode) => {
+                hasUserLocalOverrideRef.current = true;
+                suppressDraftSaveRef.current = false;
+                setIsDirty(true);
+                setHasPendingSessionChanges(true);
+                setCfg((prev) => ({
+                  ...prev,
+                  risk_scaling_mode: nextMode,
+                  martingale_enabled: nextMode === 'martingale',
+                }));
+              };
+
+              // Live 5-step risk ladder preview for instant operator clarity
+              const previewSteps = (() => {
+                if (activeRiskMode === 'martingale') {
+                  const mult = Number(cfg.martingale_multiplier) || 2.0;
+                  const maxS = Math.round(Number(cfg.martingale_max_steps) || 3);
+                  const cap = Number(cfg.martingale_reset_threshold_pct) || 4.0;
+                  return [0, 1, 2, 3, 4].map((step) => {
+                    if (step === 0) return { label: 'Base', mult: 1.0, risk: baseRisk, maxRisk: calcStepMaxRisk(1.0, baseRisk), state: 'neutral' };
+                    const effStep = Math.min(step, maxS);
+                    const m = Math.pow(mult, effStep);
+                    const r = baseRisk * m;
+                    if (r > cap) return { label: `${step}L`, mult: 1.0, risk: baseRisk, maxRisk: calcStepMaxRisk(1.0, baseRisk), state: 'reset' };
+                    return { label: `${step}L`, mult: m, risk: r, maxRisk: calcStepMaxRisk(m, r), state: 'boost' };
+                  });
+                }
+                if (activeRiskMode === 'anti_martingale') {
+                  const mult = Number(cfg.anti_martingale_multiplier) || 1.35;
+                  const maxS = Math.round(Number(cfg.anti_martingale_max_steps) || 3);
+                  const cap = Number(cfg.anti_martingale_max_risk_pct) || 4.0;
+                  return [0, 1, 2, 3, 4].map((step) => {
+                    if (step === 0) return { label: 'Base', mult: 1.0, risk: baseRisk, maxRisk: calcStepMaxRisk(1.0, baseRisk), state: 'neutral' };
+                    const effStep = Math.min(step, maxS);
+                    const m = Math.min(Math.pow(mult, effStep), Math.max(1.0, cap / baseRisk));
+                    const r = baseRisk * m;
+                    return { label: `${step}W`, mult: m, risk: r, maxRisk: calcStepMaxRisk(m, r), state: 'boost' };
+                  });
+                }
+                if (activeRiskMode === 'cold_throttle') {
+                  const factor = Number(cfg.cold_throttle_step_factor) || 0.75;
+                  const floor = Number(cfg.cold_throttle_min_multiplier) || 0.35;
+                  return [0, 1, 2, 3, 4].map((step) => {
+                    if (step === 0) return { label: 'Base', mult: 1.0, risk: baseRisk, maxRisk: calcStepMaxRisk(1.0, baseRisk), state: 'neutral' };
+                    const m = Math.max(floor, Math.pow(factor, step));
+                    const r = baseRisk * m;
+                    return { label: `${step}L`, mult: m, risk: r, maxRisk: calcStepMaxRisk(m, r), state: 'throttle' };
+                  });
+                }
+                if (activeRiskMode === 'regime_scaler') {
+                  const boostM = Math.min(Number(cfg.regime_boost_multiplier) || 1.35, Math.max(1.0, (Number(cfg.regime_max_risk_pct) || 4.0) / baseRisk));
+                  const cutM = Number(cfg.regime_throttle_multiplier) || 0.4;
+                  const pfBoost = Number(cfg.regime_pf_boost_threshold) || 1.6;
+                  const pfCut = Number(cfg.regime_pf_cut_threshold) || 1.0;
+                  const cutR = baseRisk * cutM;
+                  const boostR = baseRisk * boostM;
+                  return [
+                    { label: `Cold ≤${pfCut.toFixed(1)}`, mult: cutM, risk: cutR, maxRisk: calcStepMaxRisk(cutM, cutR), state: 'throttle' },
+                    { label: 'Neutral', mult: 1.0, risk: baseRisk, maxRisk: calcStepMaxRisk(1.0, baseRisk), state: 'neutral' },
+                    { label: `Hot ≥${pfBoost.toFixed(1)}`, mult: boostM, risk: boostR, maxRisk: calcStepMaxRisk(boostM, boostR), state: 'boost' },
+                  ];
+                }
+                if (activeRiskMode === 'fractional_kelly') {
+                  const frac = Math.max(0.05, Math.min(1.0, Number(cfg.kelly_fraction) || 0.25));
+                  const rawMin = Math.max(0.05, Math.min(5.0, Number(cfg.kelly_min_risk_pct) || 0.25));
+                  const rawMax = Math.max(0.5, Math.min(20.0, Number(cfg.kelly_max_risk_pct) || 4.0));
+                  const kMin = Math.min(rawMin, rawMax);
+                  const kMax = Math.max(rawMin, rawMax);
+                  const evalKelly = (label, wr, rr) => {
+                    const fStar = rr > 0 ? Math.max(0, wr - (1 - wr) / rr) : 0;
+                    const r = Math.min(kMax, Math.max(kMin, fStar * 100 * frac));
+                    const m = r / baseRisk;
+                    const state = m > 1.01 ? 'boost' : m < 0.99 ? 'throttle' : 'neutral';
+                    return { label, mult: m, risk: r, maxRisk: calcStepMaxRisk(m, r), state };
+                  };
+                  return [
+                    evalKelly('No Edge', 0.35, 1.0),
+                    evalKelly('50% · 1.5R', 0.50, 1.5),
+                    evalKelly('60% · 2.0R', 0.60, 2.0),
+                  ];
+                }
+                return [];
+              })();
+
+              return (
             <CollapsibleSection
               id="risk_martingale"
               icon={Zap}
-              title="Martingale Recovery"
-              subtitle="Exponential risk sizing after losses"
+              title="Adaptive Risk & Streak Sizing"
+              subtitle={
+                activeRiskMode === 'fixed'
+                  ? 'Fixed 1.0x position sizing per trade'
+                  : activeRiskMode === 'martingale'
+                    ? 'Loss-streak Martingale escalation with hard reset cap'
+                    : activeRiskMode === 'anti_martingale'
+                      ? 'Win-streak compounding with instant loss reset'
+                      : activeRiskMode === 'cold_throttle'
+                        ? 'Cold-streak exposure throttle with recovery wins'
+                        : activeRiskMode === 'fractional_kelly'
+                          ? 'Fractional Kelly criterion sizing from rolling win rate & payoff ratio'
+                          : 'Rolling PF & Win Rate regime scaler'
+              }
               isOpen={openSectionId === 'risk_martingale'}
               onToggle={() => setOpenSectionId(openSectionId === 'risk_martingale' ? null : 'risk_martingale')}
               {...getSectionErrorInfo('risk_martingale')}
             >
               <div className="flex flex-col gap-4">
-                <div className="flex items-start justify-between gap-4 p-3.5 bg-surface/40 border border-border/30 rounded-xl">
+                <div className="flex flex-col gap-2.5 p-3.5 bg-surface/40 border border-border/30 rounded-xl">
                   <CollapsibleHelpTitle
-                    title="Enable Martingale"
+                    title="Risk Sizing Mode"
                     icon={Zap}
                     titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
-                    helpText="Increases position risk multiplier sequentially after each consecutive loss to accelerate recovery."
+                    helpText="Dynamically scales per-trade risk exposure based on consecutive streaks, trailing rolling Profit Factor / Win Rate, or Fractional Kelly Criterion to optimize growth and protect drawdowns."
                   />
-                  <Toggle value={cfg.martingale_enabled === true} onChange={(v) => setField('martingale_enabled', v)} />
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5" role="radiogroup" aria-label="Risk Sizing Mode">
+                    {[
+                      { id: 'fixed', label: 'Fixed 1.0x' },
+                      { id: 'martingale', label: 'Martingale' },
+                      { id: 'anti_martingale', label: 'Anti-Mart.' },
+                      { id: 'cold_throttle', label: 'Cold Cut' },
+                      { id: 'regime_scaler', label: 'Regime PF' },
+                      { id: 'fractional_kelly', label: 'Kelly' },
+                    ].map((opt) => {
+                      const active = activeRiskMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setRiskScalingMode(opt.id)}
+                          className={cn(
+                            'min-h-[38px] sm:min-h-[32px] px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate',
+                            active
+                              ? 'bg-accent text-white border-accent'
+                              : 'bg-background/50 text-dim border-border/40 hover:text-text hover:border-border',
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                {cfg.martingale_enabled && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 bg-surface/20 border border-border/20 rounded-xl">
-                    {renderField('Multiplier', 'martingale_multiplier', 'number', null, { helpText: 'e.g. 2.0 = double risk per loss', min: 1.0, max: 10.0, step: 0.1 })}
-                    {renderField('Max Steps', 'martingale_max_steps', 'number', null, { helpText: 'Maximum consecutive loss multipliers', min: 1, max: 20, step: 1 })}
-                    {renderField('Hard Reset Risk %', 'martingale_reset_threshold_pct', 'number', null, { helpText: 'Reset multiplier if new risk exceeds this %', min: 0.1, max: 100.0, step: 0.1 })}
-                    {renderField('Post-Reset Behavior', 'martingale_post_reset_behavior', 'text', [
-                        { value: 'wait', label: 'Wait for Win (No Multiplier)' },
-                        { value: 'restart', label: 'Restart Sequence' }
-                      ], { helpText: 'Action to take when capped' })}
+                <SmoothHeightContainer>
+                  <div className="flex flex-col gap-4">
+                    {activeRiskMode === 'martingale' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 p-4 bg-surface/20 border border-border/20 rounded-xl">
+                        {renderField('Multiplier', 'martingale_multiplier', 'number', null, { helpText: 'e.g. 2.0 = double risk per loss', min: 1.0, max: 10.0, step: 0.1 })}
+                        {renderField('Max Steps', 'martingale_max_steps', 'number', null, { helpText: 'Maximum consecutive loss multipliers', min: 1, max: 20, step: 1 })}
+                        {renderField('Hard Reset Risk %', 'martingale_reset_threshold_pct', 'number', null, { helpText: 'Reset multiplier if new risk exceeds this %', min: 0.1, max: 100.0, step: 0.1 })}
+                        {renderField('Post-Reset Behavior', 'martingale_post_reset_behavior', 'text', [
+                          { value: 'wait', label: 'Wait for Win (No Multiplier)' },
+                          { value: 'restart', label: 'Restart Sequence' },
+                        ], { helpText: 'Action to take when capped' })}
+                      </div>
+                    )}
+
+                    {activeRiskMode === 'anti_martingale' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 bg-surface/20 border border-border/20 rounded-xl">
+                        {renderField('Win Multiplier', 'anti_martingale_multiplier', 'number', null, { helpText: 'Scale factor per consecutive win (resets to 1.0x on any loss)', min: 1.05, max: 3.0, step: 0.05 })}
+                        {renderField('Max Win Steps', 'anti_martingale_max_steps', 'number', null, { helpText: 'Maximum consecutive winning streak steps to compound', min: 1, max: 10, step: 1 })}
+                        {renderField('Max Risk Cap %', 'anti_martingale_max_risk_pct', 'number', null, { helpText: 'Hard ceiling on risk % per trade during win streaks', min: 0.1, max: 20.0, step: 0.2 })}
+                      </div>
+                    )}
+
+                    {activeRiskMode === 'cold_throttle' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 bg-surface/20 border border-border/20 rounded-xl">
+                        {renderField('Loss Step Factor', 'cold_throttle_step_factor', 'number', null, { helpText: 'Exposure factor per loss (e.g. 0.75 cuts risk 25% each loss)', min: 0.3, max: 0.95, step: 0.05 })}
+                        {renderField('Probe Floor Multiplier', 'cold_throttle_min_multiplier', 'number', null, { helpText: 'Minimum risk floor so live regime recovery stays observable', min: 0.1, max: 0.95, step: 0.05 })}
+                        {renderField('Recovery Wins Needed', 'cold_throttle_recovery_wins', 'number', null, { helpText: 'Consecutive wins required to restore full 1.0x risk', min: 1, max: 5, step: 1 })}
+                      </div>
+                    )}
+
+                    {activeRiskMode === 'regime_scaler' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 p-4 bg-surface/20 border border-border/20 rounded-xl">
+                        {renderField('Rolling Window (Trades)', 'regime_window_trades', 'number', null, { helpText: 'Trailing closed trades evaluated for rolling PF & Win Rate', min: 5, max: 100, step: 1 })}
+                        {renderField('Boost PF Threshold', 'regime_pf_boost_threshold', 'number', null, { helpText: 'Rolling PF >= threshold to press exposure in hot regime', min: 1.0, max: 5.0, step: 0.1 })}
+                        {renderField('Throttle PF Threshold', 'regime_pf_cut_threshold', 'number', null, { helpText: 'Rolling PF <= threshold to drop exposure to probe floor', min: 0.2, max: 2.0, step: 0.05 })}
+                        {renderField('Boost Win Rate Min %', 'regime_wr_boost_pct', 'number', null, { helpText: 'Minimum trailing win rate % required to boost exposure', min: 20, max: 85, step: 5 })}
+                        {renderField('Boost Multiplier', 'regime_boost_multiplier', 'number', null, { helpText: 'Exposure multiplier when rolling PF & WR are hot', min: 1.0, max: 3.0, step: 0.05 })}
+                        {renderField('Cold Probe Multiplier', 'regime_throttle_multiplier', 'number', null, { helpText: 'Reduced probe exposure during cold rolling regimes', min: 0.1, max: 1.0, step: 0.05 })}
+                        {renderField('Max Risk Cap %', 'regime_max_risk_pct', 'number', null, { helpText: 'Hard ceiling on per-trade risk % during hot regime boost', min: 0.1, max: 20.0, step: 0.2 })}
+                      </div>
+                    )}
+
+                    {activeRiskMode === 'fractional_kelly' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 p-4 bg-surface/20 border border-border/20 rounded-xl">
+                        {renderField('Kelly Fraction (f*)', 'kelly_fraction', 'number', null, { helpText: 'Fraction of full Kelly f* = W − (1−W)/R applied (0.25 = Quarter-Kelly, 0.50 = Half-Kelly)', min: 0.05, max: 1.0, step: 0.05 })}
+                        {renderField('Kelly Window (Trades)', 'kelly_window_trades', 'number', null, { helpText: 'Trailing closed trades used to estimate win rate W and payoff ratio R', min: 10, max: 200, step: 5 })}
+                        {renderField('Min Probe Risk %', 'kelly_min_risk_pct', 'number', null, { helpText: 'Floor risk % per trade when Kelly edge is zero or negative', min: 0.05, max: 5.0, step: 0.05 })}
+                        {renderField('Max Risk Cap %', 'kelly_max_risk_pct', 'number', null, { helpText: 'Hard ceiling on per-trade risk % during strong positive Kelly edge', min: 0.5, max: 20.0, step: 0.25 })}
+                      </div>
+                    )}
+
+                    {activeRiskMode !== 'fixed' && (
+                      <div className="flex items-start justify-between gap-3 p-3.5 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all">
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <CollapsibleHelpTitle
+                            title="Scale Max Total Risk Accordingly"
+                            titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
+                            helpText="Scales your Max Total Risk % portfolio ceiling proportionally with the active adaptive multiplier (boosted during hot/recovery runs and tightened during cold cuts, capped at 100%)."
+                          />
+                          <span className="text-[11px] text-dim font-mono tabular-nums">
+                            {scaleMaxTotalRisk
+                              ? `Portfolio cap scales with multiplier from ${baseMaxTotalRisk.toFixed(1)}% base`
+                              : `Portfolio cap remains fixed at ${baseMaxTotalRisk.toFixed(1)}%`}
+                          </span>
+                        </div>
+                        <Toggle
+                          value={scaleMaxTotalRisk}
+                          onChange={(v) => setField('adaptive_scale_max_total_risk', v)}
+                        />
+                      </div>
+                    )}
+
+                    {previewSteps.length > 0 && (
+                      <div className="flex flex-col gap-2 px-3.5 py-2.5 bg-background/40 border border-border/30 rounded-xl">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-dim">
+                          <span className="font-semibold text-text truncate">Risk Exposure Ladder Preview</span>
+                          <span className="font-mono tabular-nums shrink-0">
+                            Base {baseRisk.toFixed(2)}% · Cap {baseMaxTotalRisk.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div
+                          className={cn(
+                            'grid gap-2 font-mono tabular-nums text-[11px]',
+                            previewSteps.length === 3 ? 'grid-cols-3' : 'grid-cols-5',
+                          )}
+                        >
+                          {previewSteps.map((s) => (
+                            <div key={s.label} className="flex flex-col border-t border-border/30 pt-1.5 min-w-0">
+                              <span className="text-dim truncate">{s.label}</span>
+                              <span
+                                className={cn(
+                                  'font-semibold truncate',
+                                  s.state === 'reset'
+                                    ? 'text-red'
+                                    : s.state === 'boost'
+                                      ? 'text-green'
+                                      : s.state === 'throttle'
+                                        ? 'text-amber-400'
+                                        : 'text-text',
+                                )}
+                              >
+                                {s.state === 'reset' ? 'Reset' : `${s.mult.toFixed(2)}x`}
+                              </span>
+                              <span className="text-dim truncate">{s.risk.toFixed(2)}%</span>
+                              <span className="text-[10px] text-dim/80 truncate">Cap {s.maxRisk.toFixed(1)}%</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
+                </SmoothHeightContainer>
               </div>
             </CollapsibleSection>
-            ),
+              );
+            })(),
 
             risk_sl: (
             <CollapsibleSection
@@ -9744,7 +10045,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         </SmoothSwap>
       </div>
 
-      <div className="p-1.5 sm:p-2 border-t border-border bg-surface/95 backdrop-blur-md flex flex-col gap-1.5 sticky bottom-0 shrink-0 z-30">
+      <div className="p-2 sm:p-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-border bg-surface/95 backdrop-blur-md flex flex-col gap-2 sticky bottom-0 shrink-0 z-30">
         {/* Mobile Keyboard Accessory Bar: Prev / Next field stepper + Done dismissal while typing */}
         {isInputFocused && (
           <div className="flex sm:hidden items-center justify-between gap-2 pb-1 border-b border-border/40">
@@ -9774,36 +10075,40 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           </div>
         )}
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          <div className={cn("items-center gap-1.5 shrink-0", isInputFocused ? "hidden sm:flex" : "flex")}>
-             <Btn variant="ghost" onClick={onClose} className="h-9 px-2.5 sm:px-3 text-xs shrink-0">Cancel</Btn>
-             {(isDirty || hasPendingSessionChanges) && <Btn variant="ghost" onClick={resetToLastSaved} className="text-red hover:bg-red/5 h-9 px-2.5 sm:px-3 text-xs shrink-0">Reset</Btn>}
-             <Tooltip content="Copy Configuration to Clipboard">
-               <CopyButton
-                  getValue={() => JSON.stringify(buildConfigToSave(), null, 2)}
-                  className="w-9 h-9 flex items-center justify-center border border-border rounded-lg hover:bg-white/5 transition-all shrink-0"
-               />
-             </Tooltip>
-             <Tooltip content="Paste or Patch Configuration from Clipboard">
-                <Btn
-                  variant="ghost"
-                  onClick={handlePasteConfig}
-                  aria-label="Paste Configuration from Clipboard"
-                  className="w-9 h-9 p-0 flex items-center justify-center border border-border rounded-lg hover:bg-accent/5 hover:border-accent/40 transition-all shrink-0"
-                >
-                  <ClipboardPaste size={14} className="text-dim group-hover:text-accent" />
-                </Btn>
-             </Tooltip>
-             <Tooltip content="Patch Configuration with Partial JSON">
-                <Btn
-                  variant="ghost"
-                  onClick={openPatchOverlay}
-                  aria-label="Patch Configuration with Partial JSON"
-                  className="w-9 h-9 p-0 flex items-center justify-center border border-border rounded-lg hover:bg-accent/5 hover:border-accent/40 transition-all shrink-0"
-                >
-                  <GitMerge size={14} className="text-dim group-hover:text-accent" />
-                </Btn>
-             </Tooltip>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+          <div className={cn("items-center justify-between sm:justify-start gap-1.5 w-full sm:w-auto sm:shrink-0 min-w-0", isInputFocused ? "hidden sm:flex" : "flex")}>
+             <div className="flex items-center gap-1.5 min-w-0">
+               <Btn variant="ghost" onClick={onClose} className="h-9 px-2.5 sm:px-3 text-xs shrink-0">Cancel</Btn>
+               {(isDirty || hasPendingSessionChanges) && <Btn variant="ghost" onClick={resetToLastSaved} className="text-red hover:bg-red/5 h-9 px-2.5 sm:px-3 text-xs shrink-0">Reset</Btn>}
+             </div>
+             <div className="flex items-center gap-1.5 shrink-0">
+               <Tooltip content="Copy Configuration to Clipboard">
+                 <CopyButton
+                    getValue={() => JSON.stringify(buildConfigToSave(), null, 2)}
+                    className="w-9 h-9 flex items-center justify-center border border-border rounded-lg hover:bg-white/5 transition-all shrink-0"
+                 />
+               </Tooltip>
+               <Tooltip content="Paste or Patch Configuration from Clipboard">
+                  <Btn
+                    variant="ghost"
+                    onClick={handlePasteConfig}
+                    aria-label="Paste Configuration from Clipboard"
+                    className="w-9 h-9 p-0 flex items-center justify-center border border-border rounded-lg hover:bg-accent/5 hover:border-accent/40 transition-all shrink-0"
+                  >
+                    <ClipboardPaste size={14} className="text-dim group-hover:text-accent" />
+                  </Btn>
+               </Tooltip>
+               <Tooltip content="Patch Configuration with Partial JSON">
+                  <Btn
+                    variant="ghost"
+                    onClick={openPatchOverlay}
+                    aria-label="Patch Configuration with Partial JSON"
+                    className="w-9 h-9 p-0 flex items-center justify-center border border-border rounded-lg hover:bg-accent/5 hover:border-accent/40 transition-all shrink-0"
+                  >
+                    <GitMerge size={14} className="text-dim group-hover:text-accent" />
+                  </Btn>
+               </Tooltip>
+             </div>
           </div>
           <Btn
             variant="primary"
@@ -9870,7 +10175,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               }
             }}
             className={cn(
-              "flex-1 h-9 py-1.5 px-3 sm:px-4 flex items-center justify-center gap-1.5 text-xs font-bold whitespace-nowrap",
+              "w-full sm:w-auto sm:flex-1 min-w-0 min-h-[40px] sm:h-9 py-2 sm:py-1.5 px-3 sm:px-4 flex items-center justify-center gap-1.5 text-xs font-bold whitespace-nowrap",
               !isEdit && apiStatus?.isBanned && "opacity-50 cursor-not-allowed"
             )}
           >

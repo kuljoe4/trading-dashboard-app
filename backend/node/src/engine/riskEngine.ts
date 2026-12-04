@@ -6,6 +6,7 @@ import { Trade } from '../models/Trade';
 import { v4 as uuid } from 'uuid';
 import { roundEight } from '../lib/math';
 import { ConfigValidationException } from '../lib/exceptions';
+import { evaluateAdaptiveRiskFromHistory, RiskScalingMode, RegimeState } from './adaptive-risk.util';
 
 @Injectable()
 export class RiskEngineService {
@@ -106,7 +107,8 @@ export class RiskEngineService {
     // 1. Static/Dynamic Configuration Checks
     const maxOpenTrades = effectiveMaxOpenTrades;
     const maxOpenTradesPerSymbol = config.max_open_trades_per_symbol ?? 1;
-    const maxTotalRiskPct = config.max_total_risk_pct ?? 5.0;
+    const adaptiveEntryDecision = evaluateAdaptiveRiskFromHistory(config, closedTrades, targetLabel);
+    const maxTotalRiskPct = adaptiveEntryDecision.effectiveMaxTotalRiskPct;
     const totalSlGuardUsdt = config.total_sl_guard_usdt ?? 200.0;
 
     // Global stop loss guard check across ALL strategies for absolute portfolio safety
@@ -127,14 +129,14 @@ export class RiskEngineService {
       return { canEnter: false, reason: `Max open trades for ${symbol} (${maxOpenTradesPerSymbol}) reached for label "${targetLabel}"` };
     }
 
-    const riskPerTrade = prospectiveRiskPct !== undefined ? prospectiveRiskPct : (config.risk_pct_per_trade ?? 1.0);
+    const riskPerTrade = prospectiveRiskPct !== undefined ? prospectiveRiskPct : adaptiveEntryDecision.effectiveRiskPct;
     // BOLT: Fix gating bug where base strategy was gated by global active risks instead of its own
     const slUsed = totalSlUsedForStrategy;
     const totalRiskPct = balance > 0 ? (slUsed / balance) * 100 : 0;
 
     // SRE: Tight Gating. Ensure prospective total risk (current + next entry) does not exceed ceiling.
     if (totalRiskPct + riskPerTrade > maxTotalRiskPct + 0.0001) {
-      const nominalRisk = config.risk_pct_per_trade ?? 1.0;
+      const nominalRisk = adaptiveEntryDecision.effectiveRiskPct;
       const isScaledUp = prospectiveRiskPct !== undefined && prospectiveRiskPct > nominalRisk;
       // Small account exception: if we are scaling up to meet MIN_NOTIONAL, and the unscaled nominal risk would fit within limits,
       // allow the trade so small balances (such as the $14.85 balance in the logs) are not locked out from executing.
@@ -143,7 +145,7 @@ export class RiskEngineService {
       if (!allowScaleException) {
         return {
           canEnter: false,
-          reason: `Risk ceiling reached for label "${targetLabel}": ${totalRiskPct.toFixed(2)}% + ${riskPerTrade.toFixed(2)}% prospective > ${maxTotalRiskPct}% max`
+          reason: `Risk ceiling reached for label "${targetLabel}": ${totalRiskPct.toFixed(2)}% + ${riskPerTrade.toFixed(2)}% prospective > ${maxTotalRiskPct.toFixed(2)}% max`
         };
       } else {
         this.logger.log(`[Risk Engine] Allowing min_notional scaled risk overshoot exception for "${targetLabel}": nominal ${nominalRisk.toFixed(2)}% fits, scaled is ${riskPerTrade.toFixed(2)}%`);
@@ -777,54 +779,40 @@ export class RiskEngineService {
     config: SessionConfig,
     symbol?: string,
     closedTrades: Trade[] = []
-  ): { qty: number; rejected?: boolean; reason?: string; isNominalOvershoot?: boolean; martingaleActive?: boolean; activeMultiplier?: number, consecutiveLosses?: number, martingaleThresholdReset?: boolean } {
+  ): {
+    qty: number;
+    rejected?: boolean;
+    reason?: string;
+    isNominalOvershoot?: boolean;
+    martingaleActive?: boolean;
+    activeMultiplier?: number;
+    consecutiveLosses?: number;
+    martingaleThresholdReset?: boolean;
+    riskScalingMode?: RiskScalingMode;
+    riskMultiplier?: number;
+    riskStep?: number;
+    regimeState?: RegimeState;
+    effectiveMaxTotalRiskPct?: number;
+  } {
     this.logger.debug(`[RiskEngine] ${symbol || 'Trade'} Size Check: Balance=${balance}, Entry=${entryPrice}, SL=${slPrice}, Dist=${Number(Math.abs(entryPrice - slPrice) || 0).toFixed(5)}`);
     if (balance <= 0 || entryPrice <= 0) return { qty: 0 };
 
-    let riskPct = config.risk_pct_per_trade ?? 1.0;
-    let martingaleActive = false;
-    let activeMultiplier = 1.0;
-    let currentConsecutiveLosses = 0;
+    const adaptiveDecision = evaluateAdaptiveRiskFromHistory(config, closedTrades, config.strategy_label);
+    const riskPct = adaptiveDecision.effectiveRiskPct;
+    const martingaleActive = adaptiveDecision.martingaleActive;
+    const activeMultiplier = adaptiveDecision.activeMultiplier;
+    const currentConsecutiveLosses = adaptiveDecision.consecutiveLosses;
+    const isMartingaleThresholdReset = adaptiveDecision.thresholdReset;
 
-    let isMartingaleThresholdReset = false;
-
-    if (config.martingale_enabled) {
-      const strategyLabel = config.strategy_label || 'default';
-      const postResetBehavior = config.martingale_post_reset_behavior || 'wait';
-      currentConsecutiveLosses = 0;
-
-      for (const trade of closedTrades) {
-         if ((trade.strategy_label || 'default') === strategyLabel) {
-            const pnl = Number(trade.pnl) || 0;
-            if (pnl < 0) {
-               if (trade.martingale_threshold_reset && postResetBehavior === 'restart') {
-                  break;
-               }
-               currentConsecutiveLosses++;
-            } else if (pnl > 0) {
-               break;
-            }
-         }
-      }
-
-      if (currentConsecutiveLosses > 0) {
-         const multiplier = config.martingale_multiplier ?? 2.0;
-         const maxSteps = config.martingale_max_steps ?? 3;
-         const resetThreshold = config.martingale_reset_threshold_pct ?? 4.0;
-
-         const steps = Math.min(currentConsecutiveLosses, maxSteps);
-         activeMultiplier = Math.pow(multiplier, steps);
-         const newRiskPct = riskPct * activeMultiplier;
-
-         if (newRiskPct > resetThreshold) {
-            this.logger.warn(`[RiskEngine] Martingale risk ${newRiskPct.toFixed(2)}% exceeds reset threshold ${resetThreshold.toFixed(2)}%. Resetting to base risk ${riskPct}%.`);
-            activeMultiplier = 1.0;
-            isMartingaleThresholdReset = true;
-         } else {
-            riskPct = newRiskPct;
-            martingaleActive = true;
-            this.logger.log(`[RiskEngine] Martingale active: ${currentConsecutiveLosses} consecutive losses. Multiplier=${activeMultiplier.toFixed(2)}x, New Risk=${riskPct.toFixed(2)}%`);
-         }
+    if (adaptiveDecision.mode !== 'fixed') {
+      if (isMartingaleThresholdReset) {
+        this.logger.warn(
+          `[RiskEngine] ${adaptiveDecision.mode} risk exceeded reset threshold ${(config.martingale_reset_threshold_pct ?? 4.0).toFixed(2)}%. Resetting to base risk ${riskPct.toFixed(2)}%.`
+        );
+      } else if (activeMultiplier !== 1.0) {
+        this.logger.log(
+          `[RiskEngine] Adaptive sizing (${adaptiveDecision.mode}/${adaptiveDecision.regimeState}): Multiplier=${activeMultiplier.toFixed(2)}x, Step=${adaptiveDecision.step}, Effective Risk=${riskPct.toFixed(2)}%`
+        );
       }
     }
 
@@ -888,7 +876,19 @@ export class RiskEngineService {
        }
     }
 
-    return { qty, isNominalOvershoot, martingaleActive, activeMultiplier, consecutiveLosses: currentConsecutiveLosses, martingaleThresholdReset: isMartingaleThresholdReset };
+    return {
+      qty,
+      isNominalOvershoot,
+      martingaleActive,
+      activeMultiplier,
+      consecutiveLosses: currentConsecutiveLosses,
+      martingaleThresholdReset: isMartingaleThresholdReset,
+      riskScalingMode: adaptiveDecision.mode,
+      riskMultiplier: activeMultiplier,
+      riskStep: adaptiveDecision.step,
+      regimeState: adaptiveDecision.regimeState,
+      effectiveMaxTotalRiskPct: adaptiveDecision.effectiveMaxTotalRiskPct,
+    };
   }
 
   /**

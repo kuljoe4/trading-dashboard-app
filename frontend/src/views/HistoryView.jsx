@@ -32,6 +32,7 @@ import { History as HistoryIcon, ArrowLeftRight, TrendingUp, TrendingDown, Clock
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const SlSensitivityPanel = lazyWithRetry(() => import('../components/SlSensitivityPanel').then(m => ({ default: m.SlSensitivityPanel })))
+const AdaptiveRiskVisualizer = lazyWithRetry(() => import('../components/AdaptiveRiskVisualizer'))
 
 // Zero-CLS Shimmer Skeleton Loader for analytics charts (no spinner jump)
 export const ChartSkeleton = ({ height = 180 }) => (
@@ -3647,6 +3648,25 @@ export const HistoryView = () => {
                     </React.Suspense>
                   </div>
                 </div>
+
+                {/* 3.35 Adaptive Risk Sizing & Rolling Regime Visualizer (lazy-loaded only when Analytics expanded) */}
+                {Array.isArray(modeTrades) && modeTrades.length >= 2 && (
+                  <React.Suspense fallback={<ChartSkeleton height={340} />}>
+                    <AdaptiveRiskVisualizer
+                      trades={modeTrades}
+                      startingBalance={
+                        lifetimeMode === 'live'
+                          ? (config?.live_starting_balance || 10000)
+                          : lifetimeMode === 'testnet'
+                            ? (config?.testnet_starting_balance || 10000)
+                            : (config?.paper_starting_balance || 10000)
+                      }
+                      initialConfig={config}
+                      contextLabel={`Trade History · ${String(lifetimeMode || 'paper').toUpperCase()}`}
+                      onApplySizing={(patch) => handleApplyBacktestConfig({ ...config, ...patch })}
+                    />
+                  </React.Suspense>
+                )}
 
                 {/* 3.4 SL Sensitivity & Hold Duration vs. Profit Factor (lazy-loaded on demand) */}
                 <div ref={slSensitivityRef}>

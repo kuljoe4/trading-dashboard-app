@@ -10,6 +10,7 @@ import fs from 'fs';
 import { evaluateHtfEmaCrossFromCandles, pickBestRotationCandidate } from './frontend/src/utils/htfEmaCross.js';
 import { applyConfigPatch } from './frontend/src/utils/configPatch.js';
 import { computeMACD, detectMacdDivConvPattern } from './frontend/src/utils/candlestickIndicators.js';
+import { AdaptiveRiskTracker, evaluateAdaptiveRiskFromHistory } from './backend/node/src/engine/adaptive-risk.util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -331,10 +332,30 @@ const state = {
     sl_max_pct: 3,
     trading_mode: 'paper',
     risk_pct_per_trade: 1.0,
+    risk_scaling_mode: 'fixed',
+    adaptive_scale_max_total_risk: true,
     martingale_enabled: false,
     martingale_multiplier: 2.0,
     martingale_reset_threshold_pct: 4.0,
     martingale_max_steps: 3,
+    martingale_post_reset_behavior: 'wait',
+    anti_martingale_multiplier: 1.35,
+    anti_martingale_max_steps: 3,
+    anti_martingale_max_risk_pct: 4.0,
+    cold_throttle_step_factor: 0.75,
+    cold_throttle_min_multiplier: 0.35,
+    cold_throttle_recovery_wins: 2,
+    regime_window_trades: 20,
+    regime_pf_boost_threshold: 1.6,
+    regime_pf_cut_threshold: 1.0,
+    regime_wr_boost_pct: 50,
+    regime_boost_multiplier: 1.35,
+    regime_throttle_multiplier: 0.4,
+    regime_max_risk_pct: 4.0,
+    kelly_fraction: 0.25,
+    kelly_window_trades: 30,
+    kelly_min_risk_pct: 0.25,
+    kelly_max_risk_pct: 4.0,
     max_open_trades: 5,
     max_trades_per_period: 10,
     trades_period_min: 60,
@@ -1531,42 +1552,66 @@ setInterval(() => {
         const tpDist = slDist * (state.config.tp_ratio || 2.0);
         const tpPrice = isLong ? parseFloat((entryPrice + tpDist).toFixed(4)) : parseFloat((entryPrice - tpDist).toFixed(4));
 
-        const riskUsdt = state.balance * ((state.config.risk_pct_per_trade || 1.0) / 100);
-        const qty = parseFloat((riskUsdt / slDist).toFixed(picked.symbol.includes('BTC') ? 3 : picked.symbol.includes('ETH') ? 2 : 1));
+        const adaptiveDecision = evaluateAdaptiveRiskFromHistory(state.config, state.tradeHistory, state.strategyLabel);
+        const activeSlRiskUsdt = state.activeTrades.reduce((sum, t) => sum + (Number(t.risk_usdt) || 0), 0);
+        const riskUsdt = state.balance * ((adaptiveDecision.effectiveRiskPct || 1.0) / 100);
+        const prospectiveTotalRiskPct = state.balance > 0 ? ((activeSlRiskUsdt + riskUsdt) / state.balance) * 100 : 0;
+        const withinTotalRiskCeiling = !(adaptiveDecision.effectiveMaxTotalRiskPct > 0 && prospectiveTotalRiskPct > adaptiveDecision.effectiveMaxTotalRiskPct + 0.0001);
 
-        const newTrade = {
-          id: `trade-${ts}-${Math.random().toString(36).substring(2, 6)}`,
-          sessionId: state.strategyId || 'default-session',
-          symbol: picked.symbol,
-          side: isLong ? 'LONG' : 'SHORT',
-          direction: isLong ? 'long' : 'short',
-          entry_price: entryPrice,
-          current_price: entryPrice,
-          mark_price: entryPrice,
-          last_price: entryPrice,
-          sl_price: slPrice,
-          current_sl: slPrice,
-          initial_sl: slPrice,
-          initial_sl_price: slPrice,
-          tp_price: tpPrice,
-          quantity: qty,
-          pnl: 0,
-          pnl_pct: 0,
-          rr: 0,
-          max_rr: 0,
-          max_rr_achieved: 0,
-          min_rr: 0,
-          min_rr_achieved: 0,
-          status: 'OPEN',
-          strategy_label: state.strategyLabel,
-          timestamp: ts,
-          realized_fee: parseFloat((entryPrice * qty * 0.0004).toFixed(3)),
-          funding_fee: 0,
-        };
+        if (withinTotalRiskCeiling) {
+          const qty = parseFloat((riskUsdt / slDist).toFixed(picked.symbol.includes('BTC') ? 3 : picked.symbol.includes('ETH') ? 2 : 1));
 
-        state.activeTrades.push(newTrade);
-        tradeStateMutated = true;
-        addLog(`Opened ${newTrade.side} position on ${newTrade.symbol} at ${entryPrice} (SL: ${slPrice}, TP: ${tpPrice})`, 'info');
+          const newTrade: any = {
+            id: `trade-${ts}-${Math.random().toString(36).substring(2, 6)}`,
+            sessionId: state.strategyId || 'default-session',
+            symbol: picked.symbol,
+            side: isLong ? 'LONG' : 'SHORT',
+            direction: isLong ? 'long' : 'short',
+            entry_price: entryPrice,
+            current_price: entryPrice,
+            mark_price: entryPrice,
+            last_price: entryPrice,
+            sl_price: slPrice,
+            current_sl: slPrice,
+            initial_sl: slPrice,
+            initial_sl_price: slPrice,
+            tp_price: tpPrice,
+            quantity: qty,
+            initial_risk_usdt: Number(riskUsdt.toFixed(2)),
+            risk_usdt: Number(riskUsdt.toFixed(2)),
+            pnl: 0,
+            pnl_pct: 0,
+            rr: 0,
+            max_rr: 0,
+            max_rr_achieved: 0,
+            min_rr: 0,
+            min_rr_achieved: 0,
+            status: 'OPEN',
+            strategy_label: state.strategyLabel,
+            timestamp: ts,
+            realized_fee: parseFloat((entryPrice * qty * 0.0004).toFixed(3)),
+            funding_fee: 0,
+          };
+
+          if (adaptiveDecision.mode !== 'fixed') {
+            newTrade.risk_scaling_mode = adaptiveDecision.mode;
+            newTrade.risk_multiplier = adaptiveDecision.activeMultiplier;
+            newTrade.risk_step = adaptiveDecision.step;
+            newTrade.regime_state = adaptiveDecision.regimeState;
+            if (adaptiveDecision.martingaleActive) {
+              newTrade.is_martingale = true;
+              newTrade.martingale_multiplier = adaptiveDecision.activeMultiplier;
+              newTrade.martingale_step = adaptiveDecision.step;
+            }
+            if (adaptiveDecision.thresholdReset) {
+              newTrade.martingale_threshold_reset = true;
+            }
+          }
+
+          state.activeTrades.push(newTrade);
+          tradeStateMutated = true;
+          addLog(`Opened ${newTrade.side} position on ${newTrade.symbol} at ${entryPrice} (SL: ${slPrice}, TP: ${tpPrice}${adaptiveDecision.mode !== 'fixed' ? `, Sizing: ${adaptiveDecision.activeMultiplier}x ${adaptiveDecision.mode}` : ''})`, 'info');
+        }
       }
     }
 
@@ -3632,13 +3677,14 @@ async function executeLightweightBacktest(
   let maxDrawdownPct = 0;
   let totalFees = 0;
 
-  const riskPct = Math.min(10, Math.max(0.1, Number(cfg.risk_pct_per_trade) || 1.0));
+  const baseRiskPct = Math.min(10, Math.max(0.1, Number(cfg.risk_pct_per_trade) || 1.0));
   const slPct = Math.min(8, Math.max(0.2, Number(cfg.sl_distance_pct) || 0.8)) / 100;
   const tpRatio = Math.min(10, Math.max(0.5, Number(cfg.tp_ratio) || 2.0));
   const maxOpen = Math.min(10, Math.max(1, Number(cfg.max_open_trades) || 3));
   const entrySide = String(cfg.entry_side || 'both').toLowerCase();
   const useGlobalScanner = body?.useGlobalScanner !== undefined ? Boolean(body.useGlobalScanner) : (cfg.global_scanner_enabled !== false);
   const feeRate = 0.0004;
+  const adaptiveTracker = new AdaptiveRiskTracker({ ...cfg, risk_pct_per_trade: baseRiskPct });
 
   const activePositions = new Map<string, any>();
   const closedTrades: any[] = [];
@@ -3724,8 +3770,16 @@ async function executeLightweightBacktest(
             realized_fee: Number(fee.toFixed(4)),
             rr: Number(rr.toFixed(2)),
             exit_reason: exitReason,
+            risk_scaling_mode: pos.riskScalingMode,
+            risk_multiplier: pos.riskMultiplier,
+            risk_step: pos.riskStep,
+            regime_state: pos.regimeState,
+            martingale_multiplier: pos.riskMultiplier && pos.riskMultiplier !== 1 ? pos.riskMultiplier : undefined,
+            martingale_step: pos.riskStep || undefined,
+            martingale_threshold_reset: pos.martingaleThresholdReset || undefined,
             candles: sampleTradeCandles(candles, sliceStart, sliceEnd, 60),
           });
+          adaptiveTracker.recordClosedTrade(netPnl, rr, pos.martingaleThresholdReset);
           activePositions.delete(sym);
         } else {
           unrealized += pos.direction === 'LONG' ? (c.close - pos.entryPrice) * pos.qty : (pos.entryPrice - c.close) * pos.qty;
@@ -3747,12 +3801,19 @@ async function executeLightweightBacktest(
         const crossDn = gatePass && prevFast >= prevSlow && fastMa < slowMa && (entrySide === 'both' || entrySide === 'short');
 
         if (crossUp || crossDn) {
+          const decision = adaptiveTracker.getNextDecision();
+          const riskUsdt = Math.max(1, balance * (decision.effectiveRiskPct / 100));
+          let openSlRiskUsdt = 0;
+          for (const openPos of activePositions.values()) openSlRiskUsdt += openPos.riskUsdt || 0;
+          const totalRiskPctIfOpened = balance > 0 ? ((openSlRiskUsdt + riskUsdt) / balance) * 100 : 0;
+          if (decision.effectiveMaxTotalRiskPct > 0 && totalRiskPctIfOpened > decision.effectiveMaxTotalRiskPct + 0.0001) {
+            continue;
+          }
           const direction = crossUp ? 'LONG' : 'SHORT';
           const entryPrice = c.close;
           const slDist = Math.max(1e-6, entryPrice * slPct);
           const sl = Number((direction === 'LONG' ? entryPrice - slDist : entryPrice + slDist).toFixed(entryPrice >= 100 ? 2 : 4));
           const tp = Number((direction === 'LONG' ? entryPrice + slDist * tpRatio : entryPrice - slDist * tpRatio).toFixed(entryPrice >= 100 ? 2 : 4));
-          const riskUsdt = Math.max(1, balance * (riskPct / 100));
           const qty = riskUsdt / slDist;
           activePositions.set(sym, {
             id: `bt-${sym}-${i}`,
@@ -3764,6 +3825,11 @@ async function executeLightweightBacktest(
             tp,
             qty,
             riskUsdt,
+            riskScalingMode: decision.mode !== 'fixed' ? decision.mode : undefined,
+            riskMultiplier: decision.activeMultiplier,
+            riskStep: decision.step,
+            regimeState: decision.regimeState,
+            martingaleThresholdReset: decision.thresholdReset,
           });
         }
       }

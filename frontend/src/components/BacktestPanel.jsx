@@ -13,10 +13,13 @@ import { SkeletonBlock } from './ui/Skeletons'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { formatSignalLabel } from '../utils/strategyDiagnostics.js'
 import { extractHtfEmaCross, formatHtfCrossCompact } from '../utils/htfEmaCross'
+import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, Search,
   Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info
 } from 'lucide-react'
+
+const AdaptiveRiskVisualizer = lazyWithRetry(() => import('./AdaptiveRiskVisualizer'))
 
 const TOP_DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT']
 
@@ -1255,6 +1258,19 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               <EquityCurve data={equityCurveData} height={220} />
             </div>
           </div>
+
+          {/* Synced 3-Panel Adaptive Risk Sizing & Rolling Regime Visualizer (Lazy-Loaded) */}
+          {Array.isArray(results.trades) && results.trades.length >= 2 && (
+            <React.Suspense fallback={<SkeletonBlock height={340} className="rounded-2xl" />}>
+              <AdaptiveRiskVisualizer
+                trades={results.trades}
+                startingBalance={results.startingBalance || 10000}
+                initialConfig={targetStrategyConfig}
+                contextLabel={`Backtest · ${targetStrategyConfig.strategy_label || 'Strategy'}`}
+                onApplySizing={onApplyConfig ? (patch) => onApplyConfig({ ...targetStrategyConfig, ...patch }) : null}
+              />
+            </React.Suspense>
+          )}
 
           {/* Symbol Performance Breakdown */}
           {results.symbolPerformance && results.symbolPerformance.length > 0 && (

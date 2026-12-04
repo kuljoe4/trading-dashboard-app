@@ -689,6 +689,15 @@ export class SessionConfig {
   @IsOptional()
   max_total_risk_pct?: number = CONFIG_LIMITS.MAX_TOTAL_RISK_DEFAULT;
 
+  @IsString()
+  @IsIn(['fixed', 'martingale', 'anti_martingale', 'cold_throttle', 'regime_scaler', 'fractional_kelly'])
+  @IsOptional()
+  risk_scaling_mode?: 'fixed' | 'martingale' | 'anti_martingale' | 'cold_throttle' | 'regime_scaler' | 'fractional_kelly' = 'fixed';
+
+  @IsBoolean()
+  @IsOptional()
+  adaptive_scale_max_total_risk?: boolean = true;
+
   @IsBoolean()
   @IsOptional()
   martingale_enabled?: boolean = false;
@@ -715,6 +724,112 @@ export class SessionConfig {
   @IsIn(['restart', 'wait'])
   @IsOptional()
   martingale_post_reset_behavior?: 'restart' | 'wait' = 'wait';
+
+  // Anti-Martingale (Win-Streak Compounding)
+  @IsNumber()
+  @Min(1.05)
+  @Max(3.0)
+  @IsOptional()
+  anti_martingale_multiplier?: number = 1.35;
+
+  @IsNumber()
+  @Min(1)
+  @Max(10)
+  @IsOptional()
+  anti_martingale_max_steps?: number = 3;
+
+  @IsNumber()
+  @Min(CONFIG_LIMITS.RISK_PER_TRADE_MIN)
+  @Max(20.0)
+  @IsOptional()
+  anti_martingale_max_risk_pct?: number = 4.0;
+
+  // Cold-Streak Throttle (Loss De-Escalation)
+  @IsNumber()
+  @Min(0.3)
+  @Max(0.95)
+  @IsOptional()
+  cold_throttle_step_factor?: number = 0.75;
+
+  @IsNumber()
+  @Min(0.1)
+  @Max(0.95)
+  @IsOptional()
+  cold_throttle_min_multiplier?: number = 0.35;
+
+  @IsNumber()
+  @Min(1)
+  @Max(5)
+  @IsOptional()
+  cold_throttle_recovery_wins?: number = 2;
+
+  // Rolling PF & Win Rate Regime Scaler
+  @IsNumber()
+  @Min(5)
+  @Max(100)
+  @IsOptional()
+  regime_window_trades?: number = 20;
+
+  @IsNumber()
+  @Min(1.0)
+  @Max(5.0)
+  @IsOptional()
+  regime_pf_boost_threshold?: number = 1.6;
+
+  @IsNumber()
+  @Min(0.2)
+  @Max(2.0)
+  @IsOptional()
+  regime_pf_cut_threshold?: number = 1.0;
+
+  @IsNumber()
+  @Min(20)
+  @Max(85)
+  @IsOptional()
+  regime_wr_boost_pct?: number = 50;
+
+  @IsNumber()
+  @Min(1.0)
+  @Max(3.0)
+  @IsOptional()
+  regime_boost_multiplier?: number = 1.35;
+
+  @IsNumber()
+  @Min(0.1)
+  @Max(1.0)
+  @IsOptional()
+  regime_throttle_multiplier?: number = 0.4;
+
+  @IsNumber()
+  @Min(CONFIG_LIMITS.RISK_PER_TRADE_MIN)
+  @Max(20.0)
+  @IsOptional()
+  regime_max_risk_pct?: number = 4.0;
+
+  // Fractional Kelly Criterion Sizing
+  @IsNumber()
+  @Min(0.05)
+  @Max(1.0)
+  @IsOptional()
+  kelly_fraction?: number = 0.25;
+
+  @IsNumber()
+  @Min(10)
+  @Max(200)
+  @IsOptional()
+  kelly_window_trades?: number = 30;
+
+  @IsNumber()
+  @Min(0.05)
+  @Max(5.0)
+  @IsOptional()
+  kelly_min_risk_pct?: number = 0.25;
+
+  @IsNumber()
+  @Min(0.5)
+  @Max(20.0)
+  @IsOptional()
+  kelly_max_risk_pct?: number = 4.0;
 
   @IsNumber()
   @Min(0)

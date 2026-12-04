@@ -2952,8 +2952,8 @@ export const HistoryView = () => {
     )}>
         <ViewHeader
           icon={activeViewTab === 'backtest' ? BarChart3 : HistoryIcon}
-          title={activeViewTab === 'backtest' ? "Strategy Backtest Engine" : "Trade History"}
-          subTitle={activeViewTab === 'backtest' ? "Multi-strategy resolution & historical simulation" : "Verified records of closed sessions & positions"}
+          title={activeViewTab === 'backtest' ? "Backtest" : "Trade History"}
+          subTitle={activeViewTab === 'backtest' ? "Simulate any strategy on historical market candles" : "Verified records of closed sessions & positions"}
           backAction={() => window.location.hash = '#/'}
           hideMetricsNumbers
           mobileOneRow

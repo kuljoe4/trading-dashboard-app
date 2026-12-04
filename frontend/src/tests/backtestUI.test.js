@@ -1,6 +1,12 @@
 import test, { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createSessionAPI, sanitizeSessionConfig } from '../api/client.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 describe('Backtest API & UI Integration', () => {
   it('correctly creates backtest API request with sanitized config payload', async () => {
@@ -72,4 +78,34 @@ describe('Backtest API & UI Integration', () => {
     assert.equal(sanitized.risk_pct_per_trade, 2.0);
     assert.equal(sanitized.invalidKey, undefined);
   });
+
+  it('uses SymbolCatalogPicker, mobile-safe 3-step layout, and human-readable signal labels in BacktestPanel', () => {
+    const panelSrc = fs.readFileSync(path.resolve(__dirname, '../components/BacktestPanel.jsx'), 'utf8');
+    const historySrc = fs.readFileSync(path.resolve(__dirname, '../views/HistoryView.jsx'), 'utf8');
+
+    assert.ok(
+      panelSrc.includes("import { SymbolCatalogPicker } from './SymbolCatalogPicker'") &&
+      panelSrc.includes('<SymbolCatalogPicker'),
+      'BacktestPanel must embed SymbolCatalogPicker so users select pairs just like Static Watchlist'
+    );
+    assert.ok(
+      panelSrc.includes('1. Choose Strategy') &&
+      panelSrc.includes('2. Select Pairs to Test') &&
+      panelSrc.includes('3. Simulation Settings'),
+      'BacktestPanel must present a clear 3-step configuration workflow'
+    );
+    assert.ok(
+      panelSrc.includes('grid grid-cols-3 sm:inline-flex'),
+      'BacktestPanel strategy source switcher must use a 3-column mobile grid to prevent horizontal overflow'
+    );
+    assert.ok(
+      panelSrc.includes('formatSignalLabel'),
+      'BacktestPanel must format internal signal keys into human-readable labels'
+    );
+    assert.ok(
+      !historySrc.includes('title={activeViewTab === \'backtest\' ? "Strategy Backtest Engine"'),
+      'HistoryView should use a concise Backtest title so mobile ViewHeader does not truncate to STR...'
+    );
+  });
 });
+

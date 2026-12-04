@@ -1487,6 +1487,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       syncRetryTimeout = null;
     }
 
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const isHiddenBg = typeof document !== 'undefined' && document.hidden;
+    if (isOffline || (retryCount > 0 && (isHiddenBg || get().isThrottled))) {
+      set({ isSyncing: false, isSyncingOnResume: false });
+      return;
+    }
+
     const reqGen = engineGeneration;
     const reqEngine = getSelectedEngine();
 
@@ -1497,7 +1504,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const prevStrategyId = prevSt.strategyId;
         const prevActiveTradeCount = (prevSt.activeTrades || []).length;
 
-        const res = await sessionAPI.status();
+        const res = await sessionAPI.status({ timeout: 25000 });
         if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
 
         const running = !!res.data.running;
@@ -1564,7 +1571,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       } catch (e) {
         if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
         // SRE P3: Reset syncing feedback states if request was aborted
-        if (e.code === 'ERR_CANCELED') {
+        if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') {
           set({ isSyncing: false, isSyncingOnResume: false });
           return;
         }
@@ -1572,6 +1579,21 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         // SRE: Do not endlessly retry on 4xx client errors (401, 403, 404, 451)
         const httpStatus = e?.response?.status;
         if (httpStatus >= 400 && httpStatus < 500) {
+          set({ isSyncing: false, isSyncingOnResume: false });
+          return;
+        }
+
+        const isTransientNetworkOrTimeout =
+          e?.code === 'ECONNABORTED' ||
+          e?.code === 'ETIMEDOUT' ||
+          e?.code === 'ERR_NETWORK' ||
+          /timeout/i.test(String(e?.message || ''));
+
+        const nowOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        const nowBackgrounded = (typeof document !== 'undefined' && document.hidden) || get().isThrottled;
+
+        if (nowOffline || nowBackgrounded) {
+          console.warn('[Store] Sync paused while offline/backgrounded:', e?.message || e);
           set({ isSyncing: false, isSyncingOnResume: false });
           return;
         }
@@ -1586,7 +1608,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             get().sync(retryCount + 1, options);
           }, jitteredDelay);
         } else {
-          console.error("Manual sync failed", e);
+          if (isTransientNetworkOrTimeout) {
+            console.warn('[Store] Sync timed out after retries; waiting for next connection/resume event:', e?.message || e);
+          } else {
+            console.error("Manual sync failed", e);
+          }
           set({ isSyncing: false, isSyncingOnResume: false });
         }
       } finally {

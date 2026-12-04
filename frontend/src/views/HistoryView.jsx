@@ -2958,21 +2958,21 @@ export const HistoryView = () => {
           hideMetricsNumbers
           mobileOneRow
         >
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="flex items-center gap-1 bg-surface border border-border/50 p-0.5 rounded-xl">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex items-center gap-0.5 sm:gap-1 bg-surface border border-border/50 p-0.5 rounded-xl">
               <button
                 type="button"
                 onClick={() => setActiveViewTab('history')}
                 className={cn(
-                  "relative overflow-hidden h-7 px-2.5 sm:px-3 rounded-lg text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1.5",
+                  "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
                   activeViewTab === 'history' ? "text-white" : "text-dim hover:text-text"
                 )}
               >
                 {activeViewTab === 'history' && (
                   <MotionSegmentedPill layoutId="history-view-tab" className="rounded-lg bg-accent shadow-xs z-0" />
                 )}
-                <span className="relative z-10 flex items-center gap-1.5">
-                  <HistoryIcon size={13} />
+                <span className="relative z-10 flex items-center gap-1 sm:gap-1.5">
+                  <HistoryIcon size={13} className="hidden sm:inline shrink-0" />
                   <span>Records</span>
                 </span>
               </button>
@@ -2980,15 +2980,15 @@ export const HistoryView = () => {
                 type="button"
                 onClick={() => setActiveViewTab('backtest')}
                 className={cn(
-                  "relative overflow-hidden h-7 px-2.5 sm:px-3 rounded-lg text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1.5",
+                  "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
                   activeViewTab === 'backtest' ? "text-white" : "text-dim hover:text-text"
                 )}
               >
                 {activeViewTab === 'backtest' && (
                   <MotionSegmentedPill layoutId="history-view-tab" className="rounded-lg bg-accent shadow-xs z-0" />
                 )}
-                <span className="relative z-10 flex items-center gap-1.5">
-                  <BarChart3 size={13} />
+                <span className="relative z-10 flex items-center gap-1 sm:gap-1.5">
+                  <BarChart3 size={13} className="hidden sm:inline shrink-0" />
                   <span>Backtest</span>
                 </span>
               </button>

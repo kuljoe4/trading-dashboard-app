@@ -9,7 +9,7 @@ import { SymbolCatalogPicker } from './SymbolCatalogPicker'
 import {
   StatCard, cn, Tooltip, CandlestickChart
 } from './ui/primitives'
-import { SkeletonBlock, BacktestResultsSkeleton } from './ui/Skeletons'
+import { SkeletonBlock } from './ui/Skeletons'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { formatSignalLabel } from '../utils/strategyDiagnostics.js'
 import { extractHtfEmaCross, formatHtfCrossCompact } from '../utils/htfEmaCross'
@@ -20,12 +20,22 @@ import {
 
 const TOP_DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT']
 
+const TRADE_PAGE_SIZE = 40
+
+const fmtPrice = (p) => {
+  const n = Number(p)
+  if (!Number.isFinite(n) || n === 0) return '$0'
+  const abs = Math.abs(n)
+  if (abs >= 1000) return `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  if (abs >= 1) return `$${Number(n.toFixed(4))}`
+  // Strip IEEE-754 trailing artifacts like 0.06049000000000001 -> 0.06049
+  return `$${Number(n.toPrecision(5))}`
+}
+
 const formatPriceCompact = (p) => {
   const n = Number(p || 0)
   if (!n || n <= 0) return null
-  if (n >= 1000) return `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
-  if (n >= 1) return `$${n.toFixed(2)}`
-  return `$${n.toPrecision(4)}`
+  return fmtPrice(n)
 }
 
 const formatSideLabel = (side) => {
@@ -89,12 +99,46 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
   // Execution & Output State
   const [isExecuting, setIsExecuting] = useState(false)
+  const [liveProgress, setLiveProgress] = useState(null)
   const [results, setResults] = useState(null)
   const [executionErr, setExecutionErr] = useState(null)
   const [tradeFilter, setTradeFilter] = useState('all') // 'all' | 'win' | 'loss'
   const [searchQuery, setSearchQuery] = useState('')
+  const [visibleTradeCount, setVisibleTradeCount] = useState(TRADE_PAGE_SIZE)
   const [selectedTradeForChart, setSelectedTradeForChart] = useState(null)
   const [pinningSymbol, setPinningSymbol] = useState(null)
+
+  const abortControllerRef = useRef(null)
+  const pendingProgressRef = useRef(null)
+  const progressRafRef = useRef(null)
+
+  const flushProgressFrame = useCallback(() => {
+    progressRafRef.current = null
+    if (!pendingProgressRef.current) return
+    setLiveProgress(pendingProgressRef.current)
+    pendingProgressRef.current = null
+  }, [])
+
+  const scheduleProgressUpdate = useCallback((frame) => {
+    pendingProgressRef.current = frame
+    // Skip visual DOM commits when tab is hidden; latest frame commits when visible or complete
+    if (typeof document !== 'undefined' && document.hidden) return
+    if (progressRafRef.current !== null) return
+    progressRafRef.current = requestAnimationFrame(flushProgressFrame)
+  }, [flushProgressFrame])
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+        abortControllerRef.current = null
+      }
+      if (progressRafRef.current !== null) {
+        cancelAnimationFrame(progressRafRef.current)
+        progressRafRef.current = null
+      }
+    }
+  }, [])
 
   // Fetch presets on mount
   useEffect(() => {
@@ -279,15 +323,42 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     }
   }, [importBulkToWatchlist])
 
-  // Execute Backtest
+  const handleCancelBacktest = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+  }, [])
+
+  // Execute Backtest with real-time NDJSON streaming progress (falls back cleanly to standard POST)
   const handleRunBacktest = useCallback(async () => {
     if (selectedSymbols.length === 0) {
       setExecutionErr('Select at least one pair in Step 2 before running a backtest.')
       return
     }
 
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+    }
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
     setIsExecuting(true)
     setExecutionErr(null)
+    setLiveProgress({
+      phase: 'fetching',
+      pct: 2,
+      symbol: selectedSymbols[0],
+      symbolsDone: 0,
+      symbolsTotal: selectedSymbols.length,
+      barsProcessed: 0,
+      barsTotal: 0,
+      tradesClosed: 0,
+      openPositions: 0,
+      runningPnl: 0,
+      elapsedMs: 0,
+      etaMs: null,
+    })
 
     try {
       const effectiveConfig = {
@@ -310,8 +381,15 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         payload.variantIndex = selectedVariantIndex
       }
 
-      const response = await sessionAPI.backtest(payload)
-      const data = response.data
+      const data = typeof sessionAPI.backtestStream === 'function'
+        ? await sessionAPI.backtestStream(payload, {
+            signal: controller.signal,
+            onProgress: scheduleProgressUpdate,
+          })
+        : (await sessionAPI.backtest(payload, { signal: controller.signal })).data
+
+      if (controller.signal.aborted) return
+
       setResults(data)
       setSelectedTradeForChart(null)
 
@@ -321,6 +399,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         message: `Simulated ${data.totalTrades} trades across ${selectedSymbols.length} pair${selectedSymbols.length === 1 ? '' : 's'} over ${formatDurationLabel(days)}.`
       })
     } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
+        setExecutionErr(null)
+        return
+      }
       const msg = err?.response?.data?.message || err.message || 'Backtest execution failed'
       setExecutionErr(msg)
       addAlert({
@@ -329,7 +411,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         message: msg
       })
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+      }
+      if (progressRafRef.current !== null) {
+        cancelAnimationFrame(progressRafRef.current)
+        progressRafRef.current = null
+      }
+      pendingProgressRef.current = null
       setIsExecuting(false)
+      setLiveProgress(null)
     }
   }, [
     targetStrategyConfig,
@@ -342,6 +433,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     selectedPresetName,
     selectedVariantIndex,
     addAlert,
+    scheduleProgressUpdate,
   ])
 
   // Format date helper
@@ -398,23 +490,61 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     return result
   }
 
-  // Filter closed trades
-  const filteredTrades = useMemo(() => {
-    if (!results || !Array.isArray(results.trades)) return []
-    let list = results.trades
-    if (tradeFilter === 'win') list = list.filter((t) => t.pnl > 0)
-    else if (tradeFilter === 'loss') list = list.filter((t) => t.pnl <= 0)
+  // Reset pagination window when filter, search, or results change
+  useEffect(() => {
+    setVisibleTradeCount(TRADE_PAGE_SIZE)
+  }, [tradeFilter, searchQuery, results])
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase()
-      list = list.filter((t) =>
-        t.symbol?.toLowerCase().includes(q) ||
-        t.exit_reason?.toLowerCase().includes(q) ||
-        t.direction?.toLowerCase().includes(q)
-      )
+  // Single-pass search filter + search-scoped counts so All/Wins/Losses tabs match active query
+  const { searchMatchedTrades, searchWinCount, searchLossCount } = useMemo(() => {
+    const raw = Array.isArray(results?.trades) ? results.trades : []
+    const q = searchQuery.trim().toLowerCase()
+    const matched = []
+    let wins = 0
+    let losses = 0
+    for (let i = 0; i < raw.length; i++) {
+      const t = raw[i]
+      if (q) {
+        const hit =
+          t.symbol?.toLowerCase().includes(q) ||
+          t.exit_reason?.toLowerCase().includes(q) ||
+          t.direction?.toLowerCase().includes(q)
+        if (!hit) continue
+      }
+      matched.push(t)
+      if (t.pnl > 0) wins++
+      else losses++
     }
-    return list
-  }, [results, tradeFilter, searchQuery])
+    return { searchMatchedTrades: matched, searchWinCount: wins, searchLossCount: losses }
+  }, [results?.trades, searchQuery])
+
+  // Filter closed trades by win/loss tab
+  const filteredTrades = useMemo(() => {
+    if (tradeFilter === 'win') return searchMatchedTrades.filter((t) => t.pnl > 0)
+    if (tradeFilter === 'loss') return searchMatchedTrades.filter((t) => t.pnl <= 0)
+    return searchMatchedTrades
+  }, [searchMatchedTrades, tradeFilter])
+
+  const visibleTrades = useMemo(
+    () => filteredTrades.slice(0, visibleTradeCount),
+    [filteredTrades, visibleTradeCount]
+  )
+
+  // Memoize EquityCurve series so typing in search/filter never recomputes the SVG chart
+  const equityCurveData = useMemo(() => {
+    if (!Array.isArray(results?.equityCurve) || results.equityCurve.length === 0) return []
+    const startBal = Number(results.startingBalance) || 0
+    return results.equityCurve.map((p) => ({ ts: p.timestamp, pnl: p.balance - startBal }))
+  }, [results?.equityCurve, results?.startingBalance])
+
+  const recommendedPairCount = useMemo(() => {
+    if (!Array.isArray(results?.symbolPerformance)) return 0
+    let count = 0
+    for (const s of results.symbolPerformance) {
+      if (s.isRecommended) count++
+    }
+    return count
+  }, [results?.symbolPerformance])
 
   const variantsCount = config?.strategy_variants?.length || 0
   const recommendedUnpinned = useMemo(() => {
@@ -942,7 +1072,82 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
       {/* Results Workspace View */}
       {isExecuting ? (
-        <BacktestResultsSkeleton />
+        /* Lightweight Real-Time Streaming Progress Card (GPU-composited scaleX, RAF-throttled) */
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-surface border border-accent/35 rounded-2xl p-4 sm:p-5 flex flex-col gap-4 min-w-0 overflow-hidden"
+        >
+            <div className="flex items-start justify-between gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <RefreshCw size={16} className="text-accent animate-spin shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-text truncate">
+                    {liveProgress?.phase === 'fetching'
+                      ? `Loading historical candles${liveProgress?.symbol ? ` · ${liveProgress.symbol}` : ''}`
+                      : liveProgress?.phase === 'finalizing'
+                        ? 'Finalizing performance metrics…'
+                        : 'Simulating strategy across candles…'}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-dim mt-0.5">
+                    {liveProgress?.elapsedMs ? `${(liveProgress.elapsedMs / 1000).toFixed(1)}s elapsed` : 'Starting…'}
+                    {liveProgress?.etaMs != null && liveProgress.etaMs > 400 ? ` · ~${Math.max(1, Math.ceil(liveProgress.etaMs / 1000))}s left` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-sm font-mono font-bold tabular-nums text-accent">
+                  {Math.min(100, Math.max(0, Number(liveProgress?.pct) || 0))}%
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCancelBacktest}
+                  className="min-h-[30px] px-2.5 py-1 rounded-lg border border-border/70 bg-background/60 text-xs font-semibold text-dim hover:text-red hover:border-red/40 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+
+            {/* Compositor-only Progress Bar (zero layout reflows) */}
+            <div className="w-full h-2 rounded-full bg-background/80 border border-border/40 overflow-hidden">
+              <div
+                className="h-full w-full bg-accent origin-left will-change-transform transition-transform duration-150 ease-out"
+                style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, (Number(liveProgress?.pct) || 2) / 100))})` }}
+              />
+            </div>
+
+            {/* Compact Live Counters */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums">
+              <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
+                <div className="text-[10px] font-sans text-dim">Pairs</div>
+                <div className="font-semibold text-text truncate mt-0.5">
+                  {liveProgress?.symbolsDone ?? 0} / {liveProgress?.symbolsTotal ?? selectedSymbols.length}
+                </div>
+              </div>
+              <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
+                <div className="text-[10px] font-sans text-dim">Candles Processed</div>
+                <div className="font-semibold text-text truncate mt-0.5">
+                  {(liveProgress?.barsProcessed ?? 0).toLocaleString()}
+                  {liveProgress?.barsTotal ? ` / ${liveProgress.barsTotal.toLocaleString()}` : ''}
+                </div>
+              </div>
+              <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
+                <div className="text-[10px] font-sans text-dim">Trades Found</div>
+                <div className="font-semibold text-text truncate mt-0.5">
+                  {liveProgress?.tradesClosed ?? 0} closed
+                  {liveProgress?.openPositions ? ` · ${liveProgress.openPositions} open` : ''}
+                </div>
+              </div>
+              <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
+                <div className="text-[10px] font-sans text-dim">Running P&L</div>
+                <div className={cn('font-semibold truncate mt-0.5', pnlClass(liveProgress?.runningPnl || 0))}>
+                  {fmtUSD(liveProgress?.runningPnl || 0)}
+                </div>
+              </div>
+            </div>
+          </div>
       ) : results && (
         <motion.div
           initial={{ opacity: 0, y: 6 }}
@@ -1013,7 +1218,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </div>
             </Tooltip>
             <Tooltip content="Simulation runtime and estimated exchange fees deducted across all trades.">
-              <div className="h-full">
+              <div className="h-full col-span-2 md:col-span-2 lg:col-span-1">
                 <StatCard
                   label="Fees & Speed"
                   value={`${results.executionTimeMs}ms`}
@@ -1025,7 +1230,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           </div>
 
           {/* Equity Curve & Drawdown Chart */}
-          <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0">
+          <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0 overflow-hidden">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
               <div className="flex flex-col gap-0.5 min-w-0">
                 <h3 className="text-sm font-semibold text-text">Equity Curve</h3>
@@ -1046,19 +1251,19 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               )}
             </div>
 
-            <div className="h-[220px] w-full pt-1 min-w-0">
-              <EquityCurve data={results.equityCurve?.map((p) => ({ ts: p.timestamp, pnl: p.balance - results.startingBalance })) || []} height={220} />
+            <div className="w-full pt-1 min-w-0">
+              <EquityCurve data={equityCurveData} height={220} />
             </div>
           </div>
 
           {/* Symbol Performance Breakdown */}
           {results.symbolPerformance && results.symbolPerformance.length > 0 && (
-            <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0">
+            <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0 overflow-hidden">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
                 <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-text">Performance by Pair</h3>
                   <p className="text-xs text-dim font-mono tabular-nums mt-0.5">
-                    {results.symbolPerformance.filter((s) => s.isRecommended).length} of {results.symbolPerformance.length} pair{results.symbolPerformance.length === 1 ? '' : 's'} recommended
+                    {recommendedPairCount} of {results.symbolPerformance.length} pair{results.symbolPerformance.length === 1 ? '' : 's'} recommended
                   </p>
                 </div>
 
@@ -1075,7 +1280,52 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 )}
               </div>
 
-              <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
+              {/* Mobile Compact Pair Cards (zero horizontal scrolling) */}
+              <div className="flex flex-col gap-2 sm:hidden">
+                {results.symbolPerformance.map((sym) => {
+                  const alreadyPinned = activeWatchlistSet.has(sym.symbol)
+                  return (
+                    <div
+                      key={sym.symbol}
+                      className="rounded-xl border border-border/50 bg-background/45 p-3 flex flex-col gap-2 min-w-0"
+                    >
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-mono font-bold text-text truncate">{sym.symbol}</span>
+                          {sym.isRecommended ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-green shrink-0">
+                              <CheckCircle2 size={11} /> Top Pick
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-dim shrink-0">Weak</span>
+                          )}
+                        </div>
+                        <span className={cn('text-xs font-mono font-bold tabular-nums shrink-0', pnlClass(sym.totalPnl))}>
+                          {fmtUSD(sym.totalPnl)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-dim">
+                        <span>{sym.totalTrades} trades · {sym.winRate}% WR · {sym.profitFactor} PF</span>
+                        {alreadyPinned ? (
+                          <span className="font-sans text-[11px] text-dim">In Watchlist</span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={pinningSymbol !== null}
+                            onClick={() => handlePinSymbolsToWatchlist([sym.symbol])}
+                            className="font-sans px-2 py-0.5 rounded-md border border-border/70 bg-surface text-text text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                          >
+                            {pinningSymbol === sym.symbol ? 'Pinning…' : '+ Pin'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden sm:block overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono min-w-[520px]">
                   <thead>
                     <tr className="border-b border-border/50 text-dim text-[11px] font-sans font-semibold">
@@ -1133,7 +1383,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           )}
 
           {/* Trade Log View & Candlestick Modal */}
-          <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0">
+          <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0 overflow-hidden">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
               <div className="flex items-baseline gap-2 min-w-0">
                 <h3 className="text-sm font-semibold text-text">Simulated Trade Log</h3>
@@ -1152,8 +1402,18 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Filter pair or exit..."
                     aria-label="Filter simulated trades"
-                    className="w-full min-h-[36px] sm:min-h-[32px] bg-background/60 border border-border/60 rounded-lg pl-8 pr-3 py-1 text-xs font-mono text-text placeholder:text-dim/60 focus:border-accent focus-visible:outline-none"
+                    className="w-full min-h-[36px] sm:min-h-[32px] bg-background/60 border border-border/60 rounded-lg pl-8 pr-8 py-1 text-xs font-mono text-text placeholder:text-dim/60 focus:border-accent focus-visible:outline-none"
                   />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear trade search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-dim hover:text-text cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-0.5 bg-background/50 border border-border/50 rounded-lg">
@@ -1168,7 +1428,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     {tradeFilter === 'all' && (
                       <MotionSegmentedPill layoutId="backtest-trade-filter" className="rounded-md bg-accent" />
                     )}
-                    <span className="relative z-10">All ({results.trades?.length || 0})</span>
+                    <span className="relative z-10">All ({searchMatchedTrades.length})</span>
                   </button>
                   <button
                     type="button"
@@ -1181,7 +1441,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     {tradeFilter === 'win' && (
                       <MotionSegmentedPill layoutId="backtest-trade-filter" className="rounded-md bg-green" />
                     )}
-                    <span className="relative z-10">Wins ({results.wins ?? 0})</span>
+                    <span className="relative z-10">Wins ({searchWinCount})</span>
                   </button>
                   <button
                     type="button"
@@ -1194,7 +1454,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     {tradeFilter === 'loss' && (
                       <MotionSegmentedPill layoutId="backtest-trade-filter" className="rounded-md bg-red" />
                     )}
-                    <span className="relative z-10">Losses ({results.losses ?? 0})</span>
+                    <span className="relative z-10">Losses ({searchLossCount})</span>
                   </button>
                 </div>
               </div>
@@ -1254,14 +1514,14 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   <div className="flex flex-col gap-1.5 pt-1">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-dim px-1">
                       <span className="tabular-nums">
-                        Entry ${selectedTradeForChart.entry_price} · Exit ${selectedTradeForChart.exit_price}
+                        Entry {fmtPrice(selectedTradeForChart.entry_price)} · Exit {fmtPrice(selectedTradeForChart.exit_price)}
                       </span>
                       <span className="text-accent font-semibold tabular-nums">
                         R:R Achieved: {selectedTradeForChart.rr > 0 ? `+${selectedTradeForChart.rr}R` : `${selectedTradeForChart.rr}R`}
                       </span>
                     </div>
 
-                    <div className="h-[200px] w-full bg-background border border-border/40 rounded-xl p-2 relative">
+                    <div className="h-[200px] w-full bg-background border border-border/40 rounded-xl p-2 relative overflow-hidden">
                       <CandlestickChart
                         data={getTradeCandles(selectedTradeForChart)}
                         height={180}
@@ -1273,13 +1533,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                             time: selectedTradeForChart.entry_ts,
                             price: selectedTradeForChart.entry_price,
                             type: selectedTradeForChart.direction === 'LONG' ? 'BUY' : 'SELL',
-                            label: `Entry $${selectedTradeForChart.entry_price}`
+                            label: `Entry ${fmtPrice(selectedTradeForChart.entry_price)}`
                           },
                           {
                             time: selectedTradeForChart.exit_ts,
                             price: selectedTradeForChart.exit_price,
                             type: selectedTradeForChart.pnl >= 0 ? 'TP' : 'SL',
-                            label: `Exit $${selectedTradeForChart.exit_price}`
+                            label: `Exit ${fmtPrice(selectedTradeForChart.exit_price)}`
                           }
                         ]}
                       />
@@ -1294,103 +1554,203 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 No trades match the selected filter or search query.
               </div>
             ) : (
-              <div className="overflow-x-auto max-h-[460px] overflow-y-auto -mx-4 px-4 sm:mx-0 sm:px-0">
-                <table className="w-full text-left text-xs font-mono min-w-[760px]">
-                  <thead className="sticky top-0 bg-surface border-b border-border/50 text-dim text-[11px] font-sans font-semibold z-10">
-                    <tr>
-                      <th className="py-2.5 pr-3">Pair</th>
-                      <th className="py-2.5 px-3">Side</th>
-                      <th className="py-2.5 px-3">Entry Time</th>
-                      <th className="py-2.5 px-3 text-right">Entry</th>
-                      <th className="py-2.5 px-3">Exit Time</th>
-                      <th className="py-2.5 px-3 text-right">Exit</th>
-                      <th className="py-2.5 px-3 text-right">Duration</th>
-                      <th className="py-2.5 px-3 text-right">P&L ($)</th>
-                      <th className="py-2.5 px-3 text-right">P&L (%)</th>
-                      <th className="py-2.5 px-3 text-right">R:R</th>
-                      <th className="py-2.5 px-3">Exit Reason</th>
-                      <th className="py-2.5 pl-3 text-center">Chart</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/25">
-                    {filteredTrades.map((trade) => {
-                      const isSelected = selectedTradeForChart?.id === trade.id
-                      return (
-                        <tr
-                          key={trade.id}
-                          className={cn(
-                            'hover:bg-background/50 transition-colors cursor-pointer group',
-                            isSelected && 'bg-accent/10'
-                          )}
-                          onClick={() => setSelectedTradeForChart(trade)}
-                        >
-                          <td className="py-2.5 pr-3 font-bold text-text group-hover:text-accent transition-colors">
-                            {trade.symbol}
-                          </td>
-                          <td className="py-2.5 px-3">
+              <>
+                {/* Mobile Scannable Trade Cards (zero horizontal scrolling, crisp formatted prices) */}
+                <div className="flex flex-col gap-2 sm:hidden max-h-[520px] overflow-y-auto pr-0.5">
+                  {visibleTrades.map((trade) => {
+                    const isSelected = selectedTradeForChart?.id === trade.id
+                    const holdStr = fmtDurationMs(trade.holding_duration_ms || (trade.exit_ts && trade.entry_ts ? trade.exit_ts - trade.entry_ts : 0))
+                    return (
+                      <div
+                        key={trade.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedTradeForChart(isSelected ? null : trade)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            setSelectedTradeForChart(isSelected ? null : trade)
+                          }
+                        }}
+                        className={cn(
+                          'rounded-xl border p-3 flex flex-col gap-1.5 transition-colors cursor-pointer min-w-0',
+                          isSelected
+                            ? 'bg-accent/10 border-accent/45'
+                            : 'bg-background/45 border-border/50 active:bg-background/70'
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-mono font-bold text-text truncate">{trade.symbol}</span>
                             <span className={cn(
-                              'text-[11px] font-bold inline-flex items-center gap-0.5',
+                              'text-[11px] font-mono font-bold inline-flex items-center gap-0.5 shrink-0',
                               trade.direction === 'LONG' ? 'text-green' : 'text-red'
                             )}>
                               {trade.direction === 'LONG' ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
                               {trade.direction}
                             </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-dim text-[11px] whitespace-nowrap tabular-nums">
-                            {fmtDateTime(trade.entry_ts)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right tabular-nums font-semibold">${trade.entry_price}</td>
-                          <td className="py-2.5 px-3 text-dim text-[11px] whitespace-nowrap tabular-nums">
-                            {fmtDateTime(trade.exit_ts)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right tabular-nums font-semibold">${trade.exit_price}</td>
-                          <td className="py-2.5 px-3 text-right text-dim text-[11px] whitespace-nowrap tabular-nums">
-                            {fmtDurationMs(trade.holding_duration_ms || (trade.exit_ts && trade.entry_ts ? trade.exit_ts - trade.entry_ts : 0))}
-                          </td>
-                          <td className={cn('py-2.5 px-3 text-right tabular-nums font-bold', pnlClass(trade.pnl))}>
-                            {fmtUSD(trade.pnl)}
-                          </td>
-                          <td className={cn('py-2.5 px-3 text-right tabular-nums font-bold', pnlClass(trade.pnl_pct))}>
-                            {trade.pnl_pct >= 0 ? '+' : ''}{trade.pnl_pct}%
-                          </td>
-                          <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-accent">
-                            {trade.rr > 0 ? `+${trade.rr}R` : `${trade.rr}R`}
-                          </td>
-                          <td className="py-2.5 px-3 text-dim truncate max-w-[150px] font-sans" title={trade.exit_reason}>
-                            <span className={cn(
-                              'text-[11px] font-medium truncate block',
-                              trade.exit_reason?.includes('SL')
-                                ? 'text-red'
-                                : trade.exit_reason?.includes('TP')
-                                  ? 'text-green'
-                                  : 'text-dim'
-                            )}>
-                              {trade.exit_reason?.replace(/_/g, ' ') || 'Closed'}
+                          </div>
+                          <div className="flex items-baseline gap-1.5 font-mono tabular-nums shrink-0">
+                            <span className={cn('text-xs font-bold', pnlClass(trade.pnl))}>
+                              {fmtUSD(trade.pnl)}
                             </span>
-                          </td>
-                          <td className="py-2.5 pl-3 text-center">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setSelectedTradeForChart(isSelected ? null : trade)
-                              }}
-                              className={cn(
-                                'p-1.5 rounded-lg border transition-[background-color,border-color,color] duration-200 cursor-pointer inline-flex items-center justify-center',
-                                isSelected ? 'bg-accent text-white border-accent' : 'bg-background border-border/50 text-dim hover:text-accent hover:border-accent/40'
-                              )}
-                              title="Inspect trade chart"
-                              aria-label={`Inspect candlestick chart for ${trade.symbol}`}
-                            >
-                              <BarChart3 size={13} />
-                            </button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            <span className="text-[11px] font-semibold text-accent">
+                              {trade.rr > 0 ? `+${trade.rr}R` : `${trade.rr}R`}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-dim min-w-0">
+                          <span className="truncate">
+                            {fmtPrice(trade.entry_price)} → {fmtPrice(trade.exit_price)}
+                          </span>
+                          <span className="shrink-0">{holdStr}</span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
+                          <span className="font-mono tabular-nums text-dim truncate">
+                            {fmtDateTime(trade.exit_ts)}
+                          </span>
+                          <span className={cn(
+                            'font-medium truncate shrink-0 max-w-[140px]',
+                            trade.exit_reason?.includes('SL')
+                              ? 'text-red'
+                              : trade.exit_reason?.includes('TP')
+                                ? 'text-green'
+                                : 'text-dim'
+                          )}>
+                            {trade.exit_reason?.replace(/_/g, ' ') || 'Closed'}
+                          </span>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {/* Desktop Full Table */}
+                <div className="hidden sm:block overflow-x-auto max-h-[460px] overflow-y-auto">
+                  <table className="w-full text-left text-xs font-mono min-w-[760px]">
+                    <thead className="sticky top-0 bg-surface border-b border-border/50 text-dim text-[11px] font-sans font-semibold z-10">
+                      <tr>
+                        <th className="py-2.5 pr-3">Pair</th>
+                        <th className="py-2.5 px-3">Side</th>
+                        <th className="py-2.5 px-3">Entry Time</th>
+                        <th className="py-2.5 px-3 text-right">Entry</th>
+                        <th className="py-2.5 px-3">Exit Time</th>
+                        <th className="py-2.5 px-3 text-right">Exit</th>
+                        <th className="py-2.5 px-3 text-right">Duration</th>
+                        <th className="py-2.5 px-3 text-right">P&L ($)</th>
+                        <th className="py-2.5 px-3 text-right">P&L (%)</th>
+                        <th className="py-2.5 px-3 text-right">R:R</th>
+                        <th className="py-2.5 px-3">Exit Reason</th>
+                        <th className="py-2.5 pl-3 text-center">Chart</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/25">
+                      {visibleTrades.map((trade) => {
+                        const isSelected = selectedTradeForChart?.id === trade.id
+                        return (
+                          <tr
+                            key={trade.id}
+                            className={cn(
+                              'hover:bg-background/50 transition-colors cursor-pointer group',
+                              isSelected && 'bg-accent/10'
+                            )}
+                            onClick={() => setSelectedTradeForChart(trade)}
+                          >
+                            <td className="py-2.5 pr-3 font-bold text-text group-hover:text-accent transition-colors">
+                              {trade.symbol}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className={cn(
+                                'text-[11px] font-bold inline-flex items-center gap-0.5',
+                                trade.direction === 'LONG' ? 'text-green' : 'text-red'
+                              )}>
+                                {trade.direction === 'LONG' ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                {trade.direction}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-dim text-[11px] whitespace-nowrap tabular-nums">
+                              {fmtDateTime(trade.entry_ts)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right tabular-nums font-semibold">{fmtPrice(trade.entry_price)}</td>
+                            <td className="py-2.5 px-3 text-dim text-[11px] whitespace-nowrap tabular-nums">
+                              {fmtDateTime(trade.exit_ts)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right tabular-nums font-semibold">{fmtPrice(trade.exit_price)}</td>
+                            <td className="py-2.5 px-3 text-right text-dim text-[11px] whitespace-nowrap tabular-nums">
+                              {fmtDurationMs(trade.holding_duration_ms || (trade.exit_ts && trade.entry_ts ? trade.exit_ts - trade.entry_ts : 0))}
+                            </td>
+                            <td className={cn('py-2.5 px-3 text-right tabular-nums font-bold', pnlClass(trade.pnl))}>
+                              {fmtUSD(trade.pnl)}
+                            </td>
+                            <td className={cn('py-2.5 px-3 text-right tabular-nums font-bold', pnlClass(trade.pnl_pct))}>
+                              {trade.pnl_pct >= 0 ? '+' : ''}{trade.pnl_pct}%
+                            </td>
+                            <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-accent">
+                              {trade.rr > 0 ? `+${trade.rr}R` : `${trade.rr}R`}
+                            </td>
+                            <td className="py-2.5 px-3 text-dim truncate max-w-[150px] font-sans" title={trade.exit_reason}>
+                              <span className={cn(
+                                'text-[11px] font-medium truncate block',
+                                trade.exit_reason?.includes('SL')
+                                  ? 'text-red'
+                                  : trade.exit_reason?.includes('TP')
+                                    ? 'text-green'
+                                    : 'text-dim'
+                              )}>
+                                {trade.exit_reason?.replace(/_/g, ' ') || 'Closed'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pl-3 text-center">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setSelectedTradeForChart(isSelected ? null : trade)
+                                }}
+                                className={cn(
+                                  'p-1.5 rounded-lg border transition-[background-color,border-color,color] duration-200 cursor-pointer inline-flex items-center justify-center',
+                                  isSelected ? 'bg-accent text-white border-accent' : 'bg-background border-border/50 text-dim hover:text-accent hover:border-accent/40'
+                                )}
+                                title="Inspect trade chart"
+                                aria-label={`Inspect candlestick chart for ${trade.symbol}`}
+                              >
+                                <BarChart3 size={13} />
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Windowed Pagination Footer (keeps DOM light on large multi-month backtests) */}
+                {filteredTrades.length > visibleTradeCount && (
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/40 text-xs">
+                    <span className="text-dim font-mono tabular-nums">
+                      Showing {visibleTrades.length} of {filteredTrades.length}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleTradeCount((c) => c + TRADE_PAGE_SIZE)}
+                        className="px-3 py-1.5 rounded-lg border border-border/70 bg-background/60 text-text font-semibold hover:border-accent/45 hover:text-accent transition-colors cursor-pointer"
+                      >
+                        Show {Math.min(TRADE_PAGE_SIZE, filteredTrades.length - visibleTradeCount)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleTradeCount(filteredTrades.length)}
+                        className="px-2.5 py-1.5 rounded-lg text-dim hover:text-text font-medium cursor-pointer"
+                      >
+                        All
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </motion.div>

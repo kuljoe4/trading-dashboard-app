@@ -318,7 +318,12 @@ const App = () => {
         if (reqGen !== getEngineGeneration() || getSelectedEngine() !== reqEngine) return;
         if (!controller.signal.aborted && e.name !== 'CanceledError' && e.code !== 'ERR_CANCELED') {
           const httpStatus = e?.response?.status;
+          const isTransient = e?.code === 'ECONNABORTED' || e?.code === 'ETIMEDOUT' || e?.code === 'ERR_NETWORK' || /timeout/i.test(String(e?.message || ''));
+          const isOfflineOrHidden = (typeof navigator !== 'undefined' && navigator.onLine === false) || (typeof document !== 'undefined' && document.hidden);
           if (httpStatus >= 400 && httpStatus < 500) {
+            useTradingStore.setState({ initialStatusLoaded: true });
+          } else if (isOfflineOrHidden) {
+            console.warn('[App] Initial status check paused while offline/backgrounded');
             useTradingStore.setState({ initialStatusLoaded: true });
           } else if (retryCount < 8) {
             retryTimer = setTimeout(() => {
@@ -327,7 +332,11 @@ const App = () => {
               }
             }, 1500);
           } else {
-            console.error("Failed to fetch session status", e);
+            if (isTransient) {
+              console.warn('[App] Initial status check timed out after retries:', e?.message || e);
+            } else {
+              console.error("Failed to fetch session status", e);
+            }
             useTradingStore.setState({ initialStatusLoaded: true });
           }
         }

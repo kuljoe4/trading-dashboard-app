@@ -48,10 +48,31 @@ export const setApiEngineMode = (mode) => {
 // Dynamically inject Admin API Key
 let adminKey = typeof localStorage !== 'undefined' ? localStorage.getItem('MOMENTUM_ADMIN_API_KEY') : null;
 let resolveAuth = null;
+let authResolved = false;
+let authFallbackTimer = null;
+
+const finishAuthInit = () => {
+  if (authResolved) return;
+  authResolved = true;
+  if (authFallbackTimer) {
+    clearTimeout(authFallbackTimer);
+    authFallbackTimer = null;
+  }
+  if (resolveAuth) resolveAuth();
+};
+
 const authInitialized = new Promise((resolve) => {
   resolveAuth = resolve;
   // If we already have a key from localStorage, we can resolve immediately
-  if (adminKey) resolve();
+  if (adminKey) {
+    authResolved = true;
+    resolve();
+  } else if (typeof window !== 'undefined') {
+    // Safety fallback so downstream requests never deadlock if /auth/config stalls on cold start
+    authFallbackTimer = setTimeout(() => {
+      finishAuthInit();
+    }, 4000);
+  }
 });
 
 export const setAdminApiKey = (key) => {
@@ -63,12 +84,12 @@ export const setAdminApiKey = (key) => {
       localStorage.removeItem('MOMENTUM_ADMIN_API_KEY');
     }
   }
-  if (resolveAuth) resolveAuth();
+  finishAuthInit();
 };
 
 // Allow manual initialization if no key is available (to prevent hanging)
 export const initializeAuth = () => {
-  if (resolveAuth) resolveAuth();
+  finishAuthInit();
 };
 
 api.interceptors.response.use(
@@ -109,7 +130,7 @@ api.interceptors.response.use(
   async (error) => {
     // Failover: If an external API URL failed (e.g. network failure, CORS error, DNS error, or 404 from defunct staging host),
     // and we haven't tried same-origin yet, automatically retry once against same-origin ('')
-    if (!getSelectedEngine() && currentBaseURL && (!error.response || error.response.status === 404 || error.response.status >= 500 || error.code === 'ERR_NETWORK')) {
+    if (!getSelectedEngine() && currentBaseURL && (!error.response || error.response.status === 404 || error.response.status >= 500 || error.code === 'ERR_NETWORK' || error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')) {
       if (error.config && !error.config._retriedSameOrigin) {
         error.config._retriedSameOrigin = true;
         error.config.baseURL = '';
@@ -395,7 +416,7 @@ export const createSessionAPI = (apiInstance = api) => ({
     sessionId,
   }, { timeout: 60000 }),
   stop: () => apiInstance.post('/session/stop'),
-  status: (config) => apiInstance.get('/session/status', config),
+  status: (config) => apiInstance.get('/session/status', { timeout: 25000, ...(config || {}) }),
   engineStatus: (mode, signal) => apiInstance.get('/session/engine-status', {
     baseURL: enginePath(mode),
     headers: { 'X-Trading-Engine': mode },
@@ -476,10 +497,112 @@ export const createSessionAPI = (apiInstance = api) => ({
   }),
   clearBan: () => apiInstance.post('/session/clear-ban'),
   triggerBan: (reason, untilMs) => apiInstance.post('/session/trigger-ban', { reason, untilMs }),
-  backtest: (payload) => apiInstance.post('/session/backtest', {
+  backtest: (payload, requestConfig = {}) => apiInstance.post('/session/backtest', {
     ...payload,
     config: sanitizeSessionConfig(payload.config || {}),
-  }),
+  }, { timeout: 120000, ...requestConfig }),
+  backtestStream: async (payload, { onProgress, signal } = {}) => {
+    if (typeof window !== 'undefined') {
+      await authInitialized;
+    }
+    const sanitizedBody = {
+      ...payload,
+      config: sanitizeSessionConfig(payload.config || {}),
+    };
+    const base = apiInstance.defaults?.baseURL || currentBaseURL || '';
+    const streamUrl = `${base.replace(/\/+$/, '')}/session/backtest/stream`;
+    const headers = { 'Content-Type': 'application/json' };
+    const activeEngine = getSelectedEngine();
+    if (activeEngine) headers['X-Trading-Engine'] = activeEngine;
+    if (adminKey) headers['X-API-Key'] = adminKey;
+
+    if (typeof fetch !== 'function') {
+      const res = await apiInstance.post('/session/backtest', sanitizedBody, { timeout: 120000, signal });
+      return res.data;
+    }
+
+    let response;
+    try {
+      response = await fetch(streamUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(sanitizedBody),
+        signal,
+      });
+    } catch (fetchErr) {
+      if (signal?.aborted || fetchErr?.name === 'AbortError') throw fetchErr;
+      // Fallback to standard axios backtest endpoint (inherits same-origin failover)
+      const res = await apiInstance.post('/session/backtest', sanitizedBody, { timeout: 120000, signal });
+      return res.data;
+    }
+
+    // Backward-compatible fallback if older backend does not expose /session/backtest/stream
+    if (response.status === 404 || response.status === 405 || !response.body) {
+      const res = await apiInstance.post('/session/backtest', sanitizedBody, { timeout: 120000, signal });
+      return res.data;
+    }
+
+    if (!response.ok) {
+      let errMsg = `Backtest failed (HTTP ${response.status})`;
+      try {
+        const errJson = await response.json();
+        errMsg = errJson?.message || errJson?.error || errMsg;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(Array.isArray(errMsg) ? errMsg.join('; ') : String(errMsg));
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult = null;
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIdx;
+        while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, newlineIdx).trim();
+          buffer = buffer.slice(newlineIdx + 1);
+          if (!line) continue;
+          let frame;
+          try {
+            frame = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (frame.type === 'progress') {
+            if (typeof onProgress === 'function') onProgress(frame);
+          } else if (frame.type === 'result') {
+            finalResult = frame.data;
+          } else if (frame.type === 'error') {
+            throw new Error(frame.message || 'Backtest execution failed');
+          }
+        }
+      }
+
+      const trailing = buffer.trim();
+      if (trailing) {
+        try {
+          const frame = JSON.parse(trailing);
+          if (frame.type === 'result') finalResult = frame.data;
+          else if (frame.type === 'error') throw new Error(frame.message || 'Backtest execution failed');
+        } catch (parseErr) {
+          if (parseErr instanceof Error && !/JSON/i.test(parseErr.message)) throw parseErr;
+        }
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+
+    if (!finalResult) {
+      throw new Error('Backtest stream ended before delivering results');
+    }
+    return finalResult;
+  },
   checkAgreementStatus: () => apiInstance.get('/session/agreement/status'),
   signTradFiAgreement: () => apiInstance.post('/session/agreement/sign-tradfi'),
   resetAgreementRequirement: () => apiInstance.post('/session/agreement/reset'),

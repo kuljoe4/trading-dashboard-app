@@ -263,7 +263,7 @@ export const EquityCurve = ({
   return (
     <div
       ref={containerRef}
-      className="relative group cursor-crosshair select-none touch-none w-full h-full"
+      className={cn("relative group cursor-crosshair select-none touch-none w-full", hideAxes ? "h-full" : "h-auto")}
       role="img"
       aria-label={`Cumulative profit and loss chart, latest value ${fmtUSD(currentPnl)}.`}
       onMouseMove={handleMouseMove}
@@ -357,7 +357,7 @@ export const EquityCurve = ({
       <svg
         viewBox="0 0 100 100"
         preserveAspectRatio="none"
-        className="w-full h-full overflow-visible"
+        className="w-full h-full overflow-hidden block"
       >
         <defs>
           <linearGradient id={`${gradientId}-area-above`} x1="0" y1="0" x2="0" y2="1">

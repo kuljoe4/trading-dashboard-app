@@ -77,6 +77,26 @@ export interface BacktestResultDto {
   trades: BacktestTradeDto[];
 }
 
+export interface BacktestProgressEvent {
+  phase: 'fetching' | 'simulating' | 'finalizing';
+  pct: number;
+  symbol?: string;
+  symbolsDone: number;
+  symbolsTotal: number;
+  barsProcessed: number;
+  barsTotal: number;
+  tradesClosed: number;
+  openPositions: number;
+  runningPnl: number;
+  elapsedMs: number;
+  etaMs: number | null;
+}
+
+export interface BacktestRunOptions {
+  onProgress?: (event: BacktestProgressEvent) => void;
+  signal?: AbortSignal;
+}
+
 export class RunBacktestDto {
   @IsOptional()
   @IsObject()
@@ -181,8 +201,32 @@ export class BacktestService {
     private readonly presetRepository?: Repository<StrategyPresetEntity>,
   ) {}
 
-  public async runBacktest(dto: RunBacktestDto): Promise<BacktestResultDto> {
+  public async runBacktest(dto: RunBacktestDto, options?: BacktestRunOptions): Promise<BacktestResultDto> {
     const startMs = Date.now();
+    const onProgress = options?.onProgress;
+    const signal = options?.signal;
+    let lastProgressEmitMs = 0;
+
+    const checkAborted = () => {
+      if (signal?.aborted) {
+        const err = new Error('Backtest cancelled');
+        err.name = 'AbortError';
+        throw err;
+      }
+    };
+
+    const emitProgress = (event: BacktestProgressEvent, force = false) => {
+      if (!onProgress) return;
+      const now = Date.now();
+      if (!force && now - lastProgressEmitMs < 150) return;
+      lastProgressEmitMs = now;
+      try {
+        onProgress(event);
+      } catch {
+        // Ignore subscriber errors so simulation never crashes on disconnect
+      }
+    };
+
     let config = dto.config ? Object.assign(new SessionConfig(), dto.config) : new SessionConfig();
 
     // 0. Resolve Strategy Preset or Strategy Variant if specified
@@ -278,7 +322,24 @@ export class BacktestService {
     let lastFetchError: string | undefined;
     const warmupFailures: string[] = [];
 
+    emitProgress({
+      phase: 'fetching',
+      pct: 1,
+      symbol: symbols[0],
+      symbolsDone: 0,
+      symbolsTotal: symbols.length,
+      barsProcessed: 0,
+      barsTotal: 0,
+      tradesClosed: 0,
+      openPositions: 0,
+      runningPnl: 0,
+      elapsedMs: Date.now() - startMs,
+      etaMs: null,
+    }, true);
+
+    let fetchedCount = 0;
     for (const symbol of symbols) {
+      checkAborted();
       const symCfg = symbolConfigMap.get(symbol) || config;
       const baseWarmup = this.getWarmupForInterval(symCfg, scanInterval, true);
       const totalCandlesNeeded = Math.ceil((days * 24 * 60 * 60 * 1000) / intervalMs) + baseWarmup + 2;
@@ -324,6 +385,23 @@ export class BacktestService {
       } else if (baseRes.candles.length > 0) {
         warmupFailures.push(`${symbol}: ${baseRes.candles.length}/${baseWarmup + 1} candles on ${scanInterval}`);
       }
+      fetchedCount++;
+      const elapsed = Date.now() - startMs;
+      const fetchPct = Math.max(2, Math.min(35, Math.round((fetchedCount / symbols.length) * 35)));
+      emitProgress({
+        phase: 'fetching',
+        pct: fetchPct,
+        symbol,
+        symbolsDone: fetchedCount,
+        symbolsTotal: symbols.length,
+        barsProcessed: 0,
+        barsTotal: 0,
+        tradesClosed: 0,
+        openPositions: 0,
+        runningPnl: 0,
+        elapsedMs: elapsed,
+        etaMs: null,
+      }, fetchedCount === symbols.length);
     }
 
     if (symbolCandlesMap.size === 0) {
@@ -377,6 +455,25 @@ export class BacktestService {
     const useGlobalScanner = dto.useGlobalScanner !== undefined
       ? Boolean(dto.useGlobalScanner)
       : (config.global_scanner_enabled !== false);
+
+    const totalSimBars = Math.max(1, fullCandles.length - maxWarmup);
+    const simStartMs = Date.now();
+    let lastYieldMs = simStartMs;
+    const activeSymbolsCount = symbolCandlesMap.size;
+
+    emitProgress({
+      phase: 'simulating',
+      pct: 36,
+      symbolsDone: activeSymbolsCount,
+      symbolsTotal: symbols.length,
+      barsProcessed: 0,
+      barsTotal: totalSimBars,
+      tradesClosed: 0,
+      openPositions: 0,
+      runningPnl: 0,
+      elapsedMs: simStartMs - startMs,
+      etaMs: null,
+    }, true);
 
     try {
       for (let i = maxWarmup; i < fullCandles.length; i++) {
@@ -588,9 +685,11 @@ export class BacktestService {
                 if (activeSwitchHits > 0) activeSwitchHits--;
               }
 
-              const candleSlice = candles.slice(
+              const candleSlice = this.sampleTradeCandles(
+                candles,
                 Math.max(0, (pos.entry_index ?? i) - 12),
-                Math.min(candles.length, i + 6)
+                Math.min(candles.length, i + 6),
+                60,
               );
 
               closedTrades.push({
@@ -759,6 +858,36 @@ export class BacktestService {
             drawdownPct: roundTo(drawdownPct, 2),
           });
         }
+
+        // Cooperative event-loop yield & throttled progress emission (prevents event-loop starvation during long runs)
+        const barsProcessed = i - maxWarmup + 1;
+        if ((barsProcessed & 63) === 0 || i === fullCandles.length - 1) {
+          checkAborted();
+          const now = Date.now();
+          if (onProgress && (now - lastProgressEmitMs >= 150 || i === fullCandles.length - 1)) {
+            const simFrac = barsProcessed / totalSimBars;
+            const simElapsed = Math.max(1, now - simStartMs);
+            const etaMs = simFrac > 0.03 && simFrac < 1 ? Math.round((simElapsed / simFrac) * (1 - simFrac)) : null;
+            emitProgress({
+              phase: 'simulating',
+              pct: Math.min(97, 36 + Math.round(simFrac * 61)),
+              symbolsDone: activeSymbolsCount,
+              symbolsTotal: symbols.length,
+              barsProcessed,
+              barsTotal: totalSimBars,
+              tradesClosed: closedTrades.length,
+              openPositions: activePositions.size,
+              runningPnl: roundTo(currentEquity - startingBalance, 2),
+              elapsedMs: now - startMs,
+              etaMs,
+            }, i === fullCandles.length - 1);
+          }
+          if (now - lastYieldMs >= 25) {
+            lastYieldMs = now;
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            checkAborted();
+          }
+        }
       }
     } finally {
       // Purge backtest-namespaced indicator caches so live/paper sessions stay completely isolated
@@ -788,9 +917,11 @@ export class BacktestService {
       const slDist = Math.abs(pos.entry_price - pos.initial_sl);
       const rr = slDist > 0 && pos.risk_usdt > 0 ? roundTo(netPnl / pos.risk_usdt, 2) : 0;
 
-      const candleSlice = candles.slice(
+      const candleSlice = this.sampleTradeCandles(
+        candles,
         Math.max(0, (pos.entry_index ?? (candles.length - 1)) - 12),
-        candles.length
+        candles.length,
+        60,
       );
 
       closedTrades.push({
@@ -815,6 +946,20 @@ export class BacktestService {
         candles: candleSlice,
       });
     }
+
+    emitProgress({
+      phase: 'finalizing',
+      pct: 99,
+      symbolsDone: activeSymbolsCount,
+      symbolsTotal: symbols.length,
+      barsProcessed: totalSimBars,
+      barsTotal: totalSimBars,
+      tradesClosed: closedTrades.length,
+      openPositions: 0,
+      runningPnl: roundTo(balance - startingBalance, 2),
+      elapsedMs: Date.now() - startMs,
+      etaMs: 0,
+    }, true);
 
     // 5. Compute Summary Metrics
     // BOLT OPTIMIZATION: Single-pass loop fusion over closed trades for counts, gross totals, and returns.
@@ -1121,6 +1266,19 @@ export class BacktestService {
     const sliceStart = Math.max(0, currentIndex + 1 - maxWindow);
     const candleSlice = candles.slice(sliceStart, currentIndex + 1);
     return this.signalEngine.checkEntry(btSymbol, config, interval, side, purpose, false, candleSlice, trade);
+  }
+
+  private sampleTradeCandles(candles: Candle[], start: number, end: number, maxBars = 60): Candle[] {
+    const s = Math.max(0, start);
+    const e = Math.min(candles.length, end);
+    const len = e - s;
+    if (len <= maxBars) return candles.slice(s, e);
+    const step = (len - 1) / (maxBars - 1);
+    const sampled = new Array<Candle>(maxBars);
+    for (let idx = 0; idx < maxBars; idx++) {
+      sampled[idx] = candles[s + Math.round(idx * step)];
+    }
+    return sampled;
   }
 
   private openSimulatedPosition(

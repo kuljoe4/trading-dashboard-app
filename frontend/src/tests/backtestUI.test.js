@@ -106,6 +106,70 @@ describe('Backtest API & UI Integration', () => {
       !historySrc.includes('title={activeViewTab === \'backtest\' ? "Strategy Backtest Engine"'),
       'HistoryView should use a concise Backtest title so mobile ViewHeader does not truncate to STR...'
     );
+
+    // Regression checks for Equity Curve overflow & orphan Fees & Speed card
+    const analyticsSrc = fs.readFileSync(path.resolve(__dirname, '../components/Analytics.jsx'), 'utf8');
+    assert.ok(
+      !panelSrc.includes('className="h-[220px] w-full pt-1 min-w-0"'),
+      'BacktestPanel must NOT wrap <EquityCurve> in a fixed h-[220px] div that causes the SVG plot to overflow into the card below'
+    );
+    assert.ok(
+      analyticsSrc.includes('hideAxes ? "h-full" : "h-auto"') &&
+      analyticsSrc.includes('className="w-full h-full overflow-hidden block"'),
+      'EquityCurve must size naturally when header is shown and clip its SVG cleanly'
+    );
+    assert.ok(
+      panelSrc.includes('col-span-2 md:col-span-2 lg:col-span-1'),
+      '7th Fees & Speed KPI card should span remaining columns on 2-col mobile and 4-col tablet grids'
+    );
+    assert.ok(
+      panelSrc.includes('backtestStream') &&
+      panelSrc.includes('scaleX(') &&
+      panelSrc.includes('handleCancelBacktest'),
+      'BacktestPanel must stream real-time progress using GPU-composited scaleX bar and cancel support'
+    );
+  });
+
+  it('streams NDJSON backtest progress frames and delivers final result via backtestStream', async () => {
+    const origFetch = globalThis.fetch;
+    const progressFrames = [];
+    const encoder = new TextEncoder();
+
+    const chunks = [
+      encoder.encode('{"type":"progress","phase":"fetching","pct":20,"symbol":"BTCUSDT","symbolsDone":1,"symbolsTotal":2,"barsProcessed":0,"barsTotal":100,"tradesClosed":0,"openPositions":0,"runningPnl":0,"elapsedMs":120,"etaMs":null}\n'),
+      encoder.encode('{"type":"progress","phase":"simulating","pct":75,"symbolsDone":2,"symbolsTotal":2,"barsProcessed":65,"barsTotal":100,"tradesClosed":4,"openPositions":1,"runningPnl":82.5,"elapsedMs":420,"etaMs":150}\n'),
+      encoder.encode('{"type":"result","data":{"totalTrades":5,"wins":4,"losses":1,"winRate":80,"totalPnl":110.25}}\n'),
+    ];
+
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => {
+          let idx = 0;
+          return {
+            read: async () => (idx < chunks.length ? { value: chunks[idx++], done: false } : { value: undefined, done: true }),
+            releaseLock: () => {},
+          };
+        },
+      },
+    });
+
+    try {
+      const api = createSessionAPI({ defaults: { baseURL: '' }, post: async () => ({ data: {} }) });
+      const data = await api.backtestStream(
+        { symbols: ['BTCUSDT', 'ETHUSDT'], days: 7, config: { scan_interval: '5m' } },
+        { onProgress: (f) => progressFrames.push(f) }
+      );
+      assert.equal(progressFrames.length, 2);
+      assert.equal(progressFrames[0].phase, 'fetching');
+      assert.equal(progressFrames[1].tradesClosed, 4);
+      assert.equal(data.totalTrades, 5);
+      assert.equal(data.totalPnl, 110.25);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });
+
 

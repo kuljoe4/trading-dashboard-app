@@ -168,4 +168,65 @@ test('sync() loop event filtering test suite', async (t) => {
     sessionAPI.analytics = originalAnalytics;
     sessionAPI.status = originalStatus;
   });
+
+  await t.test('sync() handles exhausted request timeouts gracefully without console.error and clears syncing flags', async () => {
+    const originalStatus = sessionAPI.status;
+    const originalError = console.error;
+    const originalWarn = console.warn;
+
+    const errorCalls = [];
+    const warnCalls = [];
+    console.error = (...args) => errorCalls.push(args);
+    console.warn = (...args) => warnCalls.push(args);
+
+    useTradingStore.setState({
+      isThrottled: false,
+      isSyncing: true,
+      isSyncingOnResume: true,
+    });
+
+    sessionAPI.status = async () => {
+      const err = new Error('timeout of 15000ms exceeded');
+      err.code = 'ECONNABORTED';
+      throw err;
+    };
+
+    try {
+      await useTradingStore.getState().sync(5);
+      assert.equal(errorCalls.length, 0, 'Transient timeout exhaustion must NOT emit console.error');
+      assert.ok(warnCalls.length >= 1, 'Transient timeout exhaustion should log a warning');
+      assert.equal(useTradingStore.getState().isSyncing, false, 'isSyncing must reset to false');
+      assert.equal(useTradingStore.getState().isSyncingOnResume, false, 'isSyncingOnResume must reset to false');
+    } finally {
+      sessionAPI.status = originalStatus;
+      console.error = originalError;
+      console.warn = originalWarn;
+    }
+  });
+
+  await t.test('sync() stops retrying immediately when tab is throttled/backgrounded', async () => {
+    const originalStatus = sessionAPI.status;
+    let statusCalls = 0;
+
+    useTradingStore.setState({
+      isThrottled: true,
+      isSyncing: true,
+      isSyncingOnResume: true,
+    });
+
+    sessionAPI.status = async () => {
+      statusCalls++;
+      return { data: { running: true } };
+    };
+
+    try {
+      await useTradingStore.getState().sync(1);
+      assert.equal(statusCalls, 0, 'Background retry should be skipped when throttled');
+      assert.equal(useTradingStore.getState().isSyncing, false);
+      assert.equal(useTradingStore.getState().isSyncingOnResume, false);
+    } finally {
+      sessionAPI.status = originalStatus;
+      useTradingStore.setState({ isThrottled: false });
+    }
+  });
 });

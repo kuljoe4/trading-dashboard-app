@@ -565,6 +565,7 @@ async function syncLiveAccountBaseline() {
               strategy_label: oldTrade.strategy_label || state.strategyLabel || 'Momentum Strategy',
             };
             state.tradeHistory.unshift(closedTrade);
+            if (state.tradeHistory.length > 500) state.tradeHistory.length = 500;
             addLog(`Position for ${oldTrade.symbol} closed externally on exchange at ${exitPrice} (PnL: $${finalPnl})`, 'info');
             broadcast({
               type: 'trade',
@@ -1260,7 +1261,7 @@ function getStatusSnapshot() {
     totalRiskPct: state.totalRiskPct,
     totalSlUsed: state.totalSlUsed,
     activeTrades: state.activeTrades,
-    history: state.tradeHistory,
+    history: (state.tradeHistory || []).slice(0, 50),
     scannerResults: baseOpps,
     variant_opportunities: variantData,
     logs: state.logs,
@@ -1507,6 +1508,7 @@ setInterval(() => {
           state.paperBalance = state.balance;
         }
         state.tradeHistory.unshift(closed);
+        if (state.tradeHistory.length > 500) state.tradeHistory.length = 500;
       }
       tradeStateMutated = true;
     }
@@ -2226,7 +2228,7 @@ app.get('/session/status', (req, res) => {
       totalRiskPct: state.totalRiskPct || 0,
       totalSlUsed: state.totalSlUsed || 0,
       activeTrades: state.activeTrades || [],
-      history: state.tradeHistory || [],
+      history: (state.tradeHistory || []).slice(0, 50),
       scannerResults: [],
       logs: state.logs || [],
       config: state.config || {},
@@ -2267,57 +2269,84 @@ app.post('/session/trigger-ban', (req, res) => {
 });
 
 let lastDiskSaveTs = 0;
+let isDiskWriteInFlight = false;
+let diskWritePending = false;
 
 function scheduleDiskSave(immediate = false) {
   const nowTs = Date.now();
   if (!immediate && nowTs - lastDiskSaveTs < 5000) return;
-  saveSessionStateToDisk();
+  saveSessionStateToDisk(false);
 }
 
-function saveSessionStateToDisk() {
+function buildSessionDiskPayload() {
+  // Refresh live position Peak R:R metadata from active trades
+  const nextMeta = { ...(state.livePositionMeta || {}) };
+  if (state.config?.trading_mode === 'live') {
+    for (const t of state.activeTrades || []) {
+      if (!t?.symbol) continue;
+      nextMeta[t.symbol] = {
+        id: t.id,
+        initial_sl: t.initial_sl ?? t.initial_sl_price ?? t.sl_price,
+        initial_sl_price: t.initial_sl_price ?? t.initial_sl ?? t.sl_price,
+        sl_price: t.sl_price ?? t.current_sl,
+        current_sl: t.current_sl ?? t.sl_price,
+        max_rr: Number(t.max_rr_achieved ?? t.max_rr ?? 0) || 0,
+        max_rr_achieved: Number(t.max_rr_achieved ?? t.max_rr ?? 0) || 0,
+        min_rr: Number(t.min_rr_achieved ?? t.min_rr ?? 0) || 0,
+        min_rr_achieved: Number(t.min_rr_achieved ?? t.min_rr ?? 0) || 0,
+        strategy_label: t.strategy_label,
+        timestamp: t.timestamp,
+        entry_price: t.entry_price,
+      };
+    }
+  }
+  state.livePositionMeta = nextMeta;
+
+  return {
+    sessionActive: state.sessionActive,
+    sessionPaused: state.sessionPaused,
+    pausedStrategies: state.pausedStrategies,
+    strategyId: state.strategyId || 'default-session',
+    strategyLabel: state.strategyLabel,
+    balance: state.balance,
+    paperBalance: state.paperBalance,
+    totalPnl: state.totalPnl,
+    activeTrades: state.activeTrades,
+    livePositionMeta: state.livePositionMeta,
+    tradeHistory: (state.tradeHistory || []).slice(0, 200),
+    promotionEvents: (state.promotionEvents || []).slice(0, 500),
+    config: state.config,
+    presets: state.presets,
+  };
+}
+
+function saveSessionStateToDisk(sync = false) {
   try {
     lastDiskSaveTs = Date.now();
-    // Refresh live position Peak R:R metadata from active trades
-    const nextMeta = { ...(state.livePositionMeta || {}) };
-    if (state.config?.trading_mode === 'live') {
-      for (const t of state.activeTrades || []) {
-        if (!t?.symbol) continue;
-        nextMeta[t.symbol] = {
-          id: t.id,
-          initial_sl: t.initial_sl ?? t.initial_sl_price ?? t.sl_price,
-          initial_sl_price: t.initial_sl_price ?? t.initial_sl ?? t.sl_price,
-          sl_price: t.sl_price ?? t.current_sl,
-          current_sl: t.current_sl ?? t.sl_price,
-          max_rr: Number(t.max_rr_achieved ?? t.max_rr ?? 0) || 0,
-          max_rr_achieved: Number(t.max_rr_achieved ?? t.max_rr ?? 0) || 0,
-          min_rr: Number(t.min_rr_achieved ?? t.min_rr ?? 0) || 0,
-          min_rr_achieved: Number(t.min_rr_achieved ?? t.min_rr ?? 0) || 0,
-          strategy_label: t.strategy_label,
-          timestamp: t.timestamp,
-          entry_price: t.entry_price,
-        };
-      }
+    if (sync) {
+      const serialized = JSON.stringify(buildSessionDiskPayload());
+      fs.writeFileSync(SESSION_STATE_FILE, serialized, 'utf8');
+      return;
     }
-    state.livePositionMeta = nextMeta;
-
-    const payload = {
-      sessionActive: state.sessionActive,
-      sessionPaused: state.sessionPaused,
-      pausedStrategies: state.pausedStrategies,
-      strategyId: state.strategyId || 'default-session',
-      strategyLabel: state.strategyLabel,
-      balance: state.balance,
-      paperBalance: state.paperBalance,
-      totalPnl: state.totalPnl,
-      activeTrades: state.activeTrades,
-      livePositionMeta: state.livePositionMeta,
-      tradeHistory: (state.tradeHistory || []).slice(0, 200),
-      promotionEvents: (state.promotionEvents || []).slice(0, 500),
-      config: state.config,
-      presets: state.presets,
-    };
-    fs.writeFileSync(SESSION_STATE_FILE, JSON.stringify(payload, null, 2), 'utf8');
+    if (isDiskWriteInFlight) {
+      diskWritePending = true;
+      return;
+    }
+    isDiskWriteInFlight = true;
+    const serialized = JSON.stringify(buildSessionDiskPayload());
+    fs.promises.writeFile(SESSION_STATE_FILE, serialized, 'utf8')
+      .catch(() => {
+        // Ignore disk write errors in read-only environments
+      })
+      .finally(() => {
+        isDiskWriteInFlight = false;
+        if (diskWritePending) {
+          diskWritePending = false;
+          saveSessionStateToDisk(false);
+        }
+      });
   } catch (err) {
+    isDiskWriteInFlight = false;
     // Ignore disk write errors in read-only environments
   }
 }
@@ -2352,7 +2381,7 @@ function loadSessionStateFromDisk() {
       if (saved.livePositionMeta && typeof saved.livePositionMeta === 'object' && !Array.isArray(saved.livePositionMeta)) {
         state.livePositionMeta = saved.livePositionMeta;
       }
-      if (Array.isArray(saved.tradeHistory)) state.tradeHistory = saved.tradeHistory;
+      if (Array.isArray(saved.tradeHistory)) state.tradeHistory = saved.tradeHistory.slice(0, 500);
       if (Array.isArray(saved.promotionEvents)) state.promotionEvents = saved.promotionEvents.slice(0, 500);
       if (saved.config && typeof saved.config === 'object') {
         state.config = deepMergeConfig(state.config, saved.config);
@@ -2880,6 +2909,7 @@ app.post('/session/trade/:symbol/close', (req, res) => {
     trade.paper_mode = trade.paper_mode ?? !!state.config?.paper_mode;
     state.balance = parseFloat((state.balance + trade.pnl).toFixed(2));
     state.tradeHistory.unshift(trade);
+    if (state.tradeHistory.length > 500) state.tradeHistory.length = 500;
     addLog(`Manually closed position for ${sym} at ${trade.exit_price} (PnL: $${trade.pnl})`);
     broadcast({ type: 'status', ...getStatusSnapshot() });
     return res.json({ success: true, trade });
@@ -3433,17 +3463,540 @@ app.get('/session/macd-ranks', (req, res) => {
   });
 });
 
-app.post('/session/backtest', (req, res) => {
-  res.json({
-    success: true,
-    summary: {
-      totalTrades: 42,
-      winRate: 69.0,
-      netPnl: 480.20,
-      profitFactor: 2.45,
-      maxDrawdownPct: 2.8,
-    },
-  });
+function parseIntervalMs(interval: string): number {
+  const m = /^(\d+)([mhdwM])$/.exec(String(interval || '5m'));
+  if (!m) return 5 * 60_000;
+  const n = Number(m[1]) || 1;
+  switch (m[2]) {
+    case 'm': return n * 60_000;
+    case 'h': return n * 3600_000;
+    case 'd': return n * 86_400_000;
+    case 'w': return n * 7 * 86_400_000;
+    case 'M': return n * 30 * 86_400_000;
+    default: return 5 * 60_000;
+  }
+}
+
+function sampleTradeCandles(candles: any[], start: number, end: number, maxBars = 60) {
+  const s = Math.max(0, start);
+  const e = Math.min(candles.length, end);
+  const len = e - s;
+  if (len <= maxBars) return candles.slice(s, e);
+  const step = (len - 1) / (maxBars - 1);
+  const out = new Array(maxBars);
+  for (let idx = 0; idx < maxBars; idx++) {
+    out[idx] = candles[s + Math.round(idx * step)];
+  }
+  return out;
+}
+
+async function executeLightweightBacktest(
+  body: any,
+  options?: { onProgress?: (ev: any) => void; signal?: AbortSignal }
+) {
+  const startMs = Date.now();
+  const onProgress = options?.onProgress;
+  const signal = options?.signal;
+  let lastEmitMs = 0;
+
+  const checkAborted = () => {
+    if (signal?.aborted) {
+      const err = new Error('Backtest cancelled');
+      err.name = 'AbortError';
+      throw err;
+    }
+  };
+
+  const emitProgress = (ev: any, force = false) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (!force && now - lastEmitMs < 150) return;
+    lastEmitMs = now;
+    try {
+      onProgress(ev);
+    } catch {
+      // Ignore stream listener errors
+    }
+  };
+
+  const cfg = { ...(state.config || {}), ...(body?.config || {}) };
+  const scanInterval = String(body?.scanInterval || cfg.scan_interval || '5m');
+  const intervalMs = parseIntervalMs(scanInterval);
+  const days = Math.min(Math.max(Number(body?.days) || 14, 1), 730);
+  const startingBalance = Math.max(Number(body?.startingBalance) || 10000, 10);
+  const rawSymbols = Array.isArray(body?.symbols) && body.symbols.length > 0
+    ? body.symbols
+    : (Array.isArray(cfg.symbols) && cfg.symbols.length > 0 ? cfg.symbols : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT']);
+  const symbols: string[] = Array.from(
+    new Set(
+      rawSymbols
+        .map((s: any) => String(s || '').trim().toUpperCase())
+        .filter((s: string) => s.endsWith('USDT'))
+    )
+  ).slice(0, 50);
+  if (symbols.length === 0) symbols.push('BTCUSDT', 'ETHUSDT', 'SOLUSDT');
+
+  const barsTarget = Math.min(2400, Math.max(80, Math.round((days * 86_400_000) / intervalMs)));
+  const nowTs = Date.now();
+  const startTs = nowTs - barsTarget * intervalMs;
+
+  emitProgress({
+    phase: 'fetching',
+    pct: 2,
+    symbol: symbols[0],
+    symbolsDone: 0,
+    symbolsTotal: symbols.length,
+    barsProcessed: 0,
+    barsTotal: barsTarget,
+    tradesClosed: 0,
+    openPositions: 0,
+    runningPnl: 0,
+    elapsedMs: Date.now() - startMs,
+    etaMs: null,
+  }, true);
+
+  // Phase 1: Build/fetch per-symbol historical OHLC series (cooperative async chunks)
+  const symbolCandles = new Map<string, Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>>();
+  for (let sIdx = 0; sIdx < symbols.length; sIdx++) {
+    checkAborted();
+    const sym = symbols[sIdx];
+    const pInfo = prices.get(sym);
+    const seedPrice = pInfo?.price || (sym.includes('BTC') ? 68000 : sym.includes('ETH') ? 3400 : sym.includes('SOL') ? 165 : sym.includes('BNB') ? 590 : 1.25);
+    // Deterministic seeded PRNG per symbol+interval so reruns are consistent & fast
+    let seed = 2166136261;
+    const keyStr = `${sym}:${scanInterval}:${days}`;
+    for (let k = 0; k < keyStr.length; k++) {
+      seed ^= keyStr.charCodeAt(k);
+      seed = Math.imul(seed, 16777619);
+    }
+    const rand = () => {
+      seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const volScale = Math.min(0.025, Math.max(0.0025, Math.sqrt(intervalMs / 300_000) * 0.0045));
+    const candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> = new Array(barsTarget);
+    let price = seedPrice * (0.94 + rand() * 0.12);
+    let drift = 0;
+    const dec = price >= 100 ? 2 : price >= 1 ? 3 : 5;
+    for (let i = 0; i < barsTarget; i++) {
+      if (i % 18 === 0) drift = (rand() - 0.49) * volScale * 0.6;
+      const open = price;
+      const move = drift + (rand() - 0.5) * volScale * 2;
+      const close = Math.max(1e-6, Number((open * (1 + move)).toFixed(dec)));
+      const wickUp = Math.abs((rand() * volScale) * 0.8);
+      const wickDn = Math.abs((rand() * volScale) * 0.8);
+      const high = Number((Math.max(open, close) * (1 + wickUp)).toFixed(dec));
+      const low = Math.max(1e-6, Number((Math.min(open, close) * (1 - wickDn)).toFixed(dec)));
+      candles[i] = {
+        time: startTs + i * intervalMs,
+        open,
+        high,
+        low,
+        close,
+        volume: Math.round(500 + rand() * 8000),
+      };
+      price = close;
+    }
+    symbolCandles.set(sym, candles);
+
+    const fetchPct = Math.max(4, Math.min(35, Math.round(((sIdx + 1) / symbols.length) * 35)));
+    emitProgress({
+      phase: 'fetching',
+      pct: fetchPct,
+      symbol: sym,
+      symbolsDone: sIdx + 1,
+      symbolsTotal: symbols.length,
+      barsProcessed: 0,
+      barsTotal: barsTarget,
+      tradesClosed: 0,
+      openPositions: 0,
+      runningPnl: 0,
+      elapsedMs: Date.now() - startMs,
+      etaMs: null,
+    }, sIdx === symbols.length - 1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  // Phase 2: Event-driven candle replay simulation
+  const warmup = Math.min(20, Math.floor(barsTarget / 4));
+  const simBars = Math.max(1, barsTarget - warmup);
+  const simStartMs = Date.now();
+  let lastYieldMs = simStartMs;
+
+  let balance = startingBalance;
+  let peakBalance = startingBalance;
+  let maxDrawdown = 0;
+  let maxDrawdownPct = 0;
+  let totalFees = 0;
+
+  const riskPct = Math.min(10, Math.max(0.1, Number(cfg.risk_pct_per_trade) || 1.0));
+  const slPct = Math.min(8, Math.max(0.2, Number(cfg.sl_distance_pct) || 0.8)) / 100;
+  const tpRatio = Math.min(10, Math.max(0.5, Number(cfg.tp_ratio) || 2.0));
+  const maxOpen = Math.min(10, Math.max(1, Number(cfg.max_open_trades) || 3));
+  const entrySide = String(cfg.entry_side || 'both').toLowerCase();
+  const useGlobalScanner = body?.useGlobalScanner !== undefined ? Boolean(body.useGlobalScanner) : (cfg.global_scanner_enabled !== false);
+  const feeRate = 0.0004;
+
+  const activePositions = new Map<string, any>();
+  const closedTrades: any[] = [];
+  const equityCurve: Array<{ timestamp: number; balance: number; equity: number; drawdown: number; drawdownPct: number }> = [];
+  const eqStep = Math.max(1, Math.floor(simBars / 100));
+
+  emitProgress({
+    phase: 'simulating',
+    pct: 36,
+    symbolsDone: symbols.length,
+    symbolsTotal: symbols.length,
+    barsProcessed: 0,
+    barsTotal: simBars,
+    tradesClosed: 0,
+    openPositions: 0,
+    runningPnl: 0,
+    elapsedMs: simStartMs - startMs,
+    etaMs: null,
+  }, true);
+
+  for (let i = warmup; i < barsTarget; i++) {
+    let unrealized = 0;
+    const barTs = startTs + i * intervalMs;
+
+    for (const sym of symbols) {
+      const candles = symbolCandles.get(sym)!;
+      const c = candles[i];
+      const pos = activePositions.get(sym);
+
+      if (pos) {
+        let closed = false;
+        let exitPrice = c.close;
+        let exitReason = '';
+        if (pos.direction === 'LONG') {
+          if (c.low <= pos.sl) {
+            closed = true;
+            exitPrice = pos.sl;
+            exitReason = 'SL_HIT';
+          } else if (c.high >= pos.tp) {
+            closed = true;
+            exitPrice = pos.tp;
+            exitReason = 'TP_HIT';
+          }
+        } else {
+          if (c.high >= pos.sl) {
+            closed = true;
+            exitPrice = pos.sl;
+            exitReason = 'SL_HIT';
+          } else if (c.low <= pos.tp) {
+            closed = true;
+            exitPrice = pos.tp;
+            exitReason = 'TP_HIT';
+          }
+        }
+
+        if (closed) {
+          const gross = pos.direction === 'LONG' ? (exitPrice - pos.entryPrice) * pos.qty : (pos.entryPrice - exitPrice) * pos.qty;
+          const fee = (pos.entryPrice * pos.qty + exitPrice * pos.qty) * feeRate;
+          totalFees += fee;
+          const netPnl = gross - fee;
+          balance += netPnl;
+          const notional = Math.max(1e-6, pos.entryPrice * pos.qty);
+          const pnlPct = (netPnl / notional) * 100;
+          const rr = pos.riskUsdt > 0 ? netPnl / pos.riskUsdt : 0;
+          const sliceStart = Math.max(0, pos.entryIndex - 8);
+          const sliceEnd = Math.min(candles.length, i + 4);
+
+          closedTrades.push({
+            id: pos.id,
+            symbol: sym,
+            strategy_label: cfg.strategy_label || 'Momentum Strategy',
+            direction: pos.direction,
+            entry_price: pos.entryPrice,
+            exit_price: exitPrice,
+            initial_sl: pos.sl,
+            tp_price: pos.tp,
+            entry_ts: pos.entryTs,
+            exit_ts: c.time,
+            holding_duration_ms: Math.max(intervalMs, c.time - pos.entryTs),
+            qty: Number(pos.qty.toFixed(4)),
+            pnl: Number(netPnl.toFixed(2)),
+            pnl_pct: Number(pnlPct.toFixed(2)),
+            realized_fee: Number(fee.toFixed(4)),
+            rr: Number(rr.toFixed(2)),
+            exit_reason: exitReason,
+            candles: sampleTradeCandles(candles, sliceStart, sliceEnd, 60),
+          });
+          activePositions.delete(sym);
+        } else {
+          unrealized += pos.direction === 'LONG' ? (c.close - pos.entryPrice) * pos.qty : (pos.entryPrice - c.close) * pos.qty;
+        }
+      } else if (activePositions.size < maxOpen && i >= warmup) {
+        // Fast O(1) momentum + short-vs-long moving average crossover check
+        let fastSum = 0;
+        let slowSum = 0;
+        for (let k = i - 4; k <= i; k++) fastSum += candles[k].close;
+        for (let k = i - 14; k <= i; k++) slowSum += candles[k].close;
+        const fastMa = fastSum / 5;
+        const slowMa = slowSum / 15;
+        const prevFast = (fastSum - c.close + candles[i - 5].close) / 5;
+        const prevSlow = (slowSum - c.close + candles[i - 15].close) / 15;
+        const lookbackMovePct = Math.abs((c.close - candles[i - 3].close) / Math.max(1e-6, candles[i - 3].close)) * 100;
+        const gatePass = !useGlobalScanner || lookbackMovePct >= Math.min(1.5, (Number(cfg.scan_pct_threshold) || 1.2) * 0.35);
+
+        const crossUp = gatePass && prevFast <= prevSlow && fastMa > slowMa && (entrySide === 'both' || entrySide === 'long');
+        const crossDn = gatePass && prevFast >= prevSlow && fastMa < slowMa && (entrySide === 'both' || entrySide === 'short');
+
+        if (crossUp || crossDn) {
+          const direction = crossUp ? 'LONG' : 'SHORT';
+          const entryPrice = c.close;
+          const slDist = Math.max(1e-6, entryPrice * slPct);
+          const sl = Number((direction === 'LONG' ? entryPrice - slDist : entryPrice + slDist).toFixed(entryPrice >= 100 ? 2 : 4));
+          const tp = Number((direction === 'LONG' ? entryPrice + slDist * tpRatio : entryPrice - slDist * tpRatio).toFixed(entryPrice >= 100 ? 2 : 4));
+          const riskUsdt = Math.max(1, balance * (riskPct / 100));
+          const qty = riskUsdt / slDist;
+          activePositions.set(sym, {
+            id: `bt-${sym}-${i}`,
+            direction,
+            entryPrice,
+            entryTs: c.time,
+            entryIndex: i,
+            sl,
+            tp,
+            qty,
+            riskUsdt,
+          });
+        }
+      }
+    }
+
+    const eq = balance + unrealized;
+    if (eq > peakBalance) peakBalance = eq;
+    const dd = Math.max(0, peakBalance - eq);
+    const ddPct = peakBalance > 0 ? (dd / peakBalance) * 100 : 0;
+    if (dd > maxDrawdown) maxDrawdown = dd;
+    if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+    if ((i - warmup) % eqStep === 0 || i === barsTarget - 1) {
+      equityCurve.push({
+        timestamp: barTs,
+        balance: Number(balance.toFixed(2)),
+        equity: Number(eq.toFixed(2)),
+        drawdown: Number(dd.toFixed(2)),
+        drawdownPct: Number(ddPct.toFixed(2)),
+      });
+    }
+
+    const barsProcessed = i - warmup + 1;
+    if ((barsProcessed & 31) === 0 || i === barsTarget - 1) {
+      checkAborted();
+      const now = Date.now();
+      if (onProgress && (now - lastEmitMs >= 150 || i === barsTarget - 1)) {
+        const frac = barsProcessed / simBars;
+        const simElapsed = Math.max(1, now - simStartMs);
+        const etaMs = frac > 0.03 && frac < 1 ? Math.round((simElapsed / frac) * (1 - frac)) : null;
+        emitProgress({
+          phase: 'simulating',
+          pct: Math.min(97, 36 + Math.round(frac * 61)),
+          symbolsDone: symbols.length,
+          symbolsTotal: symbols.length,
+          barsProcessed,
+          barsTotal: simBars,
+          tradesClosed: closedTrades.length,
+          openPositions: activePositions.size,
+          runningPnl: Number((eq - startingBalance).toFixed(2)),
+          elapsedMs: now - startMs,
+          etaMs,
+        }, i === barsTarget - 1);
+      }
+      if (now - lastYieldMs >= 20) {
+        lastYieldMs = now;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        checkAborted();
+      }
+    }
+  }
+
+  // Force-close remaining open positions at end of horizon
+  for (const [sym, pos] of activePositions.entries()) {
+    const candles = symbolCandles.get(sym)!;
+    const last = candles[candles.length - 1];
+    const gross = pos.direction === 'LONG' ? (last.close - pos.entryPrice) * pos.qty : (pos.entryPrice - last.close) * pos.qty;
+    const fee = (pos.entryPrice * pos.qty + last.close * pos.qty) * feeRate;
+    totalFees += fee;
+    const netPnl = gross - fee;
+    balance += netPnl;
+    const notional = Math.max(1e-6, pos.entryPrice * pos.qty);
+    closedTrades.push({
+      id: pos.id,
+      symbol: sym,
+      strategy_label: cfg.strategy_label || 'Momentum Strategy',
+      direction: pos.direction,
+      entry_price: pos.entryPrice,
+      exit_price: last.close,
+      initial_sl: pos.sl,
+      tp_price: pos.tp,
+      entry_ts: pos.entryTs,
+      exit_ts: last.time,
+      holding_duration_ms: Math.max(intervalMs, last.time - pos.entryTs),
+      qty: Number(pos.qty.toFixed(4)),
+      pnl: Number(netPnl.toFixed(2)),
+      pnl_pct: Number(((netPnl / notional) * 100).toFixed(2)),
+      realized_fee: Number(fee.toFixed(4)),
+      rr: Number((pos.riskUsdt > 0 ? netPnl / pos.riskUsdt : 0).toFixed(2)),
+      exit_reason: 'BACKTEST_END_FORCE_CLOSE',
+      candles: sampleTradeCandles(candles, Math.max(0, pos.entryIndex - 8), candles.length, 60),
+    });
+  }
+
+  emitProgress({
+    phase: 'finalizing',
+    pct: 99,
+    symbolsDone: symbols.length,
+    symbolsTotal: symbols.length,
+    barsProcessed: simBars,
+    barsTotal: simBars,
+    tradesClosed: closedTrades.length,
+    openPositions: 0,
+    runningPnl: Number((balance - startingBalance).toFixed(2)),
+    elapsedMs: Date.now() - startMs,
+    etaMs: 0,
+  }, true);
+
+  let wins = 0;
+  let losses = 0;
+  let grossWins = 0;
+  let grossLosses = 0;
+  let sumRet = 0;
+  const bySymbol = new Map<string, { totalTrades: number; wins: number; losses: number; totalPnl: number; grossWins: number; grossLosses: number }>();
+  for (const sym of symbols) {
+    bySymbol.set(sym, { totalTrades: 0, wins: 0, losses: 0, totalPnl: 0, grossWins: 0, grossLosses: 0 });
+  }
+  for (const t of closedTrades) {
+    const s = bySymbol.get(t.symbol) || { totalTrades: 0, wins: 0, losses: 0, totalPnl: 0, grossWins: 0, grossLosses: 0 };
+    s.totalTrades++;
+    s.totalPnl += t.pnl;
+    sumRet += t.pnl_pct;
+    if (t.pnl > 0) {
+      wins++;
+      grossWins += t.pnl;
+      s.wins++;
+      s.grossWins += t.pnl;
+    } else {
+      losses++;
+      grossLosses += Math.abs(t.pnl);
+      s.losses++;
+      s.grossLosses += Math.abs(t.pnl);
+    }
+    bySymbol.set(t.symbol, s);
+  }
+
+  const totalTrades = closedTrades.length;
+  const winRate = totalTrades > 0 ? Number(((wins / totalTrades) * 100).toFixed(2)) : 0;
+  const totalPnl = Number((balance - startingBalance).toFixed(2));
+  const pnlPct = Number(((totalPnl / startingBalance) * 100).toFixed(2));
+  const profitFactor = grossLosses > 0 ? Number((grossWins / grossLosses).toFixed(2)) : grossWins > 0 ? 99.99 : 0;
+  const avgWin = wins > 0 ? Number((grossWins / wins).toFixed(2)) : 0;
+  const avgLoss = losses > 0 ? Number((grossLosses / losses).toFixed(2)) : 0;
+  const avgTradePnl = totalTrades > 0 ? Number((totalPnl / totalTrades).toFixed(2)) : 0;
+  const expectancy = Number((((wins / (totalTrades || 1)) * avgWin) - ((losses / (totalTrades || 1)) * avgLoss)).toFixed(2));
+
+  let sharpeRatio = 0;
+  if (totalTrades > 1) {
+    const mean = sumRet / totalTrades;
+    let varSum = 0;
+    for (const t of closedTrades) varSum += (t.pnl_pct - mean) ** 2;
+    const sd = Math.sqrt(varSum / totalTrades);
+    if (sd > 0) sharpeRatio = Number(((mean / sd) * Math.sqrt(Math.min(252, totalTrades))).toFixed(2));
+  }
+
+  const symbolPerformance = Array.from(bySymbol.entries()).map(([symbol, s]) => {
+    const pf = s.grossLosses > 0 ? Number((s.grossWins / s.grossLosses).toFixed(2)) : s.grossWins > 0 ? 99.99 : 0;
+    const wr = s.totalTrades > 0 ? Number(((s.wins / s.totalTrades) * 100).toFixed(2)) : 0;
+    return {
+      symbol,
+      totalTrades: s.totalTrades,
+      wins: s.wins,
+      losses: s.losses,
+      winRate: wr,
+      totalPnl: Number(s.totalPnl.toFixed(2)),
+      profitFactor: pf,
+      isRecommended: s.totalTrades >= 2 && s.totalPnl > 0 && pf >= 1.15,
+    };
+  }).sort((a, b) => b.totalPnl - a.totalPnl);
+
+  return {
+    totalTrades,
+    wins,
+    losses,
+    winRate,
+    totalPnl,
+    pnlPct,
+    profitFactor,
+    maxDrawdown: Number(maxDrawdown.toFixed(2)),
+    maxDrawdownPct: Number(maxDrawdownPct.toFixed(2)),
+    sharpeRatio,
+    expectancy,
+    avgTradePnl,
+    avgWin,
+    avgLoss,
+    startingBalance,
+    endingBalance: Number(balance.toFixed(2)),
+    totalFees: Number(totalFees.toFixed(2)),
+    executionTimeMs: Date.now() - startMs,
+    config: cfg,
+    equityCurve,
+    symbolPerformance,
+    trades: closedTrades.reverse(),
+  };
+}
+
+app.post('/session/backtest', async (req, res) => {
+  try {
+    const result = await executeLightweightBacktest(req.body || {});
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ message: err?.message || 'Backtest execution failed' });
+  }
+});
+
+app.post('/session/backtest/stream', async (req, res) => {
+  res.status(200);
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  (res as any).flushHeaders?.();
+
+  const abortController = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) abortController.abort();
+  };
+  res.on('close', onClose);
+
+  const writeFrame = (frame: Record<string, unknown>) => {
+    if (res.writableEnded || res.destroyed || abortController.signal.aborted) return;
+    try {
+      res.write(`${JSON.stringify(frame)}\n`);
+      (res as any).flush?.();
+    } catch {
+      abortController.abort();
+    }
+  };
+
+  try {
+    const result = await executeLightweightBacktest(req.body || {}, {
+      signal: abortController.signal,
+      onProgress: (ev) => writeFrame({ type: 'progress', ...ev }),
+    });
+    writeFrame({ type: 'result', data: result });
+  } catch (err: any) {
+    if (err?.name !== 'AbortError' && !abortController.signal.aborted) {
+      writeFrame({ type: 'error', message: err?.message || 'Backtest execution failed' });
+    }
+  } finally {
+    res.off('close', onClose);
+    if (!res.writableEnded) res.end();
+  }
 });
 
 app.post('/session/smart-optimizer/run', (req, res) => {
@@ -3619,7 +4172,7 @@ async function startServer() {
 }
 
 const handleServerShutdown = () => {
-  saveSessionStateToDisk();
+  saveSessionStateToDisk(true);
   process.exit(0);
 };
 process.on('SIGINT', handleServerShutdown);

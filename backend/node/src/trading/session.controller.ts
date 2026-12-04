@@ -11,11 +11,12 @@ import {
   BadRequestException,
   UseGuards,
   Req,
+  Res,
   PipeTransform,
   Injectable,
   ArgumentMetadata,
 } from "@nestjs/common";
-import { Request } from "express";
+import { Request, Response } from "express";
 import { plainToInstance } from "class-transformer";
 import { validate } from "class-validator";
 import { SessionService } from "./session.service";
@@ -298,6 +299,80 @@ export class SessionController {
       ...backtestDto,
       config: validatedConfig,
     });
+  }
+
+  @Post("backtest/stream")
+  async runBacktestStream(@Body() body: RunBacktestDto, @Req() req: Request, @Res() res: Response) {
+    const backtestDto = plainToInstance(RunBacktestDto, body || {});
+    const dtoErrors = await validate(backtestDto, { whitelist: true, forbidNonWhitelisted: true });
+    if (dtoErrors.length > 0) {
+      const detailedErrors = formatValidationErrors(dtoErrors);
+      throw new BadRequestException({
+        message: "Invalid backtest parameters",
+        detail: detailedErrors,
+      });
+    }
+
+    let validatedConfig: SessionConfig | undefined = undefined;
+    if (backtestDto.config && Object.keys(backtestDto.config).length > 0) {
+      const config = plainToInstance(SessionConfig, backtestDto.config);
+      const errors = await validate(config, { whitelist: true, forbidNonWhitelisted: true });
+      if (errors.length > 0) {
+        const detailedErrors = formatValidationErrors(errors);
+        throw new BadRequestException({
+          message: "Invalid strategy configuration in backtest",
+          detail: detailedErrors,
+        });
+      }
+      validatedConfig = config;
+    }
+
+    res.status(200);
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on("close", onClose);
+
+    const writeFrame = (frame: Record<string, unknown>) => {
+      if (res.writableEnded || res.destroyed || abortController.signal.aborted) return;
+      try {
+        res.write(`${JSON.stringify(frame)}\n`);
+        (res as any).flush?.();
+      } catch {
+        abortController.abort();
+      }
+    };
+
+    try {
+      const result = await this.backtestService.runBacktest(
+        { ...backtestDto, config: validatedConfig },
+        {
+          signal: abortController.signal,
+          onProgress: (progress) => writeFrame({ type: "progress", ...progress }),
+        },
+      );
+      writeFrame({ type: "result", data: result });
+    } catch (err: any) {
+      if (err?.name !== "AbortError" && !abortController.signal.aborted) {
+        const resp = typeof err?.getResponse === "function" ? err.getResponse() : null;
+        const msg = (typeof resp === "object" && resp?.message) || err?.message || "Backtest execution failed";
+        writeFrame({ type: "error", message: Array.isArray(msg) ? msg.join("; ") : String(msg) });
+      }
+    } finally {
+      res.off("close", onClose);
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
   }
 
   @Post("start")

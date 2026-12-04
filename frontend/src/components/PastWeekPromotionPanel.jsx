@@ -21,8 +21,12 @@ import { usePersistedFilter } from '../hooks/usePersistedFilter';
 import { PromotionTimelinePanel } from './PromotionTimelinePanel';
 import {
   aggregatePastWeekStrategies,
+  computeScaledRiskPlan,
+  evaluatePromotionSustainability,
   formatRiskPct,
   PAST_WEEK_WINDOW_DAYS,
+  sortPromotionStrategies,
+  summarizePromotionChanges,
 } from '../utils/strategyPromotion';
 import {
   formatDurationCompact,
@@ -31,9 +35,27 @@ import {
   normalizePromotionEvent,
 } from '../utils/promotionTimeline';
 import { isClosedValidTrade } from '../utils/periodicPerformance';
-import { analyzeSlSensitivityAndDuration } from '../utils/slSensitivity';
+import { analyzeSlSensitivityAndDuration, computeSlAdjustmentPlan } from '../utils/slSensitivity';
+
+const SL_SCALE_OPTIONS = [0.5, 0.65, 0.75, 1.25, 1.5];
 
 const REVIEW_CYCLE_PRESETS = [3, 7, 14, 30];
+
+const SORT_OPTIONS = [
+  { id: 'quality', label: 'Quality' },
+  { id: 'sharpe', label: 'Sharpe' },
+  { id: 'pnl', label: 'P&L' },
+  { id: 'pf', label: 'PF' },
+  { id: 'health', label: 'Health' },
+];
+
+const getSharpeToneClass = (val) => {
+  if (!Number.isFinite(val)) return 'text-dim';
+  if (val >= 0.5) return 'text-green';
+  if (val >= 0.3) return 'text-text';
+  if (val >= 0.15) return 'text-amber';
+  return 'text-red';
+};
 
 const clampWindowDays = (val) =>
   Math.min(90, Math.max(1, Math.round(Number(val) || PAST_WEEK_WINDOW_DAYS)));
@@ -56,7 +78,7 @@ const getRoleDescriptor = (item) => {
   return { label: 'Session', cls: 'text-dim' };
 };
 
-const getUpcomingForecast = (cycleStatus, slRec = null) => {
+const getUpcomingForecast = (cycleStatus, slRec = null, sustainability = null) => {
   const slSuffix =
     slRec?.favorable && slRec?.canApplyToConfig
       ? ` + ${slRec.recommendedScale}× SL`
@@ -71,6 +93,22 @@ const getUpcomingForecast = (cycleStatus, slRec = null) => {
     };
   }
   if (proj === 'promote') {
+    if (sustainability?.status === 'unsustainable') {
+      return {
+        text: `Hold · Unsustainable for 2×${slSuffix}`,
+        shortText: 'Hold (Unsustainable)',
+        toneClass: 'text-amber',
+        barClass: 'bg-amber/75',
+      };
+    }
+    if (sustainability?.status === 'caution') {
+      return {
+        text: `If trend holds → Promote 2× (caution)${slSuffix}`,
+        shortText: 'On track: 2× (caution)',
+        toneClass: 'text-amber',
+        barClass: 'bg-amber/75',
+      };
+    }
     return {
       text: `If trend holds → Promote 2×${slSuffix}`,
       shortText: `On track: Promote 2×${slSuffix}`,
@@ -94,7 +132,7 @@ const getUpcomingForecast = (cycleStatus, slRec = null) => {
   };
 };
 
-export const PastWeekPromotionPanel = ({
+export const PastWeekPromotionPanel = React.memo(({
   trades = [],
   sessions = [],
   activeConfig = {},
@@ -123,16 +161,21 @@ export const PastWeekPromotionPanel = ({
     `${storageKey}_wait_full_cycle`,
     true
   );
+  const [sortBy, setSortBy] = usePersistedFilter(`${storageKey}_sort_by`, 'quality');
   const [customDaysInput, setCustomDaysInput] = useState('');
   const [activeTab, setActiveTab] = useState('review'); // 'review' | 'timeline'
   const [reviewFilter, setReviewFilter] = useState('all'); // 'all' | 'winners' | 'underperformers'
   const [confirmState, setConfirmState] = useState(null); // { item, action: 'promote' | 'demote' }
   const [updateActiveOpt, setUpdateActiveOpt] = useState(true);
+  const [scaleRiskOpt, setScaleRiskOpt] = useState(true);
+  const [scaleCapacityOpt, setScaleCapacityOpt] = useState(true);
   const [pauseStrategyOpt, setPauseStrategyOpt] = useState(false);
   const [activateInactiveOpt, setActivateInactiveOpt] = useState(false);
   const [activationMode, setActivationMode] = useState('variant');
   const [savePresetOpt, setSavePresetOpt] = useState(true);
   const [includeSlChangeOpt, setIncludeSlChangeOpt] = useState(false);
+  const [slScaleOpt, setSlScaleOpt] = useState(0.75);
+  const [overrideUnsustainableOpt, setOverrideUnsustainableOpt] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const safeWindowDays = clampWindowDays(reviewWindowDays);
@@ -213,11 +256,30 @@ export const PastWeekPromotionPanel = ({
     [trades, sessions, activeConfig, presets, promotionEvents, normalizedMode, safeWindowDays]
   );
 
-  // Lazily compute per-strategy SL sensitivity ONLY when panel is expanded or a confirm dialog is open (zero idle CPU)
+  // Precompute whether each strategy supports percentage SL adjustment once per aggregation (avoids re-running inside render loops)
+  const slScalableByLabel = useMemo(() => {
+    const map = new Map();
+    for (let i = 0; i < strategies.length; i++) {
+      const s = strategies[i];
+      map.set(s.strategyLabel, Boolean(computeSlAdjustmentPlan(s.effectiveConfig, 0.75)?.supported));
+    }
+    return map;
+  }, [strategies]);
+
+  // Narrow dependency when collapsed so opening/switching modals while expanded never re-scans all trades
+  const collapsedConfirmLabel = !isExpanded && confirmState?.item ? confirmState.item.strategyLabel : null;
+
+  // Lazily compute per-strategy SL sensitivity ONLY when expanded (all strategies) or collapsed with an open modal (1 strategy only)
   const slSensitivityByStrategy = useMemo(() => {
     const map = new Map();
-    if ((!isExpanded && !confirmState?.item) || strategies.length === 0) return map;
+    if ((!isExpanded && !collapsedConfirmLabel) || strategies.length === 0) return map;
 
+    const targetStrategies = isExpanded
+      ? strategies
+      : strategies.filter((s) => s.strategyLabel === collapsedConfirmLabel);
+    if (targetStrategies.length === 0) return map;
+
+    const targetLabels = new Set(targetStrategies.map((s) => s.strategyLabel));
     const modeFilter = normalizedMode !== 'all' ? normalizedMode : null;
     const tradesByStrategy = new Map();
     const safeTrades = Array.isArray(trades) ? trades : [];
@@ -225,6 +287,7 @@ export const PastWeekPromotionPanel = ({
       const t = safeTrades[i];
       if (!isClosedValidTrade(t, modeFilter)) continue;
       const lbl = String(t.strategy_label || t.strategyLabel || t.strategy_config?.strategy_label || 'Momentum Strategy').trim() || 'Momentum Strategy';
+      if (!targetLabels.has(lbl)) continue;
       let bucket = tradesByStrategy.get(lbl);
       if (!bucket) {
         bucket = [];
@@ -233,8 +296,8 @@ export const PastWeekPromotionPanel = ({
       bucket.push(t);
     }
 
-    for (let i = 0; i < strategies.length; i++) {
-      const s = strategies[i];
+    for (let i = 0; i < targetStrategies.length; i++) {
+      const s = targetStrategies[i];
       const stratTrades = tradesByStrategy.get(s.strategyLabel) || s.windowTrades || [];
       if (stratTrades.length > 0) {
         map.set(
@@ -244,19 +307,35 @@ export const PastWeekPromotionPanel = ({
       }
     }
     return map;
-  }, [isExpanded, confirmState, strategies, trades, normalizedMode]);
+  }, [isExpanded, collapsedConfirmLabel, strategies, trades, normalizedMode]);
 
   // Sync sensible confirmation defaults whenever a strategy modal opens
   useEffect(() => {
     if (!confirmState?.item) return;
-    const isActive = Boolean(confirmState.item.locationFlags?.isActive);
+    const { item, action } = confirmState;
+    const isDemote = action === 'demote';
+    const isActive = Boolean(item.locationFlags?.isActive);
+    const defaultPlan = isDemote ? item.demoteRiskPlan : item.riskPlan;
+    const riskAtBound = isDemote ? defaultPlan?.isAtMinCap : defaultPlan?.isAtMaxCap;
+    const slAnalysis = slSensitivityByStrategy.get(item.strategyLabel);
+    const rec = slAnalysis?.recommendation || null;
+    const hasRecSl = Boolean(rec?.favorable && rec?.canApplyToConfig && rec?.recommendedScale);
+
     setUpdateActiveOpt(isActive);
+    setScaleRiskOpt(!riskAtBound);
+    setScaleCapacityOpt(!riskAtBound);
     setPauseStrategyOpt(false);
     setActivateInactiveOpt(false);
     setActivationMode('variant');
     setSavePresetOpt(true);
-    setIncludeSlChangeOpt(false);
-  }, [confirmState]);
+    setSlScaleOpt(hasRecSl ? rec.recommendedScale : 0.75);
+    setIncludeSlChangeOpt(Boolean(riskAtBound && hasRecSl));
+    setOverrideUnsustainableOpt(false);
+  }, [confirmState, slSensitivityByStrategy]);
+
+  useEffect(() => {
+    setOverrideUnsustainableOpt(false);
+  }, [scaleRiskOpt, scaleCapacityOpt]);
 
   const topStrategy = strategies[0] || null;
   const worstUnderperformer = useMemo(() => {
@@ -273,10 +352,75 @@ export const PastWeekPromotionPanel = ({
   }, [reviewFilter, summary.profitableCount, summary.underperformingCount]);
 
   const filteredStrategies = useMemo(() => {
-    if (reviewFilter === 'winners') return strategies.filter((s) => s.qualifiesForPromotion);
-    if (reviewFilter === 'underperformers') return strategies.filter((s) => s.qualifiesForDemotion);
-    return strategies;
-  }, [strategies, reviewFilter]);
+    let base = strategies;
+    if (reviewFilter === 'winners') base = strategies.filter((s) => s.qualifiesForPromotion);
+    else if (reviewFilter === 'underperformers') base = strategies.filter((s) => s.qualifiesForDemotion);
+    return sortBy === 'quality' ? base : sortPromotionStrategies(base, sortBy);
+  }, [strategies, reviewFilter, sortBy]);
+
+  // Memoize confirmation dialog plans & live sustainability so toggling unrelated options never re-evaluates trades
+  const confirmDerived = useMemo(() => {
+    if (!confirmState?.item) return null;
+    const confirmItem = confirmState.item;
+    const isDemote = confirmState.action === 'demote';
+    const multiplier = isDemote ? 0.5 : 2;
+    const activePlan = computeScaledRiskPlan(confirmItem.effectiveConfig, multiplier, {
+      scaleRiskPerTrade: scaleRiskOpt,
+      scaleCapacity: scaleCapacityOpt,
+    });
+    const isActive = Boolean(confirmItem.locationFlags?.isActive);
+    const liveSlPlan = computeSlAdjustmentPlan(confirmItem.effectiveConfig, slScaleOpt);
+    const canAdjustSl = Boolean(liveSlPlan?.supported);
+    const selectedSlPlan = includeSlChangeOpt && liveSlPlan?.supported && liveSlPlan?.hasChange ? liveSlPlan : null;
+    const effectivePause = Boolean(isDemote && isActive && updateActiveOpt && pauseStrategyOpt);
+    const changeSummary = summarizePromotionChanges({
+      action: confirmState.action,
+      riskPlan: activePlan,
+      slAdjustment: selectedSlPlan,
+      pauseStrategy: effectivePause,
+    });
+    const cycleStatus = confirmItem.cycleStatus;
+    const liveSustainability = evaluatePromotionSustainability({
+      trades: confirmItem.windowTrades || [],
+      tradeExitMs: confirmItem.windowTradeExitMs || null,
+      riskPlan: activePlan,
+      action: confirmState.action,
+      netPnl: confirmItem.netPnl,
+      grossProfit: confirmItem.grossProfit,
+      grossLoss: confirmItem.grossLoss,
+      wins: confirmItem.wins,
+      losses: confirmItem.losses,
+      profitFactor: confirmItem.profitFactor,
+      winRate: confirmItem.winRate,
+      hasPostChangeWindow: cycleStatus?.hasPostChangeWindow,
+      postChangeTradesCount: cycleStatus?.hasPostChangeWindow ? cycleStatus.cycleTradesCount : 0,
+      postChangeNetPnl: cycleStatus?.hasPostChangeWindow ? cycleStatus.cycleNetPnl : 0,
+    });
+    const requiresSustainabilityOverride = Boolean(
+      !isDemote && activePlan.hasRiskChanges && liveSustainability.status === 'unsustainable'
+    );
+    return {
+      isDemote,
+      multiplier,
+      multLabel: isDemote ? '0.5×' : '2×',
+      activePlan,
+      liveSlPlan,
+      canAdjustSl,
+      selectedSlPlan,
+      effectivePause,
+      changeSummary,
+      liveSustainability,
+      requiresSustainabilityOverride,
+    };
+  }, [
+    confirmState,
+    scaleRiskOpt,
+    scaleCapacityOpt,
+    includeSlChangeOpt,
+    slScaleOpt,
+    updateActiveOpt,
+    pauseStrategyOpt,
+  ]);
 
   const isBusy = Boolean(submitting || promotingLabel);
 
@@ -291,34 +435,39 @@ export const PastWeekPromotionPanel = ({
   };
 
   const handleConfirmSubmit = async () => {
-    if (!confirmState?.item || !onPromoteStrategy || isBusy) return;
+    if (!confirmState?.item || !confirmDerived || !onPromoteStrategy || isBusy) return;
     const { item, action } = confirmState;
-    const isDemote = action === 'demote';
-    const activePlan = isDemote ? item.demoteRiskPlan : item.riskPlan;
+    const {
+      activePlan: effectivePlan,
+      selectedSlPlan: selectedSlAdjustment,
+      effectivePause,
+      changeSummary,
+      requiresSustainabilityOverride,
+    } = confirmDerived;
     const isActive = Boolean(item.locationFlags?.isActive);
     const shouldUpdateActive = isActive ? updateActiveOpt : activateInactiveOpt;
-    if (!shouldUpdateActive && !savePresetOpt) return;
 
-    const slAnalysis = slSensitivityByStrategy.get(item.strategyLabel);
-    const selectedSlAdjustment =
-      includeSlChangeOpt &&
-      slAnalysis?.recommendation?.favorable &&
-      slAnalysis?.recommendation?.canApplyToConfig
-        ? slAnalysis.recommendation.slPlan
-        : null;
+    if (requiresSustainabilityOverride && !overrideUnsustainableOpt) return;
+
+    const hasPresetApplicableChanges = Boolean(
+      effectivePlan.riskChanged || effectivePlan.capacityChanged || selectedSlAdjustment?.hasChange
+    );
+    const effectiveSavePreset = Boolean(savePresetOpt && hasPresetApplicableChanges);
+    if (!changeSummary.hasAnyChange || (!shouldUpdateActive && !effectiveSavePreset)) return;
 
     setSubmitting(true);
     try {
       const ok = await onPromoteStrategy(item, {
         action,
-        riskPlan: activePlan,
-        pauseStrategy: isDemote && isActive && updateActiveOpt && pauseStrategyOpt,
+        riskPlan: effectivePlan,
+        pauseStrategy: effectivePause,
         slAdjustment: selectedSlAdjustment,
+        sustainabilityOverride: requiresSustainabilityOverride && overrideUnsustainableOpt,
         windowDays: safeWindowDays,
         updateActive: shouldUpdateActive,
         activateIfInactive: !isActive && activateInactiveOpt,
         activationMode,
-        savePreset: savePresetOpt,
+        savePreset: effectiveSavePreset,
       });
       if (ok !== false) {
         setConfirmState(null);
@@ -329,21 +478,47 @@ export const PastWeekPromotionPanel = ({
   };
 
   const renderConfirmDialog = () => {
-    if (!confirmState?.item) return null;
+    if (!confirmState?.item || !confirmDerived) return null;
     const confirmItem = confirmState.item;
-    const isDemote = confirmState.action === 'demote';
-    const activePlan = isDemote ? confirmItem.demoteRiskPlan : confirmItem.riskPlan;
+    const {
+      isDemote,
+      multLabel,
+      activePlan,
+      liveSlPlan,
+      canAdjustSl,
+      selectedSlPlan,
+      changeSummary,
+      liveSustainability,
+      requiresSustainabilityOverride,
+    } = confirmDerived;
+    const fullRiskPlan = isDemote ? confirmItem.demoteRiskPlan : confirmItem.riskPlan;
     const { locationFlags, cycleStatus } = confirmItem;
     const isActive = Boolean(locationFlags?.isActive);
     const matchesActiveMode = Boolean(locationFlags?.matchesActiveMode);
     const canActivateWhileIdleOrMatching = !sessionActive || matchesActiveMode;
     const willTouchActive = isActive ? updateActiveOpt : activateInactiveOpt;
-    const nothingSelected = !willTouchActive && !savePresetOpt;
     const isLiveTarget = locationFlags?.targetMode === 'live' || locationFlags?.activeConfigMode === 'live';
     const confirmSlAnalysis = slSensitivityByStrategy.get(confirmItem.strategyLabel);
     const confirmSlRec = confirmSlAnalysis?.recommendation || null;
     const hasFavorableSl = Boolean(confirmSlRec?.favorable && confirmSlRec?.canApplyToConfig && confirmSlRec?.slPlan);
+    const blockedBySustainability = Boolean(requiresSustainabilityOverride && !overrideUnsustainableOpt);
+    const hasPresetApplicableChanges = Boolean(
+      activePlan.riskChanged || activePlan.capacityChanged || selectedSlPlan?.hasChange
+    );
+    const effectiveSavePreset = Boolean(savePresetOpt && hasPresetApplicableChanges);
+    const nothingSelected = (!willTouchActive && !effectiveSavePreset) || !changeSummary.hasAnyChange;
     const isEarlyOverride = Boolean(waitFullCycle && cycleStatus && !cycleStatus.isCycleComplete);
+    const isAllSelected = Boolean(
+      scaleRiskOpt &&
+      scaleCapacityOpt &&
+      (!canAdjustSl || includeSlChangeOpt) &&
+      (!isDemote || !isActive || !updateActiveOpt || pauseStrategyOpt)
+    );
+    const isRiskCapOnly = scaleRiskOpt && scaleCapacityOpt && !includeSlChangeOpt && !pauseStrategyOpt;
+    const isRiskOnly = scaleRiskOpt && !scaleCapacityOpt && !includeSlChangeOpt && !pauseStrategyOpt;
+    const isCapOnly = !scaleRiskOpt && scaleCapacityOpt && !includeSlChangeOpt && !pauseStrategyOpt;
+    const isSlOnly = !scaleRiskOpt && !scaleCapacityOpt && includeSlChangeOpt && !pauseStrategyOpt;
+    const isPauseOnly = isDemote && !scaleRiskOpt && !scaleCapacityOpt && !includeSlChangeOpt && pauseStrategyOpt;
 
     return (
       <Dialog.Root
@@ -383,8 +558,8 @@ export const PastWeekPromotionPanel = ({
                       </Dialog.Title>
                       <Dialog.Description className="text-[11px] text-dim mt-0.5 leading-snug">
                         {isDemote
-                          ? `Halve risk per trade and strategy risk allocation (0.5×) based on past ${safeWindowDays}-day results (${modeLabel}).`
-                          : `Double risk per trade and strategy risk allocation (2×) based on past ${safeWindowDays}-day results (${modeLabel}).`}
+                          ? `Pick which adjustments to apply (risk per trade, strategy capacity, SL, or pause) based on past ${safeWindowDays}-day results (${modeLabel}).`
+                          : `Pick which adjustments to apply (risk per trade, strategy capacity, or SL) based on past ${safeWindowDays}-day results (${modeLabel}).`}
                       </Dialog.Description>
                     </div>
                     <Dialog.Close asChild disabled={submitting}>
@@ -404,10 +579,18 @@ export const PastWeekPromotionPanel = ({
                     <span className={cn('font-bold', pnlClass(confirmItem.netPnl))}>
                       {confirmItem.netPnl > 0 ? `+${fmtUSD(confirmItem.netPnl)}` : fmtUSD(confirmItem.netPnl)}
                     </span>
-                    <div className="flex items-center gap-1.5 text-[11px] text-dim">
+                    <div className="flex items-center gap-1.5 text-[11px] text-dim flex-wrap">
                       <span>{confirmItem.winRate.toFixed(0)}% WR</span>
                       <span aria-hidden="true" className="opacity-40">·</span>
                       <span>{confirmItem.profitFactor.toFixed(2)} PF</span>
+                      {Number.isFinite(confirmItem.sharpeRatio) && (
+                        <>
+                          <span aria-hidden="true" className="opacity-40">·</span>
+                          <span className={getSharpeToneClass(confirmItem.sharpeRatio)}>
+                            Sh {confirmItem.sharpeRatio.toFixed(2)}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true" className="opacity-40">·</span>
                       <span>
                         {confirmItem.tradesCount} {confirmItem.tradesCount === 1 ? 'trade' : 'trades'}
@@ -415,81 +598,402 @@ export const PastWeekPromotionPanel = ({
                     </div>
                   </div>
 
-                  {/* Before -> After Risk Table */}
-                  <div className="rounded-xl border border-border/70 bg-background/45 p-3 flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="text-dim font-medium">Risk per Trade</span>
-                      <div className="flex items-center gap-1.5 font-mono tabular-nums font-bold">
-                        <span className="text-dim">{formatRiskPct(activePlan.currentRiskPerTrade)}</span>
-                        <ArrowRight size={12} className={cn('shrink-0', isDemote ? 'text-amber' : 'text-accent')} />
-                        <span className={isDemote ? 'text-amber' : 'text-accent'}>
-                          {formatRiskPct(activePlan.nextRiskPerTrade)}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs pt-2 border-t border-border/35">
-                      <span className="text-dim font-medium">Max Strategy Risk</span>
-                      <div className="flex items-center gap-1.5 font-mono tabular-nums font-bold">
-                        <span className="text-dim">{formatRiskPct(activePlan.currentMaxTotalRisk)}</span>
-                        <ArrowRight size={12} className={cn('shrink-0', isDemote ? 'text-amber' : 'text-green')} />
-                        <span className={isDemote ? 'text-amber' : 'text-green'}>
-                          {formatRiskPct(activePlan.nextMaxTotalRisk)}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-[11px] pt-2 border-t border-border/35 text-dim">
-                      <span>Concurrent Full-Risk Slots</span>
-                      <span className="font-mono tabular-nums text-text">
-                        {activePlan.currentConcurrentSlots} → {activePlan.nextConcurrentSlots}
+                  {/* Modular "What to Change" Selector */}
+                  <div className="flex flex-col gap-2" data-testid="promotion-change-selector">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] font-semibold text-dim uppercase tracking-wider">
+                        What to change
                       </span>
+                      <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="Quick change presets">
+                        <button
+                          type="button"
+                          data-testid="promo-preset-all"
+                          onClick={() => {
+                            setScaleRiskOpt(true);
+                            setScaleCapacityOpt(true);
+                            if (canAdjustSl) setIncludeSlChangeOpt(true);
+                            if (isDemote && isActive && updateActiveOpt) setPauseStrategyOpt(true);
+                          }}
+                          className={cn(
+                            'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                            isAllSelected
+                              ? 'bg-accent/15 border-accent/45 text-accent'
+                              : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                          )}
+                        >
+                          All
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="promo-preset-risk-cap"
+                          onClick={() => {
+                            setScaleRiskOpt(true);
+                            setScaleCapacityOpt(true);
+                            setIncludeSlChangeOpt(false);
+                            setPauseStrategyOpt(false);
+                          }}
+                          className={cn(
+                            'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                            isRiskCapOnly
+                              ? 'bg-accent/15 border-accent/45 text-accent'
+                              : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                          )}
+                        >
+                          Risk + Cap
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="promo-preset-risk-only"
+                          onClick={() => {
+                            setScaleRiskOpt(true);
+                            setScaleCapacityOpt(false);
+                            setIncludeSlChangeOpt(false);
+                            setPauseStrategyOpt(false);
+                          }}
+                          className={cn(
+                            'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                            isRiskOnly
+                              ? 'bg-accent/15 border-accent/45 text-accent'
+                              : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                          )}
+                        >
+                          Risk
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="promo-preset-capacity-only"
+                          onClick={() => {
+                            setScaleRiskOpt(false);
+                            setScaleCapacityOpt(true);
+                            setIncludeSlChangeOpt(false);
+                            setPauseStrategyOpt(false);
+                          }}
+                          className={cn(
+                            'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                            isCapOnly
+                              ? 'bg-accent/15 border-accent/45 text-accent'
+                              : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                          )}
+                        >
+                          Capacity
+                        </button>
+                        {canAdjustSl && (
+                          <button
+                            type="button"
+                            data-testid="promo-preset-sl-only"
+                            onClick={() => {
+                              setScaleRiskOpt(false);
+                              setScaleCapacityOpt(false);
+                              setIncludeSlChangeOpt(true);
+                              setPauseStrategyOpt(false);
+                            }}
+                            className={cn(
+                              'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                              isSlOnly
+                                ? 'bg-green/15 border-green/45 text-green'
+                                : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                            )}
+                          >
+                            SL Only
+                          </button>
+                        )}
+                        {isDemote && isActive && updateActiveOpt && (
+                          <button
+                            type="button"
+                            data-testid="promo-preset-pause-only"
+                            onClick={() => {
+                              setScaleRiskOpt(false);
+                              setScaleCapacityOpt(false);
+                              setIncludeSlChangeOpt(false);
+                              setPauseStrategyOpt(true);
+                            }}
+                            className={cn(
+                              'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                              isPauseOnly
+                                ? 'bg-amber/15 border-amber/45 text-amber'
+                                : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                            )}
+                          >
+                            Pause Only
+                          </button>
+                        )}
+                      </div>
                     </div>
+
+                    {/* Independent Risk/Trade + Capacity Checkboxes */}
+                    <div className="rounded-xl border border-border/70 bg-background/45 p-2.5 flex flex-col gap-2">
+                      <label
+                        data-testid="promote-toggle-risk-per-trade"
+                        className="flex items-center justify-between gap-2 text-xs cursor-pointer select-none"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={scaleRiskOpt}
+                            onChange={(e) => setScaleRiskOpt(e.target.checked)}
+                            className="w-4 h-4 rounded border-border accent-accent cursor-pointer shrink-0"
+                          />
+                          <span className={cn('font-medium truncate', scaleRiskOpt ? 'text-text' : 'text-dim')}>
+                            Risk per Trade ({multLabel})
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-1.5 font-mono tabular-nums font-bold shrink-0">
+                          {scaleRiskOpt && activePlan.riskChanged ? (
+                            <>
+                              <span className="text-dim">{formatRiskPct(activePlan.currentRiskPerTrade)}</span>
+                              <ArrowRight size={12} className={cn('shrink-0', isDemote ? 'text-amber' : 'text-accent')} />
+                              <span className={isDemote ? 'text-amber' : 'text-accent'}>
+                                {formatRiskPct(activePlan.nextRiskPerTrade)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-[11px] font-normal text-dim">
+                              {scaleRiskOpt ? `At limit · ${formatRiskPct(activePlan.currentRiskPerTrade)}` : `Keep ${formatRiskPct(activePlan.currentRiskPerTrade)}`}
+                            </span>
+                          )}
+                        </div>
+                      </label>
+
+                      <label
+                        data-testid="promote-toggle-capacity"
+                        className="flex items-center justify-between gap-2 text-xs pt-2 border-t border-border/35 cursor-pointer select-none"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={scaleCapacityOpt}
+                            onChange={(e) => setScaleCapacityOpt(e.target.checked)}
+                            className="w-4 h-4 rounded border-border accent-accent cursor-pointer shrink-0"
+                          />
+                          <span className={cn('font-medium truncate', scaleCapacityOpt ? 'text-text' : 'text-dim')}>
+                            Max Strategy Capacity ({multLabel})
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-1.5 font-mono tabular-nums font-bold shrink-0">
+                          {scaleCapacityOpt && activePlan.capacityChanged ? (
+                            <>
+                              <span className="text-dim">{formatRiskPct(activePlan.currentMaxTotalRisk)}</span>
+                              <ArrowRight size={12} className={cn('shrink-0', isDemote ? 'text-amber' : 'text-green')} />
+                              <span className={isDemote ? 'text-amber' : 'text-green'}>
+                                {formatRiskPct(activePlan.nextMaxTotalRisk)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-[11px] font-normal text-dim">
+                              {scaleCapacityOpt ? `At limit · ${formatRiskPct(activePlan.currentMaxTotalRisk)}` : `Keep ${formatRiskPct(activePlan.currentMaxTotalRisk)}`}
+                            </span>
+                          )}
+                        </div>
+                      </label>
+
+                      <div className="flex items-center justify-between gap-2 text-[11px] pt-2 border-t border-border/35 text-dim">
+                        <span>Concurrent Full-Risk Slots</span>
+                        <span className={cn(
+                          'font-mono tabular-nums',
+                          activePlan.nextConcurrentSlots !== activePlan.currentConcurrentSlots
+                            ? (activePlan.nextConcurrentSlots > activePlan.currentConcurrentSlots ? 'text-green font-semibold' : 'text-amber font-semibold')
+                            : 'text-text'
+                        )}>
+                          {activePlan.currentConcurrentSlots} → {activePlan.nextConcurrentSlots}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Independent Stop Loss Adjustment Control (available whenever SL is % scalable) */}
+                    {canAdjustSl && (
+                      <div
+                        data-testid="promote-include-sl-change-toggle"
+                        className={cn(
+                          'flex flex-col gap-2 p-2.5 rounded-xl border transition-colors',
+                          includeSlChangeOpt
+                            ? 'border-green/45 bg-green/[0.06]'
+                            : 'border-border/70 bg-background/45 hover:border-green/35'
+                        )}
+                      >
+                        <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={includeSlChangeOpt}
+                            onChange={(e) => setIncludeSlChangeOpt(e.target.checked)}
+                            className="mt-0.5 w-4 h-4 rounded border-border accent-green cursor-pointer shrink-0"
+                          />
+                          <div className="flex flex-col min-w-0 gap-1 flex-1">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-xs font-semibold text-text">
+                                Adjust Stop Loss ({slScaleOpt}×)
+                              </span>
+                              <span className={cn(
+                                'text-[11px] font-mono tabular-nums font-semibold',
+                                includeSlChangeOpt && liveSlPlan.hasChange ? 'text-green' : 'text-dim'
+                              )}>
+                                {liveSlPlan.summary}
+                              </span>
+                            </div>
+                            {hasFavorableSl && (
+                              <div className="text-[11px] font-mono tabular-nums text-dim flex items-center gap-1.5 flex-wrap">
+                                <span className="text-green font-semibold">Rec {confirmSlRec.recommendedScale}×:</span>
+                                <span>
+                                  PF {confirmSlAnalysis.baseline.profitFactor.toFixed(2)} →{' '}
+                                  <strong className="text-green">{confirmSlRec.bestScenario.profitFactor.toFixed(2)}</strong>
+                                </span>
+                                <span aria-hidden="true" className="opacity-40">·</span>
+                                <span>
+                                  WR {confirmSlAnalysis.baseline.winRate.toFixed(0)}% →{' '}
+                                  <strong className="text-text">{confirmSlRec.bestScenario.winRate.toFixed(0)}%</strong>
+                                </span>
+                                <span aria-hidden="true" className="opacity-40">·</span>
+                                <span>Fee {confirmSlRec.bestScenario.feeDragR.toFixed(2)}R</span>
+                              </div>
+                            )}
+                          </div>
+                        </label>
+                        {includeSlChangeOpt && (
+                          <div className="flex items-center gap-1 pl-6 flex-wrap" role="group" aria-label="Stop loss scale factor">
+                            {SL_SCALE_OPTIONS.map((scaleVal) => {
+                              const isRec = hasFavorableSl && Math.abs(confirmSlRec.recommendedScale - scaleVal) < 0.01;
+                              const isPicked = Math.abs(slScaleOpt - scaleVal) < 0.01;
+                              return (
+                                <button
+                                  key={scaleVal}
+                                  type="button"
+                                  data-testid={`promo-sl-scale-${scaleVal}`}
+                                  onClick={() => setSlScaleOpt(scaleVal)}
+                                  className={cn(
+                                    'px-2 py-0.5 rounded-md text-[10.5px] font-mono tabular-nums font-semibold border transition-colors cursor-pointer',
+                                    isPicked
+                                      ? 'bg-green/20 border-green/50 text-green'
+                                      : isRec
+                                        ? 'bg-green/[0.06] border-green/30 text-green/85 hover:bg-green/15'
+                                        : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                                  )}
+                                >
+                                  {scaleVal}×{isRec ? ' ★' : ''}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Optional Favorable SL Tightening Toggle (only surfaced when statistically favorable) */}
-                  {hasFavorableSl && (
-                    <label
-                      data-testid="promote-include-sl-change-toggle"
+                  {/* Live Promotion Sustainability Diagnostics */}
+                  {!isDemote && liveSustainability.flags.length > 0 && (activePlan.hasRiskChanges || liveSustainability.hasEdgeCritical) && (
+                    <div
+                      data-testid="promotion-sustainability-warning"
                       className={cn(
-                        'flex items-start gap-2.5 p-3 rounded-xl border transition-colors cursor-pointer select-none',
-                        includeSlChangeOpt
-                          ? 'border-green/45 bg-green/[0.06]'
-                          : 'border-border/70 bg-background/45 hover:border-green/35'
+                        'rounded-xl border px-3 py-2.5 flex flex-col gap-2 text-[11px] leading-snug',
+                        requiresSustainabilityOverride
+                          ? 'border-red/40 bg-red/[0.07] text-text'
+                          : activePlan.hasRiskChanges && liveSustainability.status === 'caution'
+                            ? 'border-amber/35 bg-amber/[0.06] text-text'
+                            : 'border-border/65 bg-background/50 text-dim'
                       )}
                     >
-                      <input
-                        type="checkbox"
-                        checked={includeSlChangeOpt}
-                        onChange={(e) => setIncludeSlChangeOpt(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 rounded border-border accent-green cursor-pointer shrink-0"
-                      />
-                      <div className="flex flex-col min-w-0 gap-1 flex-1">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-text">
-                            Also tighten SL ({confirmSlRec.recommendedScale}×)
-                          </span>
-                          <span className="text-[11px] font-mono tabular-nums font-semibold text-green">
-                            {confirmSlRec.slPlan.summary}
-                          </span>
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums text-dim flex items-center gap-1.5 flex-wrap">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className={cn(
+                          'inline-flex items-center gap-1.5 font-semibold',
+                          requiresSustainabilityOverride
+                            ? 'text-red'
+                            : activePlan.hasRiskChanges && liveSustainability.status === 'caution'
+                              ? 'text-amber'
+                              : 'text-text'
+                        )}>
+                          {requiresSustainabilityOverride
+                            ? <ShieldAlert size={14} className="shrink-0" />
+                            : <AlertTriangle size={14} className="shrink-0 text-amber" />}
                           <span>
-                            PF {confirmSlAnalysis.baseline.profitFactor.toFixed(2)} →{' '}
-                            <strong className="text-green">{confirmSlRec.bestScenario.profitFactor.toFixed(2)}</strong>
+                            {requiresSustainabilityOverride
+                              ? 'Metrics unsustainable for scaling'
+                              : activePlan.hasRiskChanges && liveSustainability.status === 'caution'
+                                ? 'Sustainability caution'
+                                : 'Risk held unchanged (edge fragility noted)'}
                           </span>
-                          <span aria-hidden="true" className="opacity-40">·</span>
-                          <span>
-                            WR {confirmSlAnalysis.baseline.winRate.toFixed(0)}% →{' '}
-                            <strong className="text-text">{confirmSlRec.bestScenario.winRate.toFixed(0)}%</strong>
-                          </span>
-                          <span aria-hidden="true" className="opacity-40">·</span>
-                          <span>Fee {confirmSlRec.bestScenario.feeDragR.toFixed(2)}R</span>
-                        </div>
-                        <span className="text-[10.5px] text-dim leading-snug">
-                          Based on {confirmSlAnalysis.baseline.tradesCount} closed {modeLabel.toLowerCase()} trades
-                          {confirmSlRec.slPlan.clamped ? ' · clamped to 0.1% min floor' : ''}
+                        </span>
+                        <span className="font-mono tabular-nums text-[10.5px] text-dim">
+                          Health {liveSustainability.score}/100
                         </span>
                       </div>
-                    </label>
+
+                      <div className="flex flex-col gap-1.5">
+                        {liveSustainability.flags.slice(0, 4).map((flag) => (
+                          <div key={flag.code} className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <span className={cn(
+                                'font-semibold',
+                                flag.severity === 'critical' ? 'text-red' : 'text-amber'
+                              )}>
+                                {flag.title}
+                              </span>
+                              <p className="text-[10.5px] text-dim leading-snug mt-0.5">
+                                {flag.detail}
+                              </p>
+                            </div>
+                            <span className={cn(
+                              'font-mono tabular-nums text-[10px] font-semibold shrink-0 px-1.5 py-0.5 rounded-md border',
+                              flag.severity === 'critical'
+                                ? 'border-red/30 bg-red/10 text-red'
+                                : 'border-amber/30 bg-amber/10 text-amber'
+                            )}>
+                              {flag.metricText}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {liveSustainability.metrics?.maxSafeRiskPerTrade !== null && scaleRiskOpt && (
+                        <div className="text-[10.5px] font-mono tabular-nums text-dim pt-1 border-t border-border/30 flex items-center justify-between gap-2 flex-wrap">
+                          <span>Estimated sustainable Risk/Trade ceiling</span>
+                          <span className="text-text font-semibold">
+                            ≤ {formatRiskPct(liveSustainability.metrics.maxSafeRiskPerTrade)}
+                          </span>
+                        </div>
+                      )}
+
+                      {requiresSustainabilityOverride && (
+                        <div className="flex flex-col gap-2 pt-1.5 border-t border-red/25">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {liveSustainability.onlyRiskFlags && scaleRiskOpt && (
+                              <button
+                                type="button"
+                                data-testid="sustainability-hold-risk-btn"
+                                onClick={() => setScaleRiskOpt(false)}
+                                className="px-2 py-1 rounded-lg text-[10.5px] font-semibold border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 transition-colors cursor-pointer"
+                              >
+                                Hold Risk/Trade
+                              </button>
+                            )}
+                            {canAdjustSl && (
+                              <button
+                                type="button"
+                                data-testid="sustainability-switch-sl-only-btn"
+                                onClick={() => {
+                                  setScaleRiskOpt(false);
+                                  setScaleCapacityOpt(false);
+                                  setIncludeSlChangeOpt(true);
+                                }}
+                                className="px-2 py-1 rounded-lg text-[10.5px] font-semibold border border-green/40 bg-green/10 text-green hover:bg-green/20 transition-colors cursor-pointer"
+                              >
+                                Switch to SL Only
+                              </button>
+                            )}
+                          </div>
+
+                          <label className="flex items-start gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              data-testid="confirm-unsustainable-override"
+                              checked={overrideUnsustainableOpt}
+                              onChange={(e) => setOverrideUnsustainableOpt(e.target.checked)}
+                              className="mt-0.5 w-3.5 h-3.5 rounded border-red/50 accent-red cursor-pointer shrink-0"
+                            />
+                            <span className="text-[11px] font-medium text-text leading-snug">
+                              I understand these metrics are unsustainable for scaling — override anyway
+                            </span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {/* Safety / Cycle / Cap Notices */}
@@ -510,38 +1014,56 @@ export const PastWeekPromotionPanel = ({
                     </div>
                   )}
 
-                  {!isDemote && !confirmItem.qualifiesForPromotion && (
+                  {activePlan.riskClampedByCapacity && (
                     <div className="rounded-xl border border-amber/35 bg-amber/8 px-3 py-2 flex items-start gap-2 text-[11px] text-amber leading-snug">
                       <AlertTriangle size={14} className="shrink-0 mt-0.5" />
                       <span>
-                        Past {safeWindowDays}-day net P&amp;L is not positive ({fmtUSD(confirmItem.netPnl)}). Confirm only if you intentionally want to double this strategy&apos;s risk limits.
+                        Risk per Trade was clamped to unchanged Max Strategy Capacity ({formatRiskPct(activePlan.currentMaxTotalRisk)}). Enable Max Strategy Capacity to raise it higher.
                       </span>
                     </div>
                   )}
 
-                  {isDemote && confirmItem.qualifiesForPromotion && (
+                  {activePlan.capacityClampedByRiskFloor && (
                     <div className="rounded-xl border border-amber/35 bg-amber/8 px-3 py-2 flex items-start gap-2 text-[11px] text-amber leading-snug">
                       <AlertTriangle size={14} className="shrink-0 mt-0.5" />
                       <span>
-                        Past {safeWindowDays}-day net P&amp;L is positive (+{fmtUSD(confirmItem.netPnl)}). Confirm only if you intentionally want to halve this strategy&apos;s risk limits.
+                        Max Strategy Capacity cannot drop below unchanged Risk per Trade ({formatRiskPct(activePlan.currentRiskPerTrade)}). Enable Risk per Trade to reduce further.
                       </span>
                     </div>
                   )}
 
-                  {!isDemote && (activePlan.maxRiskClampedByCap || activePlan.riskClampedByCap) && (
-                    <div className="rounded-xl border border-border/70 bg-background/50 px-3 py-2 flex items-start gap-2 text-[11px] text-dim leading-snug">
-                      <AlertTriangle size={14} className="text-amber shrink-0 mt-0.5" />
+                  {!isDemote && !confirmItem.qualifiesForPromotion && activePlan.hasRiskChanges && (
+                    <div className="rounded-xl border border-amber/35 bg-amber/8 px-3 py-2 flex items-start gap-2 text-[11px] text-amber leading-snug">
+                      <AlertTriangle size={14} className="shrink-0 mt-0.5" />
                       <span>
-                        Doubled value exceeded maximum bounds and was clamped cleanly to {formatRiskPct(activePlan.nextRiskPerTrade)} / {formatRiskPct(activePlan.nextMaxTotalRisk)} (100% max).
+                        Past {safeWindowDays}-day net P&amp;L is not positive ({fmtUSD(confirmItem.netPnl)}). Confirm only if you intentionally want to increase this strategy&apos;s risk limits.
                       </span>
                     </div>
                   )}
 
-                  {isDemote && (activePlan.maxRiskClampedByMin || activePlan.riskClampedByMin) && (
+                  {isDemote && confirmItem.qualifiesForPromotion && activePlan.hasRiskChanges && (
+                    <div className="rounded-xl border border-amber/35 bg-amber/8 px-3 py-2 flex items-start gap-2 text-[11px] text-amber leading-snug">
+                      <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                      <span>
+                        Past {safeWindowDays}-day net P&amp;L is positive (+{fmtUSD(confirmItem.netPnl)}). Confirm only if you intentionally want to reduce this strategy&apos;s risk limits.
+                      </span>
+                    </div>
+                  )}
+
+                  {!isDemote && !activePlan.riskClampedByCapacity && (activePlan.maxRiskClampedByCap || activePlan.riskClampedByCap) && (
                     <div className="rounded-xl border border-border/70 bg-background/50 px-3 py-2 flex items-start gap-2 text-[11px] text-dim leading-snug">
                       <AlertTriangle size={14} className="text-amber shrink-0 mt-0.5" />
                       <span>
-                        Halved value reached minimum bounds and was clamped cleanly to {formatRiskPct(activePlan.nextRiskPerTrade)} / {formatRiskPct(activePlan.nextMaxTotalRisk)} (0.01% / 0.1% min).
+                        Scaled value exceeded maximum bounds and was clamped cleanly to {formatRiskPct(activePlan.nextRiskPerTrade)} / {formatRiskPct(activePlan.nextMaxTotalRisk)} (100% max).
+                      </span>
+                    </div>
+                  )}
+
+                  {isDemote && !activePlan.capacityClampedByRiskFloor && (activePlan.maxRiskClampedByMin || activePlan.riskClampedByMin) && (
+                    <div className="rounded-xl border border-border/70 bg-background/50 px-3 py-2 flex items-start gap-2 text-[11px] text-dim leading-snug">
+                      <AlertTriangle size={14} className="text-amber shrink-0 mt-0.5" />
+                      <span>
+                        Scaled value reached minimum bounds and was clamped cleanly to {formatRiskPct(activePlan.nextRiskPerTrade)} / {formatRiskPct(activePlan.nextMaxTotalRisk)} (0.01% / 0.1% min).
                       </span>
                     </div>
                   )}
@@ -555,7 +1077,7 @@ export const PastWeekPromotionPanel = ({
                     </div>
                   )}
 
-                  {!isDemote && isLiveTarget && (
+                  {!isDemote && isLiveTarget && activePlan.hasRiskChanges && (
                     <div className="rounded-xl border border-red/35 bg-red/8 px-3 py-2 flex items-start gap-2 text-[11px] text-red leading-snug">
                       <ShieldAlert size={14} className="shrink-0 mt-0.5" />
                       <span>
@@ -581,8 +1103,8 @@ export const PastWeekPromotionPanel = ({
                             </span>
                             <span className="text-[11px] text-dim">
                               {sessionActive
-                                ? 'Hot-reloads running session limits immediately'
-                                : 'Saves updated risk limits to active draft'}
+                                ? 'Hot-reloads running session settings immediately'
+                                : 'Saves selected changes to active draft'}
                             </span>
                           </div>
                         </label>
@@ -597,7 +1119,9 @@ export const PastWeekPromotionPanel = ({
                             />
                             <div className="flex flex-col min-w-0">
                               <span className="text-xs font-semibold text-text">
-                                Also pause strategy in active config
+                                {activePlan.hasRiskChanges || selectedSlPlan?.hasChange
+                                  ? 'Also pause strategy in active config'
+                                  : 'Pause strategy in active config'}
                               </span>
                               <span className="text-[11px] text-dim">
                                 Halts new entries for &quot;{confirmItem.strategyLabel}&quot; while keeping existing exits managed
@@ -661,26 +1185,26 @@ export const PastWeekPromotionPanel = ({
                       </div>
                     )}
 
-                    <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-border/60 bg-background/45 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={savePresetOpt}
-                        onChange={(e) => setSavePresetOpt(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 rounded border-border accent-accent cursor-pointer shrink-0"
-                      />
-                      <div className="flex flex-col min-w-0">
-                        <span className="text-xs font-semibold text-text">
-                          {locationFlags?.hasPreset
-                            ? `Update preset "${locationFlags.matchedPreset.name}"`
-                            : `Save as preset "${confirmItem.strategyLabel}"`}
-                        </span>
-                        <span className="text-[11px] text-dim">
-                          {isDemote
-                            ? 'Persists halved 0.5× risk limits in Presets Library'
-                            : 'Persists doubled 2× risk limits in Presets Library'}
-                        </span>
-                      </div>
-                    </label>
+                    {hasPresetApplicableChanges && (
+                      <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-border/60 bg-background/45 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={savePresetOpt}
+                          onChange={(e) => setSavePresetOpt(e.target.checked)}
+                          className="mt-0.5 w-4 h-4 rounded border-border accent-accent cursor-pointer shrink-0"
+                        />
+                        <div className="flex flex-col min-w-0">
+                          <span className="text-xs font-semibold text-text">
+                            {locationFlags?.hasPreset
+                              ? `Update preset "${locationFlags.matchedPreset.name}"`
+                              : `Save as preset "${confirmItem.strategyLabel}"`}
+                          </span>
+                          <span className="text-[11px] text-dim">
+                            Persists selected {changeSummary.summaryLabel || 'config'} changes in Presets Library
+                          </span>
+                        </div>
+                      </label>
+                    )}
                   </div>
 
                   {/* Actions */}
@@ -699,22 +1223,24 @@ export const PastWeekPromotionPanel = ({
                       type="button"
                       variant="primary"
                       loading={submitting}
-                      disabled={submitting || nothingSelected}
+                      disabled={submitting || nothingSelected || blockedBySustainability}
                       onClick={handleConfirmSubmit}
                       className={cn(
                         'flex-1 min-h-[42px] sm:min-h-[36px] text-xs font-semibold',
-                        isDemote ? 'bg-amber text-black hover:bg-amber/90' : 'bg-accent text-white'
+                        isDemote
+                          ? 'bg-amber text-black hover:bg-amber/90'
+                          : requiresSustainabilityOverride
+                            ? 'bg-amber text-black hover:bg-amber/90'
+                            : 'bg-accent text-white'
                       )}
                     >
                       <Check size={14} />
                       <span>
-                        {isDemote
-                          ? hasFavorableSl && includeSlChangeOpt
-                            ? `Apply 0.5× Risk + ${confirmSlRec.recommendedScale}× SL`
-                            : 'Apply 0.5× Risk'
-                          : hasFavorableSl && includeSlChangeOpt
-                            ? `Apply 2× Risk + ${confirmSlRec.recommendedScale}× SL`
-                            : 'Apply 2× Risk'}
+                        {blockedBySustainability
+                          ? 'Acknowledge Warning to Apply'
+                          : changeSummary.hasAnyChange
+                            ? `Apply ${changeSummary.summaryLabel}`
+                            : 'Select a Change'}
                       </span>
                     </Btn>
                   </div>
@@ -854,8 +1380,21 @@ export const PastWeekPromotionPanel = ({
     featuredItem?.qualifiesForDemotion && !featuredItem?.qualifiesForPromotion
   );
   const featuredPlan = featuredIsDemote ? featuredItem?.demoteRiskPlan : featuredItem?.riskPlan;
-  const featuredAtBound = featuredIsDemote ? featuredPlan?.isAtMinCap : featuredPlan?.isAtMaxCap;
-  const featuredForecast = featuredCycle ? getUpcomingForecast(featuredCycle) : null;
+  const featuredRiskAtBound = featuredIsDemote ? featuredPlan?.isAtMinCap : featuredPlan?.isAtMaxCap;
+  const featuredCanTuneOther = Boolean(
+    featuredItem && (
+      slScalableByLabel.get(featuredItem.strategyLabel) ||
+      (featuredIsDemote && featuredItem.locationFlags?.isActive)
+    )
+  );
+  const featuredAtBound = Boolean(featuredRiskAtBound && !featuredCanTuneOther);
+  const featuredSustainability = featuredItem?.sustainability || null;
+  const featuredUnsustainable = Boolean(
+    !featuredIsDemote && featuredItem?.qualifiesForPromotion && featuredSustainability?.status === 'unsustainable'
+  );
+  const featuredForecast = featuredCycle
+    ? getUpcomingForecast(featuredCycle, null, featuredSustainability)
+    : null;
 
   return (
     <section
@@ -872,7 +1411,9 @@ export const PastWeekPromotionPanel = ({
           <div className="flex items-center gap-2 min-w-0 flex-1">
             {featuredIsDemote
               ? <TrendingDown size={15} className="text-amber shrink-0" />
-              : <TrendingUp size={15} className="text-green shrink-0" />}
+              : featuredUnsustainable
+                ? <AlertTriangle size={15} className="text-amber shrink-0" />
+                : <TrendingUp size={15} className="text-green shrink-0" />}
             <div className="min-w-0 flex-1 flex flex-col">
               <div className="flex items-center gap-1.5 flex-wrap text-xs">
                 <span className="font-bold text-text tracking-tight">
@@ -880,7 +1421,11 @@ export const PastWeekPromotionPanel = ({
                 </span>
                 <span aria-hidden="true" className="text-dim/40">·</span>
                 <span className="font-mono text-[11px] text-dim tabular-nums">
-                  {modeLabel} · {summary.profitableCount} up · {summary.underperformingCount} down
+                  {modeLabel} · {summary.profitableCount} up
+                  {summary.unsustainableCount > 0 ? (
+                    <span className="text-amber"> ({summary.unsustainableCount} fragile)</span>
+                  ) : ''}
+                  {' '}· {summary.underperformingCount} down
                   {waitFullCycle && typeof summary.readyCount === 'number'
                     ? ` · ${summary.readyCount} ready${summary.upcomingCount > 0 ? ` · ${summary.upcomingCount} upcoming` : ''}`
                     : ''}
@@ -903,13 +1448,33 @@ export const PastWeekPromotionPanel = ({
                   <span>{featuredItem.winRate.toFixed(0)}% WR</span>
                   <span aria-hidden="true" className="opacity-40 hidden xs:inline">·</span>
                   <span className="hidden xs:inline">{featuredItem.profitFactor.toFixed(2)} PF</span>
+                  {Number.isFinite(featuredItem.sharpeRatio) && (
+                    <>
+                      <span aria-hidden="true" className="opacity-40 hidden sm:inline">·</span>
+                      <span className={cn('hidden sm:inline', getSharpeToneClass(featuredItem.sharpeRatio))}>
+                        Sh {featuredItem.sharpeRatio.toFixed(2)}
+                      </span>
+                    </>
+                  )}
                   <span aria-hidden="true" className="opacity-40">·</span>
-                  <span className={cn('font-semibold', featuredIsDemote ? 'text-amber' : 'text-accent')}>
+                  <span className={cn('font-semibold', featuredIsDemote || featuredUnsustainable ? 'text-amber' : 'text-accent')}>
                     {formatRiskPct(featuredPlan.currentRiskPerTrade)}→{formatRiskPct(featuredPlan.nextRiskPerTrade)}
                   </span>
                   <span className="text-dim/75">
                     ({formatRiskPct(featuredPlan.currentMaxTotalRisk)}→{formatRiskPct(featuredPlan.nextMaxTotalRisk)} cap)
                   </span>
+                  {featuredUnsustainable && featuredSustainability?.primaryShortLabel && (
+                    <>
+                      <span aria-hidden="true" className="opacity-40">·</span>
+                      <span
+                        data-testid="collapsed-unsustainable-badge"
+                        className="text-amber font-semibold"
+                        title={featuredSustainability.primaryReason || undefined}
+                      >
+                        Unsustainable ({featuredSustainability.primaryShortLabel})
+                      </span>
+                    </>
+                  )}
                   {featuredIsMidCycle && featuredForecast && (
                     <>
                       <span aria-hidden="true" className="opacity-40">·</span>
@@ -937,23 +1502,27 @@ export const PastWeekPromotionPanel = ({
                 disabled={featuredAtBound || isBusy}
                 onClick={() => openConfirmModal(featuredItem, featuredIsDemote ? 'demote' : 'promote')}
                 title={
-                  featuredIsEarlyGated && featuredCycle
-                    ? `${formatDurationCompact(featuredCycle.remainingMs)} left in ${safeWindowDays}d cycle — click to override early`
-                    : undefined
+                  featuredUnsustainable && featuredSustainability?.primaryReason
+                    ? `Unsustainable for 2×: ${featuredSustainability.primaryReason} — click to review options`
+                    : featuredIsEarlyGated && featuredCycle
+                      ? `${formatDurationCompact(featuredCycle.remainingMs)} left in ${safeWindowDays}d cycle — click to override early`
+                      : undefined
                 }
                 className={cn(
                   'min-h-[38px] sm:min-h-[32px] px-3 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                   featuredAtBound
                     ? 'bg-background/40 border-border/50 text-dim cursor-not-allowed'
                     : featuredIsEarlyGated
-                      ? featuredIsDemote
+                      ? featuredIsDemote || featuredUnsustainable
                         ? 'bg-background/70 border-amber/30 text-amber/90 hover:bg-amber/15'
                         : 'bg-background/70 border-border/70 text-dim hover:text-text hover:border-green/40'
                       : featuredIsDemote
                         ? 'bg-amber/15 border-amber/40 text-amber hover:bg-amber/25'
-                        : featuredItem.qualifiesForPromotion
-                          ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
-                          : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
+                        : featuredUnsustainable
+                          ? 'bg-amber/12 border-amber/40 text-amber hover:bg-amber/20'
+                          : featuredItem.qualifiesForPromotion
+                            ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
+                            : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
                 )}
               >
                 <span>
@@ -961,9 +1530,13 @@ export const PastWeekPromotionPanel = ({
                     ? (featuredIsDemote ? 'Demoting...' : 'Promoting...')
                     : featuredAtBound
                       ? (featuredIsDemote ? 'At Min Floor' : 'At 100% Cap')
-                      : featuredIsEarlyGated
-                        ? (featuredIsDemote ? 'Early 0.5×' : 'Early 2×')
-                        : (featuredIsDemote ? 'Demote 0.5×' : 'Promote 2×')}
+                      : featuredRiskAtBound
+                        ? (featuredIsDemote ? 'Tune / Pause' : 'Tune SL')
+                        : featuredUnsustainable
+                          ? 'Review 2×'
+                          : featuredIsEarlyGated
+                            ? (featuredIsDemote ? 'Early 0.5×' : 'Early 2×')
+                            : (featuredIsDemote ? 'Demote 0.5×' : 'Promote 2×')}
                 </span>
               </button>
             )}
@@ -1151,6 +1724,30 @@ export const PastWeekPromotionPanel = ({
               </div>
 
               <div className="flex items-center gap-2.5 flex-wrap">
+                {strategies.length > 1 && (
+                  <div className="flex items-center gap-1" role="group" aria-label="Sort strategies by">
+                    <span className="text-dim font-medium">Sort</span>
+                    <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50">
+                      {SORT_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`promotion-sort-${opt.id}`}
+                          aria-pressed={sortBy === opt.id}
+                          onClick={() => setSortBy(opt.id)}
+                          className={cn(
+                            'min-h-[24px] px-1.5 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer',
+                            sortBy === opt.id
+                              ? 'bg-accent/15 text-accent'
+                              : 'text-dim hover:text-text'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-dim hover:text-text cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -1194,13 +1791,27 @@ export const PastWeekPromotionPanel = ({
               const primaryPlan = primaryIsDemote ? item.demoteRiskPlan : item.riskPlan;
               const secondaryPlan = primaryIsDemote ? item.riskPlan : item.demoteRiskPlan;
               const isScalingThis = promotingLabel === item.strategyLabel;
-              const primaryAtBound = primaryIsDemote ? primaryPlan.isAtMinCap : primaryPlan.isAtMaxCap;
-              const secondaryAtBound = primaryIsDemote ? secondaryPlan.isAtMaxCap : secondaryPlan.isAtMinCap;
+              const canScaleSlForItem = Boolean(slScalableByLabel.get(item.strategyLabel));
+              const primaryRiskAtBound = primaryIsDemote ? primaryPlan.isAtMinCap : primaryPlan.isAtMaxCap;
+              const primaryAtBound = Boolean(
+                primaryRiskAtBound && !canScaleSlForItem && !(primaryIsDemote && item.locationFlags?.isActive)
+              );
+              const secondaryRiskAtBound = primaryIsDemote ? secondaryPlan.isAtMaxCap : secondaryPlan.isAtMinCap;
+              const secondaryAtBound = Boolean(
+                secondaryRiskAtBound && !canScaleSlForItem && !(!primaryIsDemote && item.locationFlags?.isActive)
+              );
               const slRec = slSensitivityByStrategy.get(item.strategyLabel)?.recommendation || null;
               const cycleStatus = item.cycleStatus || null;
               const isMidCycle = Boolean(cycleStatus && !cycleStatus.isCycleComplete);
               const isEarlyGated = Boolean(waitFullCycle && isMidCycle);
-              const forecast = cycleStatus ? getUpcomingForecast(cycleStatus, slRec) : null;
+              const itemSustainability = item.sustainability || null;
+              const isUnsustainable = Boolean(
+                !primaryIsDemote && item.qualifiesForPromotion && itemSustainability?.status === 'unsustainable'
+              );
+              const isCaution = Boolean(
+                !primaryIsDemote && item.qualifiesForPromotion && itemSustainability?.status === 'caution'
+              );
+              const forecast = cycleStatus ? getUpcomingForecast(cycleStatus, slRec, itemSustainability) : null;
 
               return (
                 <div
@@ -1208,11 +1819,13 @@ export const PastWeekPromotionPanel = ({
                   data-testid={`promotion-strategy-card-${item.rank}`}
                   className={cn(
                     'rounded-xl border p-2.5 sm:p-3 flex flex-col gap-2 transition-colors',
-                    item.qualifiesForPromotion && item.rank === 1
+                    item.qualifiesForPromotion && !isUnsustainable && item.rank === 1
                       ? 'border-green/35 bg-green/[0.03]'
-                      : item.qualifiesForDemotion
-                        ? 'border-amber/30 bg-amber/[0.025]'
-                        : 'border-border/55 bg-surface/65'
+                      : isUnsustainable
+                        ? 'border-amber/35 bg-amber/[0.03]'
+                        : item.qualifiesForDemotion
+                          ? 'border-amber/30 bg-amber/[0.025]'
+                          : 'border-border/55 bg-surface/65'
                   )}
                 >
                   {/* Top Row: Rank + Strategy Label + Net P&L */}
@@ -1245,9 +1858,14 @@ export const PastWeekPromotionPanel = ({
                   {/* Metrics + Scaled Risk Preview Row */}
                   <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-border/30 text-[11px] font-mono tabular-nums">
                     <div className="flex flex-col min-w-0">
-                      <span className="text-[9.5px] font-sans text-dim leading-none mb-0.5">Win / PF</span>
+                      <span className="text-[9.5px] font-sans text-dim leading-none mb-0.5">Win / PF / Sh</span>
                       <span className="text-text font-semibold truncate">
                         {item.winRate.toFixed(0)}% · {item.profitFactor.toFixed(2)}
+                        {Number.isFinite(item.sharpeRatio) ? (
+                          <span className={cn('ml-1', getSharpeToneClass(item.sharpeRatio))}>
+                            · {item.sharpeRatio.toFixed(2)}
+                          </span>
+                        ) : ''}
                       </span>
                     </div>
                     <div className="flex flex-col min-w-0">
@@ -1255,7 +1873,7 @@ export const PastWeekPromotionPanel = ({
                       <span className="font-semibold truncate flex items-center gap-1">
                         <span className="text-dim">{formatRiskPct(primaryPlan.currentRiskPerTrade)}</span>
                         <span className="text-dim/50">→</span>
-                        <span className={primaryIsDemote ? 'text-amber' : 'text-accent'}>
+                        <span className={primaryIsDemote || isUnsustainable ? 'text-amber' : 'text-accent'}>
                           {formatRiskPct(primaryPlan.nextRiskPerTrade)}
                         </span>
                       </span>
@@ -1265,12 +1883,44 @@ export const PastWeekPromotionPanel = ({
                       <span className="font-semibold truncate">
                         <span className="text-dim">{formatRiskPct(primaryPlan.currentMaxTotalRisk)}</span>
                         <span className="text-dim/50"> → </span>
-                        <span className={primaryIsDemote ? 'text-amber' : 'text-green'}>
+                        <span className={primaryIsDemote || isUnsustainable ? 'text-amber' : 'text-green'}>
                           {formatRiskPct(primaryPlan.nextMaxTotalRisk)}
                         </span>
                       </span>
                     </div>
                   </div>
+
+                  {/* Sustainability Warning Strip (when profitable strategy metrics are fragile/unsustainable for 2×) */}
+                  {(isUnsustainable || isCaution) && itemSustainability?.flags?.length > 0 && (
+                    <div
+                      data-testid={`sustainability-badge-${item.rank}`}
+                      className={cn(
+                        'rounded-lg border px-2 py-1.5 flex items-start gap-1.5 text-[10.5px] leading-snug',
+                        isUnsustainable
+                          ? 'border-red/30 bg-red/[0.06] text-red'
+                          : 'border-amber/30 bg-amber/[0.05] text-amber'
+                      )}
+                    >
+                      {isUnsustainable
+                        ? <ShieldAlert size={12} className="shrink-0 mt-0.5" />
+                        : <AlertTriangle size={12} className="shrink-0 mt-0.5" />}
+                      <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono tabular-nums">
+                          <span className="font-sans font-semibold">
+                            {isUnsustainable ? 'Unsustainable for 2×' : 'Scaling caution'}
+                          </span>
+                          <span className="text-[10px] opacity-90 truncate">
+                            {itemSustainability.flags.slice(0, 2).map((f) => f.shortLabel).join(' · ')}
+                          </span>
+                        </div>
+                        {itemSustainability.safeAlternative && (
+                          <span className="text-[10px] text-dim leading-tight">
+                            {itemSustainability.safeAlternative}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Cycle Progress & Upcoming Action Forecast */}
                   {cycleStatus && forecast && (
@@ -1304,7 +1954,9 @@ export const PastWeekPromotionPanel = ({
                             : primaryIsDemote
                               ? `Action due: Demote 0.5×${slRec?.favorable && slRec?.canApplyToConfig ? ` + ${slRec.recommendedScale}× SL` : ''}`
                               : item.qualifiesForPromotion
-                                ? `Action due: Promote 2×${slRec?.favorable && slRec?.canApplyToConfig ? ` + ${slRec.recommendedScale}× SL` : ''}`
+                                ? isUnsustainable
+                                  ? `Action due: Hold (Unsustainable)${slRec?.favorable && slRec?.canApplyToConfig ? ` · ${slRec.recommendedScale}× SL` : ''}`
+                                  : `Action due: Promote 2×${slRec?.favorable && slRec?.canApplyToConfig ? ` + ${slRec.recommendedScale}× SL` : ''}`
                                 : 'Action due: Hold'}
                         </span>
                       </div>
@@ -1369,23 +2021,27 @@ export const PastWeekPromotionPanel = ({
                         disabled={primaryAtBound || isBusy}
                         onClick={() => openConfirmModal(item, primaryIsDemote ? 'demote' : 'promote')}
                         title={
-                          isEarlyGated && cycleStatus
-                            ? `${formatDurationCompact(cycleStatus.remainingMs)} remaining in ${safeWindowDays}d cycle — click to override early`
-                            : undefined
+                          isUnsustainable && itemSustainability?.primaryReason
+                            ? `Unsustainable for 2×: ${itemSustainability.primaryReason} — click to review options`
+                            : isEarlyGated && cycleStatus
+                              ? `${formatDurationCompact(cycleStatus.remainingMs)} remaining in ${safeWindowDays}d cycle — click to override early`
+                              : undefined
                         }
                         className={cn(
                           'min-h-[38px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                           primaryAtBound
                             ? 'bg-background/40 border-border/50 text-dim cursor-not-allowed'
                             : isEarlyGated
-                              ? primaryIsDemote
+                              ? primaryIsDemote || isUnsustainable
                                 ? 'bg-background/70 border-amber/30 text-amber/90 hover:bg-amber/15'
                                 : 'bg-background/70 border-border/70 text-dim hover:text-text hover:border-green/40'
                               : primaryIsDemote
                                 ? 'bg-amber/15 border-amber/40 text-amber hover:bg-amber/25'
-                                : item.qualifiesForPromotion
-                                  ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
-                                  : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
+                                : isUnsustainable
+                                  ? 'bg-amber/12 border-amber/40 text-amber hover:bg-amber/20'
+                                  : item.qualifiesForPromotion
+                                    ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
+                                    : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
                         )}
                       >
                         {!primaryAtBound && <Layers size={12} className="shrink-0" />}
@@ -1394,9 +2050,13 @@ export const PastWeekPromotionPanel = ({
                             ? (primaryIsDemote ? 'Demoting...' : 'Promoting...')
                             : primaryAtBound
                               ? (primaryIsDemote ? 'At Min Floor' : 'At 100% Cap')
-                              : isEarlyGated
-                                ? (primaryIsDemote ? 'Early 0.5× Risk' : 'Early 2× Risk')
-                                : (primaryIsDemote ? 'Demote 0.5× Risk' : 'Promote 2× Risk')}
+                              : primaryRiskAtBound
+                                ? (primaryIsDemote ? 'Tune / Pause' : 'Tune SL')
+                                : isUnsustainable
+                                  ? 'Review 2×'
+                                  : isEarlyGated
+                                    ? (primaryIsDemote ? 'Early 0.5× Risk' : 'Early 2× Risk')
+                                    : (primaryIsDemote ? 'Demote 0.5× Risk' : 'Promote 2× Risk')}
                         </span>
                       </button>
                     </div>
@@ -1412,4 +2072,6 @@ export const PastWeekPromotionPanel = ({
       {renderConfirmDialog()}
     </section>
   );
-};
+});
+
+PastWeekPromotionPanel.displayName = 'PastWeekPromotionPanel';

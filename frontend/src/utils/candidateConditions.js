@@ -289,9 +289,18 @@ export function evaluateSlCheck({
     : (slExceedsMax && slClamped
         ? slMaxPct
         : (slWidened ? slMinPct : slDistPct));
-  const slStatus = slRejected
-    ? 'rejected'
-    : (slClamped ? 'clamped' : (slWidened ? 'widened' : 'pass'));
+  const slWarming = applyStructuralBounds && opp?.sl_lookback_ready === false;
+  const slCandleCount = typeof opp?.sl_candle_count === 'number' && Number.isFinite(opp.sl_candle_count)
+    ? opp.sl_candle_count
+    : null;
+  const slRequiredCandles = typeof opp?.sl_required_candles === 'number' && Number.isFinite(opp.sl_required_candles)
+    ? opp.sl_required_candles
+    : slLookbackPeriod;
+  const slStatus = slWarming
+    ? 'warming'
+    : (slRejected
+        ? 'rejected'
+        : (slClamped ? 'clamped' : (slWidened ? 'widened' : 'pass')));
 
   return {
     slType,
@@ -311,6 +320,9 @@ export function evaluateSlCheck({
     slRejected,
     slClamped,
     slWidened,
+    slWarming,
+    slCandleCount,
+    slRequiredCandles,
     slStatus,
     slSource,
     applyStructuralBounds,
@@ -1468,34 +1480,56 @@ export function buildCloseConfirmationModel({
   const tfMs = timeframeToMs(effectiveTf) || 60000;
   const wantUpper = isExit ? !isLong : isLong;
 
+  const isWarming = Boolean(
+    signalDetail?.insufficientData === true ||
+    String(signalDetail?.unit || '').toLowerCase() === 'candles'
+  );
+
   const numOrNull = (v) => {
     if (v === undefined || v === null || v === '') return null;
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : null;
   };
 
-  let closedVal = isDual
-    ? (numOrNull(signalDetail?.closed_fast) ?? numOrNull(signalDetail?.closed_value) ?? numOrNull(signalDetail?.value))
-    : (numOrNull(signalDetail?.closed_value) ?? numOrNull(signalDetail?.value));
-  let closedTarget = isDual
-    ? (numOrNull(signalDetail?.closed_slow) ?? numOrNull(signalDetail?.closed_threshold) ?? numOrNull(signalDetail?.threshold))
-    : (numOrNull(signalDetail?.closed_threshold) ?? numOrNull(signalDetail?.threshold));
+  const countOrNull = (v) => {
+    if (v === undefined || v === null || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+
+  let closedVal = isWarming
+    ? null
+    : (isDual
+        ? (numOrNull(signalDetail?.closed_fast) ?? numOrNull(signalDetail?.closed_value) ?? numOrNull(signalDetail?.value))
+        : (numOrNull(signalDetail?.closed_value) ?? numOrNull(signalDetail?.value)));
+  let closedTarget = isWarming
+    ? null
+    : (isDual
+        ? (numOrNull(signalDetail?.closed_slow) ?? numOrNull(signalDetail?.closed_threshold) ?? numOrNull(signalDetail?.threshold))
+        : (numOrNull(signalDetail?.closed_threshold) ?? numOrNull(signalDetail?.threshold)));
 
   // Backward compatibility with legacy backend snapshots where ema_dual_close placed completedClose in value and liveFast in live_price
-  if (isDual && signalDetail?.closed_fast === undefined && signalDetail?.live_fast === undefined && numOrNull(signalDetail?.live_price) !== null && numOrNull(signalDetail?.threshold) !== null) {
+  if (!isWarming && isDual && signalDetail?.closed_fast === undefined && signalDetail?.live_fast === undefined && numOrNull(signalDetail?.live_price) !== null && numOrNull(signalDetail?.threshold) !== null) {
     closedTarget = closedTarget ?? numOrNull(signalDetail?.threshold);
   }
 
-  const liveVal = isDual
-    ? (numOrNull(signalDetail?.live_fast) ?? numOrNull(signalDetail?.live_price) ?? closedVal)
-    : (numOrNull(signalDetail?.live_price) ?? closedVal);
-  const liveTarget = isDual
-    ? (numOrNull(signalDetail?.live_slow) ?? numOrNull(signalDetail?.live_threshold) ?? numOrNull(signalDetail?.threshold) ?? closedTarget)
-    : (numOrNull(signalDetail?.live_threshold) ?? closedTarget);
+  const liveVal = isWarming
+    ? null
+    : (isDual
+        ? (numOrNull(signalDetail?.live_fast) ?? numOrNull(signalDetail?.live_price) ?? closedVal)
+        : (numOrNull(signalDetail?.live_price) ?? closedVal));
+  const liveTarget = isWarming
+    ? null
+    : (isDual
+        ? (numOrNull(signalDetail?.live_slow) ?? numOrNull(signalDetail?.live_threshold) ?? numOrNull(signalDetail?.threshold) ?? closedTarget)
+        : (numOrNull(signalDetail?.live_threshold) ?? closedTarget));
 
-  if (closedVal === null && liveVal === null && closedTarget === null) {
-    // Still return structured metadata during warmup/standby so the close-wait contract is visible
-  }
+  const warmupCandles = isWarming
+    ? (countOrNull(signalDetail?.candleCount) ?? countOrNull(signalDetail?.value))
+    : null;
+  const warmupRequired = isWarming
+    ? (countOrNull(signalDetail?.requiredCandles) ?? countOrNull(signalDetail?.threshold))
+    : null;
 
   const isAlignedSide = (v, t) => {
     if (v === null || t === null || t === 0) return null;
@@ -1508,19 +1542,25 @@ export function buildCloseConfirmationModel({
     return wantUpper ? raw : -raw;
   };
 
-  const fired = Boolean(signalDetail?.fired);
-  const rejected = Boolean(signalDetail?.rejected || signalDetail?.status === 'blocked');
+  const fired = isWarming ? false : Boolean(signalDetail?.fired);
+  const rejected = isWarming ? false : Boolean(signalDetail?.rejected || signalDetail?.status === 'blocked');
 
-  const closedAligned = typeof signalDetail?.closed_aligned === 'boolean'
-    ? signalDetail.closed_aligned
-    : (fired ? true : Boolean(isAlignedSide(closedVal, closedTarget)));
+  const closedAligned = isWarming
+    ? false
+    : (typeof signalDetail?.closed_aligned === 'boolean'
+        ? signalDetail.closed_aligned
+        : (fired ? true : Boolean(isAlignedSide(closedVal, closedTarget))));
 
-  const liveAligned = typeof signalDetail?.live_aligned === 'boolean'
-    ? signalDetail.live_aligned
-    : Boolean(isAlignedSide(liveVal, liveTarget));
+  const liveAligned = isWarming
+    ? false
+    : (typeof signalDetail?.live_aligned === 'boolean'
+        ? signalDetail.live_aligned
+        : Boolean(isAlignedSide(liveVal, liveTarget)));
 
   let state = 'waiting';
-  if (rejected) {
+  if (isWarming) {
+    state = 'warming';
+  } else if (rejected) {
     state = 'rejected';
   } else if (fired || closedAligned) {
     state = 'confirmed';
@@ -1529,7 +1569,8 @@ export function buildCloseConfirmationModel({
   }
 
   let stateLabel = 'WAITING';
-  if (state === 'rejected') stateLabel = 'BLOCKED';
+  if (state === 'warming') stateLabel = 'WARMING';
+  else if (state === 'rejected') stateLabel = 'BLOCKED';
   else if (state === 'confirmed') stateLabel = 'CONFIRMED';
   else if (state === 'wait_close') stateLabel = 'WAIT CLOSE';
 
@@ -1543,6 +1584,9 @@ export function buildCloseConfirmationModel({
 
   return {
     enabled: true,
+    isWarming,
+    warmupCandles,
+    warmupRequired,
     mode: isDual ? 'dual_ema' : 'price_ema',
     timeframe: effectiveTf,
     tfMs,
@@ -2357,23 +2401,34 @@ export function buildCandidateConditionsModel({
       ? 'Fixed'
       : slCheck.slType.replace(/_/g, ' ');
 
+  const slIsWarming = symbol !== '---' && Boolean(slCheck.slWarming);
+  const slWarmupProgress = slCheck.slCandleCount !== null
+    ? `${slCheck.slCandleCount}/${slCheck.slRequiredCandles}`
+    : null;
+
   const slDialZone = symbol === '---'
     ? 'watching'
-    : (slCheck.slRejected
-        ? 'blocked'
-        : (slCheck.slClamped || slCheck.slWidened ? 'warming' : 'fresh'));
+    : (slIsWarming
+        ? 'warming'
+        : (slCheck.slRejected
+            ? 'blocked'
+            : (slCheck.slClamped || slCheck.slWidened ? 'warming' : 'fresh')));
   const slStateLabel = symbol === '---'
     ? 'IDLE'
-    : (slCheck.slRejected
-        ? 'REJECTED'
-        : (slCheck.slClamped
-            ? 'CLAMPED'
-            : (slCheck.slWidened ? 'WIDENED' : 'PASS')));
+    : (slIsWarming
+        ? 'WARMING'
+        : (slCheck.slRejected
+            ? 'REJECTED'
+            : (slCheck.slClamped
+                ? 'CLAMPED'
+                : (slCheck.slWidened ? 'WIDENED' : 'PASS'))));
   const slTone = symbol === '---'
     ? 'neutral'
-    : (slCheck.slRejected
-        ? 'danger'
-        : (slCheck.slClamped || slCheck.slWidened ? 'warning' : 'positive'));
+    : (slIsWarming
+        ? 'warning'
+        : (slCheck.slRejected
+            ? 'danger'
+            : (slCheck.slClamped || slCheck.slWidened ? 'warning' : 'positive')));
 
   const isFixedSl = !slCheck.applyStructuralBounds;
   const slCondition = {
@@ -2384,55 +2439,67 @@ export function buildCandidateConditionsModel({
     label: 'SL Check',
     timeframe: slTfLabel,
     paramsText: isFixedSl ? `${slTypeShort} · ${slCheck.slDistPct.toFixed(2)}%` : `${slTypeShort} · ${slCheck.slOobAction}`,
-    liveValue: symbol === '---' ? null : slCheck.slDistPct,
+    liveValue: (symbol === '---' || slIsWarming) ? null : slCheck.slDistPct,
     targetValue: isFixedSl ? slCheck.slDistPct : slCheck.slMaxPct,
     unit: '%',
     thresholdIsPrice: false,
-    liveText: symbol === '---' ? '---' : `${slCheck.slDistPct.toFixed(2)}%`,
+    liveText: (symbol === '---' || slIsWarming) ? '---' : `${slCheck.slDistPct.toFixed(2)}%`,
     targetText: isFixedSl ? 'Fixed SL' : `${slCheck.slMaxPct.toFixed(2)}% max`,
-    proximity: symbol === '---' ? 0 : (isFixedSl ? 100 : Math.min(100, slUsedRound)),
-    dialPct: symbol === '---' ? 0 : (isFixedSl ? 100 : Math.min(150, Math.max(0, slUsedRound))),
-    rawDialPct: symbol === '---' ? 0 : (isFixedSl ? 100 : slUsedRound),
-    meterFillPct: symbol === '---' ? 0 : (isFixedSl ? 100 : Math.min(100, Math.round((slUsedRound / slRatioMax) * 100))),
+    proximity: (symbol === '---' || slIsWarming) ? 0 : (isFixedSl ? 100 : Math.min(100, slUsedRound)),
+    dialPct: (symbol === '---' || slIsWarming) ? 0 : (isFixedSl ? 100 : Math.min(150, Math.max(0, slUsedRound))),
+    rawDialPct: (symbol === '---' || slIsWarming) ? 0 : (isFixedSl ? 100 : slUsedRound),
+    meterFillPct: (symbol === '---' || slIsWarming) ? 0 : (isFixedSl ? 100 : Math.min(100, Math.round((slUsedRound / slRatioMax) * 100))),
     dialZone: isFixedSl ? (symbol === '---' ? 'watching' : 'fresh') : slDialZone,
-    dialStatus: isFixedSl ? 'Fixed SL' : (slCheck.slRejected ? 'SL Rejected' : slCheck.slClamped ? 'SL Clamped' : slCheck.slWidened ? 'Min SL Floor' : 'SL OK'),
-    dialOverText: symbol === '---' ? 'IDLE' : (isFixedSl ? `${slCheck.slDistPct.toFixed(2)}% fixed` : `${slUsedRound}% of max SL`),
+    dialStatus: isFixedSl ? 'Fixed SL' : (slIsWarming ? 'SL Warming' : (slCheck.slRejected ? 'SL Rejected' : slCheck.slClamped ? 'SL Clamped' : slCheck.slWidened ? 'Min SL Floor' : 'SL OK')),
+    dialOverText: symbol === '---'
+      ? 'IDLE'
+      : (isFixedSl
+          ? `${slCheck.slDistPct.toFixed(2)}% fixed`
+          : (slIsWarming
+              ? (slWarmupProgress ? `${slWarmupProgress} ${slTfLabel} bars` : `Warming ${slTfLabel}`)
+              : `${slUsedRound}% of max SL`)),
     dialScale: isFixedSl
       ? null
       : {
           mode: 'linear_ratio',
           invertTrack: true,
-          valuePct: symbol === '---' ? 0 : slUsedRound,
+          valuePct: (symbol === '---' || slIsWarming) ? 0 : slUsedRound,
           maxPct: slRatioMax,
           minLabel: '0%',
           targetLabel: 'max',
           maxLabel: `${slRatioMax}%`,
           subText: symbol === '---'
             ? `max ${slCheck.slMaxPct.toFixed(2)}% SL`
-            : `${slCheck.slDistPct.toFixed(2)}% / ${slCheck.slMaxPct.toFixed(2)}%`,
-          isOffScale: symbol !== '---' && slUsedRound > slRatioMax,
+            : (slIsWarming
+                ? (slWarmupProgress ? `${slWarmupProgress} bars (${slTfLabel})` : `warming ${slTfLabel}`)
+                : `${slCheck.slDistPct.toFixed(2)}% / ${slCheck.slMaxPct.toFixed(2)}%`),
+          isOffScale: symbol !== '---' && !slIsWarming && slUsedRound > slRatioMax,
         },
-    deltaLabel: isFixedSl ? 'Mode' : (symbol === '---' ? 'SL Bounds' : (slCheck.slExceedsMax ? 'Over max' : slCheck.slBelowMin ? (slCheck.slRejected ? 'Under min' : 'Floor') : 'Room left')),
+    deltaLabel: isFixedSl ? 'Mode' : (symbol === '---' ? 'SL Bounds' : (slIsWarming ? 'Buffer' : (slCheck.slExceedsMax ? 'Over max' : slCheck.slBelowMin ? (slCheck.slRejected ? 'Under min' : 'Floor') : 'Room left'))),
     deltaValueText: isFixedSl
       ? 'Fixed % (bounds N/A)'
       : symbol === '---'
         ? `Min ${slCheck.slMinPct.toFixed(2)}% · Max ${slCheck.slMaxPct.toFixed(2)}%`
-        : (slCheck.slRejected && slCheck.slBelowMin)
-          ? `-${Math.max(0, slCheck.slMinPct - slCheck.slDistPct).toFixed(2)}% under min (${slCheck.slMinPct.toFixed(2)}%)`
-          : slCheck.slRejected
-            ? `+${slRoomFmt}% over max`
-            : slCheck.slClamped
-              ? `Clamp → ${slCheck.slMaxPct.toFixed(2)}% (+${slRoomFmt}%)`
-              : slCheck.slWidened
-                ? `Widen → ${slCheck.slMinPct.toFixed(2)}% min`
-                : `${slRoomFmt}% (${slCapLeftPct}% left)`,
+        : slIsWarming
+          ? (slWarmupProgress ? `${slWarmupProgress} bars (${slTfLabel})` : `Awaiting ${slTfLabel} candles`)
+          : (slCheck.slRejected && slCheck.slBelowMin)
+            ? `-${Math.max(0, slCheck.slMinPct - slCheck.slDistPct).toFixed(2)}% under min (${slCheck.slMinPct.toFixed(2)}%)`
+            : slCheck.slRejected
+              ? `+${slRoomFmt}% over max`
+              : slCheck.slClamped
+                ? `Clamp → ${slCheck.slMaxPct.toFixed(2)}% (+${slRoomFmt}%)`
+                : slCheck.slWidened
+                  ? `Widen → ${slCheck.slMinPct.toFixed(2)}% min`
+                  : `${slRoomFmt}% (${slCapLeftPct}% left)`,
     deltaPctText: '',
     stateLabel: isFixedSl ? (symbol === '---' ? 'IDLE' : 'PASS') : slStateLabel,
     tone: isFixedSl ? (symbol === '---' ? 'neutral' : 'positive') : slTone,
     slCheck,
     description: isFixedSl
       ? `Fixed stop-loss ${slCheck.slDistPct.toFixed(2)}%`
-      : `Prospective SL ${slCheck.slDistPct.toFixed(2)}% vs bounds [${slCheck.slMinPct.toFixed(2)}%..${slCheck.slMaxPct.toFixed(2)}%] (${slUsedRound}% of max SL · action: ${slCheck.slOobAction.toUpperCase()})`,
+      : slIsWarming
+        ? `SL lookback (${slTfLabel}) warming up (${slWarmupProgress ?? '0/?'} candles)`
+        : `Prospective SL ${slCheck.slDistPct.toFixed(2)}% vs bounds [${slCheck.slMinPct.toFixed(2)}%..${slCheck.slMaxPct.toFixed(2)}%] (${slUsedRound}% of max SL · action: ${slCheck.slOobAction.toUpperCase()})`,
     evaluatedAtMs: opp?.isEntrySnapshot ? opp?.snapshotCapturedAt : liveEvalTs,
   };
 

@@ -36,6 +36,8 @@ export interface Opportunity {
   sl_clamped?: boolean;
   sl_rejected?: boolean;
   sl_lookback_ready?: boolean;
+  sl_candle_count?: number;
+  sl_required_candles?: number;
   prospect_rr?: number;
   score_breakdown?: {
     momentum: number;
@@ -693,6 +695,8 @@ export class MomentumScannerService {
         sl_clamped: slCheck.clamped,
         sl_rejected: slCheck.rejected,
         sl_lookback_ready: slCheck.lookbackReady,
+        sl_candle_count: slCheck.slCandleCount,
+        sl_required_candles: slCheck.slRequiredCandles,
         prospect_rr: prospectRr,
         score_breakdown: {
           ...breakdown,
@@ -806,6 +810,8 @@ export class MomentumScannerService {
     belowMin?: boolean;
     clamped?: boolean;
     lookbackReady?: boolean;
+    slCandleCount?: number;
+    slRequiredCandles?: number;
   } {
     const slDistancePct = config.sl_distance_pct ?? 0.8;
     const slType = config.sl_type ?? 'pct';
@@ -845,14 +851,21 @@ export class MomentumScannerService {
       ? this.klineStore.getRawCandles(symbol, slTf)
       : candles;
 
-    const lookbackReady = targetCandles.length > 0;
+    const rawPeriod = (config.sl_lookback_period !== undefined && config.sl_lookback_period !== null && Number.isFinite(Number(config.sl_lookback_period)) && Number(config.sl_lookback_period) >= 0)
+      ? Number(config.sl_lookback_period)
+      : 5;
+    const includeForming = Boolean(config.sl_include_forming_candle);
+    const requiredSlBars = slType === 'lookback_low/high'
+      ? (rawPeriod === 0 ? 1 : (includeForming ? Math.max(1, rawPeriod) : rawPeriod + 1))
+      : 1;
+    const slCandleCount = targetCandles.length;
+    const lookbackReady = slCandleCount >= requiredSlBars;
+    if (!lookbackReady && slTf !== scanInterval && typeof (this.marketFeed as any)?.queueBackfill === 'function') {
+      (this.marketFeed as any).queueBackfill(symbol, slTf);
+    }
     const evalCandles = lookbackReady ? targetCandles : candles;
 
     if (slType === 'lookback_low/high' && evalCandles.length > 0) {
-      const rawPeriod = (config.sl_lookback_period !== undefined && config.sl_lookback_period !== null && Number.isFinite(Number(config.sl_lookback_period)) && Number(config.sl_lookback_period) >= 0)
-        ? Number(config.sl_lookback_period)
-        : 5;
-      const includeForming = Boolean(config.sl_include_forming_candle);
       let extreme: number;
       if (rawPeriod === 0 || evalCandles.length === 1) {
         const currentCandle = evalCandles[evalCandles.length - 1];
@@ -913,6 +926,8 @@ export class MomentumScannerService {
           belowMin: true,
           clamped: false,
           lookbackReady,
+          slCandleCount,
+          slRequiredCandles: requiredSlBars,
         };
       }
       calculatedDistPct = minPct;
@@ -931,6 +946,8 @@ export class MomentumScannerService {
           belowMin: false,
           clamped: false,
           lookbackReady,
+          slCandleCount,
+          slRequiredCandles: requiredSlBars,
         };
       }
       // Clamping: Cap calculatedDistPct at maxPct
@@ -954,6 +971,8 @@ export class MomentumScannerService {
       belowMin,
       clamped: belowMin || exceedsMax,
       lookbackReady,
+      slCandleCount,
+      slRequiredCandles: requiredSlBars,
     };
   }
 

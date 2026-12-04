@@ -22,7 +22,7 @@ import { SmoothHeightContainer, SmoothSwap, SmoothCollapse, MotionSegmentedPill,
 import { ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawerSkeleton } from '../components/ui/Skeletons'
 import { ConfirmationModal } from '../components/ConfirmationModal'
 import { PastWeekPromotionPanel } from '../components/PastWeekPromotionPanel'
-import { buildActiveConfigPromotionUpdate, buildPromotedPresetPayload, formatRiskPct } from '../utils/strategyPromotion'
+import { buildActiveConfigPromotionUpdate, buildPromotedPresetPayload, formatRiskPct, summarizePromotionChanges } from '../utils/strategyPromotion'
 import { buildPromotionEventPayload } from '../utils/promotionTimeline'
 import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { formatDuration } from '../lib/formatters'
@@ -2334,23 +2334,30 @@ export const HistoryView = () => {
             appliedTargets: actionsTaken,
             pauseStrategy,
             slAdjustment,
+            sustainabilityOverride: Boolean(options?.sustainabilityOverride),
             windowDays,
             source: 'history',
           })
         ).catch(() => {})
       }
 
-      const slNote = slAdjustment?.hasChange ? ` · ${slAdjustment.summary}` : ''
+      const changeSummary = summarizePromotionChanges({
+        action: resolvedAction,
+        riskPlan: activePlan,
+        slAdjustment,
+        pauseStrategy,
+      })
+      const detailParts = []
+      if (changeSummary.riskChanged) detailParts.push(`${formatRiskPct(activePlan.nextRiskPerTrade)}/trade`)
+      if (changeSummary.capacityChanged) detailParts.push(`${formatRiskPct(activePlan.nextMaxTotalRisk)} cap`)
+      if (slAdjustment?.hasChange && slAdjustment?.summary) detailParts.push(slAdjustment.summary)
+      if (changeSummary.pauseChanged) detailParts.push('paused')
       addAlert?.({
         level: 'success',
         title: isDemote
-          ? slAdjustment?.hasChange
-            ? `Strategy Demoted (0.5× Risk + ${slAdjustment.scale}× SL)`
-            : 'Strategy Demoted (0.5× Risk)'
-          : slAdjustment?.hasChange
-            ? `Strategy Promoted (2× Risk + ${slAdjustment.scale}× SL)`
-            : 'Strategy Promoted (2× Risk)',
-        message: `"${targetLabel}" scaled to ${formatRiskPct(activePlan.nextRiskPerTrade)}/trade · ${formatRiskPct(activePlan.nextMaxTotalRisk)} max${slNote} (${actionsTaken.join(' & ')}).`,
+          ? `Strategy Demoted (${changeSummary.summaryLabel || '0.5× Risk'})`
+          : `Strategy Promoted (${changeSummary.summaryLabel || '2× Risk'})`,
+        message: `"${targetLabel}" updated${detailParts.length > 0 ? `: ${detailParts.join(' · ')}` : ''} (${actionsTaken.join(' & ')}).`,
       })
       return true
     } catch (err) {

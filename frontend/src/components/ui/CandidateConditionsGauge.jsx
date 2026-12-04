@@ -1388,17 +1388,20 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
 export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip({ closeConfirm, changeInfo = null }) {
   if (!closeConfirm || !closeConfirm.enabled) return null;
 
+  const isWarming = closeConfirm.state === 'warming';
   const isConfirmed = closeConfirm.state === 'confirmed';
   const isWaitClose = closeConfirm.state === 'wait_close';
   const isRejected = closeConfirm.state === 'rejected';
 
-  const statusTone = isConfirmed
-    ? 'text-green'
-    : isRejected
-      ? 'text-purple-400'
-      : isWaitClose
-        ? 'text-accent'
-        : 'text-dim';
+  const statusTone = isWarming
+    ? 'text-amber'
+    : isConfirmed
+      ? 'text-green'
+      : isRejected
+        ? 'text-purple-400'
+        : isWaitClose
+          ? 'text-accent'
+          : 'text-dim';
 
   const formatGap = (pct) => {
     if (!Number.isFinite(pct)) return '';
@@ -1423,7 +1426,7 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
         </span>
         <span className={cn('inline-flex items-center gap-1 font-black tracking-wider whitespace-nowrap shrink-0', statusTone)}>
           <span>{closeConfirm.stateLabel}</span>
-          {(closeConfirm.candleCloseTs > 0 || closeConfirm.tfMs > 0) && (
+          {!isWarming && (closeConfirm.candleCloseTs > 0 || closeConfirm.tfMs > 0) && (
             <>
               <span className="text-dim/60 font-normal" aria-hidden="true">·</span>
               <span className="text-dim font-semibold">
@@ -1434,35 +1437,49 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
         </span>
       </div>
 
-      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/25 min-w-0">
-        <span className="text-dim shrink-0">Closed:</span>
-        <div className="flex items-center gap-1.5 min-w-0 truncate">
-          <span className={cn('truncate', closeConfirm.closedAligned ? 'text-green font-semibold' : 'text-dim')}>
-            {closeConfirm.closedSubjectLabel} {closeConfirm.closedValText} {compOp} {closeConfirm.closedTargetLabel} {closeConfirm.closedTargetText}
+      {isWarming ? (
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/25 min-w-0 text-amber/90">
+          <span className="truncate">
+            Warming {closeConfirm.timeframe} candles
+            {closeConfirm.warmupCandles !== null && closeConfirm.warmupRequired !== null
+              ? ` (${closeConfirm.warmupCandles}/${closeConfirm.warmupRequired})`
+              : ''}
           </span>
-          <span className={cn('font-bold shrink-0', closeConfirm.closedAligned ? 'text-green' : 'text-dim')}>
-            {closeConfirm.closedAligned ? '✓' : '✕'}{closedGap ? ` ${closedGap}` : ''}
-          </span>
+          <span className="shrink-0 font-semibold">Pending</span>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/25 min-w-0">
+            <span className="text-dim shrink-0">Closed:</span>
+            <div className="flex items-center gap-1.5 min-w-0 truncate">
+              <span className={cn('truncate', closeConfirm.closedAligned ? 'text-green font-semibold' : 'text-dim')}>
+                {closeConfirm.closedSubjectLabel} {closeConfirm.closedValText} {compOp} {closeConfirm.closedTargetLabel} {closeConfirm.closedTargetText}
+              </span>
+              <span className={cn('font-bold shrink-0', closeConfirm.closedAligned ? 'text-green' : 'text-dim')}>
+                {closeConfirm.closedAligned ? '✓' : '✕'}{closedGap ? ` ${closedGap}` : ''}
+              </span>
+            </div>
+          </div>
 
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <span className="text-dim shrink-0">Live:</span>
-        <div className="flex items-center gap-1.5 min-w-0 truncate">
-          <span className={cn('truncate', isWaitClose ? 'text-accent font-semibold' : closeConfirm.liveAligned ? 'text-green' : closeConfirm.pullingBack ? 'text-amber' : 'text-dim')}>
-            {closeConfirm.liveValText} {compOp} {closeConfirm.liveTargetText}
-          </span>
-          <span className={cn('font-bold shrink-0 whitespace-nowrap', isWaitClose ? 'text-accent' : closeConfirm.liveAligned ? 'text-green' : closeConfirm.pullingBack ? 'text-amber' : 'text-dim')}>
-            {isWaitClose
-              ? `⏳ Wait close${liveGap ? ` (${liveGap})` : ''}`
-              : closeConfirm.pullingBack
-                ? `↻ Pullback${liveGap ? ` (${liveGap})` : ''}`
-                : closeConfirm.liveAligned
-                  ? `✓${liveGap ? ` ${liveGap}` : ''}`
-                  : `✕${liveGap ? ` ${liveGap}` : ''}`}
-          </span>
-        </div>
-      </div>
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <span className="text-dim shrink-0">Live:</span>
+            <div className="flex items-center gap-1.5 min-w-0 truncate">
+              <span className={cn('truncate', isWaitClose ? 'text-accent font-semibold' : closeConfirm.liveAligned ? 'text-green' : closeConfirm.pullingBack ? 'text-amber' : 'text-dim')}>
+                {closeConfirm.liveValText} {compOp} {closeConfirm.liveTargetText}
+              </span>
+              <span className={cn('font-bold shrink-0 whitespace-nowrap', isWaitClose ? 'text-accent' : closeConfirm.liveAligned ? 'text-green' : closeConfirm.pullingBack ? 'text-amber' : 'text-dim')}>
+                {isWaitClose
+                  ? `⏳ Wait close${liveGap ? ` (${liveGap})` : ''}`
+                  : closeConfirm.pullingBack
+                    ? `↻ Pullback${liveGap ? ` (${liveGap})` : ''}`
+                    : closeConfirm.liveAligned
+                      ? `✓${liveGap ? ` ${liveGap}` : ''}`
+                      : `✕${liveGap ? ` ${liveGap}` : ''}`}
+              </span>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 });

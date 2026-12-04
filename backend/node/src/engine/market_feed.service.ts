@@ -18,6 +18,7 @@ import { BinanceExchangeInfo } from '../models/binance.types';
 import { BinanceRequestQueue, BinanceClientFactory } from '../lib/binanceClientFactory';
 import { BinanceSubscriptionManager } from '../lib/binanceSubscriptionManager';
 import { evaluateHtfEmaCross, HtfEmaCrossSummary } from './htfEmaCross';
+import { computeMacdSeries, detectMacdDivConvPattern, MacdDivConvMode } from './macd_divergence';
 import { isGatingState } from './gating.utils';
 
 interface BinanceKline {
@@ -1320,6 +1321,21 @@ export class MarketFeedService {
                   .filter(s => this.getSymbolFilters(s) !== undefined && !scExcludedSet.has(s));
               } else {
                 scSymbols = baseDiscoveredSymbols;
+              }
+            }
+          }
+
+          if (!hasScStatic && sc.global_scanner_enabled !== false) {
+            const effectiveDiscoveryMode = sc.discovery_mode || config.discovery_mode || 'volume';
+            if (effectiveDiscoveryMode === 'macd_div_conv') {
+              const effectiveWatchlistSize = sc.watchlist_size || config.watchlist_size || 50;
+              const bufferedMacdSymbols = this.discoverBufferedMacdSymbols(
+                sc,
+                scExcludedSet,
+                Math.max(effectiveWatchlistSize, 25),
+              );
+              if (bufferedMacdSymbols.length > 0) {
+                scSymbols = Array.from(new Set([...scSymbols, ...bufferedMacdSymbols]));
               }
             }
           }
@@ -3169,5 +3185,65 @@ export class MarketFeedService {
     this.ensureKlinesCooldownMap.set(cacheKey, now);
     this.lastBackfillAttemptMap.delete(cacheKey);
     await this.backfillKlines(symbol, resolvedInterval);
+  }
+
+  /**
+   * Pure in-memory discovery of symbols already buffered on the MACD Div/Conv interval
+   * that qualify for the strategy's MACD pattern criteria, ensuring their MTF intervals
+   * (e.g. 5m entry/SL buffers) are subscribed, backfilled, and protected from pruning.
+   */
+  private discoverBufferedMacdSymbols(
+    sc: SessionConfig,
+    excludedSet: Set<string>,
+    cap: number,
+  ): string[] {
+    if (typeof (this.klineStore as any)?.getBufferedSymbols !== 'function') {
+      return [];
+    }
+    const scanInterval = this.resolveInterval(sc.scan_interval || '1m', sc) || '1m';
+    const rawTf = String(sc.macd_watchlist_interval || 'default').trim();
+    const macdInterval = (!rawTf || rawTf === 'default')
+      ? scanInterval
+      : (this.resolveInterval(rawTf, sc) || scanInterval);
+
+    const bufferedSymbols: string[] = (this.klineStore as any).getBufferedSymbols(macdInterval) || [];
+    if (bufferedSymbols.length === 0) return [];
+
+    const rawMode = String(sc.macd_watchlist_mode || 'all').trim().toLowerCase();
+    const mode: MacdDivConvMode = (['all', 'both', 'regular', 'hidden', 'convergence'].includes(rawMode)
+      ? rawMode
+      : 'all') as MacdDivConvMode;
+    const pivotWindow = Math.min(5, Math.max(2, Math.floor(Number(sc.macd_watchlist_pivot_window ?? 3))));
+    const minScore = Math.min(100, Math.max(0, Number(sc.macd_watchlist_min_score ?? 55)));
+    const allowedSide = String(sc.entry_side || 'both').trim().toLowerCase();
+    const preferredSide: 'LONG' | 'SHORT' | 'BOTH' =
+      allowedSide === 'long' ? 'LONG' : allowedSide === 'short' ? 'SHORT' : 'BOTH';
+
+    const matches: Array<{ symbol: string; score: number }> = [];
+    for (const sym of bufferedSymbols) {
+      if (!sym || excludedSet.has(sym)) continue;
+      if (this.getSymbolFilters(sym) === undefined) continue;
+      const candles = this.klineStore.getRawCandles(sym, macdInterval);
+      if (!candles || candles.length < 35) continue;
+
+      const closedCandles = candles.slice(0, candles.length - 1);
+      if (closedCandles.length < 34) continue;
+      const closes = new Array<number>(closedCandles.length);
+      for (let i = 0; i < closedCandles.length; i++) {
+        closes[i] = closedCandles[i].close;
+      }
+      const macdSeries = computeMacdSeries(closes, 12, 26, 9);
+      const detected = detectMacdDivConvPattern(closedCandles, macdSeries, {
+        mode,
+        pivotWindow,
+        preferredSide,
+      });
+      if (detected && detected.score >= minScore) {
+        matches.push({ symbol: sym, score: detected.score });
+      }
+    }
+
+    matches.sort((a, b) => b.score - a.score);
+    return matches.slice(0, Math.max(1, cap)).map(m => m.symbol);
   }
 }

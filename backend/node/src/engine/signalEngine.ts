@@ -66,6 +66,8 @@ interface SignalDetail {
   expansion_pct?: number;
   max_expansion_pct?: number;
   evaluated_at_ms?: number;
+  candleCount?: number;
+  requiredCandles?: number;
   [key: string]: any;
 }
 
@@ -653,6 +655,7 @@ export class SignalEngineService {
               insufficientData: true,
               timeframe: signalInterval,
               candleCount: signalCandles.length,
+              requiredCandles: sigReqWarmup,
               evaluated_at_ms: evaluatedAtMs,
             };
             continue;

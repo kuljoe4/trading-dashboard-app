@@ -242,6 +242,7 @@ export function buildPromotionEventPayload({
   appliedTargets = [],
   pauseStrategy = false,
   slAdjustment = null,
+  sustainabilityOverride = false,
   source = 'history',
   windowDays = PAST_WEEK_WINDOW_DAYS,
   nowTs = Date.now(),
@@ -261,6 +262,25 @@ export function buildPromotionEventPayload({
   if (isOverride) noteParts.push('Manual override');
   else if (resolvedAction === 'promote') noteParts.push(`${resolvedWindowDays}D profitable leader`);
   else noteParts.push(`${resolvedWindowDays}D underperformer cut`);
+
+  if (sustainabilityOverride && resolvedAction === 'promote') {
+    noteParts.push('Unsustainable metrics override');
+  }
+
+  const riskScaled = plan.scaleRiskPerTrade !== false && plan.nextRiskPerTrade !== plan.currentRiskPerTrade;
+  const capacityScaled = plan.scaleCapacity !== false && plan.nextMaxTotalRisk !== plan.currentMaxTotalRisk;
+  if (plan.scaleRiskPerTrade === false && capacityScaled) {
+    noteParts.push('Capacity only');
+  } else if (riskScaled && plan.scaleCapacity === false) {
+    noteParts.push('Risk/Trade only');
+  } else if (plan.scaleRiskPerTrade === false && plan.scaleCapacity === false) {
+    if (slAdjustment?.hasChange && !(resolvedAction === 'demote' && pauseStrategy)) {
+      noteParts.push('SL only');
+    } else if (!slAdjustment?.hasChange && resolvedAction === 'demote' && pauseStrategy) {
+      noteParts.push('Pause only');
+    }
+  }
+
   if (resolvedAction === 'demote' && pauseStrategy) noteParts.push('Strategy paused');
   if (slAdjustment?.hasChange && slAdjustment?.summary) {
     const cleanSlNote = String(slAdjustment.summary).replace(/[<>]/g, '').trim().slice(0, 96);
@@ -272,12 +292,16 @@ export function buildPromotionEventPayload({
     return Number.isFinite(n) ? Number(n.toFixed(4)) : fallback;
   };
 
+  const defaultMult = (plan.scaleRiskPerTrade === false && plan.scaleCapacity === false)
+    ? 1
+    : (resolvedAction === 'demote' ? 0.5 : 2);
+
   return {
     action: resolvedAction,
     strategy_label: strategyLabel,
     mode: safeMode,
     timestamp: nowTs,
-    multiplier: safeNum(plan.multiplier, resolvedAction === 'demote' ? 0.5 : 2),
+    multiplier: safeNum(plan.multiplier, defaultMult),
     prev_risk_pct_per_trade: safeNum(plan.currentRiskPerTrade, 0.5),
     next_risk_pct_per_trade: safeNum(plan.nextRiskPerTrade, 0.5),
     prev_max_total_risk_pct: safeNum(plan.currentMaxTotalRisk, 1),

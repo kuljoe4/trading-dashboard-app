@@ -742,6 +742,13 @@ export class ExecutionService {
         }
         if (!signalResult.allFired) {
           if (signalResult.reason.includes('warm-up')) {
+            this.queueCandidateWarmupBackfills(
+              opp.symbol,
+              resolvedConfig,
+              entryScanInterval,
+              opp.direction.toUpperCase() as 'LONG' | 'SHORT',
+              signalResult.reason,
+            );
             this.logger.debug(`${opp.symbol}: Entry blocked - ${signalResult.reason}`);
             this.emitEntrySkipLog(opp.symbol, currentStrategyLabel, 'warmup', signalResult.reason, 'info', 120000);
           }
@@ -1341,5 +1348,46 @@ export class ExecutionService {
     this.logger.debug(`[Candidate 1m Heal] ${symbol} passed non-1m gates; healing 1m warmup on demand.`);
     await this.marketFeedService.ensureKlinesAvailable(symbol, '1m', 20);
     return this.signalEngine.checkEntry(symbol, resolvedConfig, entryScanInterval, direction, 'entry', true);
+  }
+
+  /**
+   * Queues non-blocking, rate-limit-safe sequential kline backfills for any warming
+   * timeframes (e.g. 5m, 15m, 1h) blocking a surviving entry candidate.
+   */
+  private queueCandidateWarmupBackfills(
+    symbol: string,
+    resolvedConfig: SessionConfig,
+    entryScanInterval: string,
+    direction: 'LONG' | 'SHORT',
+    minimalReason: string,
+  ): void {
+    if (
+      typeof (this.marketFeedService as any)?.queueBackfill !== 'function' ||
+      this.sessionState.isBanned?.() ||
+      this.sessionState.isGeoBlocked?.()
+    ) {
+      return;
+    }
+
+    const warmingTimeframes = new Set<string>();
+    const reasonMatch = /candles on ([0-9]+[mhdwM])/i.exec(minimalReason || '');
+    if (reasonMatch && reasonMatch[1]) {
+      warmingTimeframes.add(reasonMatch[1]);
+    }
+
+    const fullCheck = this.signalEngine.checkEntry(symbol, resolvedConfig, entryScanInterval, direction, 'entry', false);
+    const details = fullCheck?.details || {};
+    for (const detail of Object.values(details)) {
+      if (detail && detail.insufficientData === true && typeof detail.timeframe === 'string' && detail.timeframe.trim()) {
+        warmingTimeframes.add(detail.timeframe.trim());
+      }
+    }
+
+    for (const tf of warmingTimeframes) {
+      const resolvedTf = typeof (this.marketFeedService as any)?.resolveInterval === 'function'
+        ? (this.marketFeedService.resolveInterval(tf, resolvedConfig) || tf)
+        : tf;
+      this.marketFeedService.queueBackfill(symbol, resolvedTf);
+    }
   }
 }

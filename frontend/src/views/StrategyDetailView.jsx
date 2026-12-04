@@ -1011,15 +1011,41 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
     if (strategyConfig.sl_lookback_timeframe && strategyConfig.sl_lookback_timeframe !== 'default') {
       const slTf = strategyConfig.sl_lookback_timeframe;
-      const slPeriod = Number(strategyConfig.sl_lookback_period ?? 20);
+      const slPeriod = Math.max(0, Number(strategyConfig.sl_lookback_period ?? 20));
+      const includeForming = Boolean(strategyConfig.sl_include_forming_candle);
+      const fallbackReq = slPeriod === 0 ? 1 : (includeForming ? Math.max(1, slPeriod) : slPeriod + 1);
+      const reqSlBars = typeof bestOpp.sl_required_candles === 'number' && Number.isFinite(bestOpp.sl_required_candles)
+        ? bestOpp.sl_required_candles
+        : fallbackReq;
+      const explicitSlCount = typeof bestOpp.sl_candle_count === 'number' && Number.isFinite(bestOpp.sl_candle_count)
+        ? bestOpp.sl_candle_count
+        : null;
+      const sameTfSignalDetail = Object.values(signalResult.signals || {}).find(
+        d => d && d.timeframe === slTf && typeof d.candleCount === 'number'
+      );
+      const slCandles = explicitSlCount !== null
+        ? explicitSlCount
+        : (sameTfSignalDetail
+            ? sameTfSignalDetail.candleCount
+            : (slTf === scanTf ? knownCandleCount : null));
+      const slWarming = Boolean(
+        hasCand && (
+          bestOpp.sl_lookback_ready === false ||
+          (slCandles !== null && slCandles < reqSlBars)
+        )
+      );
       items.push({
         key: 'sl_lookback',
         label: 'SL Lookback Range',
         tf: slTf,
-        candles: knownCandleCount,
-        required: slPeriod,
-        isWarming: false,
-        statusMsg: !hasCand ? 'Standby' : `${slPeriod} bars`
+        candles: slCandles,
+        required: slWarming ? reqSlBars : slPeriod,
+        isWarming: slWarming,
+        statusMsg: !hasCand
+          ? 'Standby'
+          : slWarming
+            ? (slCandles !== null ? `${slCandles}/${reqSlBars}` : 'Warming')
+            : (slCandles !== null ? `${slCandles} bars` : `${slPeriod} bars`)
       });
     }
 
@@ -1036,11 +1062,16 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       const sigDetail = signalResult.signals?.[sig] || signalResult.signals?.[baseSig] || {};
 
       const isWarming = sigDetail.insufficientData === true;
+      const isCandleUnit = String(sigDetail.unit || '').toLowerCase() === 'candles';
       const candles = typeof sigDetail.candleCount === 'number'
         ? sigDetail.candleCount
-        : (!isWarming && tf === scanTf && knownCandleCount !== null ? knownCandleCount : null);
-      const required = isWarming && typeof sigDetail.requiredCandles === 'number'
-        ? sigDetail.requiredCandles
+        : (isWarming && isCandleUnit && typeof sigDetail.value === 'number'
+            ? sigDetail.value
+            : (!isWarming && tf === scanTf && knownCandleCount !== null ? knownCandleCount : null));
+      const required = isWarming
+        ? (typeof sigDetail.requiredCandles === 'number'
+            ? sigDetail.requiredCandles
+            : (isCandleUnit && typeof sigDetail.threshold === 'number' ? sigDetail.threshold : null))
         : null;
 
       items.push({

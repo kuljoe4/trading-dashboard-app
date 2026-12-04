@@ -1700,6 +1700,89 @@ test('CandidateConditionsGauge helper suite', async (t) => {
     assert.ok(detailSrc.includes('tradingMode={activeTradingMode}'), 'StrategyDetailView must pass activeTradingMode to CandidateConditionsGauge');
     assert.ok(detailSrc.includes('counterpartAntiWhipsaw={counterpartAntiWhipsaw}'), 'StrategyDetailView must pass counterpartAntiWhipsaw to CandidateConditionsGauge');
   });
+
+  await t.test('ema_close warmup never formats candle threshold as a dollar price and SL Check shows WARMING when sl_lookback_ready is false', () => {
+    const warmingClose = buildCloseConfirmationModel({
+      sigKey: 'ema_close',
+      signalDetail: {
+        fired: false,
+        value: 0,
+        threshold: 28,
+        unit: 'candles',
+        insufficientData: true,
+        timeframe: '5m',
+        candleCount: 0,
+        requiredCandles: 28,
+      },
+      timeframe: '5m',
+      isLong: true,
+    });
+    assert.strictEqual(warmingClose.isWarming, true);
+    assert.strictEqual(warmingClose.state, 'warming');
+    assert.strictEqual(warmingClose.stateLabel, 'WARMING');
+    assert.strictEqual(warmingClose.closedVal, null);
+    assert.strictEqual(warmingClose.closedTarget, null);
+    assert.strictEqual(warmingClose.closedTargetText, '---');
+    assert.strictEqual(warmingClose.liveTargetText, '---');
+    assert.strictEqual(warmingClose.warmupCandles, 0);
+    assert.strictEqual(warmingClose.warmupRequired, 28);
+
+    const model = buildCandidateConditionsModel({
+      opp: {
+        symbol: 'DELLUSDT',
+        dir: 'long',
+        pct: -0.63,
+        close: 380.13,
+        sl_dist_pct: 0.93,
+        sl_max_pct: 1.2,
+        sl_min_pct: 0.3,
+        sl_lookback_ready: false,
+        sl_candle_count: 0,
+        sl_required_candles: 4,
+        signalResult: {
+          allFired: false,
+          signals: {
+            ema_close: {
+              fired: false,
+              value: 0,
+              threshold: 28,
+              unit: 'candles',
+              insufficientData: true,
+              timeframe: '5m',
+              candleCount: 0,
+              requiredCandles: 28,
+            },
+          },
+        },
+      },
+      strategyConfig: {
+        scan_interval: '1h',
+        scan_pct_threshold: 0,
+        entry_side: 'both',
+        enabled_signals: ['ema_close'],
+        signal_timeframes: { ema_close: '5m' },
+        sl_type: 'lookback_low/high',
+        sl_lookback_period: 3,
+        sl_lookback_timeframe: '5m',
+        sl_max_pct: 1.2,
+        sl_min_pct: 0.3,
+        sl_out_of_bounds_action: 'reject',
+      },
+      closedTrades: [],
+    });
+
+    const slGate = model.conditions.find((c) => c.key === '__sl_check__');
+    assert.ok(slGate);
+    assert.strictEqual(slGate.stateLabel, 'WARMING');
+    assert.strictEqual(slGate.liveText, '---');
+    assert.strictEqual(slGate.dialStatus, 'SL Warming');
+    assert.ok(slGate.deltaValueText.includes('0/4'));
+
+    const emaCond = model.conditions.find((c) => c.key === 'ema_close');
+    assert.ok(emaCond);
+    assert.strictEqual(emaCond.closeConfirm.state, 'warming');
+    assert.strictEqual(emaCond.closeConfirm.closedTargetText, '---');
+  });
 });
 
 

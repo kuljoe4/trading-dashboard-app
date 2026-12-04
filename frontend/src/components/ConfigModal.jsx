@@ -21,6 +21,7 @@ import {
   buildActiveConfigPromotionUpdate,
   buildPromotedPresetPayload,
   formatRiskPct,
+  summarizePromotionChanges,
 } from '../utils/strategyPromotion.js'
 import { buildPromotionEventPayload } from '../utils/promotionTimeline.js'
 import { usePromotionEvents } from '../hooks/usePromotionEvents'
@@ -5691,8 +5692,12 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   : {}),
               };
               if (activeResult.appliedAs === 'variant' && activeResult.variantIndex === editingVariantIdx) {
-                next.risk_pct_per_trade = activePlan.nextRiskPerTrade;
-                next.max_total_risk_pct = activePlan.nextMaxTotalRisk;
+                if (activePlan.scaleRiskPerTrade !== false) {
+                  next.risk_pct_per_trade = activePlan.nextRiskPerTrade;
+                }
+                if (activePlan.scaleCapacity !== false) {
+                  next.max_total_risk_pct = activePlan.nextMaxTotalRisk;
+                }
                 if (slAdjustment?.updates) {
                   for (const slKey of ['sl_distance_pct', 'sl_min_pct', 'sl_max_pct', 'trailing_stop_distance_pct']) {
                     if (Object.prototype.hasOwnProperty.call(slAdjustment.updates, slKey)) {
@@ -5773,23 +5778,30 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             appliedTargets: actionsTaken,
             pauseStrategy,
             slAdjustment,
+            sustainabilityOverride: Boolean(options?.sustainabilityOverride),
             windowDays,
             source: 'presets_modal',
           })
         ).catch(() => {});
       }
 
-      const slNote = slAdjustment?.hasChange ? ` · ${slAdjustment.summary}` : '';
+      const changeSummary = summarizePromotionChanges({
+        action: resolvedAction,
+        riskPlan: activePlan,
+        slAdjustment,
+        pauseStrategy,
+      });
+      const detailParts = [];
+      if (changeSummary.riskChanged) detailParts.push(`${formatRiskPct(activePlan.nextRiskPerTrade)}/trade`);
+      if (changeSummary.capacityChanged) detailParts.push(`${formatRiskPct(activePlan.nextMaxTotalRisk)} cap`);
+      if (slAdjustment?.hasChange && slAdjustment?.summary) detailParts.push(slAdjustment.summary);
+      if (changeSummary.pauseChanged) detailParts.push('paused');
       addAlert({
         level: 'success',
         title: isDemote
-          ? slAdjustment?.hasChange
-            ? `Strategy Demoted (0.5× Risk + ${slAdjustment.scale}× SL)`
-            : 'Strategy Demoted (0.5× Risk)'
-          : slAdjustment?.hasChange
-            ? `Strategy Promoted (2× Risk + ${slAdjustment.scale}× SL)`
-            : 'Strategy Promoted (2× Risk)',
-        message: `"${targetLabel}" scaled to ${formatRiskPct(activePlan.nextRiskPerTrade)}/trade · ${formatRiskPct(activePlan.nextMaxTotalRisk)} max${slNote} (${actionsTaken.join(' & ')}).`,
+          ? `Strategy Demoted (${changeSummary.summaryLabel || '0.5× Risk'})`
+          : `Strategy Promoted (${changeSummary.summaryLabel || '2× Risk'})`,
+        message: `"${targetLabel}" updated${detailParts.length > 0 ? `: ${detailParts.join(' · ')}` : ''} (${actionsTaken.join(' & ')}).`,
       });
       return true;
     } catch (err) {

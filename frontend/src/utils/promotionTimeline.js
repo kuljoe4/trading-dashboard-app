@@ -242,12 +242,15 @@ export function buildPromotionEventPayload({
   appliedTargets = [],
   pauseStrategy = false,
   slAdjustment = null,
+  slotPlan = null,
+  tunePlan = null,
   sustainabilityOverride = false,
   source = 'history',
   windowDays = PAST_WEEK_WINDOW_DAYS,
   nowTs = Date.now(),
 } = {}) {
-  const resolvedAction = action === 'demote' ? 'demote' : 'promote';
+  const isStandaloneTune = action === 'tune';
+  const resolvedAction = isStandaloneTune ? 'config_change' : (action === 'demote' ? 'demote' : 'promote');
   const plan = riskPlan || (resolvedAction === 'demote' ? item?.demoteRiskPlan : item?.riskPlan) || {};
   const normMode = String(mode || 'paper').toLowerCase();
   const safeMode = normMode === 'live' || normMode === 'testnet' ? normMode : 'paper';
@@ -259,32 +262,51 @@ export function buildPromotionEventPayload({
 
   const resolvedWindowDays = Math.min(90, Math.max(1, Math.round(Number(windowDays) || PAST_WEEK_WINDOW_DAYS)));
   const noteParts = [];
-  if (isOverride) noteParts.push('Manual override');
-  else if (resolvedAction === 'promote') noteParts.push(`${resolvedWindowDays}D profitable leader`);
-  else noteParts.push(`${resolvedWindowDays}D underperformer cut`);
+  if (isStandaloneTune) {
+    noteParts.push(`${resolvedWindowDays}D review tune`);
+  } else if (isOverride) {
+    noteParts.push('Manual override');
+  } else if (resolvedAction === 'promote') {
+    noteParts.push(`${resolvedWindowDays}D profitable leader`);
+  } else {
+    noteParts.push(`${resolvedWindowDays}D underperformer cut`);
+  }
 
   if (sustainabilityOverride && resolvedAction === 'promote') {
     noteParts.push('Unsustainable metrics override');
   }
 
-  const riskScaled = plan.scaleRiskPerTrade !== false && plan.nextRiskPerTrade !== plan.currentRiskPerTrade;
-  const capacityScaled = plan.scaleCapacity !== false && plan.nextMaxTotalRisk !== plan.currentMaxTotalRisk;
-  if (plan.scaleRiskPerTrade === false && capacityScaled) {
-    noteParts.push('Capacity only');
-  } else if (riskScaled && plan.scaleCapacity === false) {
-    noteParts.push('Risk/Trade only');
-  } else if (plan.scaleRiskPerTrade === false && plan.scaleCapacity === false) {
-    if (slAdjustment?.hasChange && !(resolvedAction === 'demote' && pauseStrategy)) {
-      noteParts.push('SL only');
-    } else if (!slAdjustment?.hasChange && resolvedAction === 'demote' && pauseStrategy) {
-      noteParts.push('Pause only');
+  const riskScaled = !isStandaloneTune && plan.scaleRiskPerTrade !== false && plan.nextRiskPerTrade !== plan.currentRiskPerTrade;
+  const capacityScaled = !isStandaloneTune && plan.scaleCapacity !== false && plan.nextMaxTotalRisk !== plan.currentMaxTotalRisk;
+  const hasSlotOrTune = Boolean(slotPlan?.hasChange || tunePlan?.hasChange);
+  if (!isStandaloneTune) {
+    if (plan.scaleRiskPerTrade === false && capacityScaled) {
+      noteParts.push('Capacity only');
+    } else if (riskScaled && plan.scaleCapacity === false) {
+      noteParts.push('Risk/Trade only');
+    } else if (plan.scaleRiskPerTrade === false && plan.scaleCapacity === false) {
+      if (slAdjustment?.hasChange && !hasSlotOrTune && !(resolvedAction === 'demote' && pauseStrategy)) {
+        noteParts.push('SL only');
+      } else if (!slAdjustment?.hasChange && !hasSlotOrTune && resolvedAction === 'demote' && pauseStrategy) {
+        noteParts.push('Pause only');
+      } else if (hasSlotOrTune && !slAdjustment?.hasChange && !(resolvedAction === 'demote' && pauseStrategy)) {
+        noteParts.push('Slots/Tunes only');
+      }
     }
   }
 
   if (resolvedAction === 'demote' && pauseStrategy) noteParts.push('Strategy paused');
+  if (slotPlan?.hasChange && slotPlan?.summary) {
+    const cleanSlotNote = String(slotPlan.summary).replace(/[<>]/g, '').trim().slice(0, 80);
+    if (cleanSlotNote) noteParts.push(cleanSlotNote);
+  }
   if (slAdjustment?.hasChange && slAdjustment?.summary) {
     const cleanSlNote = String(slAdjustment.summary).replace(/[<>]/g, '').trim().slice(0, 96);
     if (cleanSlNote) noteParts.push(`SL ${slAdjustment.scale}× (${cleanSlNote})`);
+  }
+  if (tunePlan?.hasChange && tunePlan?.summary) {
+    const cleanTuneNote = String(tunePlan.summary).replace(/[<>]/g, '').trim().slice(0, 96);
+    if (cleanTuneNote) noteParts.push(cleanTuneNote);
   }
 
   const safeNum = (v, fallback = undefined) => {
@@ -292,22 +314,44 @@ export function buildPromotionEventPayload({
     return Number.isFinite(n) ? Number(n.toFixed(4)) : fallback;
   };
 
-  const defaultMult = (plan.scaleRiskPerTrade === false && plan.scaleCapacity === false)
+  const defaultMult = (isStandaloneTune || (plan.scaleRiskPerTrade === false && plan.scaleCapacity === false))
     ? 1
     : (resolvedAction === 'demote' ? 0.5 : 2);
+
+  // Build structured changes list when emitting a standalone review tune (`config_change`)
+  let structuredChanges = [];
+  let structuredCategories = [];
+  if (isStandaloneTune) {
+    const rawItems = [];
+    if (Array.isArray(slotPlan?.changes)) rawItems.push(...slotPlan.changes);
+    if (Array.isArray(slAdjustment?.changes)) {
+      for (const ch of slAdjustment.changes) {
+        rawItems.push({
+          field: ch.field,
+          label: ch.label,
+          category: 'exit',
+          before: ch.beforeText ?? String(ch.before ?? '—'),
+          after: ch.afterText ?? String(ch.after ?? '—'),
+        });
+      }
+    }
+    if (Array.isArray(tunePlan?.changes)) rawItems.push(...tunePlan.changes);
+    structuredChanges = normalizeConfigChangesList(rawItems);
+    structuredCategories = Array.from(new Set(structuredChanges.map((c) => c.category)));
+  }
 
   return {
     action: resolvedAction,
     strategy_label: strategyLabel,
     mode: safeMode,
     timestamp: nowTs,
-    multiplier: safeNum(plan.multiplier, defaultMult),
-    prev_risk_pct_per_trade: safeNum(plan.currentRiskPerTrade, 0.5),
-    next_risk_pct_per_trade: safeNum(plan.nextRiskPerTrade, 0.5),
-    prev_max_total_risk_pct: safeNum(plan.currentMaxTotalRisk, 1),
-    next_max_total_risk_pct: safeNum(plan.nextMaxTotalRisk, 1),
+    multiplier: safeNum(isStandaloneTune ? 1 : plan.multiplier, defaultMult),
+    prev_risk_pct_per_trade: safeNum(plan.currentRiskPerTrade, isStandaloneTune ? 0 : 0.5),
+    next_risk_pct_per_trade: safeNum(isStandaloneTune ? plan.currentRiskPerTrade : plan.nextRiskPerTrade, isStandaloneTune ? 0 : 0.5),
+    prev_max_total_risk_pct: safeNum(plan.currentMaxTotalRisk, isStandaloneTune ? 0 : 1),
+    next_max_total_risk_pct: safeNum(isStandaloneTune ? plan.currentMaxTotalRisk : plan.nextMaxTotalRisk, isStandaloneTune ? 0 : 1),
     ...(Number.isFinite(Number(plan.currentConcurrentSlots)) ? { prev_concurrent_slots: Number(plan.currentConcurrentSlots) } : {}),
-    ...(Number.isFinite(Number(plan.nextConcurrentSlots)) ? { next_concurrent_slots: Number(plan.nextConcurrentSlots) } : {}),
+    ...(Number.isFinite(Number(plan.nextConcurrentSlots)) ? { next_concurrent_slots: Number(isStandaloneTune ? plan.currentConcurrentSlots : plan.nextConcurrentSlots) } : {}),
     paused_strategy: Boolean(resolvedAction === 'demote' && pauseStrategy),
     applied_targets: Array.isArray(appliedTargets)
       ? appliedTargets.filter(Boolean).slice(0, 6).map((t) => String(t).slice(0, 40))
@@ -315,6 +359,13 @@ export function buildPromotionEventPayload({
     source: source === 'presets_modal' || source === 'manual' ? source : 'history',
     window_days: resolvedWindowDays,
     note: noteParts.join(' · ').slice(0, 240),
+    ...(isStandaloneTune && structuredChanges.length > 0
+      ? {
+          edit_count: 1,
+          categories: structuredCategories,
+          changes: structuredChanges,
+        }
+      : {}),
     ...(item
       ? {
           metrics: {

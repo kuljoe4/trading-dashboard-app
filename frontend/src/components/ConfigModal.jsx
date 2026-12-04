@@ -24,6 +24,7 @@ import {
   summarizePromotionChanges,
 } from '../utils/strategyPromotion.js'
 import { buildPromotionEventPayload } from '../utils/promotionTimeline.js'
+import { sanitizeSlotAndTunePatch } from '../utils/strategyTuning.js'
 import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { EntrySignalCard, ExitSignalCard } from './config/SignalCards'
 import { ActiveSummaryPanel } from './config/ActiveSummaryPanel'
@@ -5705,14 +5706,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       riskPlan: explicitPlan = null,
       pauseStrategy = false,
       slAdjustment = null,
+      slotPlan = null,
+      tunePlan = null,
       windowDays,
       updateActive = false,
       activateIfInactive = false,
       activationMode = 'variant',
       savePreset = true,
     } = options;
-    const resolvedAction = action === 'demote' ? 'demote' : 'promote';
+    const resolvedAction = action === 'demote' ? 'demote' : (action === 'tune' ? 'tune' : 'promote');
     const isDemote = resolvedAction === 'demote';
+    const isTune = resolvedAction === 'tune';
     const { strategyLabel: targetLabel, effectiveConfig, locationFlags } = item;
     const activePlan = explicitPlan || (isDemote ? item.demoteRiskPlan : item.riskPlan);
     setPromotingStrategyLabel(targetLabel);
@@ -5728,6 +5732,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           action: resolvedAction,
           pauseStrategy,
           slAdjustment,
+          slotPlan,
+          tunePlan,
           fallbackConfig: effectiveConfig,
           activateIfInactive,
           activationMode,
@@ -5771,6 +5777,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                       next[slKey] = slAdjustment.updates[slKey];
                     }
                   }
+                }
+                const slotAndTuneUpdates = sanitizeSlotAndTunePatch({ slotPlan, tunePlan });
+                if (Object.keys(slotAndTuneUpdates).length > 0) {
+                  Object.assign(next, slotAndTuneUpdates);
                 }
               }
               return next;
@@ -5819,6 +5829,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           riskPlan: activePlan,
           action: resolvedAction,
           slAdjustment,
+          slotPlan,
+          tunePlan,
         });
         const res = await presetsAPI.save(name, payload, { overwrite: true });
         if (res?.data) {
@@ -5845,6 +5857,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             appliedTargets: actionsTaken,
             pauseStrategy,
             slAdjustment,
+            slotPlan,
+            tunePlan,
             sustainabilityOverride: Boolean(options?.sustainabilityOverride),
             windowDays,
             source: 'presets_modal',
@@ -5856,26 +5870,32 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         action: resolvedAction,
         riskPlan: activePlan,
         slAdjustment,
+        slotPlan,
+        tunePlan,
         pauseStrategy,
       });
       const detailParts = [];
       if (changeSummary.riskChanged) detailParts.push(`${formatRiskPct(activePlan.nextRiskPerTrade)}/trade`);
       if (changeSummary.capacityChanged) detailParts.push(`${formatRiskPct(activePlan.nextMaxTotalRisk)} cap`);
       if (slAdjustment?.hasChange && slAdjustment?.summary) detailParts.push(slAdjustment.summary);
+      if (slotPlan?.hasChange && slotPlan?.summary) detailParts.push(slotPlan.summary);
+      if (tunePlan?.hasChange && tunePlan?.summary) detailParts.push(tunePlan.summary);
       if (changeSummary.pauseChanged) detailParts.push('paused');
       addAlert({
         level: 'success',
-        title: isDemote
-          ? `Strategy Demoted (${changeSummary.summaryLabel || '0.5× Risk'})`
-          : `Strategy Promoted (${changeSummary.summaryLabel || '2× Risk'})`,
+        title: isTune
+          ? `Strategy Tuned (${changeSummary.summaryLabel || 'Config Updated'})`
+          : isDemote
+            ? `Strategy Demoted (${changeSummary.summaryLabel || '0.5× Risk'})`
+            : `Strategy Promoted (${changeSummary.summaryLabel || '2× Risk'})`,
         message: `"${targetLabel}" updated${detailParts.length > 0 ? `: ${detailParts.join(' · ')}` : ''} (${actionsTaken.join(' & ')}).`,
       });
       return true;
     } catch (err) {
       addAlert({
         level: 'error',
-        title: isDemote ? 'Demotion Failed' : 'Promotion Failed',
-        message: err?.response?.data?.message || err?.message || (isDemote ? 'Could not persist halved risk limits.' : 'Could not persist doubled risk limits.'),
+        title: isTune ? 'Tuning Failed' : (isDemote ? 'Demotion Failed' : 'Promotion Failed'),
+        message: err?.response?.data?.message || err?.message || (isTune ? 'Could not persist strategy slot or tune adjustments.' : (isDemote ? 'Could not persist halved risk limits.' : 'Could not persist doubled risk limits.')),
       });
       return false;
     } finally {

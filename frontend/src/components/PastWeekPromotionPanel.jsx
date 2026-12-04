@@ -13,8 +13,13 @@ import {
   Check,
   History,
   Clock,
+  SlidersHorizontal,
+  Sparkles,
+  Plus,
+  Minus,
+  Zap,
 } from 'lucide-react';
-import { cn, Btn } from './ui/primitives';
+import { cn, Btn, Tooltip } from './ui/primitives';
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion';
 import { fmtUSD, pnlClass } from '../lib/theme';
 import { usePersistedFilter } from '../hooks/usePersistedFilter';
@@ -36,6 +41,13 @@ import {
 } from '../utils/promotionTimeline';
 import { isClosedValidTrade } from '../utils/periodicPerformance';
 import { analyzeSlSensitivityAndDuration, computeSlAdjustmentPlan } from '../utils/slSensitivity';
+import {
+  analyzeStrategySlotsAndTunes,
+  computeMaxOpenTradesPlan,
+  computeRecommendedTunesPlan,
+  MAX_OPEN_TRADES_LIMITS,
+  resolveCurrentSlotConfig,
+} from '../utils/strategyTuning';
 
 const SL_SCALE_OPTIONS = [0.5, 0.65, 0.75, 1.25, 1.5];
 
@@ -165,7 +177,7 @@ export const PastWeekPromotionPanel = React.memo(({
   const [customDaysInput, setCustomDaysInput] = useState('');
   const [activeTab, setActiveTab] = useState('review'); // 'review' | 'timeline'
   const [reviewFilter, setReviewFilter] = useState('all'); // 'all' | 'winners' | 'underperformers'
-  const [confirmState, setConfirmState] = useState(null); // { item, action: 'promote' | 'demote' }
+  const [confirmState, setConfirmState] = useState(null); // { item, action: 'promote' | 'demote' | 'tune' }
   const [updateActiveOpt, setUpdateActiveOpt] = useState(true);
   const [scaleRiskOpt, setScaleRiskOpt] = useState(true);
   const [scaleCapacityOpt, setScaleCapacityOpt] = useState(true);
@@ -175,6 +187,14 @@ export const PastWeekPromotionPanel = React.memo(({
   const [savePresetOpt, setSavePresetOpt] = useState(true);
   const [includeSlChangeOpt, setIncludeSlChangeOpt] = useState(false);
   const [slScaleOpt, setSlScaleOpt] = useState(0.75);
+  const [includeMaxTradesOpt, setIncludeMaxTradesOpt] = useState(false);
+  const [targetMaxTradesOpt, setTargetMaxTradesOpt] = useState(MAX_OPEN_TRADES_LIMITS.DEFAULT);
+  const [includeAutoAdjustOpt, setIncludeAutoAdjustOpt] = useState(false);
+  const [autoAdjustEnabledOpt, setAutoAdjustEnabledOpt] = useState(false);
+  const [autoAdjustMinOpt, setAutoAdjustMinOpt] = useState(1);
+  const [autoAdjustMaxOpt, setAutoAdjustMaxOpt] = useState(5);
+  const [autoAdjustStepOpt, setAutoAdjustStepOpt] = useState(1);
+  const [selectedTuneIds, setSelectedTuneIds] = useState([]);
   const [overrideUnsustainableOpt, setOverrideUnsustainableOpt] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -269,15 +289,20 @@ export const PastWeekPromotionPanel = React.memo(({
   // Narrow dependency when collapsed so opening/switching modals while expanded never re-scans all trades
   const collapsedConfirmLabel = !isExpanded && confirmState?.item ? confirmState.item.strategyLabel : null;
 
-  // Lazily compute per-strategy SL sensitivity ONLY when expanded (all strategies) or collapsed with an open modal (1 strategy only)
-  const slSensitivityByStrategy = useMemo(() => {
-    const map = new Map();
-    if ((!isExpanded && !collapsedConfirmLabel) || strategies.length === 0) return map;
+  // Lazily compute per-strategy SL sensitivity + Slot/Auto-Adjust/Tune analysis ONLY when expanded or modal open
+  const { slSensitivityByStrategy, tuningByStrategy } = useMemo(() => {
+    const slMap = new Map();
+    const tuneMap = new Map();
+    if ((!isExpanded && !collapsedConfirmLabel) || strategies.length === 0) {
+      return { slSensitivityByStrategy: slMap, tuningByStrategy: tuneMap };
+    }
 
     const targetStrategies = isExpanded
       ? strategies
       : strategies.filter((s) => s.strategyLabel === collapsedConfirmLabel);
-    if (targetStrategies.length === 0) return map;
+    if (targetStrategies.length === 0) {
+      return { slSensitivityByStrategy: slMap, tuningByStrategy: tuneMap };
+    }
 
     const targetLabels = new Set(targetStrategies.map((s) => s.strategyLabel));
     const modeFilter = normalizedMode !== 'all' ? normalizedMode : null;
@@ -299,14 +324,17 @@ export const PastWeekPromotionPanel = React.memo(({
     for (let i = 0; i < targetStrategies.length; i++) {
       const s = targetStrategies[i];
       const stratTrades = tradesByStrategy.get(s.strategyLabel) || s.windowTrades || [];
+      let slRes = null;
       if (stratTrades.length > 0) {
-        map.set(
-          s.strategyLabel,
-          analyzeSlSensitivityAndDuration(stratTrades, s.effectiveConfig, { mode: 'scaled_tp' })
-        );
+        slRes = analyzeSlSensitivityAndDuration(stratTrades, s.effectiveConfig, { mode: 'scaled_tp' });
+        slMap.set(s.strategyLabel, slRes);
       }
+      tuneMap.set(
+        s.strategyLabel,
+        analyzeStrategySlotsAndTunes(stratTrades, s.effectiveConfig, { slAnalysis: slRes })
+      );
     }
-    return map;
+    return { slSensitivityByStrategy: slMap, tuningByStrategy: tuneMap };
   }, [isExpanded, collapsedConfirmLabel, strategies, trades, normalizedMode]);
 
   // Sync sensible confirmation defaults whenever a strategy modal opens
@@ -314,24 +342,45 @@ export const PastWeekPromotionPanel = React.memo(({
     if (!confirmState?.item) return;
     const { item, action } = confirmState;
     const isDemote = action === 'demote';
+    const isTune = action === 'tune';
     const isActive = Boolean(item.locationFlags?.isActive);
     const defaultPlan = isDemote ? item.demoteRiskPlan : item.riskPlan;
     const riskAtBound = isDemote ? defaultPlan?.isAtMinCap : defaultPlan?.isAtMaxCap;
     const slAnalysis = slSensitivityByStrategy.get(item.strategyLabel);
     const rec = slAnalysis?.recommendation || null;
     const hasRecSl = Boolean(rec?.favorable && rec?.canApplyToConfig && rec?.recommendedScale);
+    const tuning = tuningByStrategy.get(item.strategyLabel) || null;
+    const curSlot = tuning?.currentSlot || resolveCurrentSlotConfig(item.effectiveConfig);
+    const slotRec = tuning?.slotRecommendation || null;
+    const autoRec = tuning?.autoAdjustRecommendation || null;
+    const recTunes = Array.isArray(tuning?.tunes) ? tuning.tunes : [];
 
     setUpdateActiveOpt(isActive);
-    setScaleRiskOpt(!riskAtBound);
-    setScaleCapacityOpt(!riskAtBound);
+    setScaleRiskOpt(!isTune && !riskAtBound);
+    setScaleCapacityOpt(!isTune && !riskAtBound);
     setPauseStrategyOpt(false);
     setActivateInactiveOpt(false);
     setActivationMode('variant');
     setSavePresetOpt(true);
     setSlScaleOpt(hasRecSl ? rec.recommendedScale : 0.75);
-    setIncludeSlChangeOpt(Boolean(riskAtBound && hasRecSl));
+    setIncludeSlChangeOpt(Boolean((isTune || riskAtBound) && hasRecSl));
+
+    const defaultTargetSlots = slotRec?.favorable
+      ? slotRec.recommendedMaxOpenTrades
+      : curSlot.currentMaxOpenTrades;
+    setTargetMaxTradesOpt(defaultTargetSlots);
+    setIncludeMaxTradesOpt(Boolean(isTune && slotRec?.favorable));
+
+    const autoTarget = autoRec?.favorable ? autoRec.recommended : curSlot.autoAdjust;
+    setAutoAdjustEnabledOpt(Boolean(autoTarget.enabled));
+    setAutoAdjustMinOpt(autoTarget.min);
+    setAutoAdjustMaxOpt(autoTarget.max);
+    setAutoAdjustStepOpt(autoTarget.step);
+    setIncludeAutoAdjustOpt(Boolean(isTune && autoRec?.favorable));
+
+    setSelectedTuneIds(isTune ? recTunes.map((t) => t.id) : []);
     setOverrideUnsustainableOpt(false);
-  }, [confirmState, slSensitivityByStrategy]);
+  }, [confirmState, slSensitivityByStrategy, tuningByStrategy]);
 
   useEffect(() => {
     setOverrideUnsustainableOpt(false);
@@ -363,20 +412,40 @@ export const PastWeekPromotionPanel = React.memo(({
     if (!confirmState?.item) return null;
     const confirmItem = confirmState.item;
     const isDemote = confirmState.action === 'demote';
+    const isTune = confirmState.action === 'tune';
     const multiplier = isDemote ? 0.5 : 2;
+    const effectiveScaleRisk = !isTune && scaleRiskOpt;
+    const effectiveScaleCap = !isTune && scaleCapacityOpt;
     const activePlan = computeScaledRiskPlan(confirmItem.effectiveConfig, multiplier, {
-      scaleRiskPerTrade: scaleRiskOpt,
-      scaleCapacity: scaleCapacityOpt,
+      scaleRiskPerTrade: effectiveScaleRisk,
+      scaleCapacity: effectiveScaleCap,
     });
     const isActive = Boolean(confirmItem.locationFlags?.isActive);
     const liveSlPlan = computeSlAdjustmentPlan(confirmItem.effectiveConfig, slScaleOpt);
     const canAdjustSl = Boolean(liveSlPlan?.supported);
     const selectedSlPlan = includeSlChangeOpt && liveSlPlan?.supported && liveSlPlan?.hasChange ? liveSlPlan : null;
+
+    const tuningAnalysis = tuningByStrategy.get(confirmItem.strategyLabel) || null;
+    const liveSlotPlan = computeMaxOpenTradesPlan(confirmItem.effectiveConfig, {
+      includeMaxTrades: includeMaxTradesOpt,
+      targetMaxOpenTrades: targetMaxTradesOpt,
+      includeAutoAdjust: includeAutoAdjustOpt,
+      autoEnabled: autoAdjustEnabledOpt,
+      autoMin: autoAdjustMinOpt,
+      autoMax: autoAdjustMaxOpt,
+      autoStep: autoAdjustStepOpt,
+    });
+    const availableTunes = Array.isArray(tuningAnalysis?.tunes) ? tuningAnalysis.tunes : [];
+    const pickedTunes = availableTunes.filter((t) => selectedTuneIds.includes(t.id));
+    const liveTunePlan = computeRecommendedTunesPlan(pickedTunes);
+
     const effectivePause = Boolean(isDemote && isActive && updateActiveOpt && pauseStrategyOpt);
     const changeSummary = summarizePromotionChanges({
       action: confirmState.action,
       riskPlan: activePlan,
       slAdjustment: selectedSlPlan,
+      slotPlan: liveSlotPlan.hasChange ? liveSlotPlan : null,
+      tunePlan: liveTunePlan.hasChange ? liveTunePlan : null,
       pauseStrategy: effectivePause,
     });
     const cycleStatus = confirmItem.cycleStatus;
@@ -384,7 +453,7 @@ export const PastWeekPromotionPanel = React.memo(({
       trades: confirmItem.windowTrades || [],
       tradeExitMs: confirmItem.windowTradeExitMs || null,
       riskPlan: activePlan,
-      action: confirmState.action,
+      action: isTune ? 'promote' : confirmState.action,
       netPnl: confirmItem.netPnl,
       grossProfit: confirmItem.grossProfit,
       grossLoss: confirmItem.grossLoss,
@@ -397,16 +466,21 @@ export const PastWeekPromotionPanel = React.memo(({
       postChangeNetPnl: cycleStatus?.hasPostChangeWindow ? cycleStatus.cycleNetPnl : 0,
     });
     const requiresSustainabilityOverride = Boolean(
-      !isDemote && activePlan.hasRiskChanges && liveSustainability.status === 'unsustainable'
+      !isDemote && !isTune && activePlan.hasRiskChanges && liveSustainability.status === 'unsustainable'
     );
     return {
       isDemote,
+      isTune,
       multiplier,
       multLabel: isDemote ? '0.5×' : '2×',
       activePlan,
       liveSlPlan,
       canAdjustSl,
       selectedSlPlan,
+      tuningAnalysis,
+      liveSlotPlan,
+      availableTunes,
+      liveTunePlan,
       effectivePause,
       changeSummary,
       liveSustainability,
@@ -418,6 +492,15 @@ export const PastWeekPromotionPanel = React.memo(({
     scaleCapacityOpt,
     includeSlChangeOpt,
     slScaleOpt,
+    includeMaxTradesOpt,
+    targetMaxTradesOpt,
+    includeAutoAdjustOpt,
+    autoAdjustEnabledOpt,
+    autoAdjustMinOpt,
+    autoAdjustMaxOpt,
+    autoAdjustStepOpt,
+    selectedTuneIds,
+    tuningByStrategy,
     updateActiveOpt,
     pauseStrategyOpt,
   ]);
@@ -430,7 +513,9 @@ export const PastWeekPromotionPanel = React.memo(({
       ? 'demote'
       : action === 'promote'
         ? 'promote'
-        : (item.qualifiesForDemotion && !item.qualifiesForPromotion ? 'demote' : 'promote');
+        : action === 'tune'
+          ? 'tune'
+          : (item.qualifiesForDemotion && !item.qualifiesForPromotion ? 'demote' : 'promote');
     setConfirmState({ item, action: resolvedAction });
   };
 
@@ -440,6 +525,8 @@ export const PastWeekPromotionPanel = React.memo(({
     const {
       activePlan: effectivePlan,
       selectedSlPlan: selectedSlAdjustment,
+      liveSlotPlan,
+      liveTunePlan,
       effectivePause,
       changeSummary,
       requiresSustainabilityOverride,
@@ -449,8 +536,15 @@ export const PastWeekPromotionPanel = React.memo(({
 
     if (requiresSustainabilityOverride && !overrideUnsustainableOpt) return;
 
+    const selectedSlotPlan = liveSlotPlan?.hasChange ? liveSlotPlan : null;
+    const selectedTunePlan = liveTunePlan?.hasChange ? liveTunePlan : null;
+
     const hasPresetApplicableChanges = Boolean(
-      effectivePlan.riskChanged || effectivePlan.capacityChanged || selectedSlAdjustment?.hasChange
+      effectivePlan.riskChanged ||
+      effectivePlan.capacityChanged ||
+      selectedSlAdjustment?.hasChange ||
+      selectedSlotPlan?.hasChange ||
+      selectedTunePlan?.hasChange
     );
     const effectiveSavePreset = Boolean(savePresetOpt && hasPresetApplicableChanges);
     if (!changeSummary.hasAnyChange || (!shouldUpdateActive && !effectiveSavePreset)) return;
@@ -462,6 +556,8 @@ export const PastWeekPromotionPanel = React.memo(({
         riskPlan: effectivePlan,
         pauseStrategy: effectivePause,
         slAdjustment: selectedSlAdjustment,
+        slotPlan: selectedSlotPlan,
+        tunePlan: selectedTunePlan,
         sustainabilityOverride: requiresSustainabilityOverride && overrideUnsustainableOpt,
         windowDays: safeWindowDays,
         updateActive: shouldUpdateActive,
@@ -482,16 +578,20 @@ export const PastWeekPromotionPanel = React.memo(({
     const confirmItem = confirmState.item;
     const {
       isDemote,
+      isTune,
       multLabel,
       activePlan,
       liveSlPlan,
       canAdjustSl,
       selectedSlPlan,
+      tuningAnalysis,
+      liveSlotPlan,
+      availableTunes,
+      liveTunePlan,
       changeSummary,
       liveSustainability,
       requiresSustainabilityOverride,
     } = confirmDerived;
-    const fullRiskPlan = isDemote ? confirmItem.demoteRiskPlan : confirmItem.riskPlan;
     const { locationFlags, cycleStatus } = confirmItem;
     const isActive = Boolean(locationFlags?.isActive);
     const matchesActiveMode = Boolean(locationFlags?.matchesActiveMode);
@@ -501,24 +601,64 @@ export const PastWeekPromotionPanel = React.memo(({
     const confirmSlAnalysis = slSensitivityByStrategy.get(confirmItem.strategyLabel);
     const confirmSlRec = confirmSlAnalysis?.recommendation || null;
     const hasFavorableSl = Boolean(confirmSlRec?.favorable && confirmSlRec?.canApplyToConfig && confirmSlRec?.slPlan);
+    const slotRec = tuningAnalysis?.slotRecommendation || null;
+    const autoRec = tuningAnalysis?.autoAdjustRecommendation || null;
+    const conc = tuningAnalysis?.concurrency || null;
+    const curSlotCfg = tuningAnalysis?.currentSlot || resolveCurrentSlotConfig(confirmItem.effectiveConfig);
     const blockedBySustainability = Boolean(requiresSustainabilityOverride && !overrideUnsustainableOpt);
     const hasPresetApplicableChanges = Boolean(
-      activePlan.riskChanged || activePlan.capacityChanged || selectedSlPlan?.hasChange
+      activePlan.riskChanged ||
+      activePlan.capacityChanged ||
+      selectedSlPlan?.hasChange ||
+      liveSlotPlan?.hasChange ||
+      liveTunePlan?.hasChange
     );
     const effectiveSavePreset = Boolean(savePresetOpt && hasPresetApplicableChanges);
     const nothingSelected = (!willTouchActive && !effectiveSavePreset) || !changeSummary.hasAnyChange;
-    const isEarlyOverride = Boolean(waitFullCycle && cycleStatus && !cycleStatus.isCycleComplete);
+    const isEarlyOverride = Boolean(!isTune && waitFullCycle && cycleStatus && !cycleStatus.isCycleComplete);
     const isAllSelected = Boolean(
+      !isTune &&
       scaleRiskOpt &&
       scaleCapacityOpt &&
       (!canAdjustSl || includeSlChangeOpt) &&
       (!isDemote || !isActive || !updateActiveOpt || pauseStrategyOpt)
     );
-    const isRiskCapOnly = scaleRiskOpt && scaleCapacityOpt && !includeSlChangeOpt && !pauseStrategyOpt;
-    const isRiskOnly = scaleRiskOpt && !scaleCapacityOpt && !includeSlChangeOpt && !pauseStrategyOpt;
-    const isCapOnly = !scaleRiskOpt && scaleCapacityOpt && !includeSlChangeOpt && !pauseStrategyOpt;
-    const isSlOnly = !scaleRiskOpt && !scaleCapacityOpt && includeSlChangeOpt && !pauseStrategyOpt;
-    const isPauseOnly = isDemote && !scaleRiskOpt && !scaleCapacityOpt && !includeSlChangeOpt && pauseStrategyOpt;
+    const isRiskCapOnly = !isTune && scaleRiskOpt && scaleCapacityOpt && !includeSlChangeOpt && !includeMaxTradesOpt && !includeAutoAdjustOpt && selectedTuneIds.length === 0 && !pauseStrategyOpt;
+    const isRiskOnly = !isTune && scaleRiskOpt && !scaleCapacityOpt && !includeSlChangeOpt && !includeMaxTradesOpt && !includeAutoAdjustOpt && selectedTuneIds.length === 0 && !pauseStrategyOpt;
+    const isCapOnly = !isTune && !scaleRiskOpt && scaleCapacityOpt && !includeSlChangeOpt && !includeMaxTradesOpt && !includeAutoAdjustOpt && selectedTuneIds.length === 0 && !pauseStrategyOpt;
+    const isSlOnly = !scaleRiskOpt && !scaleCapacityOpt && includeSlChangeOpt && !includeMaxTradesOpt && !includeAutoAdjustOpt && selectedTuneIds.length === 0 && !pauseStrategyOpt;
+    const isSlotsTunesOnly = !scaleRiskOpt && !scaleCapacityOpt && !pauseStrategyOpt && (includeMaxTradesOpt || includeAutoAdjustOpt || selectedTuneIds.length > 0);
+    const isPauseOnly = isDemote && !scaleRiskOpt && !scaleCapacityOpt && !includeSlChangeOpt && !includeMaxTradesOpt && !includeAutoAdjustOpt && selectedTuneIds.length === 0 && pauseStrategyOpt;
+
+    const toggleTuneId = (id) => {
+      setSelectedTuneIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    };
+
+    const applyRecommendedSlotsAndTunes = () => {
+      setScaleRiskOpt(false);
+      setScaleCapacityOpt(false);
+      setPauseStrategyOpt(false);
+      if (slotRec?.favorable) {
+        setTargetMaxTradesOpt(slotRec.recommendedMaxOpenTrades);
+        setIncludeMaxTradesOpt(true);
+      } else {
+        setIncludeMaxTradesOpt(true);
+      }
+      if (autoRec?.favorable) {
+        setAutoAdjustEnabledOpt(Boolean(autoRec.recommended.enabled));
+        setAutoAdjustMinOpt(autoRec.recommended.min);
+        setAutoAdjustMaxOpt(autoRec.recommended.max);
+        setAutoAdjustStepOpt(autoRec.recommended.step);
+        setIncludeAutoAdjustOpt(true);
+      }
+      if (hasFavorableSl) {
+        setSlScaleOpt(confirmSlRec.recommendedScale);
+        setIncludeSlChangeOpt(true);
+      }
+      if (availableTunes.length > 0) {
+        setSelectedTuneIds(availableTunes.map((t) => t.id));
+      }
+    };
 
     return (
       <Dialog.Root
@@ -541,7 +681,7 @@ export const PastWeekPromotionPanel = React.memo(({
                   )}
                 />
               </Dialog.Overlay>
-              <Dialog.Content className="fixed bottom-0 top-auto left-0 right-0 translate-x-0 translate-y-0 z-10130 outline-none w-full max-h-[88vh] md:fixed md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:w-[calc(100%-2rem)] md:max-w-md">
+              <Dialog.Content className="fixed bottom-0 top-auto left-0 right-0 translate-x-0 translate-y-0 z-10130 outline-none w-full max-h-[88vh] md:fixed md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:w-[calc(100%-2rem)] md:max-w-lg">
                 <motion.div
                   role="dialog"
                   initial={{ opacity: 0, scale: 0.97, y: 6 }}
@@ -554,19 +694,25 @@ export const PastWeekPromotionPanel = React.memo(({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <Dialog.Title className="text-sm sm:text-base font-bold tracking-tight text-text truncate">
-                        {isDemote ? `Demote "${confirmItem.strategyLabel}"` : `Promote "${confirmItem.strategyLabel}"`}
+                        {isTune
+                          ? `Tune Slots & Params · "${confirmItem.strategyLabel}"`
+                          : isDemote
+                            ? `Demote "${confirmItem.strategyLabel}"`
+                            : `Promote "${confirmItem.strategyLabel}"`}
                       </Dialog.Title>
                       <Dialog.Description className="text-[11px] text-dim mt-0.5 leading-snug">
-                        {isDemote
-                          ? `Pick which adjustments to apply (risk per trade, strategy capacity, SL, or pause) based on past ${safeWindowDays}-day results (${modeLabel}).`
-                          : `Pick which adjustments to apply (risk per trade, strategy capacity, or SL) based on past ${safeWindowDays}-day results (${modeLabel}).`}
+                        {isTune
+                          ? `Adjust Max Open Trades, Zero-Risk Auto-Adjust, Stop Loss, and metric-recommended tunes from past ${safeWindowDays}-day trades (${modeLabel}).`
+                          : isDemote
+                            ? `Pick which adjustments to apply (risk, capacity, max open trades, auto-adjust, SL, tunes, or pause) based on past ${safeWindowDays}-day results (${modeLabel}).`
+                            : `Pick which adjustments to apply (risk, capacity, max open trades, auto-adjust, SL, or recommended tunes) based on past ${safeWindowDays}-day results (${modeLabel}).`}
                       </Dialog.Description>
                     </div>
                     <Dialog.Close asChild disabled={submitting}>
                       <button
                         type="button"
                         disabled={submitting}
-                        aria-label={isDemote ? 'Close demotion confirmation' : 'Close promotion confirmation'}
+                        aria-label={isTune ? 'Close tuning modal' : isDemote ? 'Close demotion confirmation' : 'Close promotion confirmation'}
                         className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer shrink-0"
                       >
                         <X size={15} />
@@ -574,7 +720,7 @@ export const PastWeekPromotionPanel = React.memo(({
                     </Dialog.Close>
                   </div>
 
-                  {/* Past 7D Snapshot Strip */}
+                  {/* Past N-Day Snapshot Strip */}
                   <div className="rounded-xl border border-border/60 bg-background/55 px-3 py-2 flex items-center justify-between gap-2 text-xs font-mono tabular-nums flex-wrap">
                     <span className={cn('font-bold', pnlClass(confirmItem.netPnl))}>
                       {confirmItem.netPnl > 0 ? `+${fmtUSD(confirmItem.netPnl)}` : fmtUSD(confirmItem.netPnl)}
@@ -605,77 +751,117 @@ export const PastWeekPromotionPanel = React.memo(({
                         What to change
                       </span>
                       <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="Quick change presets">
+                        {!isTune && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid="promo-preset-all"
+                              onClick={() => {
+                                setScaleRiskOpt(true);
+                                setScaleCapacityOpt(true);
+                                if (canAdjustSl) setIncludeSlChangeOpt(true);
+                                if (slotRec?.favorable) {
+                                  setTargetMaxTradesOpt(slotRec.recommendedMaxOpenTrades);
+                                  setIncludeMaxTradesOpt(true);
+                                }
+                                if (autoRec?.favorable) {
+                                  setAutoAdjustEnabledOpt(Boolean(autoRec.recommended.enabled));
+                                  setAutoAdjustMinOpt(autoRec.recommended.min);
+                                  setAutoAdjustMaxOpt(autoRec.recommended.max);
+                                  setAutoAdjustStepOpt(autoRec.recommended.step);
+                                  setIncludeAutoAdjustOpt(true);
+                                }
+                                if (availableTunes.length > 0) {
+                                  setSelectedTuneIds(availableTunes.map((t) => t.id));
+                                }
+                                if (isDemote && isActive && updateActiveOpt) setPauseStrategyOpt(true);
+                              }}
+                              className={cn(
+                                'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                                isAllSelected
+                                  ? 'bg-accent/15 border-accent/45 text-accent'
+                                  : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                              )}
+                            >
+                              All
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="promo-preset-risk-cap"
+                              onClick={() => {
+                                setScaleRiskOpt(true);
+                                setScaleCapacityOpt(true);
+                                setIncludeSlChangeOpt(false);
+                                setIncludeMaxTradesOpt(false);
+                                setIncludeAutoAdjustOpt(false);
+                                setSelectedTuneIds([]);
+                                setPauseStrategyOpt(false);
+                              }}
+                              className={cn(
+                                'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                                isRiskCapOnly
+                                  ? 'bg-accent/15 border-accent/45 text-accent'
+                                  : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                              )}
+                            >
+                              Risk + Cap
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="promo-preset-risk-only"
+                              onClick={() => {
+                                setScaleRiskOpt(true);
+                                setScaleCapacityOpt(false);
+                                setIncludeSlChangeOpt(false);
+                                setIncludeMaxTradesOpt(false);
+                                setIncludeAutoAdjustOpt(false);
+                                setSelectedTuneIds([]);
+                                setPauseStrategyOpt(false);
+                              }}
+                              className={cn(
+                                'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                                isRiskOnly
+                                  ? 'bg-accent/15 border-accent/45 text-accent'
+                                  : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                              )}
+                            >
+                              Risk
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="promo-preset-capacity-only"
+                              onClick={() => {
+                                setScaleRiskOpt(false);
+                                setScaleCapacityOpt(true);
+                                setIncludeSlChangeOpt(false);
+                                setIncludeMaxTradesOpt(false);
+                                setIncludeAutoAdjustOpt(false);
+                                setSelectedTuneIds([]);
+                                setPauseStrategyOpt(false);
+                              }}
+                              className={cn(
+                                'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                                isCapOnly
+                                  ? 'bg-accent/15 border-accent/45 text-accent'
+                                  : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                              )}
+                            >
+                              Capacity
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
-                          data-testid="promo-preset-all"
-                          onClick={() => {
-                            setScaleRiskOpt(true);
-                            setScaleCapacityOpt(true);
-                            if (canAdjustSl) setIncludeSlChangeOpt(true);
-                            if (isDemote && isActive && updateActiveOpt) setPauseStrategyOpt(true);
-                          }}
+                          data-testid="promo-preset-slots-tunes"
+                          onClick={applyRecommendedSlotsAndTunes}
                           className={cn(
                             'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
-                            isAllSelected
-                              ? 'bg-accent/15 border-accent/45 text-accent'
+                            isSlotsTunesOnly
+                              ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
                               : 'bg-background/60 border-border/60 text-dim hover:text-text'
                           )}
                         >
-                          All
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="promo-preset-risk-cap"
-                          onClick={() => {
-                            setScaleRiskOpt(true);
-                            setScaleCapacityOpt(true);
-                            setIncludeSlChangeOpt(false);
-                            setPauseStrategyOpt(false);
-                          }}
-                          className={cn(
-                            'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
-                            isRiskCapOnly
-                              ? 'bg-accent/15 border-accent/45 text-accent'
-                              : 'bg-background/60 border-border/60 text-dim hover:text-text'
-                          )}
-                        >
-                          Risk + Cap
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="promo-preset-risk-only"
-                          onClick={() => {
-                            setScaleRiskOpt(true);
-                            setScaleCapacityOpt(false);
-                            setIncludeSlChangeOpt(false);
-                            setPauseStrategyOpt(false);
-                          }}
-                          className={cn(
-                            'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
-                            isRiskOnly
-                              ? 'bg-accent/15 border-accent/45 text-accent'
-                              : 'bg-background/60 border-border/60 text-dim hover:text-text'
-                          )}
-                        >
-                          Risk
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="promo-preset-capacity-only"
-                          onClick={() => {
-                            setScaleRiskOpt(false);
-                            setScaleCapacityOpt(true);
-                            setIncludeSlChangeOpt(false);
-                            setPauseStrategyOpt(false);
-                          }}
-                          className={cn(
-                            'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
-                            isCapOnly
-                              ? 'bg-accent/15 border-accent/45 text-accent'
-                              : 'bg-background/60 border-border/60 text-dim hover:text-text'
-                          )}
-                        >
-                          Capacity
+                          Slots &amp; Tunes
                         </button>
                         {canAdjustSl && (
                           <button
@@ -684,6 +870,9 @@ export const PastWeekPromotionPanel = React.memo(({
                             onClick={() => {
                               setScaleRiskOpt(false);
                               setScaleCapacityOpt(false);
+                              setIncludeMaxTradesOpt(false);
+                              setIncludeAutoAdjustOpt(false);
+                              setSelectedTuneIds([]);
                               setIncludeSlChangeOpt(true);
                               setPauseStrategyOpt(false);
                             }}
@@ -705,6 +894,9 @@ export const PastWeekPromotionPanel = React.memo(({
                               setScaleRiskOpt(false);
                               setScaleCapacityOpt(false);
                               setIncludeSlChangeOpt(false);
+                              setIncludeMaxTradesOpt(false);
+                              setIncludeAutoAdjustOpt(false);
+                              setSelectedTuneIds([]);
                               setPauseStrategyOpt(true);
                             }}
                             className={cn(
@@ -720,8 +912,9 @@ export const PastWeekPromotionPanel = React.memo(({
                       </div>
                     </div>
 
-                    {/* Independent Risk/Trade + Capacity Checkboxes */}
-                    <div className="rounded-xl border border-border/70 bg-background/45 p-2.5 flex flex-col gap-2">
+                    {/* Independent Risk/Trade + Capacity Checkboxes (shown in Promote/Demote mode) */}
+                    {!isTune && (
+                      <div className="rounded-xl border border-border/70 bg-background/45 p-2.5 flex flex-col gap-2">
                       <label
                         data-testid="promote-toggle-risk-per-trade"
                         className="flex items-center justify-between gap-2 text-xs cursor-pointer select-none"
@@ -797,6 +990,284 @@ export const PastWeekPromotionPanel = React.memo(({
                           {activePlan.currentConcurrentSlots} → {activePlan.nextConcurrentSlots}
                         </span>
                       </div>
+                      </div>
+                    )}
+
+                    {/* Max Open Trades & Zero-Risk Auto-Adjust Controls */}
+                    <div
+                      data-testid="promote-slots-section"
+                      className={cn(
+                        'rounded-xl border p-2.5 flex flex-col gap-2 transition-colors',
+                        liveSlotPlan.hasChange
+                          ? 'border-cyan-500/45 bg-cyan-500/[0.05]'
+                          : 'border-border/70 bg-background/45'
+                      )}
+                    >
+                      {/* Concurrency & Zero-Risk Metrics Evidence Bar */}
+                      {conc && (
+                        <div className="flex items-center justify-between gap-2 flex-wrap text-[10.5px] font-mono tabular-nums text-dim pb-1.5 border-b border-border/30">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Tooltip content="Peak simultaneous open trades observed vs. current Max Open Trades limit, plus percentage of trades that hit the slot ceiling.">
+                              <span className="cursor-help underline decoration-dotted decoration-border">
+                                Peak <strong className="text-text">{conc.peakConcurrentTrades}/{curSlotCfg.currentMaxOpenTrades}</strong>
+                                {conc.hasIntervalData && conc.capHitPct > 0 ? ` (${conc.capHitPct.toFixed(0)}% cap)` : ''}
+                              </span>
+                            </Tooltip>
+                            <span aria-hidden="true" className="opacity-40">·</span>
+                            <Tooltip content="Share of closed trades reaching breakeven or zero-risk protection. Higher rates safely unlock Zero-Risk Auto-Adjust expansion.">
+                              <span className="cursor-help underline decoration-dotted decoration-border">
+                                BE <strong className={tuningAnalysis.zeroRiskProtectedRate >= 45 ? 'text-green' : 'text-text'}>{tuningAnalysis.zeroRiskProtectedRate.toFixed(0)}%</strong>
+                              </span>
+                            </Tooltip>
+                            {conc.overlapCount >= 2 && (
+                              <>
+                                <span aria-hidden="true" className="opacity-40">·</span>
+                                <Tooltip content={`Average R-multiple when ≥2 trades overlap (${conc.overlapCount} trades) compared to solo trades (${conc.soloCount} trades).`}>
+                                  <span className="cursor-help underline decoration-dotted decoration-border">
+                                    Overlap <strong className={conc.overlapAvgR >= 0 ? 'text-green' : 'text-amber'}>{conc.overlapAvgR >= 0 ? '+' : ''}{conc.overlapAvgR.toFixed(2)}R</strong>
+                                  </span>
+                                </Tooltip>
+                              </>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-dim/85">
+                            Risk budget: {curSlotCfg.riskBudgetSlots} slots
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Max Open Trades Increase / Decrease Control */}
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <label
+                            data-testid="promote-toggle-max-open-trades"
+                            className="inline-flex items-center gap-2 text-xs cursor-pointer select-none min-w-0"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={includeMaxTradesOpt}
+                              onChange={(e) => setIncludeMaxTradesOpt(e.target.checked)}
+                              className="w-4 h-4 rounded border-border accent-cyan-400 cursor-pointer shrink-0"
+                            />
+                            <span className={cn('font-semibold truncate', includeMaxTradesOpt ? 'text-text' : 'text-dim')}>
+                              Max Open Trades
+                            </span>
+                          </label>
+
+                          <div className="flex items-center gap-1.5 font-mono tabular-nums shrink-0">
+                            {includeMaxTradesOpt ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  data-testid="promo-max-trades-dec"
+                                  aria-label="Decrease max open trades"
+                                  disabled={targetMaxTradesOpt <= MAX_OPEN_TRADES_LIMITS.MIN}
+                                  onClick={() => setTargetMaxTradesOpt((v) => Math.max(MAX_OPEN_TRADES_LIMITS.MIN, (Number(v) || curSlotCfg.currentMaxOpenTrades) - 1))}
+                                  className="w-6 h-6 rounded-md border border-border/70 bg-background/70 text-text hover:border-amber/50 hover:text-amber disabled:opacity-40 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Minus size={11} />
+                                </button>
+                                <input
+                                  type="number"
+                                  min={MAX_OPEN_TRADES_LIMITS.MIN}
+                                  max={MAX_OPEN_TRADES_LIMITS.MAX}
+                                  data-testid="promo-max-trades-input"
+                                  aria-label="Target max open trades"
+                                  value={targetMaxTradesOpt}
+                                  onChange={(e) => {
+                                    const n = Math.round(Number(e.target.value));
+                                    if (Number.isFinite(n)) {
+                                      setTargetMaxTradesOpt(Math.min(MAX_OPEN_TRADES_LIMITS.MAX, Math.max(MAX_OPEN_TRADES_LIMITS.MIN, n)));
+                                    }
+                                  }}
+                                  className="w-11 h-6 rounded-md border border-border/70 bg-background/80 text-center text-xs font-bold text-text outline-none focus:border-cyan-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                />
+                                <button
+                                  type="button"
+                                  data-testid="promo-max-trades-inc"
+                                  aria-label="Increase max open trades"
+                                  disabled={targetMaxTradesOpt >= MAX_OPEN_TRADES_LIMITS.MAX}
+                                  onClick={() => setTargetMaxTradesOpt((v) => Math.min(MAX_OPEN_TRADES_LIMITS.MAX, (Number(v) || curSlotCfg.currentMaxOpenTrades) + 1))}
+                                  className="w-6 h-6 rounded-md border border-border/70 bg-background/70 text-text hover:border-green/50 hover:text-green disabled:opacity-40 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Plus size={11} />
+                                </button>
+                                {liveSlotPlan.maxTradesChanged && (
+                                  <span className={cn(
+                                    'text-[11px] font-bold ml-1',
+                                    liveSlotPlan.direction === 'increase' ? 'text-green' : 'text-amber'
+                                  )}>
+                                    ({curSlotCfg.currentMaxOpenTrades}→{liveSlotPlan.nextMaxOpenTrades})
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-dim">
+                                Keep {curSlotCfg.currentMaxOpenTrades}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {slotRec && (
+                          <div className="pl-6 flex items-start justify-between gap-2 text-[10.5px] leading-snug">
+                            <span className="text-dim">
+                              {slotRec.favorable && (
+                                <strong className={cn('mr-1', slotRec.direction === 'increase' ? 'text-green' : 'text-amber')}>
+                                  Rec {slotRec.currentMaxOpenTrades}→{slotRec.recommendedMaxOpenTrades}:
+                                </strong>
+                              )}
+                              {slotRec.detail}
+                            </span>
+                            {slotRec.favorable && (!includeMaxTradesOpt || targetMaxTradesOpt !== slotRec.recommendedMaxOpenTrades) && (
+                              <button
+                                type="button"
+                                data-testid="promo-slot-apply-rec"
+                                onClick={() => {
+                                  setTargetMaxTradesOpt(slotRec.recommendedMaxOpenTrades);
+                                  setIncludeMaxTradesOpt(true);
+                                }}
+                                className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 shrink-0 cursor-pointer"
+                              >
+                                Use {slotRec.recommendedMaxOpenTrades}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Zero-Risk Auto-Adjust Max Trades Control */}
+                      <div className="pt-2 border-t border-border/35 flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <label
+                            data-testid="promote-toggle-auto-adjust"
+                            className="inline-flex items-center gap-2 text-xs cursor-pointer select-none min-w-0"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={includeAutoAdjustOpt}
+                              onChange={(e) => setIncludeAutoAdjustOpt(e.target.checked)}
+                              className="w-4 h-4 rounded border-border accent-cyan-400 cursor-pointer shrink-0"
+                            />
+                            <span className={cn('font-semibold truncate inline-flex items-center gap-1', includeAutoAdjustOpt ? 'text-text' : 'text-dim')}>
+                              <Zap size={12} className="text-cyan-400 shrink-0" />
+                              Auto-Adjust Max Trades
+                            </span>
+                          </label>
+
+                          {includeAutoAdjustOpt ? (
+                            <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-background/70 border border-border/60 text-[10.5px] font-semibold">
+                              <button
+                                type="button"
+                                data-testid="promo-auto-adjust-enable-btn"
+                                onClick={() => setAutoAdjustEnabledOpt(true)}
+                                className={cn(
+                                  'px-2 py-0.5 rounded-md transition-colors cursor-pointer',
+                                  autoAdjustEnabledOpt ? 'bg-green/20 text-green' : 'text-dim hover:text-text'
+                                )}
+                              >
+                                Enable
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="promo-auto-adjust-disable-btn"
+                                onClick={() => setAutoAdjustEnabledOpt(false)}
+                                className={cn(
+                                  'px-2 py-0.5 rounded-md transition-colors cursor-pointer',
+                                  !autoAdjustEnabledOpt ? 'bg-amber/20 text-amber' : 'text-dim hover:text-text'
+                                )}
+                              >
+                                Disable
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] font-mono tabular-nums text-dim">
+                              {curSlotCfg.autoAdjust.enabled
+                                ? `Keep On (${curSlotCfg.autoAdjust.min}–${curSlotCfg.autoAdjust.max}, +${curSlotCfg.autoAdjust.step})`
+                                : 'Keep Off'}
+                            </span>
+                          )}
+                        </div>
+
+                        {includeAutoAdjustOpt && autoAdjustEnabledOpt && (
+                          <div className="pl-6 grid grid-cols-3 gap-2 pt-0.5">
+                            <label className="flex flex-col gap-0.5 text-[10px] text-dim">
+                              <span>Min Limit</span>
+                              <input
+                                type="number"
+                                min={MAX_OPEN_TRADES_LIMITS.AUTO_MIN_LO}
+                                max={MAX_OPEN_TRADES_LIMITS.AUTO_MIN_HI}
+                                data-testid="promo-auto-adjust-min-input"
+                                value={autoAdjustMinOpt}
+                                onChange={(e) => {
+                                  const n = Math.round(Number(e.target.value));
+                                  if (Number.isFinite(n)) setAutoAdjustMinOpt(Math.min(20, Math.max(1, n)));
+                                }}
+                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-cyan-400"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-0.5 text-[10px] text-dim">
+                              <span>Max Ceiling</span>
+                              <input
+                                type="number"
+                                min={MAX_OPEN_TRADES_LIMITS.AUTO_MAX_LO}
+                                max={MAX_OPEN_TRADES_LIMITS.AUTO_MAX_HI}
+                                data-testid="promo-auto-adjust-max-input"
+                                value={autoAdjustMaxOpt}
+                                onChange={(e) => {
+                                  const n = Math.round(Number(e.target.value));
+                                  if (Number.isFinite(n)) setAutoAdjustMaxOpt(Math.min(50, Math.max(1, n)));
+                                }}
+                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-cyan-400"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-0.5 text-[10px] text-dim">
+                              <span>Zero-Risk Step</span>
+                              <input
+                                type="number"
+                                min={MAX_OPEN_TRADES_LIMITS.STEP_MIN}
+                                max={MAX_OPEN_TRADES_LIMITS.STEP_MAX}
+                                data-testid="promo-auto-adjust-step-input"
+                                value={autoAdjustStepOpt}
+                                onChange={(e) => {
+                                  const n = Math.round(Number(e.target.value));
+                                  if (Number.isFinite(n)) setAutoAdjustStepOpt(Math.min(5, Math.max(1, n)));
+                                }}
+                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-cyan-400"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {autoRec && (
+                          <div className="pl-6 flex items-start justify-between gap-2 text-[10.5px] leading-snug">
+                            <span className="text-dim">
+                              {autoRec.favorable && (
+                                <strong className={cn('mr-1', autoRec.action === 'disable' ? 'text-amber' : 'text-cyan-300')}>
+                                  Rec {autoRec.headline}:
+                                </strong>
+                              )}
+                              {autoRec.detail}
+                            </span>
+                            {autoRec.favorable && !includeAutoAdjustOpt && (
+                              <button
+                                type="button"
+                                data-testid="promo-auto-adjust-apply-rec"
+                                onClick={() => {
+                                  setAutoAdjustEnabledOpt(Boolean(autoRec.recommended.enabled));
+                                  setAutoAdjustMinOpt(autoRec.recommended.min);
+                                  setAutoAdjustMaxOpt(autoRec.recommended.max);
+                                  setAutoAdjustStepOpt(autoRec.recommended.step);
+                                  setIncludeAutoAdjustOpt(true);
+                                }}
+                                className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 shrink-0 cursor-pointer"
+                              >
+                                Apply Rec
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {/* Independent Stop Loss Adjustment Control (available whenever SL is % scalable) */}
@@ -869,6 +1340,92 @@ export const PastWeekPromotionPanel = React.memo(({
                                 >
                                   {scaleVal}×{isRec ? ' ★' : ''}
                                 </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Recommended Parameter Tunes (MFE/MAE TP, Trailing Stop, Cooldown, Max/Sym, BE Risk Release) */}
+                    {(availableTunes.length > 0 || isTune) && (
+                      <div
+                        data-testid="promote-recommended-tunes-section"
+                        className="rounded-xl border border-border/70 bg-background/45 p-2.5 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-semibold text-text inline-flex items-center gap-1.5">
+                            <Sparkles size={12} className="text-accent shrink-0" />
+                            <span>Recommended Tunes</span>
+                            {availableTunes.length > 0 && (
+                              <span className="font-mono tabular-nums text-[10.5px] text-dim">
+                                ({selectedTuneIds.length}/{availableTunes.length})
+                              </span>
+                            )}
+                          </span>
+                          {availableTunes.length > 0 && (
+                            <button
+                              type="button"
+                              data-testid="promo-tunes-toggle-all"
+                              onClick={() => {
+                                if (selectedTuneIds.length === availableTunes.length) {
+                                  setSelectedTuneIds([]);
+                                } else {
+                                  setSelectedTuneIds(availableTunes.map((t) => t.id));
+                                }
+                              }}
+                              className="text-[10.5px] font-semibold text-accent hover:underline cursor-pointer"
+                            >
+                              {selectedTuneIds.length === availableTunes.length ? 'Clear all' : 'Select all'}
+                            </button>
+                          )}
+                        </div>
+
+                        {availableTunes.length === 0 ? (
+                          <div className="text-[11px] text-dim leading-snug">
+                            No parameter bottlenecks flagged across TP/MFE, trailing giveback, entry bursts, or symbol concentration. You can still adjust Max Open Trades, Auto-Adjust, or Stop Loss above.
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-1.5">
+                            {availableTunes.map((tune) => {
+                              const checked = selectedTuneIds.includes(tune.id);
+                              return (
+                                <label
+                                  key={tune.id}
+                                  data-testid={`promo-tune-toggle-${tune.id}`}
+                                  className={cn(
+                                    'flex items-start gap-2.5 p-2 rounded-lg border transition-colors cursor-pointer select-none',
+                                    checked
+                                      ? 'border-accent/45 bg-accent/[0.07]'
+                                      : 'border-border/55 bg-background/40 hover:border-border'
+                                  )}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleTuneId(tune.id)}
+                                    className="mt-0.5 w-3.5 h-3.5 rounded border-border accent-accent cursor-pointer shrink-0"
+                                  />
+                                  <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                      <span className="text-xs font-semibold text-text">
+                                        {tune.title}
+                                      </span>
+                                      <span className={cn(
+                                        'text-[10.5px] font-mono tabular-nums font-bold',
+                                        checked ? 'text-accent' : 'text-dim'
+                                      )}>
+                                        {tune.shortBadge}
+                                      </span>
+                                    </div>
+                                    <div className="text-[10.5px] font-mono tabular-nums text-green/90">
+                                      {tune.impactLabel}
+                                    </div>
+                                    <p className="text-[10.5px] text-dim leading-snug">
+                                      {tune.detail}
+                                    </p>
+                                  </div>
+                                </label>
                               );
                             })}
                           </div>
@@ -1801,6 +2358,12 @@ export const PastWeekPromotionPanel = React.memo(({
                 secondaryRiskAtBound && !canScaleSlForItem && !(!primaryIsDemote && item.locationFlags?.isActive)
               );
               const slRec = slSensitivityByStrategy.get(item.strategyLabel)?.recommendation || null;
+              const tuning = tuningByStrategy.get(item.strategyLabel) || null;
+              const curSlot = tuning?.currentSlot || resolveCurrentSlotConfig(item.effectiveConfig);
+              const slotRec = tuning?.slotRecommendation || null;
+              const autoRec = tuning?.autoAdjustRecommendation || null;
+              const recTunes = Array.isArray(tuning?.tunes) ? tuning.tunes : [];
+              const totalSuggestedTunes = (slotRec?.favorable ? 1 : 0) + (autoRec?.favorable ? 1 : 0) + recTunes.length + (slRec?.favorable && slRec?.canApplyToConfig ? 1 : 0);
               const cycleStatus = item.cycleStatus || null;
               const isMidCycle = Boolean(cycleStatus && !cycleStatus.isCycleComplete);
               const isEarlyGated = Boolean(waitFullCycle && isMidCycle);
@@ -1838,6 +2401,10 @@ export const PastWeekPromotionPanel = React.memo(({
                         <span aria-hidden="true" className="text-dim/40">·</span>
                         <span className="font-mono text-dim tabular-nums">
                           {item.slDesc.compactText} · {item.tpDesc.compactText}
+                        </span>
+                        <span aria-hidden="true" className="text-dim/40">·</span>
+                        <span className="font-mono text-dim tabular-nums">
+                          Max {curSlot.currentMaxOpenTrades}{curSlot.autoAdjust.enabled ? ` (Auto→${curSlot.autoAdjust.max})` : ''}
                         </span>
                       </div>
                       <div className="text-xs sm:text-sm font-bold text-text truncate tracking-tight">
@@ -1889,6 +2456,61 @@ export const PastWeekPromotionPanel = React.memo(({
                       </span>
                     </div>
                   </div>
+
+                  {/* Recommended Slots, Auto-Adjust & Parameter Tunes Insight Strip */}
+                  {(slotRec?.favorable || autoRec?.favorable || recTunes.length > 0) && (
+                    <div
+                      data-testid={`tuning-insight-strip-${item.rank}`}
+                      className="rounded-lg border border-cyan-500/25 bg-cyan-500/[0.04] px-2 py-1.5 flex flex-col gap-1 text-[10.5px] leading-snug"
+                    >
+                      <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono tabular-nums">
+                        <span className="font-sans font-semibold text-cyan-300 inline-flex items-center gap-1">
+                          <SlidersHorizontal size={11} className="shrink-0" />
+                          <span>Suggested Tunes</span>
+                        </span>
+                        {tuning?.concurrency && (
+                          <span className="text-[10px] text-dim">
+                            Peak {tuning.concurrency.peakConcurrentTrades}/{curSlot.currentMaxOpenTrades} · BE {tuning.zeroRiskProtectedRate.toFixed(0)}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap font-mono tabular-nums text-[10px]">
+                        {slotRec?.favorable && (
+                          <Tooltip content={slotRec.detail}>
+                            <span className={cn(
+                              'px-1.5 py-0.5 rounded-md border cursor-help font-semibold',
+                              slotRec.direction === 'increase'
+                                ? 'border-green/35 bg-green/10 text-green'
+                                : 'border-amber/35 bg-amber/10 text-amber'
+                            )}>
+                              Max Open {slotRec.currentMaxOpenTrades}→{slotRec.recommendedMaxOpenTrades}
+                            </span>
+                          </Tooltip>
+                        )}
+                        {autoRec?.favorable && (
+                          <Tooltip content={autoRec.detail}>
+                            <span className={cn(
+                              'px-1.5 py-0.5 rounded-md border cursor-help font-semibold',
+                              autoRec.action === 'disable'
+                                ? 'border-amber/35 bg-amber/10 text-amber'
+                                : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-300'
+                            )}>
+                              {autoRec.action === 'disable'
+                                ? 'Auto-Adjust Off'
+                                : `Auto-Adjust ${autoRec.recommended.min}–${autoRec.recommended.max} (+${autoRec.recommended.step})`}
+                            </span>
+                          </Tooltip>
+                        )}
+                        {recTunes.slice(0, 3).map((tune) => (
+                          <Tooltip key={tune.id} content={`${tune.impactLabel} — ${tune.detail}`}>
+                            <span className="px-1.5 py-0.5 rounded-md border border-accent/35 bg-accent/10 text-accent cursor-help font-semibold">
+                              {tune.shortBadge}
+                            </span>
+                          </Tooltip>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Sustainability Warning Strip (when profitable strategy metrics are fragile/unsustainable for 2×) */}
                   {(isUnsustainable || isCaution) && itemSustainability?.flags?.length > 0 && (
@@ -1979,7 +2601,7 @@ export const PastWeekPromotionPanel = React.memo(({
                   )}
 
                   {/* Action Footer */}
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/30">
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/30 flex-wrap">
                     <span className="text-[10.5px] text-dim truncate">
                       {item.avgR !== null ? (
                         <span className="font-mono tabular-nums">
@@ -1997,6 +2619,23 @@ export const PastWeekPromotionPanel = React.memo(({
                     </span>
 
                     <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid={`tune-card-btn-${item.rank}`}
+                        disabled={isBusy}
+                        onClick={() => openConfirmModal(item, 'tune')}
+                        title="Adjust Max Open Trades, Auto-Adjust, and recommended strategy tunes"
+                        className={cn(
+                          'min-h-[38px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none',
+                          totalSuggestedTunes > 0
+                            ? 'bg-cyan-500/12 border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/20'
+                            : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
+                        )}
+                      >
+                        <SlidersHorizontal size={11} className="shrink-0" />
+                        <span>Tune{totalSuggestedTunes > 0 ? ` (${totalSuggestedTunes})` : ''}</span>
+                      </button>
+
                       <button
                         type="button"
                         data-testid={primaryIsDemote ? `promote-card-btn-${item.rank}` : `demote-card-btn-${item.rank}`}

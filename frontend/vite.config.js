@@ -17,6 +17,7 @@ export default defineConfig({
     dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
   },
   optimizeDeps: {
+    holdUntilCrawlEnd: true,
     entries: ['index.html', 'src/main.jsx', 'src/views/**/*.jsx', 'src/components/**/*.jsx'],
     include: [
       'react',
@@ -34,10 +35,16 @@ export default defineConfig({
       'zustand/middleware',
       'zustand/shallow',
       'zustand/traditional',
+      '@radix-ui/react-checkbox',
       '@radix-ui/react-dialog',
+      '@radix-ui/react-dropdown-menu',
+      '@radix-ui/react-label',
       '@radix-ui/react-progress',
+      '@radix-ui/react-slot',
       '@radix-ui/react-switch',
+      '@radix-ui/react-tabs',
       '@radix-ui/react-tooltip',
+      '@radix-ui/react-visually-hidden',
     ],
   },
   build: {

@@ -2249,14 +2249,17 @@ export const HistoryView = () => {
       riskPlan: explicitPlan = null,
       pauseStrategy = false,
       slAdjustment = null,
+      slotPlan = null,
+      tunePlan = null,
       windowDays,
       updateActive = false,
       activateIfInactive = false,
       activationMode = 'variant',
       savePreset = true,
     } = options
-    const resolvedAction = action === 'demote' ? 'demote' : 'promote'
+    const resolvedAction = action === 'demote' ? 'demote' : (action === 'tune' ? 'tune' : 'promote')
     const isDemote = resolvedAction === 'demote'
+    const isTune = resolvedAction === 'tune'
     const { strategyLabel: targetLabel, effectiveConfig, locationFlags } = item
     const activePlan = explicitPlan || (isDemote ? item.demoteRiskPlan : item.riskPlan)
     setPromotingLabel(targetLabel)
@@ -2271,6 +2274,8 @@ export const HistoryView = () => {
           action: resolvedAction,
           pauseStrategy,
           slAdjustment,
+          slotPlan,
+          tunePlan,
           fallbackConfig: effectiveConfig,
           activateIfInactive,
           activationMode,
@@ -2312,6 +2317,8 @@ export const HistoryView = () => {
           riskPlan: activePlan,
           action: resolvedAction,
           slAdjustment,
+          slotPlan,
+          tunePlan,
         })
         const res = await presetsAPI.save(name, payload, { overwrite: true })
         const savedPreset = res?.data?.preset || res?.data
@@ -2335,6 +2342,8 @@ export const HistoryView = () => {
             appliedTargets: actionsTaken,
             pauseStrategy,
             slAdjustment,
+            slotPlan,
+            tunePlan,
             sustainabilityOverride: Boolean(options?.sustainabilityOverride),
             windowDays,
             source: 'history',
@@ -2346,26 +2355,32 @@ export const HistoryView = () => {
         action: resolvedAction,
         riskPlan: activePlan,
         slAdjustment,
+        slotPlan,
+        tunePlan,
         pauseStrategy,
       })
       const detailParts = []
       if (changeSummary.riskChanged) detailParts.push(`${formatRiskPct(activePlan.nextRiskPerTrade)}/trade`)
       if (changeSummary.capacityChanged) detailParts.push(`${formatRiskPct(activePlan.nextMaxTotalRisk)} cap`)
       if (slAdjustment?.hasChange && slAdjustment?.summary) detailParts.push(slAdjustment.summary)
+      if (slotPlan?.hasChange && slotPlan?.summary) detailParts.push(slotPlan.summary)
+      if (tunePlan?.hasChange && tunePlan?.summary) detailParts.push(tunePlan.summary)
       if (changeSummary.pauseChanged) detailParts.push('paused')
       addAlert?.({
         level: 'success',
-        title: isDemote
-          ? `Strategy Demoted (${changeSummary.summaryLabel || '0.5× Risk'})`
-          : `Strategy Promoted (${changeSummary.summaryLabel || '2× Risk'})`,
+        title: isTune
+          ? `Strategy Tuned (${changeSummary.summaryLabel || 'Config Updated'})`
+          : isDemote
+            ? `Strategy Demoted (${changeSummary.summaryLabel || '0.5× Risk'})`
+            : `Strategy Promoted (${changeSummary.summaryLabel || '2× Risk'})`,
         message: `"${targetLabel}" updated${detailParts.length > 0 ? `: ${detailParts.join(' · ')}` : ''} (${actionsTaken.join(' & ')}).`,
       })
       return true
     } catch (err) {
       addAlert?.({
         level: 'error',
-        title: isDemote ? 'Demotion Failed' : 'Promotion Failed',
-        message: err?.response?.data?.message || err?.message || (isDemote ? 'Could not persist halved strategy risk limits.' : 'Could not persist doubled strategy risk limits.'),
+        title: isTune ? 'Tuning Failed' : (isDemote ? 'Demotion Failed' : 'Promotion Failed'),
+        message: err?.response?.data?.message || err?.message || (isTune ? 'Could not persist strategy slot or tune adjustments.' : (isDemote ? 'Could not persist halved strategy risk limits.' : 'Could not persist doubled strategy risk limits.')),
       })
       return false
     } finally {

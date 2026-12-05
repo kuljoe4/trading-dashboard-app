@@ -676,6 +676,7 @@ export function buildStrategyNarrative({
   lastScanTs,
   streamAgeSec,
   recentSkipEvent = null,
+  activeStage3Block = null,
   closedTrades = [],
   nowMs = Date.now(),
   otherStrategyTrade = null,
@@ -752,6 +753,21 @@ export function buildStrategyNarrative({
   }
 
   if (entryMet && hasCand) {
+    if (activeStage3Block) {
+      const blockReason = String(activeStage3Block.reason || 'Entry held by Stage 3 risk/cooldown check').trim();
+      const cleanedReason = blockReason
+        .replace(/^[^:]+:\s*Entry skipped\s*-\s*/i, '')
+        .replace(/^Entry skipped\s*-\s*/i, '')
+        .trim() || blockReason;
+      return {
+        tone: 'warning',
+        headline: `${bestOpp.symbol} signals ready — held at Stage 3`,
+        detail: `All required signals fired (${firedCount}/${signalsCount}), but Stage 3 skipped entry: ${cleanedReason}`,
+        when: activeStage3Block.logTs
+          ? `Skipped ${formatTimeAgo(activeStage3Block.logTs)}`
+          : (lastScanTs ? `Scanned ${formatTimeAgo(lastScanTs)}` : `Live ${streamAgeSec}s`),
+      };
+    }
     return {
       tone: 'positive',
       headline: `Entry criteria satisfied on ${bestOpp.symbol} (${(bestOpp.dir || 'LONG').toUpperCase()})`,

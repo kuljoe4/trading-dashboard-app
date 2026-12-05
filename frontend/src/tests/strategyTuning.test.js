@@ -416,3 +416,95 @@ test('Static UI wiring check across PastWeekPromotionPanel, HistoryView, and Con
   assert.match(modalSrc, /tunePlan\s*=\s*null/);
   assert.match(modalSrc, /action === 'tune'/);
 });
+
+test('Dynamic R:R (exp_rr_seq & exp_rr_seq_switch) never recommends unused tp_ratio and tunes ratchet ladder + paired trailing stop instead', () => {
+  // Mirrors real user strategy: Seq 1.2/2/3/5R with inherited base tp_ratio: 0.67, high MFE (2.59R) and 1.67R giveback
+  const trades = [];
+  for (let i = 0; i < 12; i++) {
+    const isReversal = i < 2;
+    trades.push(
+      mkTrade({
+        symbol: `TOK${i}USDT`,
+        startMin: i * 180,
+        durMin: 120,
+        pnl: isReversal ? -10 : 80,
+        exitRr: isReversal ? -0.1 : 0.9,
+        maxRr: isReversal ? 1.5 : 2.7,
+        minRr: -0.35,
+      })
+    );
+  }
+
+  const ratchetCfg = {
+    tp_mode: 'exp_rr_seq',
+    tp_ratio: 0.67, // inherited base field — ignored by engine in exp_rr_seq
+    live_rr_sequence: [1.2, 2, 3, 5],
+    exit_rr_sequence: [0, 1, 2, 3],
+    trailing_stop_enabled: false,
+  };
+
+  const analysis = analyzeStrategySlotsAndTunes(trades, ratchetCfg);
+  assert.equal(analysis.diagnostics.isDynamicRr, true);
+  assert.equal(analysis.tunes.some((t) => t.id === 'tp_ratio'), false, 'Must NEVER recommend tp_ratio for exp_rr_seq');
+
+  const ladderTune = analysis.tunes.find((t) => t.id === 'rr_ladder');
+  assert.ok(ladderTune, 'Expected a ratchet ladder tune (tighten lock floors)');
+  assert.equal(ladderTune.title, 'Tighten Ratchet Lock Floors');
+  assert.deepEqual(ladderTune.updates.live_rr_sequence, [1.2, 2, 3, 5]);
+  assert.equal(ladderTune.updates.exit_rr_sequence.length, 4);
+  assert.ok(ladderTune.updates.exit_rr_sequence[0] > 0, 'Expected tightened rung 1 lock floor');
+
+  const trailTune = analysis.tunes.find((t) => t.id === 'trailing_stop');
+  assert.ok(trailTune, 'Expected paired trailing stop tune');
+  assert.equal(trailTune.title, 'Pair R:R Trailing with Ratchets');
+  assert.equal(trailTune.updates.trailing_activation_rr, 1.2, 'Trailing activation should align with first ratchet trigger');
+  assert.match(trailTune.detail, /ratchet ladder/i);
+
+  // Verify sanitization & immutable application preserve matching-length sequences
+  const tunePlan = computeRecommendedTunesPlan([ladderTune, trailTune]);
+  const sanitized = sanitizeSlotAndTunePatch({ tunePlan });
+  assert.deepEqual(sanitized.live_rr_sequence, [1.2, 2, 3, 5]);
+  assert.deepEqual(sanitized.exit_rr_sequence, ladderTune.updates.exit_rr_sequence);
+  assert.equal(sanitized.tp_ratio, undefined);
+
+  const merged = applySlotAndTuneAdjustmentsToConfig(ratchetCfg, { tunePlan });
+  assert.deepEqual(merged.exit_rr_sequence, ladderTune.updates.exit_rr_sequence);
+  assert.equal(merged.trailing_stop_enabled, true);
+
+  // Also check malformed/mismatched sequence pairs are rejected by sanitizeSlotAndTunePatch
+  const invalidPatch = sanitizeSlotAndTunePatch({
+    tunePlan: { updates: { live_rr_sequence: [1.2, 2], exit_rr_sequence: [0] } },
+  });
+  assert.equal(invalidPatch, null);
+
+  // Case: frequent stalls before first ratchet trigger (exp_rr_seq_switch) -> lower rung 1 trigger
+  const stallTrades = [];
+  for (let i = 0; i < 10; i++) {
+    const hitFirst = i < 2;
+    stallTrades.push(
+      mkTrade({
+        symbol: `STL${i}USDT`,
+        startMin: i * 180,
+        durMin: 60,
+        pnl: hitFirst ? 110 : -80,
+        exitRr: hitFirst ? 1.1 : -0.8,
+        maxRr: hitFirst ? 1.8 : 1.05,
+        minRr: -0.9,
+      })
+    );
+  }
+  const switchAnalysis = analyzeStrategySlotsAndTunes(stallTrades, {
+    tp_mode: 'exp_rr_seq_switch',
+    tp_ratio: 0.67,
+    live_rr_sequence: [1.5, 2.5, 4],
+    exit_rr_sequence: [0, 1, 2],
+    peak_rr_switch_threshold: 2,
+  });
+  assert.equal(switchAnalysis.tunes.some((t) => t.id === 'tp_ratio'), false, 'Must NEVER recommend tp_ratio for exp_rr_seq_switch');
+  const lowerRungTune = switchAnalysis.tunes.find((t) => t.id === 'rr_ladder');
+  assert.ok(lowerRungTune, 'Expected Lower First Ratchet Trigger tune');
+  assert.equal(lowerRungTune.title, 'Lower First Ratchet Trigger');
+  assert.ok(lowerRungTune.updates.live_rr_sequence[0] < 1.5);
+  assert.equal(lowerRungTune.updates.live_rr_sequence.length, lowerRungTune.updates.exit_rr_sequence.length);
+});
+

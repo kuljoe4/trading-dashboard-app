@@ -1783,7 +1783,63 @@ test('CandidateConditionsGauge helper suite', async (t) => {
     assert.strictEqual(emaCond.closeConfirm.state, 'warming');
     assert.strictEqual(emaCond.closeConfirm.closedTargetText, '---');
   });
+
+  await t.test('Action summary displays exact configured fixed tp_ratio (e.g. 0.67R) and prioritizes Dynamic R:R ladder over stale opp.prospect_rr', () => {
+    const fixedModel = buildCandidateConditionsModel({
+      opp: {
+        symbol: 'ZEREBROUSDT',
+        dir: 'long',
+        pct: 0.81,
+        close: 0.025108,
+        sl_dist_pct: 2.7,
+        prospect_rr: 0.25, // stale/buggy value should not override explicit strategyConfig.tp_ratio
+        signalResult: { allFired: true, signals: { momentum_pct: { fired: true, value: 0.63, threshold: 0 } } },
+      },
+      strategyConfig: {
+        scan_interval: '1h',
+        scan_pct_threshold: 0,
+        entry_side: 'long',
+        enabled_signals: ['momentum_pct'],
+        sl_type: 'pct',
+        sl_distance_pct: 2.7,
+        tp_mode: 'fixed',
+        tp_ratio: 0.67,
+      },
+      closedTrades: [],
+    });
+    assert.ok(fixedModel.actionSummary.includes('2.70% SL (Fixed)'), `Expected fixed SL in actionSummary: ${fixedModel.actionSummary}`);
+    assert.ok(fixedModel.actionSummary.includes('0.67R target'), `Expected 0.67R target (not 0.25R) in actionSummary: ${fixedModel.actionSummary}`);
+
+    const ladderModel = buildCandidateConditionsModel({
+      opp: {
+        symbol: 'SOLUSDT',
+        dir: 'long',
+        pct: 1.4,
+        close: 180,
+        sl_dist_pct: 1.5,
+        prospect_rr: 0.45,
+        signalResult: { allFired: true, signals: { momentum_pct: { fired: true, value: 1.4, threshold: 0 } } },
+      },
+      strategyConfig: {
+        scan_interval: '1h',
+        scan_pct_threshold: 0,
+        entry_side: 'long',
+        enabled_signals: ['momentum_pct'],
+        sl_type: 'lookback_low/high',
+        sl_min_pct: 0.24,
+        sl_max_pct: 8.0,
+        tp_mode: 'exp_rr_seq',
+        tp_ratio: 0.67,
+        live_rr_sequence: [1.2, 2, 3, 5],
+        exit_rr_sequence: [0, 1, 2, 3],
+      },
+      closedTrades: [],
+    });
+    assert.ok(ladderModel.actionSummary.includes('1.2–5R ladder'), `Expected Dynamic R:R ladder even with live opp.prospect_rr: ${ladderModel.actionSummary}`);
+    assert.ok(!ladderModel.actionSummary.includes('0.45R') && !ladderModel.actionSummary.includes('0.67R'));
+  });
 });
+
 
 
 

@@ -24,6 +24,8 @@ export const ALLOWED_SLOT_CONFIG_FIELDS = [
 
 export const ALLOWED_TUNE_CONFIG_FIELDS = [
   'tp_ratio',
+  'live_rr_sequence',
+  'exit_rr_sequence',
   'trailing_stop_enabled',
   'trailing_stop_type',
   'trailing_stop_rr',
@@ -41,11 +43,40 @@ const TERMINAL_EXCLUDE = new Set(['OPEN', 'ENTRY_FAILED', 'CANCELLED', 'REJECTED
 const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
 const round2 = (val) => Math.round((Number(val) || 0) * 100) / 100;
 const roundQuarter = (val) => Math.round((Number(val) || 0) * 4) / 4;
+const floorQuarter = (val) => Math.floor((Number(val) || 0) * 4) / 4;
 const clampInt = (val, min, max, fallback) => {
   const n = Math.round(Number(val));
   if (!Number.isFinite(n)) return fallback;
   return clamp(n, min, max);
 };
+
+function sanitizeRrSequencePair(rawLive, rawExit) {
+  if (!Array.isArray(rawLive) || !Array.isArray(rawExit)) return null;
+  if (rawLive.length === 0 || rawLive.length > 10 || rawLive.length !== rawExit.length) return null;
+  const live = [];
+  const exit = [];
+  for (let i = 0; i < rawLive.length; i++) {
+    const lv = Number(rawLive[i]);
+    const ev = Number(rawExit[i]);
+    if (!Number.isFinite(lv) || !Number.isFinite(ev)) return null;
+    const cleanLv = clamp(round2(lv), 0.25, 50);
+    if (i > 0 && cleanLv <= live[i - 1]) return null;
+    const maxExit = round2(cleanLv - 0.1);
+    const cleanEv = clamp(round2(ev), -0.5, maxExit);
+    if (i > 0 && cleanEv < exit[i - 1]) return null;
+    live.push(cleanLv);
+    exit.push(cleanEv);
+  }
+  return { live_rr_sequence: live, exit_rr_sequence: exit };
+}
+
+function formatRrSeqCompact(seq = []) {
+  return `${seq.map((v) => String(Number(Number(v).toFixed(2)))).join('/')}R`;
+}
+
+function formatRrSeqList(seq = []) {
+  return seq.map((v) => `${Number(Number(v).toFixed(2))}R`).join(', ');
+}
 
 function percentileOf(sortedNums, p) {
   if (!sortedNums || sortedNums.length === 0) return null;
@@ -130,7 +161,7 @@ function extractNormalizedTrade(t, fallbackTargetR = 2.0) {
       targetR = fallbackTargetR;
     }
   }
-  targetR = clamp(targetR, 0.5, 10);
+  targetR = clamp(targetR, CONFIG_LIMITS.TP_RATIO_MIN ?? 0.1, 10);
 
   const entryMs = parseTsMs(t.entry_ts ?? t.timestamp ?? t.createdAt, t.entry_ts_ms);
   const exitMs = parseTsMs(t.exit_ts ?? t.closed_at, t.exit_ts_ms);
@@ -617,9 +648,25 @@ export function sanitizeSlotAndTunePatch({ slotPlan = null, tunePlan = null } = 
         patch[key] = clampInt(val, 0, 240, 0);
       } else if (key === 'max_open_trades_per_symbol') {
         patch[key] = clampInt(val, 1, 10, 1);
+      } else if (key === 'live_rr_sequence' || key === 'exit_rr_sequence') {
+        continue;
       } else if (key === 'release_risk_est_pnl_min_rr') {
         const n = Number(val);
         if (Number.isFinite(n)) patch[key] = clamp(round2(n), -2, 5);
+      }
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(tunePlan.updates, 'live_rr_sequence') &&
+      Object.prototype.hasOwnProperty.call(tunePlan.updates, 'exit_rr_sequence')
+    ) {
+      const sanitizedSeq = sanitizeRrSequencePair(
+        tunePlan.updates.live_rr_sequence,
+        tunePlan.updates.exit_rr_sequence
+      );
+      if (sanitizedSeq) {
+        patch.live_rr_sequence = sanitizedSeq.live_rr_sequence;
+        patch.exit_rr_sequence = sanitizedSeq.exit_rr_sequence;
       }
     }
   }
@@ -882,19 +929,56 @@ export function analyzeStrategySlotsAndTunes(trades = [], strategyConfig = {}, o
     ? round2(winMaeList.reduce((acc, v) => acc + v, 0) / winMaeList.length)
     : null;
 
-  // 3A. Take Profit R:R Tune (`tp_ratio`)
+  // 3A. Take Profit R:R Tune (`tp_ratio` for Fixed TP; `live_rr_sequence`/`exit_rr_sequence` for Dynamic R:R Ratchets)
   const tpMode = String(cfg.tp_mode || 'fixed').toLowerCase();
+  const isDynamicRr = tpMode === 'exp_rr_seq' || tpMode === 'exp_rr_seq_switch';
+  const isFixedTp = !isDynamicRr && tpMode !== 'signal' && tpMode !== 'none';
   const currentTpRatio = round2(Number(cfg.tp_ratio) > 0 ? Number(cfg.tp_ratio) : CONFIG_LIMITS.TP_RATIO_DEFAULT);
+
+  const rawLiveSeq = Array.isArray(cfg.live_rr_sequence) && cfg.live_rr_sequence.length > 0
+    ? cfg.live_rr_sequence
+    : [1, 2, 4];
+  const rawExitSeq = Array.isArray(cfg.exit_rr_sequence) && cfg.exit_rr_sequence.length === rawLiveSeq.length
+    ? cfg.exit_rr_sequence
+    : rawLiveSeq.map((v, i) => (i === 0 ? 0 : round2(Math.max(0, Number(rawLiveSeq[i - 1]) || 0))));
+  const parsedLadder = sanitizeRrSequencePair(rawLiveSeq, rawExitSeq) || {
+    live_rr_sequence: [1, 2, 4],
+    exit_rr_sequence: [0, 1, 2],
+  };
+  const liveSeq = parsedLadder.live_rr_sequence;
+  const exitSeq = parsedLadder.exit_rr_sequence;
+  const firstTriggerR = liveSeq[0];
+  const firstLockR = exitSeq[0];
+  const topRungR = liveSeq[liveSeq.length - 1];
+
   let tpReachCount = 0;
   let nearMissCount = 0;
   let reached1RCount = 0;
   let greenToRedCount = 0;
   let givebackRSum = 0;
+  let firstRungHitCount = 0;
+  let firstRungNearMissCount = 0;
+  let postRungGivebackRSum = 0;
+  let postRungRetraceCount = 0;
+  let topRungOvershootCount = 0;
 
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    if (s.mfeR >= currentTpRatio * 0.98) tpReachCount += 1;
-    else if (s.mfeR >= currentTpRatio * 0.68 && s.exitR < currentTpRatio * 0.45) nearMissCount += 1;
+    if (isFixedTp) {
+      if (s.mfeR >= currentTpRatio * 0.98) tpReachCount += 1;
+      else if (s.mfeR >= currentTpRatio * 0.68 && s.exitR < currentTpRatio * 0.45) nearMissCount += 1;
+    } else if (isDynamicRr) {
+      if (s.mfeR >= firstTriggerR * 0.98) {
+        firstRungHitCount += 1;
+        postRungGivebackRSum += Math.max(0, s.mfeR - s.exitR);
+        if (s.exitR <= firstLockR + 0.15) postRungRetraceCount += 1;
+      } else if (s.mfeR >= firstTriggerR * 0.65 && s.exitR <= 0.15) {
+        firstRungNearMissCount += 1;
+      }
+      if (s.mfeR >= topRungR * 1.25) {
+        topRungOvershootCount += 1;
+      }
+    }
     if (s.mfeR >= 1.0) {
       reached1RCount += 1;
       givebackRSum += Math.max(0, s.mfeR - s.exitR);
@@ -906,8 +990,12 @@ export function analyzeStrategySlotsAndTunes(trades = [], strategyConfig = {}, o
   const nearMissRate = totalEvaluated > 0 ? round2((nearMissCount / totalEvaluated) * 100) : 0;
   const greenToRedRate = reached1RCount > 0 ? round2((greenToRedCount / reached1RCount) * 100) : 0;
   const avgGivebackR = reached1RCount > 0 ? round2(givebackRSum / reached1RCount) : 0;
+  const firstRungHitRate = totalEvaluated > 0 ? round2((firstRungHitCount / totalEvaluated) * 100) : 0;
+  const firstRungNearMissRate = totalEvaluated > 0 ? round2((firstRungNearMissCount / totalEvaluated) * 100) : 0;
+  const postRungAvgGivebackR = firstRungHitCount > 0 ? round2(postRungGivebackRSum / firstRungHitCount) : 0;
+  const postRungRetraceRate = firstRungHitCount > 0 ? round2((postRungRetraceCount / firstRungHitCount) * 100) : 0;
 
-  if (totalEvaluated >= MIN_TUNING_SAMPLE && tpMode !== 'signal' && explicitMfeCount >= Math.ceil(totalEvaluated * 0.4)) {
+  if (totalEvaluated >= MIN_TUNING_SAMPLE && isFixedTp && explicitMfeCount >= Math.ceil(totalEvaluated * 0.4)) {
     // Case 1: Winners routinely overshoot TP -> raise TP ratio
     if (
       p65WinMfeR !== null &&
@@ -977,6 +1065,187 @@ export function analyzeStrategySlotsAndTunes(trades = [], strategyConfig = {}, o
         });
       }
     }
+  } else if (totalEvaluated >= MIN_TUNING_SAMPLE && isDynamicRr && explicitMfeCount >= Math.ceil(totalEvaluated * 0.4)) {
+    // Dynamic R:R Ratchet Ladder Tuning (`live_rr_sequence` & `exit_rr_sequence`) — never touches unused `tp_ratio`
+    const isSwitchMode = tpMode === 'exp_rr_seq_switch';
+    const ladderNoun = isSwitchMode ? 'primary ratchet ladder' : 'ratchet ladder';
+
+    // Case 1: Trades frequently stall before reaching Rung 1 -> lower first ratchet trigger
+    if (
+      firstTriggerR >= 1.1 &&
+      (
+        firstRungNearMissRate >= 20 ||
+        (firstRungHitRate < 35 && p75AllMfeR !== null && p75AllMfeR >= 0.7 && p75AllMfeR < firstTriggerR * 0.95)
+      )
+    ) {
+      const upperBound = round2(Math.min(firstTriggerR - 0.2, liveSeq.length > 1 ? liveSeq[1] - 0.25 : firstTriggerR - 0.2));
+      const rawNextFirst = roundQuarter(Math.max(0.75, Math.min(upperBound, (p75AllMfeR || firstTriggerR * 0.78) * 0.92)));
+      const nextFirstTrigger = clamp(rawNextFirst, 0.75, upperBound);
+      const nextFirstLock = round2(Math.min(firstLockR, Math.max(0, nextFirstTrigger - 0.5)));
+      const candidatePair = sanitizeRrSequencePair(
+        [nextFirstTrigger, ...liveSeq.slice(1)],
+        [nextFirstLock, ...exitSeq.slice(1)]
+      );
+      if (candidatePair && nextFirstTrigger <= firstTriggerR - 0.2) {
+        const changes = [{
+          field: 'live_rr_sequence',
+          label: 'RR Ladder',
+          category: 'exit',
+          before: formatRrSeqList(liveSeq),
+          after: formatRrSeqList(candidatePair.live_rr_sequence),
+          beforeText: formatRrSeqCompact(liveSeq),
+          afterText: formatRrSeqCompact(candidatePair.live_rr_sequence),
+        }];
+        if (candidatePair.exit_rr_sequence[0] !== firstLockR) {
+          changes.push({
+            field: 'exit_rr_sequence',
+            label: 'Exit RR Sequence',
+            category: 'exit',
+            before: formatRrSeqList(exitSeq),
+            after: formatRrSeqList(candidatePair.exit_rr_sequence),
+            beforeText: formatRrSeqCompact(exitSeq),
+            afterText: formatRrSeqCompact(candidatePair.exit_rr_sequence),
+          });
+        }
+        tunes.push({
+          id: 'rr_ladder',
+          category: 'exit',
+          title: 'Lower First Ratchet Trigger',
+          shortBadge: `Rung 1 ${firstTriggerR}R→${nextFirstTrigger}R`,
+          impactLabel: `${firstRungNearMissRate.toFixed(0)}% stall before ${firstTriggerR}R · ${firstRungHitRate.toFixed(0)}% hit rung 1`,
+          headline: `Trigger first ratchet earlier (${firstTriggerR}R → ${nextFirstTrigger}R)`,
+          detail: `${firstRungNearMissCount}/${totalEvaluated} trades reversed after reaching ≥65% of your ${firstTriggerR}R first trigger (only ${firstRungHitRate.toFixed(0)}% armed rung 1). Lowering rung 1 in your ${ladderNoun} locks breakeven/profit sooner.`,
+          confidence: totalEvaluated >= 12 ? 'high' : 'moderate',
+          priority: 1,
+          favorable: true,
+          updates: {
+            live_rr_sequence: candidatePair.live_rr_sequence,
+            exit_rr_sequence: candidatePair.exit_rr_sequence,
+          },
+          changes,
+          metrics: {
+            firstTriggerR,
+            nextFirstTrigger,
+            firstRungHitRate,
+            firstRungNearMissRate,
+            p75AllMfeR: p75AllMfeR !== null ? round2(p75AllMfeR) : null,
+          },
+        });
+      }
+    }
+    // Case 2: Trades reach ratchet rungs but give back excessive open profit -> tighten exit_rr_sequence lock floors
+    else if (
+      firstRungHitCount >= 3 &&
+      (postRungAvgGivebackR >= 0.8 || postRungRetraceRate >= 35)
+    ) {
+      const noiseCushion = clamp(roundQuarter(Math.max(0.75, (avgWinMaeR ?? 0.45) * 1.6)), 0.75, 1.25);
+      const nextExit = exitSeq.map((curLock, idx) => {
+        const trig = liveSeq[idx];
+        const targetLock = floorQuarter(trig - noiseCushion);
+        const boundedLock = Math.max(curLock, Math.min(round2(trig - 0.5), targetLock));
+        return round2(boundedLock);
+      });
+      for (let i = 1; i < nextExit.length; i++) {
+        if (nextExit[i] < nextExit[i - 1]) nextExit[i] = nextExit[i - 1];
+      }
+      const maxLift = nextExit.reduce((best, val, idx) => Math.max(best, round2(val - exitSeq[idx])), 0);
+      const candidatePair = sanitizeRrSequencePair(liveSeq, nextExit);
+      if (candidatePair && maxLift >= 0.25) {
+        tunes.push({
+          id: 'rr_ladder',
+          category: 'exit',
+          title: 'Tighten Ratchet Lock Floors',
+          shortBadge: `Locks ${formatRrSeqCompact(exitSeq)}→${formatRrSeqCompact(candidatePair.exit_rr_sequence)}`,
+          impactLabel: `${postRungAvgGivebackR.toFixed(2)}R avg giveback · ${firstRungHitRate.toFixed(0)}% hit rung 1`,
+          headline: `Raise ratchet SL locks while keeping ≥${noiseCushion}R breathing room`,
+          detail: `Trades crossing your ${firstTriggerR}R trigger still give back ${postRungAvgGivebackR.toFixed(2)}R on average${p65WinMfeR !== null ? ` (P65 Win MFE ${p65WinMfeR.toFixed(2)}R)` : ''}. Tightening lock floors in your ${ladderNoun} banks more of each milestone while surviving ${avgWinMaeR !== null ? `${avgWinMaeR.toFixed(2)}R` : 'normal'} pullback noise.`,
+          confidence: firstRungHitCount >= 6 ? 'high' : 'moderate',
+          priority: 2,
+          favorable: true,
+          updates: {
+            live_rr_sequence: candidatePair.live_rr_sequence,
+            exit_rr_sequence: candidatePair.exit_rr_sequence,
+          },
+          changes: [{
+            field: 'exit_rr_sequence',
+            label: 'Exit RR Sequence',
+            category: 'exit',
+            before: formatRrSeqList(exitSeq),
+            after: formatRrSeqList(candidatePair.exit_rr_sequence),
+            beforeText: formatRrSeqCompact(exitSeq),
+            afterText: formatRrSeqCompact(candidatePair.exit_rr_sequence),
+          }],
+          metrics: {
+            firstRungHitRate,
+            postRungAvgGivebackR,
+            postRungRetraceRate,
+            noiseCushion,
+            p65WinMfeR: p65WinMfeR !== null ? round2(p65WinMfeR) : null,
+          },
+        });
+      }
+    }
+    // Case 3: Winners routinely overshoot top ratchet milestone -> extend ladder with an upper rung
+    else if (
+      winnerMfeList.length >= 4 &&
+      topRungOvershootCount >= 3 &&
+      p65WinMfeR !== null &&
+      p65WinMfeR >= topRungR * 1.25 &&
+      liveSeq.length < 6
+    ) {
+      const noiseCushion = clamp(roundQuarter(Math.max(0.75, (avgWinMaeR ?? 0.5) * 1.6)), 0.75, 1.5);
+      const nextTopLive = clamp(roundQuarter(Math.min(topRungR * 1.75, p65WinMfeR)), round2(topRungR + 0.5), 25);
+      const nextTopExit = round2(Math.max(exitSeq[exitSeq.length - 1] + 0.25, floorQuarter(nextTopLive - noiseCushion)));
+      const candidatePair = sanitizeRrSequencePair(
+        [...liveSeq, nextTopLive],
+        [...exitSeq, nextTopExit]
+      );
+      if (candidatePair) {
+        tunes.push({
+          id: 'rr_ladder',
+          category: 'exit',
+          title: 'Extend Ratchet Ladder Top Rung',
+          shortBadge: `Seq +${nextTopLive}R (lock ${nextTopExit}R)`,
+          impactLabel: `P65 Win MFE ${p65WinMfeR.toFixed(2)}R · ${topRungOvershootCount} overshoot ${topRungR}R`,
+          headline: `Add ${nextTopLive}R→${nextTopExit}R top milestone to ratchet ladder`,
+          detail: `${topRungOvershootCount} winners extended ≥25% past your ${topRungR}R top rung (P65 Win MFE ${p65WinMfeR.toFixed(2)}R). Adding a ${nextTopLive}R milestone in your ${ladderNoun} keeps locking upside on runners.`,
+          confidence: winnerMfeList.length >= 10 ? 'high' : 'moderate',
+          priority: 2,
+          favorable: true,
+          updates: {
+            live_rr_sequence: candidatePair.live_rr_sequence,
+            exit_rr_sequence: candidatePair.exit_rr_sequence,
+          },
+          changes: [
+            {
+              field: 'live_rr_sequence',
+              label: 'RR Ladder',
+              category: 'exit',
+              before: formatRrSeqList(liveSeq),
+              after: formatRrSeqList(candidatePair.live_rr_sequence),
+              beforeText: formatRrSeqCompact(liveSeq),
+              afterText: formatRrSeqCompact(candidatePair.live_rr_sequence),
+            },
+            {
+              field: 'exit_rr_sequence',
+              label: 'Exit RR Sequence',
+              category: 'exit',
+              before: formatRrSeqList(exitSeq),
+              after: formatRrSeqList(candidatePair.exit_rr_sequence),
+              beforeText: formatRrSeqCompact(exitSeq),
+              afterText: formatRrSeqCompact(candidatePair.exit_rr_sequence),
+            },
+          ],
+          metrics: {
+            topRungR,
+            nextTopLive,
+            nextTopExit,
+            topRungOvershootCount,
+            p65WinMfeR: round2(p65WinMfeR),
+          },
+        });
+      }
+    }
   }
 
   // 3B. Trailing Stop Tune (`trailing_stop_enabled`, `trailing_stop_type`, `trailing_stop_rr`, `trailing_activation_rr`)
@@ -984,16 +1253,25 @@ export function analyzeStrategySlotsAndTunes(trades = [], strategyConfig = {}, o
   const currentTrailRr = round2(Number(cfg.trailing_stop_rr) > 0 ? Number(cfg.trailing_stop_rr) : 1.0);
   if (totalEvaluated >= MIN_TUNING_SAMPLE && reached1RCount >= 3) {
     if (!trailingOn && (greenToRedRate >= 25 || avgGivebackR >= 0.65)) {
-      const suggestedActivationRr = clamp(roundQuarter(Math.max(0.75, Math.min(1.5, (medianWinMfeR || 1.2) * 0.6))), 0.5, 1.5);
+      const baseActivationRr = clamp(roundQuarter(Math.max(0.75, Math.min(1.5, (medianWinMfeR || 1.2) * 0.6))), 0.5, 1.5);
+      // When paired with a Dynamic R:R ratchet ladder, align trailing activation with the first ratchet trigger
+      // so continuous trailing complements discrete rungs cleanly instead of arming at an arbitrary offset.
+      const suggestedActivationRr = isDynamicRr && firstTriggerR >= 0.5 && firstTriggerR <= 2.0
+        ? round2(firstTriggerR)
+        : baseActivationRr;
       const suggestedTrailRr = clamp(roundQuarter(Math.max(0.4, Math.min(1.25, (avgWinMaeR ?? 0.5) * 1.25))), 0.5, 1.25);
       tunes.push({
         id: 'trailing_stop',
         category: 'exit',
-        title: 'Enable R:R Trailing Stop',
+        title: isDynamicRr ? 'Pair R:R Trailing with Ratchets' : 'Enable R:R Trailing Stop',
         shortBadge: `Trail On (${suggestedTrailRr}R @ ${suggestedActivationRr}R)`,
         impactLabel: `${greenToRedRate.toFixed(0)}% green→red · ${avgGivebackR.toFixed(2)}R giveback`,
-        headline: `Protect profits with ${suggestedTrailRr}R trail after +${suggestedActivationRr}R`,
-        detail: `${greenToRedCount}/${reached1RCount} trades that reached +1R gave back profit (avg ${avgGivebackR.toFixed(2)}R giveback). Enabling trailing stop locks winners while surviving ${avgWinMaeR !== null ? `${avgWinMaeR.toFixed(2)}R` : 'normal'} pullback noise.`,
+        headline: isDynamicRr
+          ? `Add ${suggestedTrailRr}R trail after +${suggestedActivationRr}R alongside ${formatRrSeqCompact(liveSeq)} ratchets`
+          : `Protect profits with ${suggestedTrailRr}R trail after +${suggestedActivationRr}R`,
+        detail: isDynamicRr
+          ? `${greenToRedCount}/${reached1RCount} trades that reached +1R gave back profit (avg ${avgGivebackR.toFixed(2)}R giveback). R:R trailing complements your ${formatRrSeqCompact(liveSeq)} ratchet ladder by locking gains continuously between discrete rungs while surviving ${avgWinMaeR !== null ? `${avgWinMaeR.toFixed(2)}R` : 'normal'} pullback noise.`
+          : `${greenToRedCount}/${reached1RCount} trades that reached +1R gave back profit (avg ${avgGivebackR.toFixed(2)}R giveback). Enabling trailing stop locks winners while surviving ${avgWinMaeR !== null ? `${avgWinMaeR.toFixed(2)}R` : 'normal'} pullback noise.`,
         confidence: reached1RCount >= 6 ? 'high' : 'moderate',
         priority: 1,
         favorable: true,
@@ -1008,7 +1286,7 @@ export function analyzeStrategySlotsAndTunes(trades = [], strategyConfig = {}, o
           { field: 'trailing_stop_rr', label: 'Trailing Stop R', category: 'exit', before: `${currentTrailRr}R`, after: `${suggestedTrailRr}R`, beforeText: `${currentTrailRr}R`, afterText: `${suggestedTrailRr}R` },
           { field: 'trailing_activation_rr', label: 'Trailing Activate R', category: 'exit', before: `${round2(Number(cfg.trailing_activation_rr) || 0)}R`, after: `${suggestedActivationRr}R`, beforeText: `${round2(Number(cfg.trailing_activation_rr) || 0)}R`, afterText: `${suggestedActivationRr}R` },
         ],
-        metrics: { greenToRedRate, avgGivebackR, reached1RCount, suggestedActivationRr, suggestedTrailRr },
+        metrics: { greenToRedRate, avgGivebackR, reached1RCount, suggestedActivationRr, suggestedTrailRr, isDynamicRr },
       });
     } else if (trailingOn && avgGivebackR >= 0.8 && currentTrailRr > 0.6) {
       const nextTrailRr = clamp(roundQuarter(Math.max(0.5, currentTrailRr * 0.75)), 0.5, currentTrailRr - 0.25);
@@ -1020,7 +1298,9 @@ export function analyzeStrategySlotsAndTunes(trades = [], strategyConfig = {}, o
           shortBadge: `Trail ${currentTrailRr}R→${nextTrailRr}R`,
           impactLabel: `Avg giveback ${avgGivebackR.toFixed(2)}R · ${greenToRedRate.toFixed(0)}% green→red`,
           headline: `Tighten trailing stop from ${currentTrailRr}R to ${nextTrailRr}R`,
-          detail: `Trades hitting +1R still give back ${avgGivebackR.toFixed(2)}R on average — tightening the trail preserves more open profit.`,
+          detail: isDynamicRr
+            ? `Trades hitting +1R still give back ${avgGivebackR.toFixed(2)}R on average — tightening the trail between your ${formatRrSeqCompact(liveSeq)} ratchet rungs preserves more open profit.`
+            : `Trades hitting +1R still give back ${avgGivebackR.toFixed(2)}R on average — tightening the trail preserves more open profit.`,
           confidence: reached1RCount >= 6 ? 'high' : 'moderate',
           priority: 2,
           favorable: true,
@@ -1031,7 +1311,7 @@ export function analyzeStrategySlotsAndTunes(trades = [], strategyConfig = {}, o
           changes: [
             { field: 'trailing_stop_rr', label: 'Trailing Stop R', category: 'exit', before: `${currentTrailRr}R`, after: `${nextTrailRr}R`, beforeText: `${currentTrailRr}R`, afterText: `${nextTrailRr}R` },
           ],
-          metrics: { greenToRedRate, avgGivebackR, currentTrailRr, nextTrailRr },
+          metrics: { greenToRedRate, avgGivebackR, currentTrailRr, nextTrailRr, isDynamicRr },
         });
       }
     }
@@ -1207,11 +1487,16 @@ export function analyzeStrategySlotsAndTunes(trades = [], strategyConfig = {}, o
     recommendedTunesCount,
     durationInsight: durationEdgeInsight,
     diagnostics: {
+      tpMode,
+      isDynamicRr,
       medianWinMfeR: medianWinMfeR !== null ? round2(medianWinMfeR) : null,
       p65WinMfeR: p65WinMfeR !== null ? round2(p65WinMfeR) : null,
       avgWinMaeR,
       tpReachRate,
       nearMissRate,
+      firstRungHitRate,
+      firstRungNearMissRate,
+      postRungAvgGivebackR,
       greenToRedRate,
       avgGivebackR,
       burstCount,

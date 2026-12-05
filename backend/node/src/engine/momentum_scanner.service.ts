@@ -499,7 +499,9 @@ export class MomentumScannerService {
               direction: preferredDirection,
               candle_count: candles.length,
               sl_dist_pct: config.sl_distance_pct || 0.8,
-              prospect_rr: config.tp_ratio || 2.0,
+              prospect_rr: (config.tp_mode === 'exp_rr_seq' || config.tp_mode === 'exp_rr_seq_switch' || (config.tp_mode as string) === 'none')
+                ? undefined
+                : Number(((config.tp_ratio && Number.isFinite(config.tp_ratio) && config.tp_ratio > 0) ? config.tp_ratio : 2.0).toFixed(2)),
             },
             candles: candles.length > 0 ? candles : [{ time: Date.now(), open: displayPrice, high: displayPrice, low: displayPrice, close: displayPrice, volume: 0 }],
           };
@@ -670,9 +672,10 @@ export class MomentumScannerService {
       ? Math.min(100, Math.max(baseScore + macdPatternBoost, macdPatternEval!.result.score))
       : baseScore;
 
-    const tpRatio = (config.tp_ratio && Number.isFinite(config.tp_ratio)) ? config.tp_ratio : 2.0;
-    const rawProspectRr = (slCheck.slDistPct && slCheck.slDistPct > 0) ? (tpRatio / slCheck.slDistPct) : tpRatio;
-    const prospectRr = Number.isFinite(rawProspectRr) ? Number(rawProspectRr.toFixed(2)) : tpRatio;
+    const tpMode = config.tp_mode || 'fixed';
+    const isDynamicRrMode = tpMode === 'exp_rr_seq' || tpMode === 'exp_rr_seq_switch' || (tpMode as string) === 'none';
+    const tpRatio = (config.tp_ratio && Number.isFinite(config.tp_ratio) && config.tp_ratio > 0) ? config.tp_ratio : 2.0;
+    const prospectRr = isDynamicRrMode ? undefined : Number(tpRatio.toFixed(2));
 
     return {
       opp: {

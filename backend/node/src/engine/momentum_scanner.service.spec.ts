@@ -262,7 +262,47 @@ describe('MomentumScannerService', () => {
     const userExcludedResults = service.scan({ ...staticCfg, excluded_symbols: ['DJTUSDT'] }, ['DJTUSDT'])
     expect(userExcludedResults).toEqual([])
   })
+
+  it('emits configured tp_ratio as prospect_rr for fixed TP (never dividing by sl_distance_pct) and omits it for Dynamic R:R modes', () => {
+    const candles = Array.from({ length: 20 }, (_, idx) => ({
+      time: idx,
+      open: 100,
+      high: 102,
+      low: 99,
+      close: idx === 19 ? 101.5 : 100,
+      volume: 1000,
+    }))
+    klineStore.getRawCandles.mockReturnValue(candles)
+    tickerCache.getTicker.mockReturnValue({ price: 101.5, volume_24h: 5000000 })
+
+    const fixedRes = (service as any).scanSymbol('ZEREBROUSDT', '1h', {
+      scan_lookback: 1,
+      scan_pct_threshold: 0,
+      entry_side: 'long',
+      sl_type: 'pct',
+      sl_distance_pct: 2.7,
+      tp_mode: 'fixed',
+      tp_ratio: 0.67,
+    })
+    expect(fixedRes).not.toBeNull()
+    expect(fixedRes.opp.prospect_rr).toBe(0.67)
+
+    const ratchetRes = (service as any).scanSymbol('ZEREBROUSDT', '1h', {
+      scan_lookback: 1,
+      scan_pct_threshold: 0,
+      entry_side: 'long',
+      sl_type: 'pct',
+      sl_distance_pct: 2.7,
+      tp_mode: 'exp_rr_seq',
+      tp_ratio: 0.67,
+      live_rr_sequence: [1.2, 2, 3, 5],
+      exit_rr_sequence: [0, 1, 2, 3],
+    })
+    expect(ratchetRes).not.toBeNull()
+    expect(ratchetRes.opp.prospect_rr).toBeUndefined()
+  })
 })
+
 
 
 

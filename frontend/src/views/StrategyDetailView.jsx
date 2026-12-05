@@ -1095,6 +1095,55 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const anyWarming = useMemo(() => timeframeDebugItems.some(i => i.isWarming), [timeframeDebugItems]);
   const isWarmupOpen = showWarmupDebug === null ? anyWarming : showWarmupDebug;
 
+  // Track latest Stage 3 cooldown/anti-whipsaw/skip blocks per symbol (and strategy-wide) so Stage 2 doesn't contradict Stage 3
+  const activeStage3BlockBySymbol = useMemo(() => {
+    const map = new Map();
+    const otherStrategyLabels = [
+      config?.strategy_label,
+      ...((config?.strategy_variants || []).map(v => v?.strategy_label)),
+    ].filter(lbl => lbl && lbl !== stratName);
+
+    for (let i = 0; i < (logs || []).length; i++) {
+      const log = logs[i];
+      const msg = typeof log.message === 'string' ? log.message : (typeof log.msg === 'string' ? log.msg : '');
+      if (!msg) continue;
+      if (!msg.includes('Entry skipped') && !msg.includes('Entry Rejected') && !msg.includes('Anti-Whipsaw')) continue;
+      const isStrategyLog = msg.includes(`(${stratName})`) || msg.includes(stratName);
+      const isOtherStrategyLog = !isStrategyLog && otherStrategyLabels.some(lbl => msg.includes(`(${lbl})`));
+      if (isOtherStrategyLog) continue;
+
+      const symMatch = msg.match(/\b([A-Z0-9]{2,12}USDT)\b/);
+      if (!symMatch && !isStrategyLog) continue;
+      const sym = symMatch ? symMatch[1] : '__STRATEGY__';
+      const logTs = log.ts_ms || (log.timestamp ? new Date(log.timestamp).getTime() : (log.ts ? new Date(log.ts).getTime() : 0));
+      if (!logTs) continue;
+
+      const remMatch = msg.match(/\((\d+)s remaining/i);
+      const hasExplicitDuration = Boolean(remMatch);
+      const expiresAt = remMatch ? logTs + Number(remMatch[1]) * 1000 : logTs + 90_000;
+      const existing = map.get(sym);
+      if (!existing || logTs > existing.logTs) {
+        const cleaned = msg.replace(/\[(Decision|Anti-Whipsaw|Execution)\]\s*/g, '').trim();
+        map.set(sym, { logTs, expiresAt, hasExplicitDuration, reason: cleaned });
+      }
+    }
+    return map;
+  }, [logs, stratName, config?.strategy_label, config?.strategy_variants]);
+
+  const focusedStage3Block = useMemo(() => {
+    const nowCheck = lastAuthoritativeUpdateTs || lastScanTs || Date.now();
+    const sym = bestOpp?.symbol;
+    const symBlock = sym && sym !== '---' ? activeStage3BlockBySymbol.get(sym) : null;
+    if (symBlock && isStage3BlockActive(symBlock, nowCheck, bestOpp?.lastUpdate)) {
+      return symBlock;
+    }
+    const stratBlock = activeStage3BlockBySymbol.get('__STRATEGY__');
+    if (stratBlock && isStage3BlockActive(stratBlock, nowCheck, bestOpp?.lastUpdate)) {
+      return stratBlock;
+    }
+    return null;
+  }, [activeStage3BlockBySymbol, bestOpp?.symbol, bestOpp?.lastUpdate, lastAuthoritativeUpdateTs, lastScanTs]);
+
   // 6-Milestone Interactive Journey Map Specification
   const journeyMilestones = useMemo(() => {
     return [
@@ -1142,8 +1191,8 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         num: 3,
         title: '3. Pre-Trade Risk & SL Bounds',
         short: 'Risk & SL',
-        status: isStrategyPaused ? 'Paused' : isStrategyGated ? 'Blocked' : 'Ready',
-        tone: isStrategyPaused ? 'warning' : isStrategyGated ? 'danger' : 'positive',
+        status: isStrategyPaused ? 'Paused' : isStrategyGated ? 'Blocked' : focusedStage3Block ? 'Held' : 'Ready',
+        tone: isStrategyPaused ? 'warning' : isStrategyGated ? 'danger' : focusedStage3Block ? 'warning' : 'positive',
         desc: 'Validates SL bounds, anti-whipsaw delay, trade frequency, and portfolio exposure caps.',
         criteria: [
           {
@@ -1227,7 +1276,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   }, [
     isStaticWatchlist, staticSymbols.length, strategyConfig, entryMet, firedCount, signalsCount,
     signalLogic, conditionFormula, reqLabels, timeframeDebugItems, isStrategyPaused, isStrategyGated, effectiveGate,
-    startingBal, strategyActiveTrades, activeTradeCount, stratPerformance
+    focusedStage3Block, startingBal, strategyActiveTrades, activeTradeCount, stratPerformance
   ]);
 
   // Rule & Constraint Diagnostics (Entries, Exits, Params, Timeframes, Risk & SL Allowed/Rejected)
@@ -1284,41 +1333,6 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
   // Stable fallback timestamp so entries don't drift on 1s timer ticks
   const stableFallbackTs = lastScanTs || lastAuthoritativeUpdateTs;
-
-  // Track latest Stage 3 cooldown/anti-whipsaw/skip blocks per symbol so Stage 2 doesn't contradict Stage 3 with ALLOWED
-  const activeStage3BlockBySymbol = useMemo(() => {
-    const map = new Map();
-    const otherStrategyLabels = [
-      config?.strategy_label,
-      ...((config?.strategy_variants || []).map(v => v?.strategy_label)),
-    ].filter(lbl => lbl && lbl !== stratName);
-
-    for (let i = 0; i < (logs || []).length; i++) {
-      const log = logs[i];
-      const msg = typeof log.message === 'string' ? log.message : (typeof log.msg === 'string' ? log.msg : '');
-      if (!msg) continue;
-      if (!msg.includes('Entry skipped') && !msg.includes('Entry Rejected') && !msg.includes('Anti-Whipsaw')) continue;
-      const isStrategyLog = msg.includes(`(${stratName})`) || msg.includes(stratName);
-      const isOtherStrategyLog = !isStrategyLog && otherStrategyLabels.some(lbl => msg.includes(`(${lbl})`));
-      if (isOtherStrategyLog) continue;
-
-      const symMatch = msg.match(/\b([A-Z0-9]{2,12}USDT)\b/);
-      if (!symMatch) continue;
-      const sym = symMatch[1];
-      const logTs = log.ts_ms || (log.timestamp ? new Date(log.timestamp).getTime() : (log.ts ? new Date(log.ts).getTime() : 0));
-      if (!logTs) continue;
-
-      const remMatch = msg.match(/\((\d+)s remaining/i);
-      const hasExplicitDuration = Boolean(remMatch);
-      const expiresAt = remMatch ? logTs + Number(remMatch[1]) * 1000 : logTs + 90_000;
-      const existing = map.get(sym);
-      if (!existing || logTs > existing.logTs) {
-        const cleaned = msg.replace(/\[(Decision|Anti-Whipsaw|Execution)\]\s*/g, '').trim();
-        map.set(sym, { logTs, expiresAt, hasExplicitDuration, reason: cleaned });
-      }
-    }
-    return map;
-  }, [logs, stratName, config?.strategy_label, config?.strategy_variants]);
 
   // Aggregated Strategy Reasons & Causal Decision Log
   const liveStrategyReasons = useMemo(() => {
@@ -1759,7 +1773,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         r.outcome === 'rejected' &&
         !r.isRoutine &&
         r.symbol &&
-        r.symbol !== 'STRATEGY' &&
+        (r.symbol !== 'STRATEGY' || r.stageNum === '3') &&
         r.symbol !== '---' &&
         r.stageNum !== '6' &&
         r.timestamp >= cutoff
@@ -1799,6 +1813,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     lastScanTs,
     streamAgeSec: '0.0',
     recentSkipEvent,
+    activeStage3Block: focusedStage3Block,
     closedTrades: sessionClosedTrades,
     nowMs: lastScanTs || undefined,
     otherStrategyTrade: focusedOtherStrategyTrade,
@@ -1808,7 +1823,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     isStrategyPaused, effectiveGate, effectiveReason, stratGate.updatedAt,
     timeframeDebugItems, strategyActiveTrades, bestOpp, entryMet, firedCount,
     signalsCount, strategyConfig, isStaticWatchlist, staticSymbols, lastScanTs,
-    recentSkipEvent, sessionClosedTrades, focusedOtherStrategyTrade, formatTimeAgo, formatClockTime
+    recentSkipEvent, focusedStage3Block, sessionClosedTrades, focusedOtherStrategyTrade, formatTimeAgo, formatClockTime
   ]);
 
   const reasonOutcomeCounts = useMemo(() => {

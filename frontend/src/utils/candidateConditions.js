@@ -550,7 +550,7 @@ export function buildHtfLadderModel({
   const capRoomPct = expansionCapRoomPct;
 
   // Prospective or Snapshot SL <-> Entry <-> Target/Exit & R:R Ratio telemetry
-  const tpRatio = Math.max(0.5, Number(strategyConfig.tp_ratio ?? opp?.prospect_rr ?? 2.0) || 2.0);
+  const tpRatio = Math.max(0.1, Number(strategyConfig.tp_ratio ?? opp?.prospect_rr ?? 2.0) || 2.0);
   const entryPrice = opp?.isEntrySnapshot && Number(opp?.price) > 0 ? Number(opp.price) : livePriceNum;
   const exitSnap = opp?.exitSnapshot || null;
   const targetRewardPct = Number((slCheck.effectiveSlDistPct * tpRatio).toFixed(2));
@@ -2626,13 +2626,22 @@ export function buildCandidateConditionsModel({
   const liveSeq = Array.isArray(strategyConfig.live_rr_sequence)
     ? strategyConfig.live_rr_sequence.map(Number).filter(n => Number.isFinite(n) && n > 0)
     : [];
-  const rrTarget = opp?.prospect_rr !== undefined && opp?.prospect_rr !== null
-    ? `${opp.prospect_rr}R target`
-    : ((tpMode === 'exp_rr_seq' || tpMode === 'exp_rr_seq_switch') && liveSeq.length > 0)
-      ? (liveSeq.length > 1
-          ? `${Math.min(...liveSeq)}–${Math.max(...liveSeq)}R ladder`
-          : `${liveSeq[0]}R ladder`)
-      : `${strategyConfig.tp_ratio ?? 2.0}R target`;
+  const isDynamicRrMode = tpMode === 'exp_rr_seq' || tpMode === 'exp_rr_seq_switch';
+  const configuredTpRatio = Number(strategyConfig.tp_ratio);
+  const hasConfiguredTpRatio = Number.isFinite(configuredTpRatio) && configuredTpRatio > 0;
+  const oppProspectRr = Number(opp?.prospect_rr);
+  const hasOppProspectRr = Number.isFinite(oppProspectRr) && oppProspectRr > 0;
+  const rrTarget = isDynamicRrMode && liveSeq.length > 0
+    ? (liveSeq.length > 1
+        ? `${Math.min(...liveSeq)}–${Math.max(...liveSeq)}R ladder`
+        : `${liveSeq[0]}R ladder`)
+    : tpMode === 'none'
+      ? (strategyConfig.trailing_stop_enabled ? 'Trailing exit' : 'Signal exit')
+      : hasConfiguredTpRatio
+        ? `${Number(configuredTpRatio.toFixed(2))}R target`
+        : hasOppProspectRr
+          ? `${Number(oppProspectRr.toFixed(2))}R target`
+          : '2R target';
 
   return {
     mode: 'searching',

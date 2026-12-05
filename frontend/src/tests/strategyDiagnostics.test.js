@@ -475,6 +475,31 @@ describe('Strategy Diagnostics & UX Clarity', () => {
     assert.ok(narrative.headline.includes('DJTUSDT held by DJT Short Strategy (SHORT)'), narrative.headline);
     assert.ok(narrative.detail.includes('Live signals continue evaluating (1/3 fired)'), narrative.detail);
   });
+
+  test('buildStrategyNarrative surfaces activeStage3Block instead of claiming entry is passing through Stage 3 when signals fired', () => {
+    const now = Date.now();
+    const narrative = buildStrategyNarrative({
+      bestOpp: { symbol: 'ZEREBROUSDT', dir: 'long', pct: 0.81 },
+      entryMet: true,
+      firedCount: 1,
+      signalsCount: 1,
+      strategyConfig: { scan_interval: '1h', sl_type: 'pct', sl_distance_pct: 2.7 },
+      activeStage3Block: {
+        logTs: now - 5_000,
+        expiresAt: now + 45_000,
+        hasExplicitDuration: true,
+        reason: 'Gain5 1h L 0.67R (Gain5 1h L 0.67R): Entry skipped - Trade spacing active (45s remaining)',
+      },
+      lastScanTs: now - 1_000,
+      formatTimeAgo: () => '5s ago',
+      formatClockTime: () => '12:00:00',
+    });
+    assert.strictEqual(narrative.tone, 'warning');
+    assert.ok(narrative.headline.includes('ZEREBROUSDT signals ready — held at Stage 3'), narrative.headline);
+    assert.ok(narrative.detail.includes('Trade spacing active (45s remaining)'), narrative.detail);
+    assert.ok(narrative.when.includes('5s ago'), narrative.when);
+  });
 });
+
 
 

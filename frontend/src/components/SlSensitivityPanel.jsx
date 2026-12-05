@@ -164,9 +164,9 @@ export const SlSensitivityPanel = ({
   const showStrategyControls = strategyOptions.length > 1 || (effectiveSessionId !== 'ALL' && strategyOptions.length > 0);
 
   const renderFilterControls = () => (
-    <div className="flex items-center gap-2 flex-wrap">
+    <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
       {showSessionControls && (
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-dim">
+        <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] text-dim w-full sm:w-auto min-w-0">
           <span className="sr-only">Filter SL sensitivity and duration by session</span>
           <select
             data-testid="sl-sensitivity-session-select"
@@ -176,7 +176,7 @@ export const SlSensitivityPanel = ({
               setSessionId(nextSid);
             }}
             aria-label="Filter SL sensitivity by session"
-            className="min-h-[32px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer max-w-[230px]"
+            className="min-h-[40px] sm:min-h-[32px] w-full sm:w-auto sm:max-w-[230px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-xs sm:text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer"
           >
             <option value="ALL">
               {appliedSessionLimit !== null
@@ -193,14 +193,14 @@ export const SlSensitivityPanel = ({
       )}
 
       {showStrategyControls && (
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-dim">
+        <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] text-dim w-full sm:w-auto min-w-0">
           <span className="sr-only">Filter SL analysis by strategy</span>
           <select
             data-testid="sl-sensitivity-strategy-select"
             value={effectiveStrategyLabel}
             onChange={(e) => setStrategy(e.target.value)}
             aria-label="Filter SL sensitivity by strategy"
-            className="min-h-[32px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer max-w-[190px]"
+            className="min-h-[40px] sm:min-h-[32px] w-full sm:w-auto sm:max-w-[190px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-xs sm:text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer"
           >
             <option value="ALL">
               {effectiveSessionId !== 'ALL'
@@ -216,76 +216,82 @@ export const SlSensitivityPanel = ({
         </label>
       )}
 
-      {showSessionControls && (
-        <div
-          className={cn(
-            'inline-flex items-center gap-1 px-2 min-h-[32px] rounded-lg border transition-colors',
-            appliedSessionLimit !== null
-              ? 'bg-accent/10 border-accent/40 text-accent'
-              : 'bg-background/70 border-border/70 text-dim focus-within:border-accent/60'
+      {(showSessionControls || hasActiveSliceFilter) && (
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          {showSessionControls && (
+            <div
+              className={cn(
+                'flex-1 sm:flex-none inline-flex items-center justify-between sm:justify-start gap-1.5 px-2.5 sm:px-2 min-h-[40px] sm:min-h-[32px] rounded-lg border transition-colors',
+                appliedSessionLimit !== null
+                  ? 'bg-accent/10 border-accent/40 text-accent'
+                  : 'bg-background/70 border-border/70 text-dim focus-within:border-accent/60'
+              )}
+              title={`Limit analysis & session history to the most recent ${SESSION_LIMIT_MIN}–${SESSION_LIMIT_MAX} sessions`}
+            >
+              <span className="text-[11px] sm:text-[10px] font-semibold whitespace-nowrap select-none">Sessions</span>
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  data-testid="sl-sensitivity-session-limit-input"
+                  value={customLimitDraft}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^0-9]/g, '').slice(0, 3);
+                    setCustomLimitDraft(cleaned);
+                  }}
+                  onBlur={() => commitCustomLimit(customLimitDraft)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitCustomLimit(customLimitDraft);
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setCustomLimitDraft(isNumericLimit ? String(activeSessionLimit) : '');
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="All"
+                  aria-label="Custom number of sessions limit for SL sensitivity"
+                  className="w-12 sm:w-10 bg-transparent text-xs sm:text-[11px] font-mono tabular-nums font-bold text-text placeholder:text-dim/60 focus:outline-none text-center"
+                />
+                {appliedSessionLimit !== null && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSessionLimitVal('AUTO');
+                      setCustomLimitDraft('');
+                    }}
+                    aria-label="Clear custom session limit"
+                    className="text-dim hover:text-text p-1 sm:p-0.5 rounded cursor-pointer"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
           )}
-          title={`Limit analysis & session history to the most recent ${SESSION_LIMIT_MIN}–${SESSION_LIMIT_MAX} sessions`}
-        >
-          <span className="text-[10px] font-semibold whitespace-nowrap select-none">Sessions</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            pattern="[0-9]*"
-            data-testid="sl-sensitivity-session-limit-input"
-            value={customLimitDraft}
-            onChange={(e) => {
-              const cleaned = e.target.value.replace(/[^0-9]/g, '').slice(0, 3);
-              setCustomLimitDraft(cleaned);
-            }}
-            onBlur={() => commitCustomLimit(customLimitDraft)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                commitCustomLimit(customLimitDraft);
-                e.currentTarget.blur();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setCustomLimitDraft(isNumericLimit ? String(activeSessionLimit) : '');
-                e.currentTarget.blur();
-              }
-            }}
-            placeholder="All"
-            aria-label="Custom number of sessions limit for SL sensitivity"
-            className="w-10 bg-transparent text-[11px] font-mono tabular-nums font-bold text-text placeholder:text-dim/60 focus:outline-none text-center"
-          />
-          {appliedSessionLimit !== null && (
+
+          {hasActiveSliceFilter && (
             <button
               type="button"
-              onClick={() => {
-                setSessionLimitVal('AUTO');
-                setCustomLimitDraft('');
-              }}
-              aria-label="Clear custom session limit"
-              className="text-dim hover:text-text p-0.5 rounded cursor-pointer"
+              onClick={handleResetSlice}
+              data-testid="sl-sensitivity-reset-filters"
+              aria-label="Reset SL sensitivity session and strategy filters"
+              className="min-h-[40px] sm:min-h-[32px] px-3 sm:px-2.5 rounded-lg text-xs sm:text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
             >
-              <X size={11} />
+              <RotateCcw size={12} />
+              <span>Reset</span>
             </button>
           )}
         </div>
       )}
 
-      {hasActiveSliceFilter && (
-        <button
-          type="button"
-          onClick={handleResetSlice}
-          data-testid="sl-sensitivity-reset-filters"
-          aria-label="Reset SL sensitivity session and strategy filters"
-          className="min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
-        >
-          <RotateCcw size={11} />
-          <span>Reset</span>
-        </button>
-      )}
-
       <div
         role="group"
         aria-label="Stop loss simulation target mode"
-        className="inline-flex items-center p-0.5 rounded-lg bg-background/65 border border-border/60"
+        className="grid grid-cols-2 sm:inline-flex items-center p-0.5 rounded-lg bg-background/65 border border-border/60 w-full sm:w-auto"
       >
         <Tooltip content="Keeps your R-multiple target (e.g. 2R), so TP price moves closer along with SL. Tests whether tighter stops lift Win Rate and Profit Factor.">
           <button
@@ -293,7 +299,7 @@ export const SlSensitivityPanel = ({
             onClick={() => setSimMode('scaled_tp')}
             aria-pressed={simMode === 'scaled_tp'}
             className={cn(
-              'min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              'w-full sm:w-auto min-h-[36px] sm:min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap text-center',
               simMode === 'scaled_tp'
                 ? 'bg-accent/15 text-accent'
                 : 'text-dim hover:text-text'
@@ -308,7 +314,7 @@ export const SlSensitivityPanel = ({
             onClick={() => setSimMode('fixed_exit')}
             aria-pressed={simMode === 'fixed_exit'}
             className={cn(
-              'min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              'w-full sm:w-auto min-h-[36px] sm:min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap text-center',
               simMode === 'fixed_exit'
                 ? 'bg-accent/15 text-accent'
                 : 'text-dim hover:text-text'
@@ -411,9 +417,9 @@ export const SlSensitivityPanel = ({
 
       {/* Main 2-Column Analytical Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-border/50">
-        {/* Left: Counterfactual SL Scale Table */}
-        <div className="xl:col-span-7 p-4 sm:p-5 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
+        {/* Left: Counterfactual SL Scale Cards (Mobile) + Table (Desktop) */}
+        <div className="xl:col-span-7 p-3.5 sm:p-5 flex flex-col gap-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-dim">
               Counterfactual SL Scaling (Fee-Adjusted)
             </span>
@@ -422,7 +428,121 @@ export const SlSensitivityPanel = ({
             </span>
           </div>
 
-          <div className="overflow-x-auto -mx-1 px-1">
+          {/* Mobile Card Stack: eliminates horizontal table clipping on phones */}
+          <div className="sm:hidden flex flex-col gap-2" data-testid="sl-sensitivity-mobile-cards">
+            {scenarios.map((row) => {
+              const isRecommended =
+                recommendation.favorable && recommendation.recommendedScale === row.scale;
+              const pfUp = !row.isBaseline && row.deltaPfPct > 5;
+              const pfDown = !row.isBaseline && row.deltaPfPct < -5;
+              const avgRUp = !row.isBaseline && row.deltaAvgR > 0.02;
+              const avgRDown = !row.isBaseline && row.deltaAvgR < -0.02;
+
+              return (
+                <div
+                  key={`mobile-${row.scale}`}
+                  className={cn(
+                    'rounded-xl border p-3 flex flex-col gap-2 font-mono tabular-nums',
+                    isRecommended
+                      ? 'bg-green/[0.06] border-green/35'
+                      : row.isBaseline
+                        ? 'bg-background/60 border-border/70'
+                        : 'bg-background/30 border-border/40'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={cn(
+                          'text-sm font-bold',
+                          isRecommended ? 'text-green' : 'text-text'
+                        )}
+                      >
+                        {row.scale.toFixed(row.scale === 0.65 || row.scale === 0.75 || row.scale === 1.25 ? 2 : 1)}× SL
+                      </span>
+                      {row.isBaseline && (
+                        <span className="text-[10px] font-sans font-semibold text-dim bg-surface px-1.5 py-0.5 rounded border border-border/50">
+                          Current
+                        </span>
+                      )}
+                      {isRecommended && (
+                        <span className="text-[10px] font-sans font-semibold text-green inline-flex items-center gap-0.5">
+                          <CheckCircle2 size={11} />
+                          Favorable
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-sans text-right shrink-0">
+                      {row.isBaseline ? (
+                        <span className="text-dim">Baseline</span>
+                      ) : row.scale > 1 ? (
+                        <span className="text-dim">Conservative</span>
+                      ) : (
+                        <span className="font-mono tabular-nums text-dim">
+                          {row.convertedWinnersCount > 0 && (
+                            <span className="text-green">+{row.convertedWinnersCount}W</span>
+                          )}
+                          {row.convertedWinnersCount > 0 && row.clippedWinnersCount > 0 && ' · '}
+                          {row.clippedWinnersCount > 0 && (
+                            <span className="text-amber">-{row.clippedWinnersCount} clip</span>
+                          )}
+                          {row.convertedWinnersCount === 0 && row.clippedWinnersCount === 0 && '0 shift'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 border-t border-border/30 text-xs">
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-[10px] font-sans text-dim">Win Rate</span>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-text font-semibold">{row.winRate.toFixed(1)}%</span>
+                        {!row.isBaseline && (
+                          <span
+                            className={cn(
+                              'text-[10.5px]',
+                              row.deltaWinRate > 0.5 ? 'text-green' : row.deltaWinRate < -0.5 ? 'text-red' : 'text-dim'
+                            )}
+                          >
+                            {fmtDelta(row.deltaWinRate, '%', 1)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col min-w-0 text-right">
+                      <span className="text-[10px] font-sans text-dim">Profit Factor</span>
+                      <div className="flex items-baseline justify-end gap-1.5">
+                        <span className={cn('font-semibold', pfUp ? 'text-green' : pfDown ? 'text-red' : 'text-text')}>
+                          {row.profitFactor.toFixed(2)}
+                        </span>
+                        {!row.isBaseline && (
+                          <span className={cn('text-[10.5px]', pfUp ? 'text-green' : pfDown ? 'text-red' : 'text-dim')}>
+                            {fmtDelta(row.deltaPfPct, '%', 0)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-[10px] font-sans text-dim">Net Avg R</span>
+                      <span className={cn('font-semibold', avgRUp ? 'text-green' : avgRDown ? 'text-red' : 'text-text')}>
+                        {row.avgR >= 0 ? '+' : ''}
+                        {row.avgR.toFixed(2)}R
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col min-w-0 text-right">
+                      <span className="text-[10px] font-sans text-dim">Fee Drag</span>
+                      <span className="text-dim font-medium">{row.feeDragR.toFixed(2)}R</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden sm:block overflow-x-auto -mx-1 px-1">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-border/50 text-[10.5px] font-semibold text-dim">
@@ -587,10 +707,10 @@ export const SlSensitivityPanel = ({
         </div>
 
         {/* Right: Trade Duration vs. Profit Factor */}
-        <div className="xl:col-span-5 p-4 sm:p-5 flex flex-col gap-3.5">
-          <div className="flex items-center justify-between gap-2">
+        <div className="xl:col-span-5 p-3.5 sm:p-5 flex flex-col gap-3.5 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-dim inline-flex items-center gap-1.5">
-              <Clock size={12} className="text-accent" />
+              <Clock size={12} className="text-accent shrink-0" />
               Hold Length vs. Profit Factor
             </span>
             <span className="text-[11px] font-mono tabular-nums text-dim">
@@ -599,24 +719,24 @@ export const SlSensitivityPanel = ({
           </div>
 
           {/* Compact Median Win vs. Median Loss Hold Strip */}
-          <div className="grid grid-cols-3 gap-2 py-2 border-y border-border/40 font-mono tabular-nums">
-            <div className="flex flex-col">
-              <span className="text-[10px] font-sans text-dim">Median Win Hold</span>
-              <span className="text-xs font-bold text-green mt-0.5">
+          <div className="grid grid-cols-3 gap-2 py-2.5 border-y border-border/40 font-mono tabular-nums">
+            <div className="flex flex-col min-w-0">
+              <span className="text-[10px] font-sans text-dim truncate">Med. Win Hold</span>
+              <span className="text-xs font-bold text-green mt-0.5 truncate">
                 {formatHoldDuration(baseline.medianWinDurationMs)}
               </span>
             </div>
-            <div className="flex flex-col">
-              <span className="text-[10px] font-sans text-dim">Median Loss Hold</span>
-              <span className="text-xs font-bold text-red mt-0.5">
+            <div className="flex flex-col min-w-0">
+              <span className="text-[10px] font-sans text-dim truncate">Med. Loss Hold</span>
+              <span className="text-xs font-bold text-red mt-0.5 truncate">
                 {formatHoldDuration(baseline.medianLossDurationMs)}
               </span>
             </div>
-            <div className="flex flex-col text-right">
-              <span className="text-[10px] font-sans text-dim">
-                {baseline.avgTimeToMfeMs !== null ? 'Avg Time → MFE' : 'Avg MFE'}
+            <div className="flex flex-col text-right min-w-0">
+              <span className="text-[10px] font-sans text-dim truncate">
+                {baseline.avgTimeToMfeMs !== null ? 'Time → MFE' : 'Avg MFE'}
               </span>
-              <span className="text-xs font-bold text-text mt-0.5">
+              <span className="text-xs font-bold text-text mt-0.5 truncate">
                 {baseline.avgTimeToMfeMs !== null
                   ? formatHoldDuration(baseline.avgTimeToMfeMs)
                   : `+${baseline.avgMfeR.toFixed(2)}R`}

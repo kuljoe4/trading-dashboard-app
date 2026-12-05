@@ -372,14 +372,29 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
     tradingSessionService.setDashboardCount(dashCount);
   };
 
+  let wsBroadcastSeq = 0;
+  let lastWsServerTs = 0;
+  const EPHEMERAL_BACKPRESSURE_BYTES = 64 * 1024;
+  const nextServerStamp = () => {
+    const now = Date.now();
+    lastWsServerTs = now >= lastWsServerTs ? now : lastWsServerTs;
+    wsBroadcastSeq += 1;
+    return { _serverTs: lastWsServerTs, _seq: wsBroadcastSeq };
+  };
+
   sessionService.setBroadcaster((data: any) => {
     const isString = typeof data === "string";
     let basePayload: any;
-    let cachedJson: string | null = isString ? (data as string) : null;
+    let cachedJson: string | null = null;
+    const stamp = nextServerStamp();
 
     const getPayload = () => {
       if (!basePayload) {
-        basePayload = isString ? JSON.parse(data as string) : data;
+        const parsed = isString ? JSON.parse(data as string) : data;
+        basePayload =
+          parsed && typeof parsed === "object"
+            ? { ...parsed, _serverTs: parsed._serverTs ?? stamp._serverTs, _seq: parsed._seq ?? stamp._seq }
+            : parsed;
       }
       return basePayload;
     };
@@ -388,20 +403,25 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
       if (client.readyState !== client.OPEN) return;
 
       const payload = getPayload();
+      const isEphemeral =
+        payload.type === "tick" ||
+        payload.type === "scanner" ||
+        payload.type === "log";
 
       // Optimization: Skip ticks, scanner, and logs for inactive (background) clients to save network egress
-      if (
-        client.isActive === false &&
-        (payload.type === "tick" ||
-          payload.type === "scanner" ||
-          payload.type === "log")
-      ) {
+      if (client.isActive === false && isEphemeral) {
+        return;
+      }
+
+      // Mobile Freeze Protection: Drop ephemeral frames if socket TCP send buffer is backed up
+      // (prevents Android frozen tabs from accumulating stale frame queues that replay rapidly on resume)
+      if (isEphemeral && typeof client.bufferedAmount === "number" && client.bufferedAmount > EPHEMERAL_BACKPRESSURE_BYTES) {
         return;
       }
 
       if (payload.type === "tick") {
         const tick = engineBroadcaster.getFidelityTick(payload, client);
-        client.send(JSON.stringify(tick));
+        client.send(JSON.stringify({ ...tick, _serverTs: payload._serverTs, _seq: payload._seq }));
         return;
       }
 
@@ -566,6 +586,7 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
             socket.send(JSON.stringify({
               type: "status",
               ...status,
+              ...nextServerStamp(),
               _forced: true
             }));
           }
@@ -577,12 +598,19 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
           if (wasActive !== socket.isActive) {
             updateMonitoringSuppression();
           }
-          // If becoming active again, send full status to sync state
-          if (!wasActive && socket.isActive) {
+          // Send authoritative status when becoming active OR when mobile client requests explicit resync
+          // (Android Chrome can freeze a tab before set_active:false flushes, leaving wasActive === true)
+          const resumeSeq =
+            typeof data.resumeSeq === "number" && Number.isFinite(data.resumeSeq)
+              ? data.resumeSeq
+              : undefined;
+          if (socket.isActive && (!wasActive || data.resync === true || resumeSeq !== undefined)) {
             socket.send(
               JSON.stringify({
                 type: "status",
                 ...(await sessionService.getStatus(false)),
+                ...nextServerStamp(),
+                ...(resumeSeq !== undefined ? { _resumeSeq: resumeSeq } : {}),
               }),
             );
           }
@@ -606,7 +634,11 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
     });
 
     socket.send(
-      JSON.stringify({ type: "status", ...(await sessionService.getStatus(true)) }),
+      JSON.stringify({
+        type: "status",
+        ...(await sessionService.getStatus(true)),
+        ...nextServerStamp(),
+      }),
     );
   });
 

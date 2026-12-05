@@ -49,6 +49,9 @@ import {
   TAB_SECTION_DEFAULTS,
   loadPersistedSectionOrders,
   savePersistedSectionOrders,
+  areSectionOrderMapsEqual,
+  reconcileSectionOrdersWithServer,
+  createDebouncedSectionOrderSaver,
 } from '../utils/configSectionOrder.js'
 import {
   STRATEGY_NAME_CHAR_LIMITS,
@@ -4304,23 +4307,68 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, []);
 
   const [sectionOrderMap, setSectionOrderMap] = useState(() => loadPersistedSectionOrders());
+  const sectionOrderMapRef = useRef(sectionOrderMap);
+  sectionOrderMapRef.current = sectionOrderMap;
+  const sectionOrderVersionRef = useRef(0);
+  const sectionOrderSaver = useMemo(
+    () => createDebouncedSectionOrderSaver({
+      savePrefs: (prefs) => settingsAPI.updateUiPreferences(prefs),
+      debounceMs: 250,
+    }),
+    []
+  );
+
+  useEffect(() => {
+    let active = true;
+    reconcileSectionOrdersWithServer({
+      localOrderMap: sectionOrderMapRef.current,
+      fetchPrefs: () => settingsAPI.getUiPreferences(),
+      savePrefs: (prefs) => settingsAPI.updateUiPreferences(prefs),
+      getVersion: () => sectionOrderVersionRef.current,
+    }).then((result) => {
+      if (!active || result?.status !== 'hydrated') return;
+      if (!areSectionOrderMapsEqual(sectionOrderMapRef.current, result.orderMap)) {
+        sectionOrderMapRef.current = result.orderMap;
+        setSectionOrderMap(result.orderMap);
+      }
+    });
+
+    const handlePageHide = () => {
+      sectionOrderSaver.flush();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide);
+    }
+
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
+      sectionOrderSaver.flush();
+    };
+  }, [sectionOrderSaver]);
 
   const handleReorderTabSections = React.useCallback((tabId, nextOrder) => {
-    setSectionOrderMap((prev) => {
-      const updated = { ...prev, [tabId]: nextOrder };
-      return savePersistedSectionOrders(updated);
-    });
-  }, []);
+    sectionOrderVersionRef.current += 1;
+    const updated = { ...sectionOrderMapRef.current, [tabId]: nextOrder };
+    const normalized = savePersistedSectionOrders(updated);
+    sectionOrderMapRef.current = normalized;
+    setSectionOrderMap(normalized);
+    sectionOrderSaver.schedule(normalized);
+  }, [sectionOrderSaver]);
 
   const handleResetTabSections = React.useCallback((tabId) => {
-    setSectionOrderMap((prev) => {
-      const updated = {
-        ...prev,
-        [tabId]: TAB_SECTION_DEFAULTS[tabId] || prev[tabId] || [],
-      };
-      return savePersistedSectionOrders(updated);
-    });
-  }, []);
+    sectionOrderVersionRef.current += 1;
+    const updated = {
+      ...sectionOrderMapRef.current,
+      [tabId]: TAB_SECTION_DEFAULTS[tabId] || sectionOrderMapRef.current[tabId] || [],
+    };
+    const normalized = savePersistedSectionOrders(updated);
+    sectionOrderMapRef.current = normalized;
+    setSectionOrderMap(normalized);
+    sectionOrderSaver.flush(normalized);
+  }, [sectionOrderSaver]);
 
   const handleSectionInteract = React.useCallback((sectionId) => {
     if (!sectionId) return;

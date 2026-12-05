@@ -588,6 +588,86 @@ function accumulateTradeIntoBucket(bucket, pnl, rrVal, exitMs) {
   }
 }
 
+export function formatTradesPerDay(rate) {
+  if (rate == null || rate === '') return '—';
+  const n = Number(rate);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n === 0) return '0/d';
+  if (n >= 10) return `${n.toFixed(0)}/d`;
+  return `${n.toFixed(1)}/d`;
+}
+
+export function computeTradeRateComparison(priorTradesPerDay, postTradesPerDay) {
+  if (priorTradesPerDay == null || priorTradesPerDay === '' || postTradesPerDay == null || postTradesPerDay === '') {
+    return {
+      delta: null,
+      deltaPct: null,
+      direction: null,
+      label: null,
+      shortLabel: null,
+    };
+  }
+  const prior = Number(priorTradesPerDay);
+  const post = Number(postTradesPerDay);
+  if (!Number.isFinite(prior) || !Number.isFinite(post)) {
+    return {
+      delta: null,
+      deltaPct: null,
+      direction: null,
+      label: null,
+      shortLabel: null,
+    };
+  }
+
+  const delta = post - prior;
+  if (prior <= 0) {
+    if (post > 0) {
+      return {
+        delta,
+        deltaPct: null,
+        direction: 'increased',
+        label: 'Increased',
+        shortLabel: '↑ Active',
+      };
+    }
+    return {
+      delta: 0,
+      deltaPct: 0,
+      direction: 'steady',
+      label: 'Steady',
+      shortLabel: '≈ Steady',
+    };
+  }
+
+  const deltaPct = ((post - prior) / prior) * 100;
+  const absPct = Math.round(Math.abs(deltaPct));
+  if (deltaPct >= 5) {
+    return {
+      delta,
+      deltaPct,
+      direction: 'increased',
+      label: `Increased +${absPct}%`,
+      shortLabel: `↑ +${absPct}%`,
+    };
+  }
+  if (deltaPct <= -5) {
+    return {
+      delta,
+      deltaPct,
+      direction: 'reduced',
+      label: `Reduced -${absPct}%`,
+      shortLabel: `↓ -${absPct}%`,
+    };
+  }
+  return {
+    delta,
+    deltaPct,
+    direction: 'steady',
+    label: 'Steady',
+    shortLabel: '≈ Steady',
+  };
+}
+
 function finalizeBucketOutcome(bucket, durationMs) {
   const tradesCount = bucket?.tradesCount || 0;
   const wins = bucket?.wins || 0;
@@ -605,6 +685,12 @@ function finalizeBucketOutcome(bucket, durationMs) {
   const durDays = Number.isFinite(durationMs) && durationMs > 0 ? durationMs / MS_DAY : 0;
   const effectiveDays = Math.max(durDays, 1 / 24);
   const pnlPerDay = tradesCount > 0 ? netPnl / effectiveDays : null;
+  const tradesPerDay =
+    tradesCount > 0 && Number.isFinite(durationMs) && durationMs > 0
+      ? tradesCount / effectiveDays
+      : tradesCount === 0 && Number.isFinite(durationMs) && durationMs >= 3600_000
+        ? 0
+        : null;
 
   return {
     tradesCount,
@@ -616,6 +702,7 @@ function finalizeBucketOutcome(bucket, durationMs) {
     profitFactor,
     avgR,
     pnlPerDay,
+    tradesPerDay,
     durationMs: Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : null,
     durationLabel: Number.isFinite(durationMs) && durationMs >= 0 ? formatDurationCompact(durationMs) : null,
   };
@@ -731,6 +818,7 @@ export function buildPromotionTimelineModel({
 
     if (baselineStartMs !== null) {
       const baseDurMs = Math.max(0, firstEvent.timestamp - baselineStartMs);
+      const baseEffDays = Math.max(baseDurMs / MS_DAY, 1 / 24);
       segments.push({
         id: `baseline-${key}`,
         kind: 'baseline',
@@ -745,6 +833,7 @@ export function buildPromotionTimelineModel({
         durationMs: baseDurMs,
         durationLabel: formatDurationCompact(baseDurMs),
         tradesCount: pre.tradesCount,
+        tradesPerDay: pre.tradesCount > 0 && baseDurMs > 0 ? pre.tradesCount / baseEffDays : null,
         netPnl: pre.netPnl,
         isCurrent: false,
       });
@@ -789,6 +878,8 @@ export function buildPromotionTimelineModel({
       const postOutcome = finalizeBucketOutcome(rawPostBucket, tierDurationMs);
       const priorOutcome = finalizeBucketOutcome(rawPriorBucket, prevTierDurationMs);
 
+      const rateComp = computeTradeRateComparison(priorOutcome.tradesPerDay, postOutcome.tradesPerDay);
+
       const deltas = {
         winRateDelta:
           postOutcome.winRate !== null && priorOutcome.winRate !== null
@@ -809,6 +900,11 @@ export function buildPromotionTimelineModel({
           postOutcome.pnlPerDay !== null && priorOutcome.pnlPerDay !== null
             ? postOutcome.pnlPerDay - priorOutcome.pnlPerDay
             : null,
+        tradeRateDelta: rateComp.delta,
+        tradeRateDeltaPct: rateComp.deltaPct,
+        tradeRateDirection: rateComp.direction,
+        tradeRateLabel: rateComp.label,
+        tradeRateShortLabel: rateComp.shortLabel,
       };
 
       const cumulativeScale =
@@ -866,6 +962,7 @@ export function buildPromotionTimelineModel({
         durationMs: tierDurationMs,
         durationLabel: formatDurationCompact(tierDurationMs),
         tradesCount: postOutcome.tradesCount,
+        tradesPerDay: postOutcome.tradesPerDay,
         netPnl: postOutcome.netPnl,
         isCurrent: isCurrentTier,
       });

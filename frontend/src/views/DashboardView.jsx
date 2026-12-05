@@ -2222,7 +2222,10 @@ export function DashboardView({ initialStrategy }) {
 
         <div
           data-switch-alert-row
-          className="flex items-center gap-2 mb-1.5 sm:mb-2 min-w-0 w-full empty:hidden"
+          className={cn(
+            "flex items-center gap-2 mb-1.5 sm:mb-2 min-w-0 w-full empty:hidden",
+            selectedEngine && "min-h-[30px]"
+          )}
         >
           {selectedEngine && (
             <EngineSwitch running={sessionActive ? true : initialStatusLoaded ? false : null} />
@@ -2337,10 +2340,10 @@ export function DashboardView({ initialStrategy }) {
                 const udsTimeAgo = lastUdsBalanceTs ? formatTimeAgo(lastUdsBalanceTs) : null;
 
                 return (
-                  <div className="flex flex-col gap-1 pt-1.5 mt-1 border-t border-border/35 text-[10px] font-mono">
-                    {lastTrade && (
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-                        <span className="text-dim">Last Trade</span>
+                  <div className="flex flex-col gap-1 pt-1.5 mt-1 border-t border-border/35 text-[10px] font-mono tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 min-h-[16px]">
+                      <span className="text-dim">Last Trade</span>
+                      {lastTrade ? (
                         <span className="inline-flex items-center gap-1 flex-wrap justify-end">
                           {Number(lastTrade.pnl || 0) >= 0 ? <TrendingUp size={10} className="text-green shrink-0" /> : <TrendingDown size={10} className="text-red shrink-0" />}
                           <span className={cn("font-semibold", pnlClass(lastTrade.pnl))}>
@@ -2348,32 +2351,32 @@ export function DashboardView({ initialStrategy }) {
                           </span>
                           {tradeTimeAgo && <span className="text-dim text-[9px]">· {tradeTimeAgo}</span>}
                         </span>
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                      ) : (
+                        <span className="text-dim/70 font-semibold">—</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 min-h-[16px]">
                       <span className="text-dim">Starting</span>
                       <span className="text-text/90 font-semibold">${startBal.toLocaleString()}</span>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 min-h-[16px]">
                       <span className="text-dim">Funding</span>
                       <span className={netFunding > 0 ? "text-red/90 font-semibold" : "text-green/90 font-semibold"}>
                         {fmtUSD(-netFunding)} ({fundPct.toFixed(2)}%)
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 min-h-[16px]">
                       <span className="text-dim">Fees</span>
                       <span className="text-red/90 font-semibold">
                         {fmtUSD(-netComm)} ({commPct.toFixed(2)}%)
                       </span>
                     </div>
-                    {(lastUdsBalanceReason || lastUdsBalanceTs) && (
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-                        <span className="text-dim">Sync</span>
-                        <span className="text-accent font-semibold">
-                          {lastUdsBalanceReason || 'STREAM'}{udsTimeAgo ? ` (${udsTimeAgo})` : ''}
-                        </span>
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 min-h-[16px]">
+                      <span className="text-dim">Sync</span>
+                      <span className="text-accent font-semibold">
+                        {lastUdsBalanceReason || 'STREAM'}{udsTimeAgo ? ` (${udsTimeAgo})` : ''}
+                      </span>
+                    </div>
                   </div>
                 );
               })() : null}

@@ -313,3 +313,127 @@ describe('SettingsController: defense-in-depth DTO whitelist validation', () => 
     await expect(controller.updateKeys(invalidDto, req)).rejects.toThrow(BadRequestException);
   });
 });
+
+describe('SettingsController: UI preferences (ConfigModal section order) persistence', () => {
+  let controller: SettingsController;
+  let repo: any;
+
+  const mockRepo = {
+    findOne: jest.fn(),
+    create: jest.fn((data: any) => ({ ...data })),
+    save: jest.fn(async (entity: any) => entity),
+  };
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [SettingsController],
+      providers: [
+        {
+          provide: getRepositoryToken(SettingsEntity),
+          useValue: mockRepo,
+        },
+        {
+          provide: AuditLogService,
+          useValue: { log: jest.fn() },
+        },
+        {
+          provide: BinanceClientFactory,
+          useValue: { createClient: jest.fn() },
+        },
+        {
+          provide: ConfigService,
+          useValue: { get: jest.fn() },
+        },
+      ],
+    }).compile();
+
+    controller = module.get<SettingsController>(SettingsController);
+    repo = module.get(getRepositoryToken(SettingsEntity));
+  });
+
+  it('returns null config_section_order when no preferences are stored and selects only non-secret columns', async () => {
+    repo.findOne.mockResolvedValue(null);
+
+    const res = await controller.getUiPreferences();
+    expect(res).toEqual({ config_section_order: null });
+    expect(repo.findOne).toHaveBeenCalledWith({
+      where: { id: 'default' },
+      select: ['id', 'ui_preferences'],
+    });
+  });
+
+  it('saves normalized config_section_order to Settings.ui_preferences and reads it back identically', async () => {
+    const storedRow: any = { id: 'default', ui_preferences: { future_flag: true } };
+    repo.findOne.mockResolvedValue(storedRow);
+
+    const req = { ip: '127.0.0.1', headers: {} } as any;
+    const saveRes = await controller.updateUiPreferences(
+      {
+        config_section_order: {
+          summary: ['summary_risk', 'summary_entry', 'summary_risk', 'unknown_legacy_id'],
+          risk: ['risk_tp', 'risk_sl'],
+        },
+      },
+      req,
+    );
+
+    expect(saveRes.status).toBe('saved');
+    expect(saveRes.config_section_order?.summary).toEqual([
+      'summary_risk',
+      'summary_entry',
+      'summary_env',
+      'summary_scan',
+      'summary_exit',
+    ]);
+    expect(saveRes.config_section_order?.risk).toEqual([
+      'risk_tp',
+      'risk_sl',
+      'risk_guards',
+      'risk_martingale',
+      'risk_temporal',
+    ]);
+    // Preserves unrelated future preference keys
+    expect(storedRow.ui_preferences.future_flag).toBe(true);
+    expect(repo.save).toHaveBeenCalledWith(storedRow);
+
+    const readRes = await controller.getUiPreferences();
+    expect(readRes.config_section_order).toEqual(saveRes.config_section_order);
+  });
+
+  it('rejects unknown top-level properties, unknown tab keys, prototype-polluting keys, and oversized arrays', async () => {
+    const req = { ip: '127.0.0.1', headers: {} } as any;
+
+    await expect(
+      controller.updateUiPreferences({ extra_field: 'nope' } as any, req),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      controller.updateUiPreferences(
+        { config_section_order: { unknown_tab: ['summary_env'] } } as any,
+        req,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    const protoPayload = JSON.parse('{"config_section_order":{"__proto__":["summary_env"]}}');
+    await expect(
+      controller.updateUiPreferences(protoPayload, req),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      controller.updateUiPreferences(
+        { config_section_order: { env: Array(20).fill('adv_env') } },
+        req,
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('throttles updateUiPreferences when rate limit is exceeded', async () => {
+    jest.spyOn(throttle, 'isAuthRateLimited').mockReturnValueOnce(true);
+    const req = { ip: '127.0.0.1', headers: {} } as any;
+    await expect(
+      controller.updateUiPreferences({ config_section_order: { env: ['adv_capital', 'adv_env'] } }, req),
+    ).rejects.toThrow(HttpException);
+  });
+});

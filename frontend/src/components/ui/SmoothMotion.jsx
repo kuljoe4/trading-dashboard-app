@@ -76,7 +76,8 @@ export const SmoothHeightContainer = ({
   const prefersReduced = useReducedMotion();
   const contentRef = useRef(null);
   const [measuredHeight, setMeasuredHeight] = useState('auto');
-  const hasMeasuredRef = useRef(false);
+  const [readyToAnimate, setReadyToAnimate] = useState(false);
+  const lastWakeupTsRef = useRef(0);
 
   const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -84,34 +85,63 @@ export const SmoothHeightContainer = ({
     const el = contentRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return undefined;
 
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        lastWakeupTsRef.current = Date.now();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+      document.addEventListener('resume', handleVisibility);
+    }
+
     const updateHeight = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const next = el.getBoundingClientRect().height;
       if (Number.isFinite(next) && next >= 0) {
         setMeasuredHeight((prev) => {
           if (typeof prev === 'number' && Math.abs(prev - next) < 0.5) return prev;
           return next;
         });
-        hasMeasuredRef.current = true;
       }
     };
 
     updateHeight();
+    let rafId = null;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        setReadyToAnimate(true);
+      });
+    } else {
+      setReadyToAnimate(true);
+    }
 
     const observer = new ResizeObserver(updateHeight);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+        document.removeEventListener('resume', handleVisibility);
+      }
+    };
   }, []);
 
   if (prefersReduced) {
     return <div className={className}>{children}</div>;
   }
 
+  const suppressResumeAnim = Date.now() - lastWakeupTsRef.current < 650;
+
   return (
     <motion.div
       animate={{ height: measuredHeight }}
       initial={false}
       transition={
-        hasMeasuredRef.current
+        readyToAnimate && !suppressResumeAnim
           ? { height: { duration, ease: MOTION_EASE.glide } }
           : { duration: 0 }
       }

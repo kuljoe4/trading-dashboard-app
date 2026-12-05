@@ -127,3 +127,118 @@ export function isCustomSectionOrder(tabId, order, defaults = TAB_SECTION_DEFAUL
   }
   return false;
 }
+
+export function hasAnyCustomSectionOrder(orderMap) {
+  const normalized = normalizeSectionOrderMap(orderMap);
+  for (const [tabId, defaults] of Object.entries(TAB_SECTION_DEFAULTS)) {
+    if (isCustomSectionOrder(tabId, normalized[tabId], defaults)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function areSectionOrderMapsEqual(a, b) {
+  const normA = normalizeSectionOrderMap(a);
+  const normB = normalizeSectionOrderMap(b);
+  for (const tabId of Object.keys(TAB_SECTION_DEFAULTS)) {
+    const listA = normA[tabId];
+    const listB = normB[tabId];
+    if (listA.length !== listB.length) return false;
+    for (let i = 0; i < listA.length; i += 1) {
+      if (listA[i] !== listB[i]) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Reconcile persisted ConfigModal section orders with the backend settings store.
+ * - If the server has a saved order and the user hasn't dragged while fetching, hydrate state + localStorage.
+ * - If the server has no saved order yet (null) but localStorage already has a custom order,
+ *   automatically backfill the local order to the server so it survives future redeploys/restarts.
+ */
+export async function reconcileSectionOrdersWithServer({
+  localOrderMap,
+  fetchPrefs,
+  savePrefs,
+  storage = typeof localStorage !== 'undefined' ? localStorage : null,
+  getVersion = () => 0,
+}) {
+  const startVersion = getVersion();
+  const normalizedLocal = normalizeSectionOrderMap(localOrderMap);
+
+  try {
+    const res = await fetchPrefs();
+    if (getVersion() !== startVersion) {
+      return { status: 'stale', orderMap: normalizedLocal };
+    }
+
+    const payload = res?.data ?? res;
+    const serverOrder = payload?.config_section_order;
+
+    if (serverOrder && typeof serverOrder === 'object' && !Array.isArray(serverOrder)) {
+      const normalizedServer = savePersistedSectionOrders(serverOrder, storage);
+      return { status: 'hydrated', orderMap: normalizedServer };
+    }
+
+    if (hasAnyCustomSectionOrder(normalizedLocal) && typeof savePrefs === 'function') {
+      try {
+        await savePrefs({ config_section_order: normalizedLocal });
+      } catch {
+        // Non-fatal: localStorage still retains the order until the next sync opportunity
+      }
+      return { status: 'backfilled', orderMap: normalizedLocal };
+    }
+
+    return { status: 'default', orderMap: normalizedLocal };
+  } catch {
+    return { status: 'error', orderMap: normalizedLocal };
+  }
+}
+
+/**
+ * Debounced writer that coalesces rapid drag-reorder swaps into a single backend save,
+ * with an explicit flush() for immediate saves (e.g. Reset order, modal close, or pagehide).
+ */
+export function createDebouncedSectionOrderSaver({ savePrefs, debounceMs = 250 }) {
+  let timerId = null;
+  let pendingOrderMap = null;
+
+  const flush = (overrideOrderMap) => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    const target = overrideOrderMap !== undefined
+      ? normalizeSectionOrderMap(overrideOrderMap)
+      : pendingOrderMap;
+    pendingOrderMap = null;
+    if (!target || typeof savePrefs !== 'function') return null;
+    try {
+      return Promise.resolve(savePrefs({ config_section_order: target })).catch(() => {});
+    } catch {
+      return null;
+    }
+  };
+
+  const schedule = (orderMap) => {
+    pendingOrderMap = normalizeSectionOrderMap(orderMap);
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+    timerId = setTimeout(() => {
+      flush();
+    }, debounceMs);
+  };
+
+  const cancel = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    pendingOrderMap = null;
+  };
+
+  return { schedule, flush, cancel };
+}

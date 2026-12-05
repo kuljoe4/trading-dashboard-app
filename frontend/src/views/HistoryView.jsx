@@ -161,22 +161,22 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.98, y: 4 }}
                 transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
-                className="bg-surface border border-border rounded-t-3xl rounded-b-none md:rounded-2xl p-5 md:p-6 shadow-2xl overflow-hidden max-h-[85vh] flex flex-col focus-visible:ring-2 focus-visible:ring-accent"
+                className="bg-surface border border-border rounded-t-3xl rounded-b-none md:rounded-2xl p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:p-5 md:p-6 shadow-2xl overflow-hidden max-h-[85dvh] flex flex-col focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {/* Header */}
-                <div className="flex justify-between items-start mb-4 pb-3 border-b border-border/10">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent">
+                <div className="flex justify-between items-start mb-4 pb-3 border-b border-border/10 gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0">
                       <Info size={18} />
                     </div>
-                    <div>
-                      <Dialog.Title className="text-sm font-black uppercase tracking-tight text-text">Session Details</Dialog.Title>
-                      <Dialog.Description className="text-[10px] text-dim font-bold uppercase tracking-widest mt-0.5">Technical lifecycle & metrics</Dialog.Description>
+                    <div className="min-w-0">
+                      <Dialog.Title className="text-sm font-black uppercase tracking-tight text-text truncate">Session Details</Dialog.Title>
+                      <Dialog.Description className="text-[10px] text-dim font-bold uppercase tracking-widest mt-0.5 truncate">Technical lifecycle &amp; metrics</Dialog.Description>
                     </div>
                   </div>
                   <Tooltip content="Close">
                     <Dialog.Close asChild>
-                      <button type="button" className="text-dim hover:text-text p-1.5 hover:bg-white/5 rounded-lg transition-[background-color,color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer" aria-label="Close dialog">
+                      <button type="button" className="min-h-[40px] min-w-[40px] sm:min-h-[34px] sm:min-w-[34px] flex items-center justify-center text-dim hover:text-text p-2 sm:p-1.5 hover:bg-white/5 rounded-lg transition-[background-color,color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer shrink-0" aria-label="Close dialog">
                         <X size={16} />
                       </button>
                     </Dialog.Close>
@@ -184,18 +184,18 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                 </div>
 
                 {/* Body Content - Scrollable */}
-                <div className="flex-1 overflow-y-auto flex flex-col gap-4 pr-1.5 no-scrollbar">
+                <div className="flex-1 overflow-y-auto flex flex-col gap-4 pr-1 no-scrollbar">
                   {/* Performance Summary Card (Win Rate & Profit Factor) */}
-                  <div className="bg-background/40 border border-border/40 rounded-xl p-4 grid grid-cols-2 gap-4">
+                  <div className="bg-background/40 border border-border/40 rounded-xl p-3.5 sm:p-4 grid grid-cols-2 gap-4 font-mono tabular-nums">
                     <div className="flex flex-col gap-0.5">
-                      <span className="text-[8px] text-dim font-black uppercase tracking-widest">Win Rate</span>
-                      <span className="text-xs font-black font-mono text-text">
-                        {winRate.toFixed(1)}% <span className="text-[9px] text-dim/70 font-normal">({winCount}W / {lossCount}L)</span>
+                      <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-wider">Win Rate</span>
+                      <span className="text-xs sm:text-sm font-black text-text">
+                        {winRate.toFixed(1)}% <span className="text-[10px] text-dim/75 font-normal">({winCount}W / {lossCount}L)</span>
                       </span>
                     </div>
                     <div className="flex flex-col gap-0.5 items-end text-right">
-                      <span className="text-[8px] text-dim font-black uppercase tracking-widest">Profit Factor</span>
-                      <span className={cn("text-xs font-black font-mono", profitFactor >= 1.0 ? "text-green" : "text-amber")}>
+                      <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-wider">Profit Factor</span>
+                      <span className={cn("text-xs sm:text-sm font-black", profitFactor >= 1.0 ? "text-green" : "text-amber")}>
                         {profitFactor.toFixed(2)} PF
                       </span>
                     </div>
@@ -485,25 +485,25 @@ const TradeItem = React.memo(({ trade, session = {}, showStrategy = true, onInsp
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2 text-dim">
-              <span className="text-[9px] font-bold font-mono tracking-tighter">{new Date(trade.entry_ts || trade.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-              <span className="text-[9px] opacity-20">|</span>
+            <div className="flex items-center gap-2 text-dim font-mono tabular-nums">
+              <span className="text-[10px] font-bold tracking-tight">{new Date(trade.entry_ts || trade.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+              <span className="text-[10px] opacity-25">|</span>
               <Tooltip content={
                 <div className="flex flex-col gap-1 text-[10px]">
                   <div>Entry: {new Date(trade.entry_ts || trade.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</div>
                   <div>Exit: {trade.exit_ts ? new Date(trade.exit_ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Open'}</div>
                 </div>
               }>
-                <span className="text-[9px] font-bold font-mono flex items-center gap-1 cursor-help">
+                <span className="text-[10px] font-bold flex items-center gap-1 cursor-help">
                   <Clock size={10} /> {durationStr}
                 </span>
               </Tooltip>
             </div>
           </div>
 
-          <div className="flex flex-col items-end shrink-0">
+          <div className="flex flex-col items-end shrink-0 font-mono tabular-nums">
             <div className="flex items-center gap-1.5 whitespace-nowrap">
-              <span className={cn("text-base font-black font-mono tracking-tighter", pnlClass(pnl))}>
+              <span className={cn("text-base font-black tracking-tighter", pnlClass(pnl))}>
                 {fmtUSD(pnl)}
               </span>
             </div>
@@ -514,7 +514,7 @@ const TradeItem = React.memo(({ trade, session = {}, showStrategy = true, onInsp
                    <div className="flex justify-between gap-4"><span>Funding:</span> <span className={trade.funding_fee > 0 ? 'text-red/70' : 'text-green/70'}>{fmtUSD(-(trade.funding_fee || 0))}</span></div>
                 </div>
               }>
-                <span className="text-[8px] text-dim/40 font-bold font-mono cursor-help border-b border-dotted border-dim/10 mt-0.5">
+                <span className="text-[9.5px] text-dim/60 font-bold cursor-help border-b border-dotted border-dim/20 mt-0.5">
                   {fmtUSD(-(safeNum(trade.realized_fee) + safeNum(trade.funding_fee)))}
                 </span>
               </Tooltip>
@@ -522,41 +522,41 @@ const TradeItem = React.memo(({ trade, session = {}, showStrategy = true, onInsp
           </div>
         </div>
 
-        <div className="grid grid-cols-3 sm:grid-cols-7 gap-y-2.5 gap-x-3.5 pt-2.5 border-t border-border/10">
-          <div className="flex flex-col items-start min-w-0 col-span-2 sm:col-span-1">
-            <span className="text-[7px] text-dim font-black uppercase tracking-widest mb-0.5">Execution</span>
-            <span className="text-[9px] font-black text-text/70 font-mono truncate w-full">{price(trade.entry_price)} → {price(trade.exit_price)}</span>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-y-2.5 gap-x-3 pt-2.5 border-t border-border/15 font-mono tabular-nums">
+          <div className="flex flex-col items-start min-w-0 col-span-2 sm:col-span-2 lg:col-span-1">
+            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Execution</span>
+            <span className="text-[11px] font-bold text-text/85 truncate w-full">{price(trade.entry_price)} → {price(trade.exit_price)}</span>
           </div>
-          <div className="flex flex-col items-start min-w-0 col-span-1 sm:col-span-1">
-            <span className="text-[7px] text-dim font-black uppercase tracking-widest mb-0.5">Quantity</span>
-            <span className="text-[9px] font-black text-text/70 font-mono truncate w-full">{Number(trade.qty || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+          <div className="flex flex-col items-start min-w-0">
+            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Quantity</span>
+            <span className="text-[11px] font-bold text-text/85 truncate w-full">{Number(trade.qty || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
           </div>
-          <div className="flex flex-col items-start min-w-0 col-span-1 sm:col-span-1">
-            <span className="text-[7px] text-dim font-black uppercase tracking-widest mb-0.5">Peak</span>
-            <span className="text-[9px] font-black text-accent font-mono truncate w-full">+{Number(trade.max_rr_achieved || 0).toFixed(2)}R</span>
+          <div className="flex flex-col items-start min-w-0">
+            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Peak</span>
+            <span className="text-[11px] font-bold text-accent truncate w-full">+{Number(trade.max_rr_achieved || 0).toFixed(2)}R</span>
           </div>
-          <div className="flex flex-col items-start min-w-0 col-span-1 sm:col-span-1">
-            <span className="text-[7px] text-dim font-black uppercase tracking-widest mb-0.5">Exit RR</span>
-            <span className={cn("text-[9px] font-black font-mono truncate w-full", pnlClass(trade.exit_rr))}>
+          <div className="flex flex-col items-start min-w-0">
+            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Exit RR</span>
+            <span className={cn("text-[11px] font-bold truncate w-full", pnlClass(trade.exit_rr))}>
               {trade.exit_rr !== undefined && trade.exit_rr !== null ? `${trade.exit_rr >= 0 ? '+' : ''}${Number(trade.exit_rr).toFixed(2)}R` : '0.00R'}
             </span>
           </div>
-          <div className="flex flex-col items-start min-w-0 col-span-1 sm:col-span-1">
-            <span className="text-[7px] text-dim font-black uppercase tracking-widest mb-0.5">Min RR (MAE)</span>
-            <span className={cn("text-[9px] font-black font-mono truncate w-full", (trade.min_rr_achieved || 0) < 0 ? "text-red" : "text-dim")}>
+          <div className="flex flex-col items-start min-w-0">
+            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Min RR (MAE)</span>
+            <span className={cn("text-[11px] font-bold truncate w-full", (trade.min_rr_achieved || 0) < 0 ? "text-red" : "text-dim")}>
               {trade.min_rr_achieved !== undefined && trade.min_rr_achieved !== null ? `${Number(trade.min_rr_achieved).toFixed(2)}R` : '0.00R'}
             </span>
           </div>
-          <div className="flex flex-col items-start min-w-0 col-span-1 sm:col-span-1">
-            <span className="text-[7px] text-dim font-black uppercase tracking-widest mb-0.5">Context</span>
-            <span className={cn("text-[9px] font-black font-mono truncate w-full", pnlClass(trade.entry_daily_change_pct))}>
+          <div className="flex flex-col items-start min-w-0">
+            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Context</span>
+            <span className={cn("text-[11px] font-bold truncate w-full", pnlClass(trade.entry_daily_change_pct))}>
               {(trade.entry_daily_change_pct || 0) > 0 ? '▲' : (trade.entry_daily_change_pct || 0) < 0 ? '▼' : ''} {Number(Math.abs(trade.entry_daily_change_pct || 0)).toFixed(2)}%
             </span>
           </div>
-          <div className="flex flex-col items-start min-w-0 col-span-2 sm:col-span-1">
-            <span className="text-[7px] text-dim font-black uppercase tracking-widest mb-0.5">Exit Reason</span>
+          <div className="flex flex-col items-start min-w-0 col-span-2 sm:col-span-2 lg:col-span-1">
+            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Exit Reason</span>
             <Tooltip content={trade.exit_signal_reason || 'No detailed reason provided'}>
-              <span className="text-[8px] font-black text-text/60 uppercase truncate w-full leading-tight cursor-help border-b border-dotted border-dim/20">
+              <span className="text-[10px] font-sans font-bold text-text/80 uppercase truncate w-full leading-tight cursor-help border-b border-dotted border-dim/25">
                 {(() => {
                   const type = trade.exit_signal_type?.replace(/_/g, ' ') || (trade.exit_reason || 'Manual');
                   const reason = trade.exit_signal_reason || '';
@@ -958,51 +958,57 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
       {isExpanded && (
       <>
       {/* Configuration Controls Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-3 w-full shrink-0 border-b border-border/30 pb-3">
-          <div className="flex items-center gap-1.5 bg-background/30 px-2 py-1 rounded border border-border/30">
-            <input
-              type="checkbox"
-              id="usePctRisk"
-              checked={usePctRisk}
-              onChange={(e) => setUsePctRisk(e.target.checked)}
-              className="w-3.5 h-3.5 rounded border-border text-accent focus:ring-accent bg-background cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-              aria-label="Toggle percentage risk calculation"
-            />
-            <label htmlFor="usePctRisk" className="text-[8px] text-dim font-black uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">
-              Risk % of Bal:
-            </label>
-            <input
-              type="number"
-              min="0.1"
-              max="100"
-              step="0.1"
-              disabled={!usePctRisk}
-              value={riskPct}
-              onChange={(e) => setRiskPct(e.target.value)}
-              onBlur={handleRiskBlur}
-              className="w-12 bg-background/50 border border-border/50 rounded px-1 py-0.5 text-center font-mono text-[10px] font-bold text-text disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              aria-label="Risk percent of starting balance"
-            />
-            <span className="text-[10px] font-bold font-mono text-dim">%</span>
+      <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center justify-end gap-2.5 w-full shrink-0 border-b border-border/30 pb-3">
+          <div className="flex items-center justify-between sm:justify-start gap-2 bg-background/40 px-2.5 min-h-[40px] sm:min-h-[32px] rounded-lg border border-border/35">
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                id="usePctRisk"
+                checked={usePctRisk}
+                onChange={(e) => setUsePctRisk(e.target.checked)}
+                className="w-4 h-4 rounded border-border text-accent focus:ring-accent bg-background cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                aria-label="Toggle percentage risk calculation"
+              />
+              <label htmlFor="usePctRisk" className="text-[10px] text-dim font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">
+                Risk % of Bal
+              </label>
+            </div>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                min="0.1"
+                max="100"
+                step="0.1"
+                disabled={!usePctRisk}
+                value={riskPct}
+                onChange={(e) => setRiskPct(e.target.value)}
+                onBlur={handleRiskBlur}
+                className="w-16 sm:w-14 min-h-[30px] sm:min-h-[24px] bg-background/60 border border-border/50 rounded px-1.5 py-0.5 text-center font-mono tabular-nums text-xs sm:text-[11px] font-bold text-text disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                aria-label="Risk percent of starting balance"
+              />
+              <span className="text-[11px] font-bold font-mono text-dim">%</span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-background/30 px-2 py-1 rounded border border-border/30">
-            <input
-              type="checkbox"
-              id="useCompounding"
-              checked={useCompounding}
-              disabled={!usePctRisk}
-              onChange={(e) => setUseCompounding(e.target.checked)}
-              className="w-3.5 h-3.5 rounded border-border text-accent focus:ring-accent bg-background cursor-pointer disabled:opacity-30 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-              aria-label="Toggle compounding returns calculation"
-            />
-            <label htmlFor="useCompounding" className="text-[8px] text-dim font-black uppercase tracking-wider whitespace-nowrap cursor-pointer select-none disabled:opacity-30">
-              Compounding
-            </label>
+          <div className="flex items-center justify-between sm:justify-start gap-2 bg-background/40 px-2.5 min-h-[40px] sm:min-h-[32px] rounded-lg border border-border/35">
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                id="useCompounding"
+                checked={useCompounding}
+                disabled={!usePctRisk}
+                onChange={(e) => setUseCompounding(e.target.checked)}
+                className="w-4 h-4 rounded border-border text-accent focus:ring-accent bg-background cursor-pointer disabled:opacity-30 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                aria-label="Toggle compounding returns calculation"
+              />
+              <label htmlFor="useCompounding" className="text-[10px] text-dim font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer select-none disabled:opacity-30">
+                Compounding
+              </label>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-[8px] text-dim font-black uppercase tracking-wider whitespace-nowrap">Starting Bal:</span>
+          <div className="flex items-center justify-between sm:justify-start gap-2 bg-background/40 sm:bg-transparent px-2.5 sm:px-0 min-h-[40px] sm:min-h-[32px] rounded-lg border border-border/35 sm:border-0">
+            <span className="text-[10px] text-dim font-bold uppercase tracking-wider whitespace-nowrap">Starting Bal</span>
             <input
               type="number"
               min="1"
@@ -1010,12 +1016,12 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
               value={startingBalance}
               onChange={(e) => setStartingBalance(e.target.value)}
               onBlur={handleBalanceBlur}
-              className="w-20 bg-background/50 border border-border/50 rounded px-1.5 py-1 text-center font-mono text-[10px] font-bold text-text focus:outline-none focus:border-accent focus-visible:ring-1 focus-visible:ring-accent"
+              className="w-24 sm:w-20 min-h-[30px] sm:min-h-[26px] bg-background/60 border border-border/50 rounded px-2 py-0.5 text-center font-mono tabular-nums text-xs sm:text-[11px] font-bold text-text focus:outline-none focus:border-accent focus-visible:ring-1 focus-visible:ring-accent"
               aria-label="Starting balance input for simulation calculations"
             />
           </div>
 
-          <div className="bg-accent/10 border border-accent/20 px-2 py-1 rounded text-[10px] text-accent font-black font-mono shrink-0">
+          <div className="bg-accent/10 border border-accent/25 px-3 min-h-[36px] sm:min-h-[30px] flex items-center justify-center rounded-lg text-xs sm:text-[11px] text-accent font-black font-mono tabular-nums shrink-0">
             {Number(targetRr).toFixed(1)}R Target
           </div>
       </div>
@@ -1032,14 +1038,14 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
           aria-valuemin="-1.0"
           aria-valuemax="6.0"
           aria-valuenow={targetRr}
-          className="flex-1 accent-accent cursor-ew-resize h-1.5 bg-border rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          className="flex-1 accent-accent cursor-ew-resize h-7 py-2 sm:h-4 sm:py-1 touch-pan-x outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
         />
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setTargetRr(prev => Math.max(-1.0, Number((prev <= 0.5 ? prev - 0.1 : prev - 0.5).toFixed(1))))}
             aria-label="Decrease target Risk-to-Reward ratio"
-            className="w-6 h-6 rounded bg-surface border border-border flex items-center justify-center text-[10px] font-bold text-dim hover:text-text active:scale-95 transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            className="min-w-[38px] min-h-[38px] sm:w-7 sm:h-7 sm:min-w-0 sm:min-h-0 rounded-lg bg-surface border border-border flex items-center justify-center text-sm sm:text-xs font-bold text-dim hover:text-text active:scale-95 transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           >
             -
           </button>
@@ -1047,7 +1053,7 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
             type="button"
             onClick={() => setTargetRr(prev => Math.min(6.0, Number((prev < 0.5 ? prev + 0.1 : prev + 0.5).toFixed(1))))}
             aria-label="Increase target Risk-to-Reward ratio"
-            className="w-6 h-6 rounded bg-surface border border-border flex items-center justify-center text-[10px] font-bold text-dim hover:text-text active:scale-95 transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            className="min-w-[38px] min-h-[38px] sm:w-7 sm:h-7 sm:min-w-0 sm:min-h-0 rounded-lg bg-surface border border-border flex items-center justify-center text-sm sm:text-xs font-bold text-dim hover:text-text active:scale-95 transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           >
             +
           </button>
@@ -1055,106 +1061,106 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
       </div>
 
       {/* Row 1: Core Performance Metrics */}
-      <div className="grid grid-cols-3 gap-3 pt-2.5 border-t border-border/10">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2.5 border-t border-border/15 font-mono tabular-nums">
         <div className="flex flex-col min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1">Simulated WR</span>
-          <span className="text-xs font-black font-mono tracking-tight text-text truncate">
-            {stats.winRate}% <span className="text-[9px] text-dim/60 font-bold">({stats.wins}/{trades.length})</span>
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">Simulated WR</span>
+          <span className="text-xs sm:text-sm font-black tracking-tight text-text truncate">
+            {stats.winRate}% <span className="text-[10px] text-dim/70 font-bold">({stats.wins}/{trades.length})</span>
           </span>
         </div>
-        <div className="flex flex-col min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1">Simulated P&L</span>
-          <span className={cn("text-xs font-black font-mono tracking-tight truncate", pnlClass(stats.simulatedPnl))}>
+        <div className="flex flex-col min-w-0 items-end sm:items-start text-right sm:text-left">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">Simulated P&amp;L</span>
+          <span className={cn("text-xs sm:text-sm font-black tracking-tight truncate", pnlClass(stats.simulatedPnl))}>
             {fmtUSD(stats.simulatedPnl)}
           </span>
         </div>
-        <div className="flex flex-col items-end text-right min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1">Simulated ROI</span>
-          <span className={cn("text-xs font-black font-mono tracking-tight truncate", pnlClass(stats.simulatedPnl))}>
+        <div className="flex flex-col items-start sm:items-end text-left sm:text-right min-w-0 col-span-2 sm:col-span-1">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">Simulated ROI</span>
+          <span className={cn("text-xs sm:text-sm font-black tracking-tight truncate", pnlClass(stats.simulatedPnl))}>
             {stats.simulatedPnl >= 0 ? '+' : ''}{stats.simulatedRoi}%
           </span>
         </div>
       </div>
 
       {/* Row 2: Analytical Ratios & Profitability Metrics */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-border/10">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2.5 border-t border-border/15 font-mono tabular-nums">
         <div className="flex flex-col min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">
             Profit Factor
           </span>
-          <span className={cn("text-xs font-black font-mono tracking-tight truncate", Number(stats.profitFactor) >= 1.0 ? "text-green" : "text-red")}>
+          <span className={cn("text-xs sm:text-sm font-black tracking-tight truncate", Number(stats.profitFactor) >= 1.0 ? "text-green" : "text-red")}>
             {stats.profitFactor}
           </span>
         </div>
-        <div className="flex flex-col min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+        <div className="flex flex-col min-w-0 items-end sm:items-start text-right sm:text-left">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">
             Expectancy / Trade
           </span>
-          <span className={cn("text-xs font-black font-mono tracking-tight truncate", stats.expectancyR.startsWith('+') ? "text-green" : "text-red")}>
+          <span className={cn("text-xs sm:text-sm font-black tracking-tight truncate", stats.expectancyR.startsWith('+') ? "text-green" : "text-red")}>
             {stats.expectancyR}
           </span>
         </div>
         <div className="flex flex-col min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">
             Sharpe Ratio
           </span>
-          <span className="text-xs font-black font-mono tracking-tight text-accent truncate">
+          <span className="text-xs sm:text-sm font-black tracking-tight text-accent truncate">
             {stats.sharpeRatio}
           </span>
         </div>
-        <div className="flex flex-col items-start sm:items-end text-left sm:text-right min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+        <div className="flex flex-col items-end text-right min-w-0">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">
             Sortino Ratio
           </span>
-          <span className="text-xs font-black font-mono tracking-tight text-accent truncate">
+          <span className="text-xs sm:text-sm font-black tracking-tight text-accent truncate">
             {stats.sortinoRatio}
           </span>
         </div>
       </div>
 
       {/* Row 3: Streak Analytics */}
-      <div className="grid grid-cols-3 gap-3 pt-2 border-t border-border/10">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2.5 border-t border-border/15 font-mono tabular-nums">
         <div className="flex flex-col min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">
             Max Win Streak
           </span>
-          <span className="text-xs font-black font-mono tracking-tight text-green truncate">
+          <span className="text-xs sm:text-sm font-black tracking-tight text-green truncate">
             {stats.maxWinStreak} wins
           </span>
         </div>
-        <div className="flex flex-col min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+        <div className="flex flex-col min-w-0 items-end sm:items-start text-right sm:text-left">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">
             Max Loss Streak
           </span>
-          <span className="text-xs font-black font-mono tracking-tight text-red truncate">
+          <span className="text-xs sm:text-sm font-black tracking-tight text-red truncate">
             {stats.maxLossStreak} losses
           </span>
         </div>
-        <div className="flex flex-col items-start sm:items-end text-left sm:text-right min-w-0">
-          <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+        <div className="flex flex-col items-start sm:items-end text-left sm:text-right min-w-0 col-span-2 sm:col-span-1">
+          <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider leading-none mb-1">
             Streak Drawdown
           </span>
-          <span className="text-xs font-black font-mono tracking-tight text-red truncate">
+          <span className="text-xs sm:text-sm font-black tracking-tight text-red truncate">
             {usePctRisk ? `-${stats.maxStreakDrawdownPct}%` : '---'}
           </span>
         </div>
       </div>
 
       {/* Exit RR Frequency Distribution */}
-      <div className="pt-2.5 border-t border-border/10 flex flex-col gap-1.5">
-        <span className="text-[7.5px] text-dim font-black uppercase tracking-widest leading-none">Exit RR Distribution Frequency</span>
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 mt-1">
+      <div className="pt-2.5 border-t border-border/15 flex flex-col gap-2">
+        <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider leading-none">Exit RR Distribution Frequency</span>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 mt-0.5 font-mono tabular-nums">
           {exitRrDistribution.map((dist, idx) => (
-            <div key={idx} className={cn("p-1.5 rounded-lg border flex flex-col justify-between gap-1", dist.color.split(' ')[1], dist.color.split(' ')[2])}>
-              <div className="flex justify-between items-center text-[8px] font-black uppercase tracking-wider">
-                <span className="text-dim/80">{dist.label}</span>
-                <span className={cn("font-mono font-black", dist.color.split(' ')[0])}>{dist.count} ({dist.pct}%)</span>
+            <div key={idx} className={cn("p-2 rounded-lg border flex flex-col justify-between gap-1", dist.color.split(' ')[1], dist.color.split(' ')[2])}>
+              <div className="flex justify-between items-center text-[9.5px] font-bold uppercase tracking-wider gap-1">
+                <span className="text-dim/85 truncate">{dist.label}</span>
+                <span className={cn("font-black shrink-0", dist.color.split(' ')[0])}>{dist.count} ({dist.pct}%)</span>
               </div>
               <div className="w-full bg-background/30 rounded-full h-1 overflow-hidden mt-0.5">
                 <div className={cn("h-full rounded-full", dist.color.split(' ')[0].replace('text-', 'bg-'))} style={{ width: `${dist.pct}%` }} />
               </div>
-              <div className="flex justify-between items-center text-[8px] font-mono font-bold mt-0.5 pt-0.5 border-t border-border/10">
-                <span className="text-dim/60 text-[7px] uppercase tracking-wider">PnL</span>
+              <div className="flex justify-between items-center text-[10px] font-bold mt-0.5 pt-1 border-t border-border/15">
+                <span className="text-dim/70 font-sans text-[9px] uppercase tracking-wider">PnL</span>
                 <span className={cn("font-black", pnlClass(dist.pnl))}>{fmtUSD(dist.pnl)}</span>
               </div>
             </div>
@@ -1168,7 +1174,7 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
               <div
                 key={rec.id}
                 className={cn(
-                  "p-2.5 rounded-xl border flex items-start gap-2.5 text-[9px] font-medium leading-relaxed",
+                  "p-3 rounded-xl border flex items-start gap-2.5 text-[11px] font-medium leading-relaxed",
                   rec.type === 'warning' && "bg-amber/5 border-amber/20 text-amber/90",
                   rec.type === 'danger' && "bg-red/5 border-red/20 text-red/90",
                   rec.type === 'success' && "bg-green/5 border-green/20 text-green/90",
@@ -1176,14 +1182,14 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
                 )}
               >
                 <div className="mt-0.5 shrink-0">
-                  {rec.type === 'warning' && <AlertTriangle size={13} className="text-amber" />}
-                  {rec.type === 'danger' && <AlertTriangle size={13} className="text-red" />}
-                  {rec.type === 'success' && <CheckCircle2 size={13} className="text-green" />}
-                  {rec.type === 'info' && <Info size={13} className="text-accent" />}
+                  {rec.type === 'warning' && <AlertTriangle size={14} className="text-amber" />}
+                  {rec.type === 'danger' && <AlertTriangle size={14} className="text-red" />}
+                  {rec.type === 'success' && <CheckCircle2 size={14} className="text-green" />}
+                  {rec.type === 'info' && <Info size={14} className="text-accent" />}
                 </div>
                 <div className="flex flex-col gap-0.5 min-w-0">
-                  <span className="font-black uppercase tracking-wider text-[8.5px]">{rec.title}</span>
-                  <span className="text-text/80">{rec.text}</span>
+                  <span className="font-bold uppercase tracking-wider text-[10px]">{rec.title}</span>
+                  <span className="text-text/85">{rec.text}</span>
                 </div>
               </div>
             ))}
@@ -1192,19 +1198,19 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
       </div>
 
       {/* Projection Modeling Sub-card */}
-      <div className="bg-surface/30 border border-border/30 rounded-xl p-3 mt-1 flex flex-col gap-3 w-full overflow-hidden">
+      <div className="bg-surface/30 border border-border/30 rounded-xl p-3 sm:p-3.5 mt-1 flex flex-col gap-3 w-full overflow-hidden">
         <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 w-full">
           <div className="flex flex-col min-w-0">
-            <span className="text-[9px] text-dim font-black uppercase tracking-wider truncate">Predictive Projection Modeling</span>
-            <span className="text-[8px] text-dim/50 font-semibold mt-0.5 leading-tight">Project future performance using session characteristics (Avg Risk: {fmtUSD(stats.avgRisk)})</span>
+            <span className="text-[10px] text-dim font-bold uppercase tracking-wider truncate">Predictive Projection Modeling</span>
+            <span className="text-[10px] text-dim/75 font-medium mt-0.5 leading-snug">Project future performance using session characteristics (Avg Risk: {fmtUSD(stats.avgRisk)})</span>
           </div>
 
-          {/* Stepper Input with Keyboard Accessibility */}
-          <div className="flex items-center gap-1 bg-background/50 border border-border/50 rounded-lg p-0.5 select-none shrink-0 self-start sm:self-auto">
+          {/* Stepper Input with Keyboard & Touch Accessibility */}
+          <div className="flex items-center justify-between sm:justify-start gap-1 bg-background/50 border border-border/50 rounded-lg p-1 select-none shrink-0 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setProjectedTrades(prev => Math.max(5, prev - 5))}
-              className="w-5 h-5 rounded hover:bg-white/5 flex items-center justify-center text-[10px] font-bold text-dim transition-colors focus-visible:ring-1 focus-visible:ring-accent outline-none cursor-pointer"
+              className="min-w-[36px] min-h-[36px] sm:w-7 sm:h-7 sm:min-w-0 sm:min-h-0 rounded-md hover:bg-white/5 flex items-center justify-center text-sm sm:text-xs font-bold text-dim hover:text-text transition-colors focus-visible:ring-1 focus-visible:ring-accent outline-none cursor-pointer"
               aria-label="Decrease projected trades count"
             >
               -
@@ -1216,13 +1222,13 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
               value={projectedTrades}
               onChange={(e) => setProjectedTrades(e.target.value)}
               onBlur={handleProjectedBlur}
-              className="w-10 bg-transparent text-center font-mono text-[10px] font-bold text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              className="flex-1 sm:flex-none sm:w-12 min-h-[36px] sm:min-h-[28px] bg-transparent text-center font-mono tabular-nums text-xs sm:text-[11px] font-bold text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               aria-label="Projected future trades count"
             />
             <button
               type="button"
               onClick={() => setProjectedTrades(prev => Math.min(1000, prev + 5))}
-              className="w-5 h-5 rounded hover:bg-white/5 flex items-center justify-center text-[10px] font-bold text-dim transition-colors focus-visible:ring-1 focus-visible:ring-accent outline-none cursor-pointer"
+              className="min-w-[36px] min-h-[36px] sm:w-7 sm:h-7 sm:min-w-0 sm:min-h-0 rounded-md hover:bg-white/5 flex items-center justify-center text-sm sm:text-xs font-bold text-dim hover:text-text transition-colors focus-visible:ring-1 focus-visible:ring-accent outline-none cursor-pointer"
               aria-label="Increase projected trades count"
             >
               +
@@ -1230,28 +1236,28 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-border/15 font-mono tabular-nums">
           <div className="flex flex-col min-w-0">
-            <span className="text-[7px] text-dim font-black uppercase tracking-wider mb-1 leading-none">Projected Trades</span>
-            <span className="text-[10px] font-black font-mono text-text/80 leading-none truncate">
-              {projectedTrades} <span className="text-[8px] text-dim/60 font-bold">({stats.projectedWins}W-{stats.projectedLosses}L)</span>
+            <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider mb-1 leading-none">Projected Trades</span>
+            <span className="text-xs font-bold text-text/90 leading-tight truncate">
+              {projectedTrades} <span className="text-[10px] text-dim/70 font-semibold">({stats.projectedWins}W-{stats.projectedLosses}L)</span>
             </span>
           </div>
-          <div className="flex flex-col min-w-0">
-            <span className="text-[7px] text-dim font-black uppercase tracking-wider mb-1 leading-none">Est. Execution Span</span>
-            <span className="text-[10px] font-black font-mono text-text/80 leading-none truncate">
+          <div className="flex flex-col min-w-0 items-end sm:items-start text-right sm:text-left">
+            <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider mb-1 leading-none">Est. Span</span>
+            <span className="text-xs font-bold text-text/90 leading-tight truncate">
               {formatDuration(stats.totalProjectedDurationMs)}
             </span>
           </div>
           <div className="flex flex-col min-w-0">
-            <span className="text-[7px] text-dim font-black uppercase tracking-wider mb-1 leading-none">Projected Net P&L</span>
-            <span className={cn("text-[10px] font-black font-mono leading-none truncate", pnlClass(stats.projectedPnl))}>
+            <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider mb-1 leading-none">Projected P&amp;L</span>
+            <span className={cn("text-xs font-bold leading-tight truncate", pnlClass(stats.projectedPnl))}>
               {fmtUSD(stats.projectedPnl)}
             </span>
           </div>
-          <div className="flex flex-col items-start sm:items-end text-left sm:text-right min-w-0 col-span-2 sm:col-span-1">
-            <span className="text-[7px] text-dim font-black uppercase tracking-wider mb-1 leading-none">Projected ROI</span>
-            <span className={cn("text-[10px] font-black font-mono leading-none truncate", pnlClass(stats.projectedPnl))}>
+          <div className="flex flex-col items-end text-right min-w-0">
+            <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider mb-1 leading-none">Projected ROI</span>
+            <span className={cn("text-xs font-bold leading-tight truncate", pnlClass(stats.projectedPnl))}>
               {stats.projectedPnl >= 0 ? '+' : ''}{stats.projectedRoi}%
             </span>
           </div>
@@ -1699,7 +1705,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                 return (
                   <div className="bg-surface/50 border border-border/50 rounded-xl p-3 sm:p-4 flex flex-col gap-3">
                     {/* Header Row: Title + Quick All/Reset Action */}
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <Layers size={14} className="text-accent shrink-0" />
                         <span className="text-xs font-semibold text-text truncate">Filter Session Trades</span>
@@ -1708,7 +1714,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-end shrink-0">
                         <button
                           type="button"
                           onClick={() => {
@@ -1719,7 +1725,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                           aria-pressed={!hasSessionFilter}
                           aria-label="Show all session trades without filter"
                           className={cn(
-                            "min-h-[36px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                            "flex-1 sm:flex-none min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none text-center",
                             !hasSessionFilter
                               ? "bg-accent/15 border-accent/45 text-accent"
                               : "bg-background/60 border-border/60 text-dim hover:text-text hover:border-accent/40"
@@ -1736,7 +1742,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                             <button
                               type="button"
                               onClick={() => onInspectSlSensitivity(session.id, sessionStrategyFilter)}
-                              className="min-h-[36px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-accent hover:bg-accent/10 border border-accent/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1"
+                              className="flex-1 sm:flex-none min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-accent hover:bg-accent/10 border border-accent/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none inline-flex items-center justify-center gap-1"
                               aria-label="Inspect SL sensitivity and duration for this session"
                             >
                               <SlidersHorizontal size={12} />
@@ -1752,7 +1758,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                               setSessionSymbolFilter('ALL');
                               setSessionFilterQuery('');
                             }}
-                            className="min-h-[36px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none flex items-center gap-1"
+                            className="min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none inline-flex items-center justify-center gap-1"
                             aria-label="Reset session filters"
                           >
                             <RotateCcw size={12} />
@@ -2053,49 +2059,59 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                         <span>PnL ($)</span>
                       </div>
                       {sessionTopWins.length === 0 ? (
-                        <div className="p-3 bg-background/20 rounded-lg text-center text-[8.5px] text-dim uppercase">No wins recorded</div>
+                        <div className="p-3 bg-background/20 rounded-lg text-center text-[10px] text-dim uppercase">No wins recorded</div>
                       ) : (
                         sessionTopWins.map((t, idx) => (
-                          <div key={t.id || `session-win-${idx}`} className="p-2.5 bg-surface/60 border border-green/20 rounded-lg flex items-center justify-between gap-2">
+                          <button
+                            key={t.id || `session-win-${idx}`}
+                            type="button"
+                            onClick={() => onInspectTrade?.(t)}
+                            className="w-full min-h-[52px] text-left p-2.5 bg-surface/60 hover:bg-surface/80 border border-green/20 hover:border-green/40 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                          >
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-4 h-4 rounded-full bg-green/10 text-green text-[8px] font-black font-mono flex items-center justify-center shrink-0">#{idx + 1}</span>
+                              <span className="w-5 h-5 rounded-full bg-green/10 text-green text-[9px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
                               <div className="flex flex-col min-w-0">
-                                <div className="flex items-center gap-1">
-                                  <span className="text-[10.5px] font-black font-mono text-text truncate">{t.symbol}</span>
-                                  <span className="text-[7px] font-black px-1 py-0.2 rounded border border-green/20 bg-green/5 text-green uppercase shrink-0">{t.direction}</span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-xs font-black font-mono text-text truncate">{t.symbol}</span>
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-green/25 bg-green/5 text-green uppercase shrink-0">{t.direction}</span>
                                 </div>
-                                <span className="text-[8px] text-dim font-mono">{strategyLabel(t)} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R</span>
+                                <span className="text-[10px] text-dim font-mono tabular-nums truncate">{strategyLabel(t)} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R</span>
                               </div>
                             </div>
-                            <span className={cn("text-xs font-black font-mono shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
-                          </div>
+                            <span className={cn("text-xs sm:text-sm font-black font-mono tabular-nums shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
+                          </button>
                         ))
                       )}
                     </div>
 
                     {/* Session Top Losses */}
                     <div className="flex flex-col gap-2">
-                      <div className="text-[9px] font-black uppercase tracking-wider text-red flex items-center justify-between">
+                      <div className="text-[9.5px] font-black uppercase tracking-wider text-red flex items-center justify-between">
                         <span>Top Losses</span>
                         <span>PnL ($)</span>
                       </div>
                       {sessionTopLosses.length === 0 ? (
-                        <div className="p-3 bg-background/20 rounded-lg text-center text-[8.5px] text-dim uppercase">No losses recorded</div>
+                        <div className="p-3 bg-background/20 rounded-lg text-center text-[10px] text-dim uppercase">No losses recorded</div>
                       ) : (
                         sessionTopLosses.map((t, idx) => (
-                          <div key={t.id || `session-loss-${idx}`} className="p-2.5 bg-surface/60 border border-red/20 rounded-lg flex items-center justify-between gap-2">
+                          <button
+                            key={t.id || `session-loss-${idx}`}
+                            type="button"
+                            onClick={() => onInspectTrade?.(t)}
+                            className="w-full min-h-[52px] text-left p-2.5 bg-surface/60 hover:bg-surface/80 border border-red/20 hover:border-red/40 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                          >
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-4 h-4 rounded-full bg-red/10 text-red text-[8px] font-black font-mono flex items-center justify-center shrink-0">#{idx + 1}</span>
+                              <span className="w-5 h-5 rounded-full bg-red/10 text-red text-[9px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
                               <div className="flex flex-col min-w-0">
-                                <div className="flex items-center gap-1">
-                                  <span className="text-[10.5px] font-black font-mono text-text truncate">{t.symbol}</span>
-                                  <span className="text-[7px] font-black px-1 py-0.2 rounded border border-red/20 bg-red/5 text-red uppercase shrink-0">{t.direction}</span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-xs font-black font-mono text-text truncate">{t.symbol}</span>
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-red/25 bg-red/5 text-red uppercase shrink-0">{t.direction}</span>
                                 </div>
-                                <span className="text-[8px] text-dim font-mono">{strategyLabel(t)} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R</span>
+                                <span className="text-[10px] text-dim font-mono tabular-nums truncate">{strategyLabel(t)} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R</span>
                               </div>
                             </div>
-                            <span className="text-xs font-black font-mono text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>
-                          </div>
+                            <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>
+                          </button>
                         ))
                       )}
                     </div>
@@ -2108,7 +2124,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
               )}
 
               {curve.length >= 2 && (
-                <div className="bg-surface/40 border border-border/10 rounded-xl p-5 mb-5 shadow-inner overflow-hidden">
+                <div className="bg-surface/40 border border-border/10 rounded-xl p-3.5 sm:p-5 mb-4 sm:mb-5 shadow-inner overflow-hidden">
                   <EquityCurve data={curve} height={180} />
                 </div>
               )}
@@ -2127,7 +2143,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                   <button
                     type="button"
                     onClick={() => setShowAllTrades(true)}
-                    className="px-4 py-2 bg-surface/60 border border-border/40 hover:border-accent/30 text-accent text-[10px] font-black uppercase tracking-widest rounded-xl transition-all hover:bg-accent/5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+                    className="w-full sm:w-auto min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-surface/60 border border-border/40 hover:border-accent/30 text-accent text-[11px] font-bold uppercase tracking-wider rounded-xl transition-all hover:bg-accent/5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
                   >
                     Show All {filteredTrades.length} Trades (+{filteredTrades.length - 20} More)
                   </button>
@@ -3488,7 +3504,7 @@ export const HistoryView = () => {
             isOpen={analyticsExpanded}
             duration={0.28}
             className="bg-surface/5 border-x border-b border-border/50 rounded-b-2xl"
-            innerClassName="p-4 md:p-6 flex flex-col gap-6 md:gap-8"
+            innerClassName="p-3 sm:p-4 md:p-6 flex flex-col gap-5 md:gap-8"
           >
                 {/* 1. Stat Cards Grid (Static card headers stay visible; only dynamic values shimmer while analytics load) */}
                 {(() => {
@@ -3636,10 +3652,10 @@ export const HistoryView = () => {
                 })()}
 
                 {/* 3. Charts Area */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
                   <div
                     ref={equityChartRef}
-                    className="lg:col-span-2 bg-surface border border-border rounded-2xl p-5 md:p-8 shadow-sm overflow-hidden relative"
+                    className="lg:col-span-2 bg-surface border border-border rounded-2xl p-3.5 sm:p-5 md:p-7 shadow-sm overflow-hidden relative"
                   >
                     <React.Suspense fallback={<ChartSkeleton height={260} />}>
                       <EquityCurve
@@ -3657,15 +3673,15 @@ export const HistoryView = () => {
                       />
                     </React.Suspense>
                   </div>
-                  <div className="bg-surface border border-border rounded-2xl p-6 shadow-sm">
+                  <div className="bg-surface border border-border rounded-2xl p-3.5 sm:p-5 md:p-6 shadow-sm">
                     <React.Suspense fallback={<ChartSkeleton height={260} />}>
                       <TODPerformance data={currentAnalytics?.timeOfDay || []} />
                     </React.Suspense>
                   </div>
                 </div>
 
-                {/* 3.35 Adaptive Risk Sizing & Rolling Regime Visualizer (lazy-loaded only when Analytics expanded) */}
-                {Array.isArray(modeTrades) && modeTrades.length >= 2 && (
+                {/* 3.35 Adaptive Risk Sizing & Rolling Regime Visualizer (pre-reserves geometry while loading to prevent CLS) */}
+                {Array.isArray(modeTrades) && modeTrades.length >= 2 ? (
                   <React.Suspense fallback={<ChartSkeleton height={340} />}>
                     <AdaptiveRiskVisualizer
                       trades={modeTrades}
@@ -3681,7 +3697,9 @@ export const HistoryView = () => {
                       onApplySizing={(patch) => handleApplyBacktestConfig({ ...config, ...patch })}
                     />
                   </React.Suspense>
-                )}
+                ) : (loading || analyticsLoading) ? (
+                  <ChartSkeleton height={340} />
+                ) : null}
 
                 {/* 3.4 SL Sensitivity & Hold Duration vs. Profit Factor (lazy-loaded on demand) */}
                 <div ref={slSensitivityRef}>
@@ -3707,28 +3725,28 @@ export const HistoryView = () => {
                 </div>
 
                 {/* 3.6 Top 5 Biggest Wins & Top 5 Biggest Losses */}
-                <div className="bg-surface/30 border border-border/60 rounded-2xl p-4 md:p-5 shadow-sm flex flex-col gap-4">
-                  <div className="flex items-center justify-between gap-3 border-b border-border/10 pb-3">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent">
+                <div className="bg-surface/30 border border-border/60 rounded-2xl p-3.5 sm:p-4 md:p-5 shadow-sm flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-3 border-b border-border/15 pb-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0">
                         <TrendingUp size={16} />
                       </div>
-                      <div>
-                        <h4 className="text-xs font-black uppercase tracking-tight text-text">Outliers & Extremes</h4>
-                        <p className="text-[9px] text-dim font-bold uppercase tracking-widest mt-0.5">Top 5 Biggest Wins & Top 5 Biggest Losses</p>
+                      <div className="min-w-0">
+                        <h4 className="text-xs font-black uppercase tracking-tight text-text truncate">Outliers &amp; Extremes</h4>
+                        <p className="text-[10px] text-dim font-medium mt-0.5 truncate">Top 5 Biggest Wins &amp; Top 5 Biggest Losses</p>
                       </div>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
                     {/* Top 5 Wins */}
-                    <div className="flex flex-col gap-2.5">
+                    <div className="flex flex-col gap-2">
                       <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-green">
                         <span className="flex items-center gap-1.5"><TrendingUp size={13} /> Top 5 Biggest Wins</span>
                         <span>PnL ($)</span>
                       </div>
                       {topWins.length === 0 ? (
-                        <div className="p-4 bg-background/20 rounded-xl text-center text-[9px] text-dim font-black uppercase tracking-wider">No winning trades recorded</div>
+                        <div className="p-4 bg-background/20 rounded-xl text-center text-[10px] text-dim font-bold uppercase tracking-wider">No winning trades recorded</div>
                       ) : (
                         topWins.map((t, idx) => (
                           <div
@@ -3738,33 +3756,36 @@ export const HistoryView = () => {
                             onClick={() => handleInspectTrade(t)}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleInspectTrade(t); } }}
                             aria-label={`Inspect winning trade ${t.symbol}`}
-                            className="p-3 bg-surface/50 border border-green/20 rounded-xl flex items-center justify-between gap-3 hover:border-green/40 hover:bg-surface/70 transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                            className="min-h-[56px] p-3 bg-surface/50 border border-green/20 rounded-xl flex items-center justify-between gap-2.5 sm:gap-3 hover:border-green/40 hover:bg-surface/70 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="w-5 h-5 rounded-full bg-green/10 text-green text-[9px] font-black font-mono flex items-center justify-center shrink-0">#{idx + 1}</span>
-                              <div className="flex flex-col min-w-0">
-                                <div className="flex items-center gap-1.5">
+                              <span className="w-5 h-5 rounded-full bg-green/10 text-green text-[9.5px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
+                              <div className="flex flex-col min-w-0 gap-0.5">
+                                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                   <span className="text-xs font-black font-mono text-text truncate">{t.symbol}</span>
-                                  <span className="text-[7.5px] font-black px-1.5 py-0.5 rounded border border-green/20 bg-green/5 text-green uppercase shrink-0">{t.direction}</span>
-                                  <span className="text-[7.5px] font-black px-1.5 py-0.5 rounded border border-border/30 text-dim truncate max-w-[110px]">{strategyLabel(t)}</span>
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-green/25 bg-green/5 text-green uppercase shrink-0">{t.direction}</span>
+                                  <span className="hidden sm:inline-block text-[9px] font-bold px-1.5 py-0.5 rounded border border-border/35 text-dim truncate max-w-[120px]">{strategyLabel(t)}</span>
                                 </div>
-                                <span className="text-[8.5px] text-dim font-mono font-medium">{new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R</span>
+                                <span className="text-[10px] text-dim font-mono tabular-nums font-medium truncate">
+                                  {new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R
+                                  <span className="sm:hidden"> · {strategyLabel(t)}</span>
+                                </span>
                               </div>
                             </div>
-                            <span className={cn("text-sm font-black font-mono shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
+                            <span className={cn("text-xs sm:text-sm font-black font-mono tabular-nums shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
                           </div>
                         ))
                       )}
                     </div>
 
                     {/* Top 5 Losses */}
-                    <div className="flex flex-col gap-2.5">
+                    <div className="flex flex-col gap-2">
                       <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-red">
                         <span className="flex items-center gap-1.5"><TrendingDown size={13} /> Top 5 Biggest Losses</span>
                         <span>PnL ($)</span>
                       </div>
                       {topLosses.length === 0 ? (
-                        <div className="p-4 bg-background/20 rounded-xl text-center text-[9px] text-dim font-black uppercase tracking-wider">No losing trades recorded</div>
+                        <div className="p-4 bg-background/20 rounded-xl text-center text-[10px] text-dim font-bold uppercase tracking-wider">No losing trades recorded</div>
                       ) : (
                         topLosses.map((t, idx) => (
                           <div
@@ -3774,20 +3795,23 @@ export const HistoryView = () => {
                             onClick={() => handleInspectTrade(t)}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleInspectTrade(t); } }}
                             aria-label={`Inspect losing trade ${t.symbol}`}
-                            className="p-3 bg-surface/50 border border-red/20 rounded-xl flex items-center justify-between gap-3 hover:border-red/40 hover:bg-surface/70 transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                            className="min-h-[56px] p-3 bg-surface/50 border border-red/20 rounded-xl flex items-center justify-between gap-2.5 sm:gap-3 hover:border-red/40 hover:bg-surface/70 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="w-5 h-5 rounded-full bg-red/10 text-red text-[9px] font-black font-mono flex items-center justify-center shrink-0">#{idx + 1}</span>
-                              <div className="flex flex-col min-w-0">
-                                <div className="flex items-center gap-1.5">
+                              <span className="w-5 h-5 rounded-full bg-red/10 text-red text-[9.5px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
+                              <div className="flex flex-col min-w-0 gap-0.5">
+                                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                   <span className="text-xs font-black font-mono text-text truncate">{t.symbol}</span>
-                                  <span className="text-[7.5px] font-black px-1.5 py-0.5 rounded border border-red/20 bg-red/5 text-red uppercase shrink-0">{t.direction}</span>
-                                  <span className="text-[7.5px] font-black px-1.5 py-0.5 rounded border border-border/30 text-dim truncate max-w-[110px]">{strategyLabel(t)}</span>
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-red/25 bg-red/5 text-red uppercase shrink-0">{t.direction}</span>
+                                  <span className="hidden sm:inline-block text-[9px] font-bold px-1.5 py-0.5 rounded border border-border/35 text-dim truncate max-w-[120px]">{strategyLabel(t)}</span>
                                 </div>
-                                <span className="text-[8.5px] text-dim font-mono font-medium">{new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R</span>
+                                <span className="text-[10px] text-dim font-mono tabular-nums font-medium truncate">
+                                  {new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R
+                                  <span className="sm:hidden"> · {strategyLabel(t)}</span>
+                                </span>
                               </div>
                             </div>
-                            <span className="text-sm font-black font-mono text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>
+                            <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>
                           </div>
                         ))
                       )}
@@ -3797,9 +3821,9 @@ export const HistoryView = () => {
 
                 {/* 4. RR Optimization */}
                 {currentAnalytics?.rrOptimization && (currentAnalytics.rrOptimization.status === 'OPTIMAL' || currentAnalytics.rrOptimization.status === 'PRELIMINARY') && (
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-                    <div className="md:col-span-3 bg-surface border border-border rounded-3xl p-8 shadow-sm overflow-hidden relative">
-                      <div className="grid grid-cols-1 lg:grid-cols-5 gap-10">
+                  <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 sm:gap-6">
+                    <div className="lg:col-span-3 bg-surface border border-border rounded-2xl sm:rounded-3xl p-4 sm:p-6 md:p-8 shadow-sm overflow-hidden relative">
+                      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 lg:gap-8">
                         <div className="lg:col-span-3">
                           <React.Suspense fallback={<ChartSkeleton height={220} />}>
                             <RrOptimizationChart
@@ -3808,8 +3832,8 @@ export const HistoryView = () => {
                             />
                           </React.Suspense>
                         </div>
-                        <div className="lg:col-span-2 flex flex-col gap-6">
-                          <div className="grid grid-cols-1 gap-3">
+                        <div className="lg:col-span-2 flex flex-col gap-4 pt-2 lg:pt-0">
+                          <div className="grid grid-cols-1 gap-2.5 sm:gap-3">
                             {[
                               { id: 'conservative', label: 'Conservative', rr: currentAnalytics.rrOptimization.conservativeRr, desc: 'High Probability' },
                               { id: 'balanced', label: 'Balanced', rr: currentAnalytics.rrOptimization.balancedRr, desc: 'Optimal PF', active: true },
@@ -3842,26 +3866,26 @@ export const HistoryView = () => {
                                     });
                                   }}
                                   className={cn(
-                                    "flex items-center justify-between p-3 rounded-2xl border transition-all text-left group/tier relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
-                                    tier.active ? "bg-accent/5 border-accent/20" : "bg-background/20 border-border/50 hover:border-accent/30 hover:bg-accent/5"
+                                    "min-h-[68px] flex items-center justify-between p-3.5 rounded-2xl border transition-colors text-left group/tier relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
+                                    tier.active ? "bg-accent/5 border-accent/25" : "bg-background/25 border-border/50 hover:border-accent/30 hover:bg-accent/5"
                                   )}
                                 >
-                                  {tier.active && <div className="absolute top-0 right-0 px-2 py-0.5 bg-accent text-white text-[7px] font-black uppercase tracking-widest rounded-bl-lg">Balanced Pick</div>}
-                                  <div className="flex flex-col">
-                                    <span className="text-[9px] text-dim font-black uppercase tracking-widest mb-0.5">{tier.label}</span>
-                                    <span className="text-lg font-black font-mono tracking-tighter text-text leading-none">{Number(tier.rr || 0).toFixed(1)}R</span>
-                                    <span className="text-[8px] text-dim/60 font-bold uppercase mt-1">{tier.desc}</span>
+                                  {tier.active && <div className="absolute top-0 right-0 px-2 py-0.5 bg-accent text-white text-[8.5px] font-bold uppercase tracking-wider rounded-bl-lg">Balanced Pick</div>}
+                                  <div className="flex flex-col min-w-0">
+                                    <span className="text-[10px] text-dim font-bold uppercase tracking-wider mb-0.5">{tier.label}</span>
+                                    <span className="text-lg font-black font-mono tabular-nums tracking-tighter text-text leading-none">{Number(tier.rr || 0).toFixed(1)}R</span>
+                                    <span className="text-[9.5px] text-dim/75 font-semibold uppercase mt-1">{tier.desc}</span>
                                   </div>
-                                  <div className="flex flex-col items-end text-right">
+                                  <div className="flex flex-col items-end text-right font-mono tabular-nums shrink-0 pt-2 sm:pt-1">
                                      <div className="flex items-center gap-1">
-                                       <span className="text-[9px] font-black font-mono text-accent">{Number(stats.profitFactor || 0).toFixed(2)}</span>
-                                       <span className="text-[7px] text-dim font-bold uppercase">PF</span>
+                                       <span className="text-xs font-black text-accent">{Number(stats.profitFactor || 0).toFixed(2)}</span>
+                                       <span className="text-[9px] font-sans text-dim font-bold uppercase">PF</span>
                                      </div>
                                      <div className="flex items-center gap-1">
-                                       <span className="text-[9px] font-black font-mono text-text">{Number(stats.winRate || 0).toFixed(0)}%</span>
-                                       <span className="text-[7px] text-dim font-bold uppercase">WR</span>
+                                       <span className="text-xs font-black text-text">{Number(stats.winRate || 0).toFixed(0)}%</span>
+                                       <span className="text-[9px] font-sans text-dim font-bold uppercase">WR</span>
                                      </div>
-                                     <div className={cn("mt-2 px-1.5 py-0.5 rounded text-[7px] font-black uppercase border", status.color.replace('text-', 'border-').concat('/20'), status.color)}>
+                                     <div className={cn("mt-1.5 px-1.5 py-0.5 rounded text-[8.5px] font-sans font-bold uppercase border", status.color.replace('text-', 'border-').concat('/25'), status.color)}>
                                        {status.label}
                                      </div>
                                   </div>
@@ -3874,62 +3898,62 @@ export const HistoryView = () => {
 
                     </div>
 
-                    <div className="bg-surface border border-border rounded-3xl p-6 shadow-sm flex flex-col justify-between">
+                    <div className="bg-surface border border-border rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
                       <div>
-                        <div className="flex items-center gap-2 mb-4">
-                          <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent">
+                        <div className="flex items-center gap-2 mb-3 sm:mb-4">
+                          <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0">
                             <Target size={16} />
                           </div>
-                          <span className="text-[10px] text-dim font-black uppercase tracking-widest">Optimization Meta</span>
+                          <span className="text-[10.5px] text-dim font-black uppercase tracking-wider">Optimization Meta</span>
                         </div>
-                        <p className="text-[11px] text-dim leading-relaxed font-medium">
-                          Analysis based on <span className="text-text font-bold">{currentAnalytics.rrOptimization.sampleSize}</span> trades.
+                        <p className="text-xs text-dim leading-relaxed font-medium">
+                          Analysis based on <span className="text-text font-bold font-mono tabular-nums">{currentAnalytics.rrOptimization.sampleSize}</span> trades.
                           Calculated using MFE (Maximum Favorable Excursion) sweep to identify statistical edge.
                         </p>
                         {currentAnalytics.rrOptimization.avgDurationToBreakevenMs !== undefined && (
-                          <div className="mt-4 p-3 bg-background/50 rounded-xl border border-border/50 flex flex-col gap-2">
-                            <div className="flex items-center justify-between text-[9px] text-accent font-bold uppercase">
-                              <span className="flex items-center gap-1.5"><Clock size={11} /> Time-to-Breakeven Dynamics</span>
-                              <span>{currentAnalytics.rrOptimization.breakevenEfficiencyRatio || 0}% BE Rate</span>
+                          <div className="mt-4 p-3 bg-background/50 rounded-xl border border-border/50 flex flex-col gap-2 font-mono tabular-nums">
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-sans text-accent font-bold uppercase">
+                              <span className="flex items-center gap-1.5 truncate"><Clock size={11} className="shrink-0" /> Breakeven Dynamics</span>
+                              <span className="font-mono shrink-0">{currentAnalytics.rrOptimization.breakevenEfficiencyRatio || 0}% BE</span>
                             </div>
-                            <div className="grid grid-cols-3 gap-1 pt-1 text-center">
-                              <div className="bg-surface/40 p-1.5 rounded-lg border border-border/30">
-                                <span className="block text-[7px] text-dim font-black uppercase tracking-widest">BE Time</span>
-                                <span className="text-[10px] font-bold font-mono text-text">
+                            <div className="grid grid-cols-3 gap-1.5 pt-1 text-center">
+                              <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
+                                <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider">BE Time</span>
+                                <span className="text-[11px] font-bold text-text">
                                   {(currentAnalytics.rrOptimization.avgDurationToBreakevenMs / 60000).toFixed(1)}m
                                 </span>
                               </div>
-                              <div className="bg-surface/40 p-1.5 rounded-lg border border-border/30">
-                                <span className="block text-[7px] text-dim font-black uppercase tracking-widest">Peak Time</span>
-                                <span className="text-[10px] font-bold font-mono text-text">
+                              <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
+                                <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider">Peak</span>
+                                <span className="text-[11px] font-bold text-text">
                                   {((currentAnalytics.rrOptimization.avgDurationToPeakMs || 0) / 60000).toFixed(1)}m
                                 </span>
                               </div>
-                              <div className="bg-surface/40 p-1.5 rounded-lg border border-border/30">
-                                <span className="block text-[7px] text-dim font-black uppercase tracking-widest">Loss Time</span>
-                                <span className="text-[10px] font-bold font-mono text-text">
+                              <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
+                                <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider">Loss</span>
+                                <span className="text-[11px] font-bold text-text">
                                   {((currentAnalytics.rrOptimization.avgDurationToLossMs || 0) / 60000).toFixed(1)}m
                                 </span>
                               </div>
                             </div>
                             {currentAnalytics.rrOptimization.ratchetOscillationRate !== undefined && (
-                              <div className="grid grid-cols-3 gap-1 pt-1 text-center">
-                                <div className="bg-surface/40 p-1.5 rounded-lg border border-border/30">
-                                  <span className="block text-[7px] text-dim font-black uppercase tracking-widest">Ratchet Oscillations</span>
-                                  <span className="text-[10px] font-bold font-mono text-accent">
-                                    {currentAnalytics.rrOptimization.ratchetOscillationRate}% Trades
+                              <div className="grid grid-cols-3 gap-1.5 pt-1 text-center">
+                                <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
+                                  <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider truncate">Oscillations</span>
+                                  <span className="text-[11px] font-bold text-accent">
+                                    {currentAnalytics.rrOptimization.ratchetOscillationRate}%
                                   </span>
                                 </div>
-                                <div className="bg-surface/40 p-1.5 rounded-lg border border-border/30">
-                                  <span className="block text-[7px] text-dim font-black uppercase tracking-widest">Peak Realization</span>
-                                  <span className="text-[10px] font-bold font-mono text-green">
-                                    {currentAnalytics.rrOptimization.ratchetProgressionEfficiency}% Efficiency
+                                <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
+                                  <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider truncate">Realization</span>
+                                  <span className="text-[11px] font-bold text-green">
+                                    {currentAnalytics.rrOptimization.ratchetProgressionEfficiency}%
                                   </span>
                                 </div>
                                 <Tooltip content="Hit Rate Ratio (Recent Win Rate / Baseline Win Rate). Thresholds: Expansion >= 1.15 (+1 trade limit or -60m period), Contraction <= 0.85 (-1 trade limit or +60m period). Minimum trade period limit enforced: 1 trade.">
-                                  <div className="bg-surface/40 p-1.5 rounded-lg border border-border/30 cursor-help tab-focus-ring" tabIndex={0} role="region" aria-label="Frequency shaping hit rate ratio">
-                                    <span className="block text-[7px] text-dim font-black uppercase tracking-widest">Hit Rate Ratio</span>
-                                    <span className="text-[10px] font-bold font-mono text-accent">
+                                  <div className="bg-surface/40 p-2 rounded-lg border border-border/30 cursor-help tab-focus-ring" tabIndex={0} role="region" aria-label="Frequency shaping hit rate ratio">
+                                    <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider truncate">Hit Ratio</span>
+                                    <span className="text-[11px] font-bold text-accent">
                                       {currentAnalytics.rrOptimization.hitRateRatio || 1.0}x
                                     </span>
                                   </div>
@@ -3939,17 +3963,17 @@ export const HistoryView = () => {
                           </div>
                         )}
                         <div className="mt-4 p-3 bg-background/50 rounded-xl border border-border/50">
-                          <div className="flex items-center gap-2 text-[9px] text-amber/80 font-bold uppercase mb-1">
-                            <AlertTriangle size={10} />
+                          <div className="flex items-center gap-2 text-[10px] text-amber/90 font-bold uppercase mb-1">
+                            <AlertTriangle size={11} />
                             <span>Breakeven Note</span>
                           </div>
-                          <p className="text-[8px] text-dim/80 leading-tight">
+                          <p className="text-[10px] text-dim/85 leading-snug">
                             Scratches (PnL near 0) are excluded from the win-rate numerator to ensure conservative estimates.
                           </p>
                         </div>
                       </div>
-                      <div className="pt-4 border-t border-border/10">
-                        <span className="text-[8px] text-dim/40 font-black uppercase tracking-[0.2em]">Implied historical model · No guarantees</span>
+                      <div className="pt-3 border-t border-border/15">
+                        <span className="text-[9px] text-dim/55 font-bold uppercase tracking-wider">Implied historical model · No guarantees</span>
                       </div>
                     </div>
                   </div>

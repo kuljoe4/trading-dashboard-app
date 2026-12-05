@@ -9,7 +9,7 @@ import { SymbolCatalogPicker } from './SymbolCatalogPicker'
 import {
   StatCard, cn, Tooltip, CandlestickChart
 } from './ui/primitives'
-import { SkeletonBlock } from './ui/Skeletons'
+import { SkeletonBlock, BacktestResultsSkeleton } from './ui/Skeletons'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { formatSignalLabel } from '../utils/strategyDiagnostics.js'
 import { extractHtfEmaCross, formatHtfCrossCompact } from '../utils/htfEmaCross'
@@ -1075,82 +1075,86 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
       {/* Results Workspace View */}
       {isExecuting ? (
-        /* Lightweight Real-Time Streaming Progress Card (GPU-composited scaleX, RAF-throttled) */
-        <div
-          role="status"
-          aria-live="polite"
-          className="bg-surface border border-accent/35 rounded-2xl p-4 sm:p-5 flex flex-col gap-4 min-w-0 overflow-hidden"
-        >
-            <div className="flex items-start justify-between gap-3 min-w-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <RefreshCw size={16} className="text-accent animate-spin shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-text truncate">
-                    {liveProgress?.phase === 'fetching'
-                      ? `Loading historical candles${liveProgress?.symbol ? ` · ${liveProgress.symbol}` : ''}`
-                      : liveProgress?.phase === 'finalizing'
-                        ? 'Finalizing performance metrics…'
-                        : 'Simulating strategy across candles…'}
+        <div className="flex flex-col gap-5 min-w-0">
+          {/* Lightweight Real-Time Streaming Progress Card (GPU-composited scaleX, RAF-throttled) */}
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-surface border border-accent/35 rounded-2xl p-4 sm:p-5 flex flex-col gap-4 min-w-0 overflow-hidden"
+          >
+              <div className="flex items-start justify-between gap-3 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <RefreshCw size={16} className="text-accent animate-spin shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-text truncate">
+                      {liveProgress?.phase === 'fetching'
+                        ? `Loading historical candles${liveProgress?.symbol ? ` · ${liveProgress.symbol}` : ''}`
+                        : liveProgress?.phase === 'finalizing'
+                          ? 'Finalizing performance metrics…'
+                          : 'Simulating strategy across candles…'}
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-dim mt-0.5">
+                      {liveProgress?.elapsedMs ? `${(liveProgress.elapsedMs / 1000).toFixed(1)}s elapsed` : 'Starting…'}
+                      {liveProgress?.etaMs != null && liveProgress.etaMs > 400 ? ` · ~${Math.max(1, Math.ceil(liveProgress.etaMs / 1000))}s left` : ''}
+                    </div>
                   </div>
-                  <div className="text-[11px] font-mono tabular-nums text-dim mt-0.5">
-                    {liveProgress?.elapsedMs ? `${(liveProgress.elapsedMs / 1000).toFixed(1)}s elapsed` : 'Starting…'}
-                    {liveProgress?.etaMs != null && liveProgress.etaMs > 400 ? ` · ~${Math.max(1, Math.ceil(liveProgress.etaMs / 1000))}s left` : ''}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-mono font-bold tabular-nums text-accent">
+                    {Math.min(100, Math.max(0, Number(liveProgress?.pct) || 0))}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCancelBacktest}
+                    className="min-h-[36px] sm:min-h-[30px] px-2.5 py-1 rounded-lg border border-border/70 bg-background/60 text-xs font-semibold text-dim hover:text-red hover:border-red/40 transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+
+              {/* Compositor-only Progress Bar (zero layout reflows) */}
+              <div className="w-full h-2 rounded-full bg-background/80 border border-border/40 overflow-hidden">
+                <div
+                  className="h-full w-full bg-accent origin-left will-change-transform transition-transform duration-150 ease-out"
+                  style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, (Number(liveProgress?.pct) || 2) / 100))})` }}
+                />
+              </div>
+
+              {/* Compact Live Counters */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums">
+                <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
+                  <div className="text-[10px] font-sans text-dim">Pairs</div>
+                  <div className="font-semibold text-text truncate mt-0.5">
+                    {liveProgress?.symbolsDone ?? 0} / {liveProgress?.symbolsTotal ?? selectedSymbols.length}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
+                  <div className="text-[10px] font-sans text-dim">Candles Processed</div>
+                  <div className="font-semibold text-text truncate mt-0.5">
+                    {(liveProgress?.barsProcessed ?? 0).toLocaleString()}
+                    {liveProgress?.barsTotal ? ` / ${liveProgress.barsTotal.toLocaleString()}` : ''}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
+                  <div className="text-[10px] font-sans text-dim">Trades Found</div>
+                  <div className="font-semibold text-text truncate mt-0.5">
+                    {liveProgress?.tradesClosed ?? 0} closed
+                    {liveProgress?.openPositions ? ` · ${liveProgress.openPositions} open` : ''}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
+                  <div className="text-[10px] font-sans text-dim">Running P&amp;L</div>
+                  <div className={cn('font-semibold truncate mt-0.5', pnlClass(liveProgress?.runningPnl || 0))}>
+                    {fmtUSD(liveProgress?.runningPnl || 0)}
                   </div>
                 </div>
               </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-sm font-mono font-bold tabular-nums text-accent">
-                  {Math.min(100, Math.max(0, Number(liveProgress?.pct) || 0))}%
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCancelBacktest}
-                  className="min-h-[30px] px-2.5 py-1 rounded-lg border border-border/70 bg-background/60 text-xs font-semibold text-dim hover:text-red hover:border-red/40 transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-
-            {/* Compositor-only Progress Bar (zero layout reflows) */}
-            <div className="w-full h-2 rounded-full bg-background/80 border border-border/40 overflow-hidden">
-              <div
-                className="h-full w-full bg-accent origin-left will-change-transform transition-transform duration-150 ease-out"
-                style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, (Number(liveProgress?.pct) || 2) / 100))})` }}
-              />
-            </div>
-
-            {/* Compact Live Counters */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums">
-              <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
-                <div className="text-[10px] font-sans text-dim">Pairs</div>
-                <div className="font-semibold text-text truncate mt-0.5">
-                  {liveProgress?.symbolsDone ?? 0} / {liveProgress?.symbolsTotal ?? selectedSymbols.length}
-                </div>
-              </div>
-              <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
-                <div className="text-[10px] font-sans text-dim">Candles Processed</div>
-                <div className="font-semibold text-text truncate mt-0.5">
-                  {(liveProgress?.barsProcessed ?? 0).toLocaleString()}
-                  {liveProgress?.barsTotal ? ` / ${liveProgress.barsTotal.toLocaleString()}` : ''}
-                </div>
-              </div>
-              <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
-                <div className="text-[10px] font-sans text-dim">Trades Found</div>
-                <div className="font-semibold text-text truncate mt-0.5">
-                  {liveProgress?.tradesClosed ?? 0} closed
-                  {liveProgress?.openPositions ? ` · ${liveProgress.openPositions} open` : ''}
-                </div>
-              </div>
-              <div className="rounded-xl bg-background/50 border border-border/40 px-3 py-2 min-w-0">
-                <div className="text-[10px] font-sans text-dim">Running P&L</div>
-                <div className={cn('font-semibold truncate mt-0.5', pnlClass(liveProgress?.runningPnl || 0))}>
-                  {fmtUSD(liveProgress?.runningPnl || 0)}
-                </div>
-              </div>
-            </div>
           </div>
+
+          <BacktestResultsSkeleton />
+        </div>
       ) : results && (
         <motion.div
           initial={{ opacity: 0, y: 6 }}

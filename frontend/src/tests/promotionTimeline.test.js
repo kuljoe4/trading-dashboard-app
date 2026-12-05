@@ -8,6 +8,8 @@ import {
   formatDurationDays,
   formatRelativeAge,
   formatTimestampParts,
+  formatTradesPerDay,
+  computeTradeRateComparison,
   buildPromotionEventPayload,
   mergePromotionEvents,
   buildPromotionTimelineModel,
@@ -290,6 +292,8 @@ describe('Promotion & Demotion Timeline Engine', () => {
     assert.ok(timelineSrc.includes('aria-expanded={isOpen}'), 'Timeline rows must expose aria-expanded');
     assert.ok(timelineSrc.includes('{isOpen && ('), 'Timeline detail panels must be lazily mounted only when expanded');
     assert.ok(timelineSrc.includes('promotion-dwell-bar'), 'PromotionTimelinePanel must render proportional dwell-time bar');
+    assert.ok(timelineSrc.includes('promotion-trade-rate-'), 'PromotionTimelinePanel must display post-change trade rate comparison row');
+    assert.ok(timelineSrc.includes('timeline-row-rate-delta-'), 'PromotionTimelinePanel must show compact trade rate delta indicator on rows');
 
     // Wiring contracts across PastWeekPromotionPanel, HistoryView, ConfigModal, Analytics, and API client
     const analyticsSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/Analytics.jsx'), 'utf-8');
@@ -657,6 +661,85 @@ describe('Promotion & Demotion Timeline Engine', () => {
         chartSrc.includes("addEventListener('touchmove', onTouchMove, { passive: false })"),
       'Chart must support non-passive mobile 1-finger pan and 2-finger pinch-to-zoom gestures'
     );
+  });
+
+  test('computes post-change trade rate comparison (increased, reduced, steady, and <1h grace window)', () => {
+    assert.equal(formatTradesPerDay(0), '0/d');
+    assert.equal(formatTradesPerDay(0.45), '0.5/d');
+    assert.equal(formatTradesPerDay(3.25), '3.3/d');
+    assert.equal(formatTradesPerDay(12.4), '12/d');
+    assert.equal(formatTradesPerDay(null), '—');
+
+    const reduced = computeTradeRateComparison(4.0, 2.0);
+    assert.equal(reduced.direction, 'reduced');
+    assert.equal(reduced.deltaPct, -50);
+    assert.equal(reduced.label, 'Reduced -50%');
+    assert.equal(reduced.shortLabel, '↓ -50%');
+
+    const increased = computeTradeRateComparison(2.0, 3.0);
+    assert.equal(increased.direction, 'increased');
+    assert.equal(increased.deltaPct, 50);
+    assert.equal(increased.label, 'Increased +50%');
+    assert.equal(increased.shortLabel, '↑ +50%');
+
+    const steady = computeTradeRateComparison(2.0, 2.05);
+    assert.equal(steady.direction, 'steady');
+    assert.equal(steady.label, 'Steady');
+
+    // Full timeline model: prior epoch = 4 trades / 2d = 2/d; post epoch = 1 trade / 2d = 0.5/d -> Reduced -75%
+    const nowTs = Date.UTC(2026, 11, 5, 12, 0, 0);
+    const changeTs = nowTs - 2 * MS_DAY;
+    const model = buildPromotionTimelineModel({
+      events: [
+        {
+          id: 'cfg-rate-1',
+          action: 'config_change',
+          strategy_label: 'RateCheck 1h',
+          mode: 'paper',
+          timestamp: changeTs,
+          changes: [{ field: 'sl_pct', label: 'SL %', category: 'risk', before: '1.5%', after: '2.5%' }],
+          categories: ['risk'],
+        },
+      ],
+      trades: [
+        { id: 'p1', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'RateCheck 1h', pnl: 20, rr: 1, exit_ts: changeTs - 2 * MS_DAY },
+        { id: 'p2', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'RateCheck 1h', pnl: -10, rr: -1, exit_ts: changeTs - 1.5 * MS_DAY },
+        { id: 'p3', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'RateCheck 1h', pnl: 25, rr: 1.2, exit_ts: changeTs - 1 * MS_DAY },
+        { id: 'p4', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'RateCheck 1h', pnl: 15, rr: 0.8, exit_ts: changeTs - 0.5 * MS_DAY },
+        { id: 'a1', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'RateCheck 1h', pnl: 30, rr: 1.5, exit_ts: changeTs + 1 * MS_DAY },
+      ],
+      mode: 'paper',
+      nowTs,
+    });
+    assert.equal(model.events.length, 1);
+    assert.equal(model.events[0].priorOutcome.tradesPerDay, 2);
+    assert.equal(model.events[0].postOutcome.tradesPerDay, 0.5);
+    assert.equal(model.events[0].deltas.tradeRateDirection, 'reduced');
+    assert.equal(model.events[0].deltas.tradeRateLabel, 'Reduced -75%');
+
+    // < 1h after a change with 0 post trades should NOT trigger a false -100% reduction
+    const freshChangeTs = nowTs - 20 * 60_000;
+    const freshModel = buildPromotionTimelineModel({
+      events: [
+        {
+          id: 'cfg-fresh',
+          action: 'config_change',
+          strategy_label: 'RateCheck 1h',
+          mode: 'paper',
+          timestamp: freshChangeTs,
+          changes: [{ field: 'tp_ratio', label: 'TP', category: 'risk', before: '1R', after: '1.5R' }],
+          categories: ['risk'],
+        },
+      ],
+      trades: [
+        { id: 'p1', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'RateCheck 1h', pnl: 20, rr: 1, exit_ts: freshChangeTs - 2 * MS_DAY },
+        { id: 'p2', status: 'CLOSED', paper_mode: true, trading_mode: 'paper', strategy_label: 'RateCheck 1h', pnl: 15, rr: 1, exit_ts: freshChangeTs - 1 * MS_DAY },
+      ],
+      mode: 'paper',
+      nowTs,
+    });
+    assert.equal(freshModel.events[0].postOutcome.tradesPerDay, null);
+    assert.equal(freshModel.events[0].deltas.tradeRateDirection, null);
   });
 });
 

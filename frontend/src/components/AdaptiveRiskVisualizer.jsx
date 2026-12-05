@@ -600,7 +600,7 @@ function ParameterSlider({ label, value, min, max, step, suffix = '', onChange, 
         step={step}
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="w-full h-1.5 accent-accent cursor-pointer"
+        className="w-full h-7 py-2 sm:h-4 sm:py-1 accent-accent cursor-pointer touch-pan-x"
         aria-label={label}
       />
     </div>
@@ -782,12 +782,12 @@ export default function AdaptiveRiskVisualizer({
           </div>
         </div>
 
-        {/* Action Controls (single-line, >= 40px mobile touch height) */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Action Controls (balanced mobile grid, >= 40px touch height) */}
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto shrink-0">
           <button
             type="button"
             onClick={() => setSlidersOpen((o) => !o)}
-            className="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 rounded-xl border border-border bg-background/50 hover:border-accent/40 text-xs font-medium text-text inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 rounded-xl border border-border bg-background/50 hover:border-accent/40 text-xs font-medium text-text inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             aria-expanded={slidersOpen}
           >
             <SlidersHorizontal size={13} />
@@ -798,7 +798,7 @@ export default function AdaptiveRiskVisualizer({
           <button
             type="button"
             onClick={handleReset}
-            className="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 rounded-xl border border-border bg-background/50 hover:border-border/80 text-xs font-medium text-dim hover:text-text inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="min-h-[40px] sm:min-h-[32px] px-3 py-1.5 rounded-xl border border-border bg-background/50 hover:border-border/80 text-xs font-medium text-dim hover:text-text inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <RotateCcw size={13} />
             <span>Reset</span>
@@ -809,7 +809,7 @@ export default function AdaptiveRiskVisualizer({
               type="button"
               onClick={handleApply}
               className={cn(
-                'min-h-[40px] sm:min-h-[32px] px-3.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors',
+                'col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-[32px] px-3.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors',
                 appliedToast
                   ? 'bg-green/15 border-green/40 text-green'
                   : 'bg-accent/15 border-accent/35 text-accent hover:bg-accent/25',
@@ -1114,7 +1114,7 @@ export default function AdaptiveRiskVisualizer({
               )}
             </div>
 
-            <div className="mt-3 pt-2.5 border-t border-border/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="mt-3 pt-2.5 border-t border-border/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
                 <Tooltip content="Scale portfolio Max Total Risk % proportionally with the active adaptive multiplier (boosted on hot runs, tightened on cold cuts, capped at 100%).">
                   <span className="font-medium text-text cursor-help">Scale Max Total Risk %</span>
@@ -1131,7 +1131,7 @@ export default function AdaptiveRiskVisualizer({
                 aria-checked={!!whatIfConfig.adaptive_scale_max_total_risk}
                 onClick={() => updateField('adaptive_scale_max_total_risk', !whatIfConfig.adaptive_scale_max_total_risk)}
                 className={cn(
-                  'min-h-[34px] sm:min-h-[26px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold font-mono tabular-nums cursor-pointer whitespace-nowrap shrink-0 transition-colors',
+                  'w-full sm:w-auto min-h-[40px] sm:min-h-[28px] px-3 py-1 rounded-lg border text-[11px] font-semibold font-mono tabular-nums cursor-pointer whitespace-nowrap shrink-0 transition-colors text-center',
                   whatIfConfig.adaptive_scale_max_total_risk
                     ? 'bg-accent/15 border-accent/40 text-accent'
                     : 'bg-background/50 border-border/50 text-dim hover:text-text',
@@ -1203,28 +1203,30 @@ export default function AdaptiveRiskVisualizer({
 
       {/* Synced Crosshair Tabular Readout Strip */}
       {activeBucket && (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-dim bg-background/40 border border-border/30 rounded-lg px-3 py-1.5 min-h-[30px]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-text font-semibold whitespace-nowrap">
-              {scrubState ? 'Inspect' : 'Latest'} #{activeBucket.tradeEnd}
-            </span>
-            {activeBucket.symbol && <span className="truncate">{activeBucket.symbol}</span>}
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-x-4 sm:gap-y-1 text-[11px] font-mono tabular-nums text-dim bg-background/40 border border-border/30 rounded-xl px-3 py-2 sm:py-1.5 min-h-[34px]">
+          <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 pb-1.5 sm:pb-0 border-b border-border/30 sm:border-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-text font-semibold whitespace-nowrap">
+                {scrubState ? 'Inspect' : 'Latest'} #{activeBucket.tradeEnd}
+              </span>
+              {activeBucket.symbol && <span className="truncate">{activeBucket.symbol}</span>}
+            </div>
             {activeBucket.timestamp > 1e9 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">{fmtShortDate(activeBucket.timestamp)}</span>
-              </>
+              <span className="whitespace-nowrap text-[10.5px] sm:text-[11px] text-dim/90">
+                <span aria-hidden="true" className="hidden sm:inline mr-2">·</span>
+                {fmtShortDate(activeBucket.timestamp)}
+              </span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-            <span className="whitespace-nowrap">Flat {fmtUSD(activeBucket.flatEquity)}</span>
-            <span className="text-accent font-semibold whitespace-nowrap">Adapt {fmtUSD(activeBucket.adaptiveEquity)}</span>
-            <span className="whitespace-nowrap">Raw PF {activeBucket.rawRollingPf.toFixed(2)}</span>
-            <span className="text-green font-semibold whitespace-nowrap">Adapt PF {activeBucket.adaptiveRollingPf.toFixed(2)}</span>
-            <span className="text-sky-400 whitespace-nowrap">WR {activeBucket.rollingWinRate.toFixed(0)}%</span>
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="whitespace-nowrap truncate">Flat {fmtUSD(activeBucket.flatEquity)}</span>
+            <span className="text-accent font-semibold whitespace-nowrap truncate">Adapt {fmtUSD(activeBucket.adaptiveEquity)}</span>
+            <span className="whitespace-nowrap truncate">Raw PF {activeBucket.rawRollingPf.toFixed(2)}</span>
+            <span className="text-green font-semibold whitespace-nowrap truncate">Adapt PF {activeBucket.adaptiveRollingPf.toFixed(2)}</span>
+            <span className="text-sky-400 whitespace-nowrap truncate">WR {activeBucket.rollingWinRate.toFixed(0)}%</span>
             <span
               className={cn(
-                'font-semibold whitespace-nowrap',
+                'font-semibold whitespace-nowrap truncate',
                 activeBucket.thresholdReset
                   ? 'text-red'
                   : activeBucket.multiplier > 1.01
@@ -1236,17 +1238,17 @@ export default function AdaptiveRiskVisualizer({
             >
               {activeBucket.thresholdReset
                 ? 'Cap Reset 1.00x'
-                : `${activeBucket.multiplier.toFixed(2)}x`}
+                : `Size ${activeBucket.multiplier.toFixed(2)}x`}
             </span>
-            <span className="whitespace-nowrap">
+            <span className="whitespace-nowrap truncate">
               Cap {(activeBucket.effectiveMaxTotalRiskPct ?? s.baseMaxTotalRiskPct).toFixed(1)}%
             </span>
             {activeMode === 'fractional_kelly' && activeBucket.fullKellyPct != null && (
-              <span className={cn('whitespace-nowrap font-semibold', activeBucket.fullKellyPct > 0 ? 'text-green' : 'text-amber-400')}>
+              <span className={cn('whitespace-nowrap font-semibold truncate', activeBucket.fullKellyPct > 0 ? 'text-green' : 'text-amber-400')}>
                 f* {activeBucket.fullKellyPct.toFixed(1)}%
               </span>
             )}
-            <span className="whitespace-nowrap">
+            <span className="whitespace-nowrap truncate">
               Streak {activeBucket.streakSigned > 0 ? `+${activeBucket.streakSigned}W` : activeBucket.streakSigned < 0 ? `${activeBucket.streakSigned}L` : '0'}
             </span>
           </div>

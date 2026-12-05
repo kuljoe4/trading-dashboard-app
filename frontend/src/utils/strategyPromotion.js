@@ -1130,6 +1130,7 @@ export function aggregatePastWeekStrategies({
 
   const buckets = new Map();
   const earliestTradeByLabel = new Map();
+  const preChangeByLabel = new Map();
   let total7dPnl = 0;
   let total7dTrades = 0;
 
@@ -1157,6 +1158,21 @@ export function aggregatePastWeekStrategies({
     const prevEarliest = earliestTradeByLabel.get(normLabel);
     if (!prevEarliest || activityMs < prevEarliest) {
       earliestTradeByLabel.set(normLabel, activityMs);
+    }
+
+    const lastChangeForPre = lastChangeByLabel.get(normLabel);
+    if (
+      lastChangeForPre &&
+      exitMs <= lastChangeForPre.timestamp &&
+      exitMs >= lastChangeForPre.timestamp - windowMs
+    ) {
+      let preStat = preChangeByLabel.get(normLabel);
+      if (!preStat) {
+        preStat = { count: 0, earliestTs: Infinity };
+        preChangeByLabel.set(normLabel, preStat);
+      }
+      preStat.count += 1;
+      if (exitMs < preStat.earliestTs) preStat.earliestTs = exitMs;
     }
 
     if (exitMs < windowStartMs) continue;
@@ -1289,6 +1305,73 @@ export function aggregatePastWeekStrategies({
       projectedAction = 'demote';
     }
 
+    const MS_DAY = 24 * 60 * 60 * 1000;
+    const activeWindowStartMs = firstTradeTs > 0 ? Math.max(windowStartMs, firstTradeTs) : windowStartMs;
+    const activeWindowDays = Math.max((nowTs - activeWindowStartMs) / MS_DAY, 1 / 24);
+    const tradesPerDay = entry.tradesCount > 0 ? entry.tradesCount / activeWindowDays : 0;
+
+    // Pre-change vs post-change trade rate (trades/day) comparison
+    let preChangeTradesCount = 0;
+    let preTradesPerDay = null;
+    let postTradesPerDay = null;
+    let tradeRateDelta = null;
+    let tradeRateDeltaPct = null;
+    let tradeRateDirection = null;
+    let tradeRateLabel = null;
+    let tradeRateShortLabel = null;
+
+    if (hasPostChangeWindow && lastChange) {
+      const postSpanMs = Math.max(0, nowTs - lastChange.timestamp);
+      const postEffDays = Math.max(postSpanMs / MS_DAY, 1 / 24);
+      if (entry.postChangeTradesCount > 0 && postSpanMs > 0) {
+        postTradesPerDay = entry.postChangeTradesCount / postEffDays;
+      } else if (entry.postChangeTradesCount === 0 && postSpanMs >= 3600_000) {
+        postTradesPerDay = 0;
+      }
+
+      const preStat = preChangeByLabel.get(entry.normLabel);
+      if (preStat && preStat.count > 0) {
+        preChangeTradesCount = preStat.count;
+        const baselineWindowStart = lastChange.timestamp - windowMs;
+        const effectivePreStart = firstTradeTs > 0
+          ? Math.max(baselineWindowStart, Math.min(firstTradeTs, preStat.earliestTs))
+          : baselineWindowStart;
+        const preSpanMs = Math.max(0, lastChange.timestamp - effectivePreStart);
+        if (preSpanMs > 0) {
+          preTradesPerDay = preStat.count / Math.max(preSpanMs / MS_DAY, 1 / 24);
+        }
+      }
+
+      if (postTradesPerDay !== null && preTradesPerDay !== null) {
+        tradeRateDelta = postTradesPerDay - preTradesPerDay;
+        if (preTradesPerDay > 0) {
+          tradeRateDeltaPct = ((postTradesPerDay - preTradesPerDay) / preTradesPerDay) * 100;
+          const absPct = Math.round(Math.abs(tradeRateDeltaPct));
+          if (tradeRateDeltaPct >= 5) {
+            tradeRateDirection = 'increased';
+            tradeRateLabel = `Increased +${absPct}%`;
+            tradeRateShortLabel = `↑ +${absPct}%`;
+          } else if (tradeRateDeltaPct <= -5) {
+            tradeRateDirection = 'reduced';
+            tradeRateLabel = `Reduced -${absPct}%`;
+            tradeRateShortLabel = `↓ -${absPct}%`;
+          } else {
+            tradeRateDirection = 'steady';
+            tradeRateLabel = 'Steady';
+            tradeRateShortLabel = '≈ Steady';
+          }
+        } else if (postTradesPerDay > 0) {
+          tradeRateDirection = 'increased';
+          tradeRateLabel = 'Increased';
+          tradeRateShortLabel = '↑ Active';
+        } else {
+          tradeRateDirection = 'steady';
+          tradeRateLabel = 'Steady';
+          tradeRateShortLabel = '≈ Steady';
+        }
+      }
+    }
+
     const cycleStatus = {
       windowDays: resolvedWindowDays,
       requiredMs: windowMs,
@@ -1307,6 +1390,14 @@ export function aggregatePastWeekStrategies({
       cycleWinRate,
       cycleProfitFactor,
       projectedAction,
+      preChangeTradesCount,
+      preTradesPerDay,
+      postTradesPerDay,
+      tradeRateDelta,
+      tradeRateDeltaPct,
+      tradeRateDirection,
+      tradeRateLabel,
+      tradeRateShortLabel,
     };
 
     const sustainability = evaluatePromotionSustainability({
@@ -1331,6 +1422,7 @@ export function aggregatePastWeekStrategies({
     strategies.push({
       strategyLabel: entry.strategyLabel,
       tradesCount: entry.tradesCount,
+      tradesPerDay,
       wins: entry.wins,
       losses: entry.losses,
       scratches: entry.scratches,

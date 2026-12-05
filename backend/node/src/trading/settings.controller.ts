@@ -7,6 +7,11 @@ import { validate } from 'class-validator';
 import { Settings as SettingsEntity } from '../models/entities/Settings.entity';
 import { UpdateKeysDto } from './dto/update-keys.dto';
 import { ValidateKeysDto } from './dto/validate-keys.dto';
+import { UpdateUiPreferencesDto } from './dto/update-ui-preferences.dto';
+import {
+  extractStoredConfigSectionOrder,
+  validateAndNormalizeConfigSectionOrder,
+} from './ui-preferences.util';
 import { encrypt, decrypt } from '../lib/crypto';
 import { ApiKeyGuard } from '../lib/api-key.guard';
 import { extractIp, isAuthRateLimited } from '../lib/throttle';
@@ -310,5 +315,78 @@ export class SettingsController {
       this.logger.error(`Update failed for IP: ${req.ip || 'unknown'}`);
       throw err;
     }
+  }
+
+  @Get('ui-preferences')
+  async getUiPreferences() {
+    const settings = await this.settingsRepository.findOne({
+      where: { id: 'default' },
+      select: ['id', 'ui_preferences'] as any,
+    });
+
+    return {
+      config_section_order: extractStoredConfigSectionOrder(settings?.ui_preferences),
+    };
+  }
+
+  @Post('ui-preferences')
+  async updateUiPreferences(@Body() body: UpdateUiPreferencesDto, @Req() req: Request) {
+    const clientIp = req.ip || extractIp(req.headers, req.socket?.remoteAddress || 'unknown');
+    if (isAuthRateLimited(clientIp)) {
+      throw new HttpException('Too Many Requests', HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('Invalid UI preferences payload');
+    }
+
+    const rawKeys = Object.keys(body);
+    if (rawKeys.some((k) => k === '__proto__' || k === 'constructor' || k === 'prototype')) {
+      throw new BadRequestException('Invalid UI preferences payload');
+    }
+
+    const prefsDto = plainToInstance(UpdateUiPreferencesDto, body);
+    const dtoErrors = await validate(prefsDto, { whitelist: true, forbidNonWhitelisted: true });
+    if (dtoErrors.length > 0) {
+      throw new BadRequestException({
+        message: 'Invalid UI preferences parameters',
+        detail: formatValidationErrors(dtoErrors),
+      });
+    }
+
+    let normalizedOrder: Record<string, string[]> | undefined;
+    if (body.config_section_order !== undefined) {
+      try {
+        normalizedOrder = validateAndNormalizeConfigSectionOrder(body.config_section_order);
+      } catch (err) {
+        throw new BadRequestException(err instanceof Error ? err.message : 'Invalid config_section_order');
+      }
+    }
+
+    let settings = await this.settingsRepository.findOne({
+      where: { id: 'default' },
+      select: ['id', 'ui_preferences'] as any,
+    });
+
+    if (!settings) {
+      settings = this.settingsRepository.create({ id: 'default' });
+    }
+
+    const currentPrefs =
+      settings.ui_preferences && typeof settings.ui_preferences === 'object' && !Array.isArray(settings.ui_preferences)
+        ? { ...settings.ui_preferences }
+        : {};
+
+    if (normalizedOrder !== undefined) {
+      currentPrefs.config_section_order = normalizedOrder;
+    }
+
+    settings.ui_preferences = currentPrefs;
+    await this.settingsRepository.save(settings);
+
+    return {
+      status: 'saved',
+      config_section_order: extractStoredConfigSectionOrder(settings.ui_preferences),
+    };
   }
 }

@@ -448,6 +448,9 @@ const state = {
     testnet_api_key: process.env.BINANCE_TESTNET_API_KEY ? '••••••••' + process.env.BINANCE_TESTNET_API_KEY.slice(-4) : '',
     testnet: !process.env.BINANCE_API_KEY,
   },
+  uiPreferences: {
+    config_section_order: null as Record<string, string[]> | null,
+  },
   liveAccount: null as any,
 };
 
@@ -1654,12 +1657,38 @@ wss.on('error', (err: any) => {
   console.warn('[WebSocketServer warning]:', err?.message || err);
 });
 
+let devWsSeq = 0;
+let devLastServerTs = 0;
+const DEV_EPHEMERAL_BACKPRESSURE_BYTES = 64 * 1024;
+function nextDevServerStamp() {
+  const now = Date.now();
+  devLastServerTs = now >= devLastServerTs ? now : devLastServerTs;
+  devWsSeq += 1;
+  return { _serverTs: devLastServerTs, _seq: devWsSeq };
+}
+
 function broadcast(data: any) {
-  const msg = JSON.stringify(data);
-  wss.clients.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) {
-      client.send(msg);
+  const stamped =
+    data && typeof data === 'object'
+      ? { ...data, ...nextDevServerStamp() }
+      : data;
+  const isEphemeral =
+    stamped &&
+    (stamped.type === 'tick' ||
+      stamped.type === 'scanner' ||
+      stamped.type === 'log');
+  const msg = JSON.stringify(stamped);
+  wss.clients.forEach((client: any) => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    if (isEphemeral && client.isActive === false) return;
+    if (
+      isEphemeral &&
+      typeof client.bufferedAmount === 'number' &&
+      client.bufferedAmount > DEV_EPHEMERAL_BACKPRESSURE_BYTES
+    ) {
+      return;
     }
+    client.send(msg);
   });
 }
 
@@ -1727,6 +1756,7 @@ function broadcastTick() {
   const topSym = baseOpps[0]?.symbol || 'BTCUSDT';
   const pInfo = prices.get(topSym);
 
+  const tickStamp = nextDevServerStamp();
   const tickMsg = pInfo
     ? JSON.stringify({
         type: 'tick',
@@ -1734,6 +1764,7 @@ function broadcastTick() {
         price: pInfo.price,
         time: Date.now(),
         trades: state.activeTrades,
+        ...tickStamp,
       })
     : null;
 
@@ -1741,11 +1772,18 @@ function broadcastTick() {
     type: 'scanner',
     opportunities: baseOpps,
     variant_opportunities: variantData,
+    ...nextDevServerStamp(),
   });
 
   wss.clients.forEach((client: any) => {
     if (client.readyState !== WebSocket.OPEN) return;
     if (client.isActive === false) return;
+    if (
+      typeof client.bufferedAmount === 'number' &&
+      client.bufferedAmount > DEV_EPHEMERAL_BACKPRESSURE_BYTES
+    ) {
+      return;
+    }
 
     if (tickMsg) {
       client.send(tickMsg);
@@ -1770,6 +1808,7 @@ wss.on('connection', (ws: any) => {
   ws.send(JSON.stringify({
     type: 'status',
     ...getStatusSnapshot(),
+    ...nextDevServerStamp(),
   }));
 
   ws.on('message', (message: string) => {
@@ -1778,10 +1817,16 @@ wss.on('connection', (ws: any) => {
       if (data.type === 'set_active') {
         const wasActive = ws.isActive;
         ws.isActive = data.active !== false;
-        if (!wasActive && ws.isActive) {
+        const resumeSeq =
+          typeof data.resumeSeq === 'number' && Number.isFinite(data.resumeSeq)
+            ? data.resumeSeq
+            : undefined;
+        if (ws.isActive && (!wasActive || data.resync === true || resumeSeq !== undefined)) {
           ws.send(JSON.stringify({
             type: 'status',
             ...getStatusSnapshot(),
+            ...nextDevServerStamp(),
+            ...(resumeSeq !== undefined ? { _resumeSeq: resumeSeq } : {}),
           }));
         }
       }
@@ -2362,6 +2407,7 @@ function buildSessionDiskPayload() {
     promotionEvents: (state.promotionEvents || []).slice(0, 500),
     config: state.config,
     presets: state.presets,
+    uiPreferences: state.uiPreferences,
   };
 }
 
@@ -2394,6 +2440,60 @@ function saveSessionStateToDisk(sync = false) {
     isDiskWriteInFlight = false;
     // Ignore disk write errors in read-only environments
   }
+}
+
+const DEV_CONFIG_TAB_SECTION_DEFAULTS: Record<string, string[]> = {
+  summary: ['summary_env', 'summary_scan', 'summary_entry', 'summary_exit', 'summary_risk'],
+  scan: ['scan_general', 'scan_htf_cross', 'scan_macd_ranking', 'scan_global', 'scan_watchlist', 'scan_exclusion'],
+  strategy: ['strategy_entry', 'strategy_params', 'strategy_exit', 'strategy_whipsaw', 'strategy_knife', 'strategy_timeframes'],
+  risk: ['risk_guards', 'risk_martingale', 'risk_sl', 'risk_tp', 'risk_temporal'],
+  env: ['adv_env', 'adv_capital'],
+};
+
+function sanitizeDevConfigSectionOrder(input: any, strict = true): Record<string, string[]> | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    if (strict) throw new Error('config_section_order must be an object');
+    return null;
+  }
+  const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+  if (strict) {
+    for (const key of Object.keys(input)) {
+      if (forbidden.has(key) || !Object.prototype.hasOwnProperty.call(DEV_CONFIG_TAB_SECTION_DEFAULTS, key)) {
+        throw new Error(`Unknown config tab key: ${key}`);
+      }
+      const list = input[key];
+      if (!Array.isArray(list) || list.length > DEV_CONFIG_TAB_SECTION_DEFAULTS[key].length * 2) {
+        throw new Error(`Invalid section order for tab "${key}"`);
+      }
+      for (const id of list) {
+        if (typeof id !== 'string' || id.length === 0 || id.length > 64) {
+          throw new Error(`Invalid section ID in tab "${key}"`);
+        }
+      }
+    }
+  }
+  const normalized: Record<string, string[]> = {};
+  for (const [tabId, defaults] of Object.entries(DEV_CONFIG_TAB_SECTION_DEFAULTS)) {
+    const allowed = new Set(defaults);
+    const seen = new Set<string>();
+    const list: string[] = [];
+    if (Array.isArray(input[tabId])) {
+      for (const id of input[tabId]) {
+        if (typeof id === 'string' && allowed.has(id) && !seen.has(id)) {
+          seen.add(id);
+          list.push(id);
+        }
+      }
+    }
+    for (const id of defaults) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        list.push(id);
+      }
+    }
+    normalized[tabId] = list;
+  }
+  return normalized;
 }
 
 function loadSessionStateFromDisk() {
@@ -2434,6 +2534,10 @@ function loadSessionStateFromDisk() {
       }
       if (Array.isArray(saved.presets)) {
         state.presets = saved.presets;
+      }
+      if (saved.uiPreferences && typeof saved.uiPreferences === 'object' && !Array.isArray(saved.uiPreferences)) {
+        const storedOrder = sanitizeDevConfigSectionOrder(saved.uiPreferences.config_section_order, false);
+        state.uiPreferences = { config_section_order: storedOrder };
       }
     }
   } catch (err) {
@@ -4098,6 +4202,41 @@ app.post('/settings/keys', (req, res) => {
   if (testnet !== undefined) state.settingsKeys.testnet = !!testnet;
   addLog('API key credentials updated');
   res.json({ success: true });
+});
+
+app.get('/settings/ui-preferences', (req, res) => {
+  res.json({
+    config_section_order: state.uiPreferences?.config_section_order ?? null,
+  });
+});
+
+app.post('/settings/ui-preferences', (req, res) => {
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return res.status(400).json({ message: 'Invalid UI preferences payload' });
+  }
+  const allowedTopKeys = new Set(['config_section_order']);
+  for (const k of Object.keys(body)) {
+    if (!allowedTopKeys.has(k)) {
+      return res.status(400).json({ message: `Unknown preference field: ${k}` });
+    }
+  }
+  if (body.config_section_order !== undefined) {
+    try {
+      const normalized = sanitizeDevConfigSectionOrder(body.config_section_order, true);
+      state.uiPreferences = {
+        ...state.uiPreferences,
+        config_section_order: normalized,
+      };
+      saveSessionStateToDisk();
+    } catch (err: any) {
+      return res.status(400).json({ message: err?.message || 'Invalid config_section_order' });
+    }
+  }
+  res.json({
+    status: 'saved',
+    config_section_order: state.uiPreferences?.config_section_order ?? null,
+  });
 });
 
 app.get('/presets', (req, res) => {

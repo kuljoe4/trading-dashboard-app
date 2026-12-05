@@ -484,6 +484,7 @@ describe('Past 7 Days Strategy Promotion (2x Risk)', () => {
     assert.ok(configModalSrc.includes('pauseStrategy'), 'ConfigModal must support pauseStrategy on demote');
     assert.ok(panelSrc.includes('promotion-change-selector'), 'PastWeekPromotionPanel must expose modular change selector');
     assert.ok(panelSrc.includes('promo-preset-capacity-only') && panelSrc.includes('promo-preset-sl-only'), 'PastWeekPromotionPanel must allow selecting Capacity or SL independently');
+    assert.ok(panelSrc.includes('post-change-rate-'), 'PastWeekPromotionPanel must render post-change trade rate delta indicator');
   });
 
   test('promotion and demotion allow changing Risk/Trade, Strategy Capacity, SL, or Pause independently without coupling', () => {
@@ -844,5 +845,102 @@ describe('Past 7 Days Strategy Promotion (2x Risk)', () => {
     // 'health' sort puts highest sustainability score first
     const byHealth = sortPromotionStrategies(agg.strategies, 'health');
     assert.equal(byHealth[0].strategyLabel, 'Steady Sharpe');
+  });
+
+  test('aggregatePastWeekStrategies computes post-change trade rate deltas (reduced vs increased) in cycleStatus', () => {
+    const now = Date.UTC(2026, 11, 5, 12, 0, 0);
+    const dayMs = 24 * 60 * 60 * 1000;
+    const changeTs = now - 2 * dayMs; // Changed 2 days ago
+
+    // Strategy A (Reduced): 7 trades in prior 7D window (1.0/d), 1 trade in 2D post-change (0.5/d) => Reduced -50%
+    // Strategy B (Increased): 7 trades in prior 7D window (1.0/d), 4 trades in 2D post-change (2.0/d) => Increased +100%
+    const trades = [
+      ...Array.from({ length: 7 }, (_, i) => ({
+        id: `a-pre-${i}`,
+        strategy_label: 'Slower After Edit',
+        trading_mode: 'paper',
+        status: 'CLOSED',
+        pnl: 15,
+        exit_rr: 1.0,
+        exit_ts_ms: changeTs - (i + 1) * dayMs,
+      })),
+      {
+        id: 'a-post-0',
+        strategy_label: 'Slower After Edit',
+        trading_mode: 'paper',
+        status: 'CLOSED',
+        pnl: 25,
+        exit_rr: 1.2,
+        exit_ts_ms: changeTs + 1 * dayMs,
+      },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        id: `b-pre-${i}`,
+        strategy_label: 'Faster After Edit',
+        trading_mode: 'paper',
+        status: 'CLOSED',
+        pnl: 12,
+        exit_rr: 1.0,
+        exit_ts_ms: changeTs - (i + 1) * dayMs,
+      })),
+      ...Array.from({ length: 4 }, (_, i) => ({
+        id: `b-post-${i}`,
+        strategy_label: 'Faster After Edit',
+        trading_mode: 'paper',
+        status: 'CLOSED',
+        pnl: 18,
+        exit_rr: 1.1,
+        exit_ts_ms: changeTs + (i + 1) * 10 * 3600_000,
+      })),
+    ];
+
+    const promotionEvents = [
+      {
+        id: 'ev-a',
+        action: 'config_change',
+        strategy_label: 'Slower After Edit',
+        mode: 'paper',
+        timestamp: changeTs,
+        changes: [{ field: 'sl_pct', label: 'SL %', before: '1%', after: '2%' }],
+      },
+      {
+        id: 'ev-b',
+        action: 'config_change',
+        strategy_label: 'Faster After Edit',
+        mode: 'paper',
+        timestamp: changeTs,
+        changes: [{ field: 'scan_interval', label: 'Interval', before: '1h', after: '15m' }],
+      },
+    ];
+
+    const agg = aggregatePastWeekStrategies({
+      trades,
+      activeConfig: {
+        strategy_label: 'Slower After Edit',
+        paper_mode: true,
+        risk_pct_per_trade: 0.5,
+        max_total_risk_pct: 2.0,
+        strategy_variants: [{ strategy_label: 'Faster After Edit' }],
+      },
+      promotionEvents,
+      mode: 'paper',
+      windowDays: 7,
+      nowTs: now,
+    });
+
+    const slower = agg.strategies.find((s) => s.strategyLabel === 'Slower After Edit');
+    const faster = agg.strategies.find((s) => s.strategyLabel === 'Faster After Edit');
+
+    assert.ok(slower.tradesPerDay > 0);
+    assert.equal(slower.cycleStatus.preChangeTradesCount, 7);
+    assert.equal(slower.cycleStatus.preTradesPerDay, 1);
+    assert.equal(slower.cycleStatus.postTradesPerDay, 0.5);
+    assert.equal(slower.cycleStatus.tradeRateDirection, 'reduced');
+    assert.equal(slower.cycleStatus.tradeRateLabel, 'Reduced -50%');
+
+    assert.equal(faster.cycleStatus.preChangeTradesCount, 7);
+    assert.equal(faster.cycleStatus.preTradesPerDay, 1);
+    assert.equal(faster.cycleStatus.postTradesPerDay, 2);
+    assert.equal(faster.cycleStatus.tradeRateDirection, 'increased');
+    assert.equal(faster.cycleStatus.tradeRateLabel, 'Increased +100%');
   });
 });

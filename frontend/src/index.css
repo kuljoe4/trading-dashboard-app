@@ -14,6 +14,25 @@
   .signal-stack-editor .signal-stack-row { border-left: 0; border-right: 0; border-top: 0; }
 }
 
+/* Metric-adjusted system fallbacks to eliminate cold-boot webfont swap CLS */
+@font-face {
+  font-family: 'Plus Jakarta Sans Fallback';
+  src: local('Arial'), local('Helvetica Neue'), local('Roboto');
+  size-adjust: 103.5%;
+  ascent-override: 95%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono Fallback';
+  src: local('Courier New'), local('Menlo'), local('Consolas');
+  size-adjust: 100%;
+  ascent-override: 96%;
+  descent-override: 26%;
+  line-gap-override: 0%;
+}
+
 @theme {
   --color-background: var(--color-background-theme, #080b12);
   --color-surface: var(--color-surface-theme, #0d121f);
@@ -28,8 +47,8 @@
   --color-border: var(--color-border-theme, #1c2436);
   --color-border-hover: var(--color-border-hover-theme, #2e3a54);
 
-  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', Menlo, Monaco, Consolas, monospace;
+  --font-sans: 'Plus Jakarta Sans', 'Plus Jakarta Sans Fallback', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'JetBrains Mono Fallback', 'SF Mono', Menlo, Monaco, Consolas, monospace;
 
   --radius-2xl: 1rem;
   --radius-xl: 0.75rem;

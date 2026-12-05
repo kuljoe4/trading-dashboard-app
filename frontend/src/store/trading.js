@@ -25,6 +25,7 @@ import {
   writePersistedJson,
   sanitizeLogFilters,
 } from '../utils/filterPersistence.js'
+import { createResumeBarrier, createFrameCoalescer } from '../utils/resumeSyncGuard.js'
 
 const toNumber = (v, f = 0) => { const p = Number(v); return Number.isFinite(p) ? p : f; }
 const MAX_LOG_LINES = 500;
@@ -38,6 +39,8 @@ let wsReconnectTimeout = null;
 let lastAuxFetchTs = 0;
 let resumeSyncSafetyTimeout = null;
 let engineGeneration = 0;
+const resumeBarrier = createResumeBarrier({ maxBarrierMs: 900 });
+let activeFrameCoalescer = null;
 const engineSnapshots = {};
 const prewarmInFlight = {};
 
@@ -83,6 +86,12 @@ export const getEngineSnapshotData = (mode) => {
 const clearEngineTimers = () => {
   activeSyncPromise = null;
   lastAuxFetchTs = 0;
+  resumeBarrier.clearBarrier();
+  resumeBarrier.resetServerClock();
+  if (activeFrameCoalescer) {
+    activeFrameCoalescer.clearPending();
+    activeFrameCoalescer = null;
+  }
   if (syncRetryTimeout) {
     clearTimeout(syncRetryTimeout);
     syncRetryTimeout = null;
@@ -1244,6 +1253,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   _syncFocusToBackend: () => {
     if (get()._focusTimer) clearTimeout(get()._focusTimer);
     set({ _focusTimer: setTimeout(() => {
+      if (get().isThrottled) return;
       const subs = get()._subscriptions;
       const ws = get().ws;
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1256,7 +1266,6 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           ws.send(JSON.stringify({ type: 'set_focus_mode', enabled: true, scannerSymbol }));
         } else {
           ws.send(JSON.stringify({ type: 'set_focus_mode', enabled: false, tradeId: null, strategyLabel: null, scannerSymbol: null }));
-          ws.send(JSON.stringify({ type: 'set_active', active: true }));
         }
       }
     }, 50) });
@@ -1523,11 +1532,27 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const prevStrategyId = prevSt.strategyId;
         const prevActiveTradeCount = (prevSt.activeTrades || []).length;
 
+        const reqStartedAt = Date.now();
         const res = await sessionAPI.status({ timeout: 25000 });
         if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
 
         const running = !!res.data.running;
         const incomingSid = res.data.strategyId || res.data.strategy_id || null;
+
+        // Monotonic REST freshness guard: drop slow REST responses that are older than newer live WS frames
+        const mustAcceptRest = !get().initialStatusLoaded || options?.forceDetails === true;
+        if (
+          !mustAcceptRest &&
+          !resumeBarrier.shouldAcceptRestStatus({
+            reqStartedAt,
+            serverTs: res.data?._serverTs,
+            lastAuthoritativeUpdateTs: get().lastAuthoritativeUpdateTs,
+          })
+        ) {
+          set({ isSyncing: false, isSyncingOnResume: false });
+          return;
+        }
+        if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
 
         // BOLT: Atomic session + stats merge via updateStats (eliminates intermediate 0-flash before metrics arrive)
         get().updateStats({
@@ -1641,14 +1666,15 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
 
     return activeSyncPromise;
   },
-  setThrottled: (t) => {
+  setThrottled: (t, options = {}) => {
     const wasThrottled = get().isThrottled;
-    const isSyncingOnResume = wasThrottled && !t && get().sessionActive;
-    console.log(`[Store] setThrottled: ${wasThrottled} -> ${t}. isSyncingOnResume will be: ${isSyncingOnResume}`);
+    const isResumingWakeup = !t && (wasThrottled || options?.forceResync === true);
+    const isSyncingOnResume = isResumingWakeup && get().sessionActive;
+    console.log(`[Store] setThrottled: ${wasThrottled} -> ${t} (forceResync=${!!options?.forceResync}). isSyncingOnResume will be: ${isSyncingOnResume}`);
     set({
       isThrottled: t,
       isSyncingOnResume,
-      ...(wasThrottled && !t ? { _lastFocusChangeTs: Date.now() } : {}),
+      ...(isResumingWakeup ? { _lastFocusChangeTs: Date.now() } : {}),
     });
 
     if (resumeSyncSafetyTimeout) {
@@ -1656,10 +1682,22 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       resumeSyncSafetyTimeout = null;
     }
 
+    if (t) {
+      // Going to background/frozen state: drop any pending coalesced rAF frames so they never flush late
+      if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
+      resumeBarrier.clearBarrier();
+    }
+
     const ws = get().ws;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      // WS is live: tell backend to unthrottle. Backend immediately broadcasts the authoritative status snapshot over WS
-      ws.send(JSON.stringify({ type: 'set_active', active: !t }));
+      if (isResumingWakeup) {
+        // Arm resume barrier to drop stale OS-buffered WS tick/scanner frames until post-resume authoritative status echoes back
+        if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
+        const resumeSeq = resumeBarrier.beginResume(Date.now());
+        ws.send(JSON.stringify({ type: 'set_active', active: true, resync: true, resumeSeq }));
+      } else {
+        ws.send(JSON.stringify({ type: 'set_active', active: !t }));
+      }
     } else if (!t && get().sessionActive) {
       // If returning to the app and WS was disconnected during sleep, reconnect immediately
       get().connectWS();
@@ -2778,6 +2816,8 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       }
 
       const sessionActive = get().sessionActive;
+      resumeBarrier.resetServerClock();
+      resumeBarrier.clearBarrier();
       set({
         wsStatus: 'live',
         wsError: null,
@@ -2785,7 +2825,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         isSyncingOnResume: sessionActive, // Start sync feedback on reconnect if session is active
         ...(sessionActive ? { _lastFocusChangeTs: Date.now() } : {}),
       });
-      ws.send(JSON.stringify({ type: 'set_active', active: !get().isThrottled }));
+      if (get().isThrottled) {
+        ws.send(JSON.stringify({ type: 'set_active', active: false }));
+      } else {
+        // Backend already sends an authoritative initial `status` snapshot on connection;
+        // avoid sending a duplicate `set_active: true` snapshot race on connect.
+        ws.send(JSON.stringify({ type: 'set_active', active: true }));
+      }
 
       // SRE: Optimize resume overhead. Avoid heavy multi-endpoint REST bursts on every quick tab resume.
       // Backend WS immediately broadcasts current active trades, balance, and stats on connect.
@@ -2813,15 +2859,260 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       }
     };
     let lsu = 0;
-        let logBuffer = [];
+    let logBuffer = [];
     let logBufferTimeout = null;
+
+    const applyTickPayload = (d, nowTs) => {
+      if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
+      if (get().isThrottled) return;
+      if (get().isSyncingOnResume) {
+        console.log(`[Store] Received tick. Checking PnL readiness.`);
+      }
+      set((st) => {
+        const inFocusTransition = (nowTs - (st._lastFocusChangeTs || 0)) < 2500;
+        const isResuming = st.isSyncingOnResume || inFocusTransition;
+        const hasTargetedFocus = (st._subscriptions?.trades?.size || 0) > 0 || (st._subscriptions?.strategies?.size || 0) > 0 || inFocusTransition;
+        const currentActiveTrades = Array.isArray(st.activeTrades) ? st.activeTrades : [];
+        const cachedTradesMap = st.lastKnownPnl?.trades || {};
+        let nt = currentActiveTrades;
+        if (Array.isArray(d.trades)) {
+          if (d.trades.length > 0) {
+            const m = new Map(currentActiveTrades.map(t => [t.id, t]));
+            d.trades.forEach(t => {
+              const p = m.get(t.id);
+              const n = normalizeTrade(t, p, isResuming);
+              if (n) m.set(t.id, mergeTradeWithCachedPnl(n, cachedTradesMap, isResuming));
+            });
+            // Only prune missing trades on an unfiltered full heartbeat snapshot
+            if (d._heartbeat && !hasTargetedFocus) {
+              const ids = new Set(d.trades.map(t => t.id));
+              for (const id of m.keys()) if (!ids.has(id)) m.delete(id);
+            }
+            nt = Array.from(m.values());
+          } else if (d._heartbeat && !isResuming && !hasTargetedFocus) {
+            // Authoritative clear ONLY on unfiltered heartbeat ticks; delta ticks emit [] when prices are unchanged
+            nt = [];
+          }
+        }
+
+        // Trade closure detection on tick/heartbeat: if an active trade was removed, refresh details
+        if (currentActiveTrades.length > nt.length) {
+          triggerDetailRefresh(get, false, false);
+        }
+
+        // BOLT: Prevent flickering during config sync. If local state is in-flight, ignore config updates from ticks.
+        let nextConfig = st.config;
+        if (d.config) {
+          if (st.configSyncing) {
+            console.log('[Config Trace] Ignoring incoming config tick (sync in progress)');
+            nextConfig = st.config;
+          } else {
+            nextConfig = deepMerge(st.config, d.config);
+          }
+        }
+
+        const nextPnl = d.total_pnl ?? d.totalPnl;
+        const incomingActiveTick = d.active_pnl ?? d.activePnl;
+        const isAuthoritativeEmptyHeartbeat = Boolean(d._heartbeat && !isResuming && !hasTargetedFocus && Array.isArray(d.trades) && d.trades.length === 0);
+        const hasUnpricedCachedTickTrade = Array.isArray(d.trades) && d.trades.length > 0 &&
+          d.trades.some((t) => {
+            if (!isTradeUnpricedZero(t)) return false;
+            const idKey = t.id ? String(t.id) : null;
+            const symKey = t.symbol ? String(t.symbol) : null;
+            const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
+            const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+            return (cached && toNumber(cached.pnl, 0) !== 0) || (existing && toNumber(existing.pnl, 0) !== 0);
+          });
+        const incomingTradesUnpriced = Array.isArray(d.trades) && d.trades.length > 0 && d.trades.every(isTradeUnpricedZero);
+        const emptyOrUnpricedTrades = !Array.isArray(d.trades) || d.trades.length === 0 || incomingTradesUnpriced || hasUnpricedCachedTickTrade;
+        const hasCachedActive = toNumber(st.activePnl, 0) !== 0 || toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 || currentActiveTrades.some(t => toNumber(t.pnl, 0) !== 0);
+        const activeDroppedToZeroOnResume = Boolean(
+          nt.length > 0 &&
+          !isAuthoritativeEmptyHeartbeat &&
+          hasCachedActive &&
+          (incomingActiveTick === undefined || toNumber(incomingActiveTick, 0) === 0) &&
+          emptyOrUnpricedTrades
+        );
+        const isUnpricedResumeTick = Boolean(
+          (st.isSyncingOnResume || inFocusTransition || incomingTradesUnpriced || hasUnpricedCachedTickTrade) &&
+          nt.length > 0 &&
+          (
+            hasUnpricedCachedTickTrade ||
+            activeDroppedToZeroOnResume ||
+            (
+              emptyOrUnpricedTrades &&
+              toNumber(nextPnl, 0) === 0 &&
+              (toNumber(st.totalPnl, 0) !== 0 || toNumber(st.lastKnownPnl?.totalPnl, 0) !== 0 || hasCachedActive)
+            )
+          )
+        );
+        const guardZero = isResuming || isUnpricedResumeTick;
+        const prevTotalPnl = toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0);
+        const prevRealizedPnl = toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0);
+        const prevActivePnl = toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0);
+        const computedNtActivePnl = nt.reduce((sum, t) => sum + toNumber(t?.pnl, 0), 0);
+        const effectiveIncomingTickActive = (isUnpricedResumeTick && computedNtActivePnl !== 0)
+          ? computedNtActivePnl
+          : (incomingActiveTick !== undefined ? incomingActiveTick : (nt.length > 0 ? computedNtActivePnl : undefined));
+
+        const nextActivePnl = isAuthoritativeEmptyHeartbeat
+          ? 0
+          : resolveNonZeroMetric(
+              effectiveIncomingTickActive,
+              prevActivePnl,
+              guardZero
+            );
+        const rawRealizedTick = d.realized_pnl ?? d.realizedPnl;
+        const nextRealizedPnl = resolveNonZeroMetric(
+          rawRealizedTick !== undefined && rawRealizedTick !== null
+            ? rawRealizedTick
+            : (nextPnl !== undefined ? toNumber(nextPnl, 0) - toNumber(nextActivePnl, 0) : undefined),
+          prevRealizedPnl,
+          guardZero
+        );
+        const tickActiveDroppedWithCache = Boolean(
+          guardZero &&
+          prevActivePnl !== 0 &&
+          toNumber(incomingActiveTick, 0) === 0 &&
+          toNumber(nextActivePnl, 0) !== 0
+        );
+        const nextTotalPnl = resolveNonZeroMetric(
+          tickActiveDroppedWithCache && nextPnl !== undefined
+            ? toNumber(nextRealizedPnl, 0) + toNumber(nextActivePnl, 0)
+            : nextPnl,
+          prevTotalPnl,
+          guardZero
+        );
+        const nextVariantStats = resolveVariantStats(d.variant_stats, st.variantStats, guardZero);
+        const nextTotalRiskPct = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_risk_pct, st.totalRiskPct, guardZero);
+        const nextTotalSlUsed = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_sl_used, st.totalSlUsed, guardZero);
+        const nextTotalEstPnlToRealize = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_est_pnl_to_realize, st.totalEstPnlToRealize, guardZero);
+        const nextEntryCount = d.stats?.entryCount !== undefined
+          ? (guardZero ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(st.entryCount, 0)) : toNumber(d.stats.entryCount, 0))
+          : st.entryCount;
+        const nextHitCount = d.stats?.hitCount !== undefined
+          ? (guardZero ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(st.hitCount, 0)) : toNumber(d.stats.hitCount, 0))
+          : st.hitCount;
+
+        const nextLastKnownPnl = reconcileLastKnownPnl({
+          prevCache: st.lastKnownPnl,
+          sessionId: st.strategyId,
+          sessionActive: st.sessionActive,
+          stopped: false,
+          activeTrades: nt,
+          variantStats: nextVariantStats,
+          totalPnl: nextTotalPnl,
+          realizedPnl: nextRealizedPnl,
+          activePnl: nextActivePnl,
+          entryCount: nextEntryCount,
+          hitCount: nextHitCount,
+          totalRiskPct: nextTotalRiskPct,
+          totalSlUsed: nextTotalSlUsed,
+          totalEstPnlToRealize: nextTotalEstPnlToRealize,
+          holdZero: guardZero,
+          isAuthoritativeTradeList: isAuthoritativeEmptyHeartbeat || (Boolean(d._heartbeat) && !hasTargetedFocus),
+        });
+
+        return {
+          lastAuthoritativeUpdateTs: nowTs,
+          balance: resolveNonZeroMetric(d.balance, st.balance, guardZero),
+          realizedPnl: nextRealizedPnl,
+          activePnl: nextActivePnl,
+          totalPnl: nextTotalPnl,
+          lastKnownPnl: nextLastKnownPnl,
+          totalRiskPct: nextTotalRiskPct,
+          totalSlUsed: nextTotalSlUsed,
+          totalEstPnlToRealize: nextTotalEstPnlToRealize,
+          entryCount: nextEntryCount, hitCount: nextHitCount, activeTrades: nt, variantStats: nextVariantStats, activeWindows: d.activeWindows || st.activeWindows, gateState: d.gateState ?? st.gateState, nextSlotTs: d.nextSlotTs ?? st.nextSlotTs, hibernating: d.hibernating ?? st.hibernating, hibernationMode: d.hibernation_mode ?? st.hibernationMode, isAdaptiveTightened: d.isAdaptiveTightened ?? st.isAdaptiveTightened, agreementRequired: d.agreementRequired ?? st.agreementRequired, tradfiAgreementRequired: d.tradfiAgreementRequired ?? st.tradfiAgreementRequired, gateReason: d.reason || st.gateReason, sessionPaused: d.paused ?? st.sessionPaused, pausedStrategies: d.paused_strategies ?? st.pausedStrategies ?? [], strategyGateStates: d.strategy_gate_states ?? st.strategyGateStates ?? {}, scannerPaused: d.scannerPaused ?? st.scannerPaused, lastScanTs: d.last_scan_ts ?? st.lastScanTs, nextScanTs: d.next_scan_ts ?? st.nextScanTs, scanIntervalMs: d.scan_interval_ms ?? st.scanIntervalMs, rateLimit: d.rateLimit || st.rateLimit, rateLimitLastSync: d.rateLimit ? new Date().toISOString() : st.rateLimitLastSync, monitoring: d.monitoring || st.monitoring, isEcoMode: d.isEcoMode ?? st.isEcoMode, analytics: d.analytics || st.analytics,
+          config: nextConfig,
+          tradesInPeriod: d.tradesInPeriod, maxTradesPeriod: d.maxTradesPeriod, tradesIn24h: d.tradesIn24h, maxTrades24h: d.maxTrades24h,
+          effectivePeriodMs: d.effectivePeriodMs, jitterFactor: d.jitterFactor,
+          apiStatus: d.apiStatus || st.apiStatus,
+          lastUdsBalanceReason: d.lastUdsBalanceReason ?? st.lastUdsBalanceReason,
+          lastUdsBalanceTs: d.lastUdsBalanceTs ?? st.lastUdsBalanceTs,
+          isSyncingOnResume: isUnpricedResumeTick
+        };
+      });
+    };
+
+    const applyScannerPayload = (d, nowTs) => {
+      if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
+      if (get().isThrottled) return;
+      if (nowTs - lsu < 200) return; lsu = nowTs;
+      set(st => {
+        const currentScannerResults = Array.isArray(st.scannerResults) ? st.scannerResults : [];
+        // BOLT OPTIMIZATION: Use Map for O(1) lookup during normalization to achieve O(N+M) complexity.
+        const prevMap = new Map(currentScannerResults.map(r => [r.symbol, r]));
+        return {
+          lastAuthoritativeUpdateTs: nowTs,
+          scannerResults: (d.opportunities || []).map(o => {
+            const sym = String(o.symbol || '').replace(/[^A-Z0-9]/gi, '').substring(0, 20);
+            const p = prevMap.get(sym);
+            const n = normalizeOpportunity(o, p);
+            if (!n) return null;
+            if (n === p) return p; // unchanged: reuse previous reference so React.memo bails out
+
+            // BOLT: Aggressive data retention. Preserve telemetry and breakdowns across gated updates.
+            return {
+              ...n,
+              history: (n.history && n.history.length > 0) ? n.history : p?.history,
+              ohlc_history: (n.ohlc_history && n.ohlc_history.length > 0) ? n.ohlc_history : p?.ohlc_history,
+              score_breakdown: n.score_breakdown || p?.score_breakdown,
+              signalResult: n.signalResult || p?.signalResult
+            };
+          }).filter(Boolean),
+          variantScannerResults: Array.isArray(d.variant_opportunities) && d.variant_opportunities.length > 0 ? d.variant_opportunities.reduce((acc, v) => {
+            if (!v || !Array.isArray(v.opportunities)) return acc;
+            const label = v.strategy_label || 'Momentum Strategy';
+            const prevOppMap = new Map(((st.variantScannerResults && st.variantScannerResults[label]) || []).map(r => [r.symbol, r]));
+            acc[label] = v.opportunities.map(o => {
+              const sym = String(o.symbol || '').replace(/[^A-Z0-9]/gi, '').substring(0, 20);
+              const p = prevOppMap.get(sym);
+              const n = normalizeOpportunity(o, p);
+              if (!n) return null;
+              if (n === p) return p; // unchanged: reuse previous reference so React.memo bails out
+              return {
+                ...n,
+                history: (n.history && n.history.length > 0) ? n.history : p?.history,
+                ohlc_history: (n.ohlc_history && n.ohlc_history.length > 0) ? n.ohlc_history : p?.ohlc_history,
+                score_breakdown: n.score_breakdown || p?.score_breakdown,
+                signalResult: n.signalResult || p?.signalResult
+              };
+            }).filter(Boolean);
+            return acc;
+          }, { ...(st.variantScannerResults || {}) }) : st.variantScannerResults,
+          activeWindows: d.activeWindows || st.activeWindows,
+          hibernating: d.hibernating ?? st.hibernating,
+          lastScanTs: d.last_scan_ts ?? st.lastScanTs,
+          nextScanTs: d.next_scan_ts ?? st.nextScanTs,
+          scanIntervalMs: d.scan_interval_ms ?? st.scanIntervalMs
+        };
+      });
+    };
+
+    const frameCoalescer = createFrameCoalescer({
+      onTick: applyTickPayload,
+      onScanner: applyScannerPayload,
+    });
+    activeFrameCoalescer = frameCoalescer;
+
     ws.onmessage = (e) => {
       if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
       if (get().isThrottled) return;
       const nowTs = Date.now();
-      const d = JSON.parse(e.data);
+      let d;
+      try {
+        d = JSON.parse(e.data);
+      } catch (_) {
+        return;
+      }
+
+      // Drop stale pre-resume OS-buffered frames and out-of-order server payloads
+      const gate = resumeBarrier.shouldAcceptFrame(d, nowTs);
+      if (!gate.accept) return;
 
       if (d.type === 'status' || d.type === 'session') {
+        frameCoalescer.clearPending();
         if (get().isSyncingOnResume) {
           console.log(`[Store] Received status/session update. Checking PnL readiness.`);
         }
@@ -3081,174 +3372,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           };
         });
       } else if (d.type === 'tick') {
-        if (get().isSyncingOnResume) {
-          console.log(`[Store] Received tick. Checking PnL readiness.`);
-        }
-        set((st) => {
-          const inFocusTransition = (nowTs - (st._lastFocusChangeTs || 0)) < 2500;
-          const isResuming = st.isSyncingOnResume || inFocusTransition;
-          const hasTargetedFocus = (st._subscriptions?.trades?.size || 0) > 0 || (st._subscriptions?.strategies?.size || 0) > 0 || inFocusTransition;
-          const currentActiveTrades = Array.isArray(st.activeTrades) ? st.activeTrades : [];
-          const cachedTradesMap = st.lastKnownPnl?.trades || {};
-          let nt = currentActiveTrades;
-          if (Array.isArray(d.trades)) {
-            if (d.trades.length > 0) {
-              const m = new Map(currentActiveTrades.map(t => [t.id, t]));
-              d.trades.forEach(t => {
-                const p = m.get(t.id);
-                const n = normalizeTrade(t, p, isResuming);
-                if (n) m.set(t.id, mergeTradeWithCachedPnl(n, cachedTradesMap, isResuming));
-              });
-              // Only prune missing trades on an unfiltered full heartbeat snapshot
-              if (d._heartbeat && !hasTargetedFocus) {
-                const ids = new Set(d.trades.map(t => t.id));
-                for (const id of m.keys()) if (!ids.has(id)) m.delete(id);
-              }
-              nt = Array.from(m.values());
-            } else if (d._heartbeat && !isResuming && !hasTargetedFocus) {
-              // Authoritative clear ONLY on unfiltered heartbeat ticks; delta ticks emit [] when prices are unchanged
-              nt = [];
-            }
-          }
-
-          // Trade closure detection on tick/heartbeat: if an active trade was removed, refresh details
-          if (currentActiveTrades.length > nt.length) {
-            triggerDetailRefresh(get, false, false);
-          }
-
-          // BOLT: Prevent flickering during config sync. If local state is in-flight, ignore config updates from ticks.
-          let nextConfig = st.config;
-          if (d.config) {
-            if (st.configSyncing) {
-              console.log('[Config Trace] Ignoring incoming config tick (sync in progress)');
-              nextConfig = st.config;
-            } else {
-              nextConfig = deepMerge(st.config, d.config);
-            }
-          }
-
-          const nextPnl = d.total_pnl ?? d.totalPnl;
-          const incomingActiveTick = d.active_pnl ?? d.activePnl;
-          const isAuthoritativeEmptyHeartbeat = Boolean(d._heartbeat && !isResuming && !hasTargetedFocus && Array.isArray(d.trades) && d.trades.length === 0);
-          const hasUnpricedCachedTickTrade = Array.isArray(d.trades) && d.trades.length > 0 &&
-            d.trades.some((t) => {
-              if (!isTradeUnpricedZero(t)) return false;
-              const idKey = t.id ? String(t.id) : null;
-              const symKey = t.symbol ? String(t.symbol) : null;
-              const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
-              const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
-              return (cached && toNumber(cached.pnl, 0) !== 0) || (existing && toNumber(existing.pnl, 0) !== 0);
-            });
-          const incomingTradesUnpriced = Array.isArray(d.trades) && d.trades.length > 0 && d.trades.every(isTradeUnpricedZero);
-          const emptyOrUnpricedTrades = !Array.isArray(d.trades) || d.trades.length === 0 || incomingTradesUnpriced || hasUnpricedCachedTickTrade;
-          const hasCachedActive = toNumber(st.activePnl, 0) !== 0 || toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 || currentActiveTrades.some(t => toNumber(t.pnl, 0) !== 0);
-          const activeDroppedToZeroOnResume = Boolean(
-            nt.length > 0 &&
-            !isAuthoritativeEmptyHeartbeat &&
-            hasCachedActive &&
-            (incomingActiveTick === undefined || toNumber(incomingActiveTick, 0) === 0) &&
-            emptyOrUnpricedTrades
-          );
-          const isUnpricedResumeTick = Boolean(
-            (st.isSyncingOnResume || inFocusTransition || incomingTradesUnpriced || hasUnpricedCachedTickTrade) &&
-            nt.length > 0 &&
-            (
-              hasUnpricedCachedTickTrade ||
-              activeDroppedToZeroOnResume ||
-              (
-                emptyOrUnpricedTrades &&
-                toNumber(nextPnl, 0) === 0 &&
-                (toNumber(st.totalPnl, 0) !== 0 || toNumber(st.lastKnownPnl?.totalPnl, 0) !== 0 || hasCachedActive)
-              )
-            )
-          );
-          const guardZero = isResuming || isUnpricedResumeTick;
-          const prevTotalPnl = toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0);
-          const prevRealizedPnl = toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0);
-          const prevActivePnl = toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0);
-          const computedNtActivePnl = nt.reduce((sum, t) => sum + toNumber(t?.pnl, 0), 0);
-          const effectiveIncomingTickActive = (isUnpricedResumeTick && computedNtActivePnl !== 0)
-            ? computedNtActivePnl
-            : (incomingActiveTick !== undefined ? incomingActiveTick : (nt.length > 0 ? computedNtActivePnl : undefined));
-
-          const nextActivePnl = isAuthoritativeEmptyHeartbeat
-            ? 0
-            : resolveNonZeroMetric(
-                effectiveIncomingTickActive,
-                prevActivePnl,
-                guardZero
-              );
-          const rawRealizedTick = d.realized_pnl ?? d.realizedPnl;
-          const nextRealizedPnl = resolveNonZeroMetric(
-            rawRealizedTick !== undefined && rawRealizedTick !== null
-              ? rawRealizedTick
-              : (nextPnl !== undefined ? toNumber(nextPnl, 0) - toNumber(nextActivePnl, 0) : undefined),
-            prevRealizedPnl,
-            guardZero
-          );
-          const tickActiveDroppedWithCache = Boolean(
-            guardZero &&
-            prevActivePnl !== 0 &&
-            toNumber(incomingActiveTick, 0) === 0 &&
-            toNumber(nextActivePnl, 0) !== 0
-          );
-          const nextTotalPnl = resolveNonZeroMetric(
-            tickActiveDroppedWithCache && nextPnl !== undefined
-              ? toNumber(nextRealizedPnl, 0) + toNumber(nextActivePnl, 0)
-              : nextPnl,
-            prevTotalPnl,
-            guardZero
-          );
-          const nextVariantStats = resolveVariantStats(d.variant_stats, st.variantStats, guardZero);
-          const nextTotalRiskPct = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_risk_pct, st.totalRiskPct, guardZero);
-          const nextTotalSlUsed = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_sl_used, st.totalSlUsed, guardZero);
-          const nextTotalEstPnlToRealize = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_est_pnl_to_realize, st.totalEstPnlToRealize, guardZero);
-          const nextEntryCount = d.stats?.entryCount !== undefined
-            ? (guardZero ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(st.entryCount, 0)) : toNumber(d.stats.entryCount, 0))
-            : st.entryCount;
-          const nextHitCount = d.stats?.hitCount !== undefined
-            ? (guardZero ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(st.hitCount, 0)) : toNumber(d.stats.hitCount, 0))
-            : st.hitCount;
-
-          const nextLastKnownPnl = reconcileLastKnownPnl({
-            prevCache: st.lastKnownPnl,
-            sessionId: st.strategyId,
-            sessionActive: st.sessionActive,
-            stopped: false,
-            activeTrades: nt,
-            variantStats: nextVariantStats,
-            totalPnl: nextTotalPnl,
-            realizedPnl: nextRealizedPnl,
-            activePnl: nextActivePnl,
-            entryCount: nextEntryCount,
-            hitCount: nextHitCount,
-            totalRiskPct: nextTotalRiskPct,
-            totalSlUsed: nextTotalSlUsed,
-            totalEstPnlToRealize: nextTotalEstPnlToRealize,
-            holdZero: guardZero,
-            isAuthoritativeTradeList: isAuthoritativeEmptyHeartbeat || (Boolean(d._heartbeat) && !hasTargetedFocus),
-          });
-
-          return {
-            lastAuthoritativeUpdateTs: nowTs,
-            balance: resolveNonZeroMetric(d.balance, st.balance, guardZero),
-            realizedPnl: nextRealizedPnl,
-            activePnl: nextActivePnl,
-            totalPnl: nextTotalPnl,
-            lastKnownPnl: nextLastKnownPnl,
-            totalRiskPct: nextTotalRiskPct,
-            totalSlUsed: nextTotalSlUsed,
-            totalEstPnlToRealize: nextTotalEstPnlToRealize,
-            entryCount: nextEntryCount, hitCount: nextHitCount, activeTrades: nt, variantStats: nextVariantStats, activeWindows: d.activeWindows || st.activeWindows, gateState: d.gateState ?? st.gateState, nextSlotTs: d.nextSlotTs ?? st.nextSlotTs, hibernating: d.hibernating ?? st.hibernating, hibernationMode: d.hibernation_mode ?? st.hibernationMode, isAdaptiveTightened: d.isAdaptiveTightened ?? st.isAdaptiveTightened, agreementRequired: d.agreementRequired ?? st.agreementRequired, tradfiAgreementRequired: d.tradfiAgreementRequired ?? st.tradfiAgreementRequired, gateReason: d.reason || st.gateReason, sessionPaused: d.paused ?? st.sessionPaused, pausedStrategies: d.paused_strategies ?? st.pausedStrategies ?? [], strategyGateStates: d.strategy_gate_states ?? st.strategyGateStates ?? {}, scannerPaused: d.scannerPaused ?? st.scannerPaused, lastScanTs: d.last_scan_ts ?? st.lastScanTs, nextScanTs: d.next_scan_ts ?? st.nextScanTs, scanIntervalMs: d.scan_interval_ms ?? st.scanIntervalMs, rateLimit: d.rateLimit || st.rateLimit, rateLimitLastSync: d.rateLimit ? new Date().toISOString() : st.rateLimitLastSync, monitoring: d.monitoring || st.monitoring, isEcoMode: d.isEcoMode ?? st.isEcoMode, analytics: d.analytics || st.analytics,
-            config: nextConfig,
-            tradesInPeriod: d.tradesInPeriod, maxTradesPeriod: d.maxTradesPeriod, tradesIn24h: d.tradesIn24h, maxTrades24h: d.maxTrades24h,
-            effectivePeriodMs: d.effectivePeriodMs, jitterFactor: d.jitterFactor,
-            apiStatus: d.apiStatus || st.apiStatus,
-            lastUdsBalanceReason: d.lastUdsBalanceReason ?? st.lastUdsBalanceReason,
-            lastUdsBalanceTs: d.lastUdsBalanceTs ?? st.lastUdsBalanceTs,
-            isSyncingOnResume: isUnpricedResumeTick
-          };
-        });
+        frameCoalescer.enqueueTick(d, nowTs);
       } else if (d.type === 'balance_update') {
         set(st => ({
           lastAuthoritativeUpdateTs: nowTs,
@@ -3332,57 +3456,9 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           }
         }
       } else if (d.type === 'scanner') {
-        if (nowTs - lsu < 200) return; lsu = nowTs;
-        set(st => {
-          const currentScannerResults = Array.isArray(st.scannerResults) ? st.scannerResults : [];
-          // BOLT OPTIMIZATION: Use Map for O(1) lookup during normalization to achieve O(N+M) complexity.
-          const prevMap = new Map(currentScannerResults.map(r => [r.symbol, r]));
-          return {
-            lastAuthoritativeUpdateTs: nowTs,
-            scannerResults: (d.opportunities || []).map(o => {
-              const sym = String(o.symbol || '').replace(/[^A-Z0-9]/gi, '').substring(0, 20);
-              const p = prevMap.get(sym);
-              const n = normalizeOpportunity(o, p);
-              if (!n) return null;
-              if (n === p) return p; // unchanged: reuse previous reference so React.memo bails out
-
-              // BOLT: Aggressive data retention. Preserve telemetry and breakdowns across gated updates.
-              return {
-                ...n,
-                history: (n.history && n.history.length > 0) ? n.history : p?.history,
-                ohlc_history: (n.ohlc_history && n.ohlc_history.length > 0) ? n.ohlc_history : p?.ohlc_history,
-                score_breakdown: n.score_breakdown || p?.score_breakdown,
-                signalResult: n.signalResult || p?.signalResult
-              };
-            }).filter(Boolean),
-            variantScannerResults: Array.isArray(d.variant_opportunities) && d.variant_opportunities.length > 0 ? d.variant_opportunities.reduce((acc, v) => {
-              if (!v || !Array.isArray(v.opportunities)) return acc;
-              const label = v.strategy_label || 'Momentum Strategy';
-              const prevOppMap = new Map(((st.variantScannerResults && st.variantScannerResults[label]) || []).map(r => [r.symbol, r]));
-              acc[label] = v.opportunities.map(o => {
-                const sym = String(o.symbol || '').replace(/[^A-Z0-9]/gi, '').substring(0, 20);
-                const p = prevOppMap.get(sym);
-                const n = normalizeOpportunity(o, p);
-                if (!n) return null;
-                if (n === p) return p; // unchanged: reuse previous reference so React.memo bails out
-                return {
-                  ...n,
-                  history: (n.history && n.history.length > 0) ? n.history : p?.history,
-                  ohlc_history: (n.ohlc_history && n.ohlc_history.length > 0) ? n.ohlc_history : p?.ohlc_history,
-                  score_breakdown: n.score_breakdown || p?.score_breakdown,
-                  signalResult: n.signalResult || p?.signalResult
-                };
-              }).filter(Boolean);
-              return acc;
-            }, { ...(st.variantScannerResults || {}) }) : st.variantScannerResults,
-            activeWindows: d.activeWindows || st.activeWindows,
-            hibernating: d.hibernating ?? st.hibernating,
-            lastScanTs: d.last_scan_ts ?? st.lastScanTs,
-            nextScanTs: d.next_scan_ts ?? st.nextScanTs,
-            scanIntervalMs: d.scan_interval_ms ?? st.scanIntervalMs
-          };
-        });
+        frameCoalescer.enqueueScanner(d, nowTs);
       } else if (d.type === 'trade_event') {
+        frameCoalescer.clearPending();
         const t = d.trade ? normalizeTrade(d.trade) : null;
         set(st => {
           let nextActive = st.activeTrades;
@@ -3506,9 +3582,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       else if (d.type === 'alert') {
         get().addAlert(d);
       }
-      else if (d.type === 'session_terminated') get().setSessionActive(false, null);
+      else if (d.type === 'session_terminated') {
+        frameCoalescer.clearPending();
+        get().setSessionActive(false, null);
+      }
     };
     ws.onclose = (e) => {
+      frameCoalescer.clearPending();
+      if (activeFrameCoalescer === frameCoalescer) activeFrameCoalescer = null;
       if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) {
         return;
       }

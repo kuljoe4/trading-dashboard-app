@@ -14,6 +14,10 @@ import {
   reorderSectionIds,
   mergeVisibleReorder,
   isCustomSectionOrder,
+  hasAnyCustomSectionOrder,
+  areSectionOrderMapsEqual,
+  reconcileSectionOrdersWithServer,
+  createDebouncedSectionOrderSaver,
 } from '../utils/configSectionOrder.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -124,5 +128,115 @@ describe('Config sections draggable ordering and persistence', () => {
     // Drag handle sits in header flex container beside toggle button (valid HTML, no nested <button>)
     assert.match(configModalSrc, /<div className="w-full flex items-center justify-between gap-2 p-2\.5[^>]*>\s*\{dragHandle\}\s*<button/);
     assert.match(summarySrc, /<div className="w-full min-w-0 flex items-center justify-between gap-2 p-2\.5 sm:px-3\.5[^>]*>\s*\{dragHandle\}\s*<button/);
+
+    // ConfigModal hydrates from server and persists drag/reset changes back to settingsAPI
+    assert.match(configModalSrc, /reconcileSectionOrdersWithServer/);
+    assert.match(configModalSrc, /settingsAPI\.getUiPreferences/);
+    assert.match(configModalSrc, /settingsAPI\.updateUiPreferences/);
+  });
+
+  test('reconcileSectionOrdersWithServer restores saved server layout after redeploy when localStorage is empty', async () => {
+    const freshStorage = createMemoryStorage();
+    const serverSavedOrder = {
+      ...TAB_SECTION_DEFAULTS,
+      summary: ['summary_risk', 'summary_exit', 'summary_entry', 'summary_scan', 'summary_env'],
+      strategy: ['strategy_timeframes', 'strategy_entry', 'strategy_params', 'strategy_exit', 'strategy_whipsaw', 'strategy_knife'],
+    };
+
+    const result = await reconcileSectionOrdersWithServer({
+      localOrderMap: loadPersistedSectionOrders(freshStorage),
+      fetchPrefs: async () => ({ data: { config_section_order: serverSavedOrder } }),
+      savePrefs: async () => {
+        throw new Error('Should not overwrite server when server already has saved order');
+      },
+      storage: freshStorage,
+      getVersion: () => 0,
+    });
+
+    assert.equal(result.status, 'hydrated');
+    assert.deepEqual(result.orderMap.summary, serverSavedOrder.summary);
+    assert.deepEqual(result.orderMap.strategy, serverSavedOrder.strategy);
+    // Written through to localStorage so subsequent opens are instant
+    assert.deepEqual(loadPersistedSectionOrders(freshStorage), result.orderMap);
+  });
+
+  test('reconcileSectionOrdersWithServer backfills existing localStorage custom order when server has none yet', async () => {
+    const storage = createMemoryStorage();
+    const localCustom = savePersistedSectionOrders(
+      {
+        ...TAB_SECTION_DEFAULTS,
+        env: ['adv_capital', 'adv_env'],
+      },
+      storage,
+    );
+
+    const savedPayloads = [];
+    const result = await reconcileSectionOrdersWithServer({
+      localOrderMap: localCustom,
+      fetchPrefs: async () => ({ data: { config_section_order: null } }),
+      savePrefs: async (payload) => {
+        savedPayloads.push(payload);
+      },
+      storage,
+      getVersion: () => 0,
+    });
+
+    assert.equal(result.status, 'backfilled');
+    assert.equal(savedPayloads.length, 1);
+    assert.deepEqual(savedPayloads[0].config_section_order.env, ['adv_capital', 'adv_env']);
+    assert.equal(hasAnyCustomSectionOrder(localCustom), true);
+    assert.equal(areSectionOrderMapsEqual(localCustom, savedPayloads[0].config_section_order), true);
+  });
+
+  test('reconcileSectionOrdersWithServer ignores stale server response if user reorders mid-fetch', async () => {
+    const storage = createMemoryStorage();
+    let version = 0;
+    const result = await reconcileSectionOrdersWithServer({
+      localOrderMap: TAB_SECTION_DEFAULTS,
+      fetchPrefs: async () => {
+        // Simulate user dragging a section before GET resolves
+        version += 1;
+        return {
+          data: {
+            config_section_order: {
+              ...TAB_SECTION_DEFAULTS,
+              env: ['adv_capital', 'adv_env'],
+            },
+          },
+        };
+      },
+      savePrefs: async () => {},
+      storage,
+      getVersion: () => version,
+    });
+
+    assert.equal(result.status, 'stale');
+    assert.equal(storage.getItem(CONFIG_SECTION_ORDER_STORAGE_KEY), null);
+  });
+
+  test('createDebouncedSectionOrderSaver coalesces rapid drag swaps and flushes immediately on demand', async () => {
+    const calls = [];
+    const saver = createDebouncedSectionOrderSaver({
+      savePrefs: async (payload) => {
+        calls.push(payload);
+      },
+      debounceMs: 500,
+    });
+
+    saver.schedule({ ...TAB_SECTION_DEFAULTS, env: ['adv_capital', 'adv_env'] });
+    saver.schedule({
+      ...TAB_SECTION_DEFAULTS,
+      env: ['adv_capital', 'adv_env'],
+      risk: ['risk_tp', 'risk_sl', 'risk_guards', 'risk_martingale', 'risk_temporal'],
+    });
+    assert.equal(calls.length, 0);
+
+    // Flushing on modal close sends only the latest coalesced order immediately
+    await saver.flush();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].config_section_order.risk, ['risk_tp', 'risk_sl', 'risk_guards', 'risk_martingale', 'risk_temporal']);
+    // Second flush with no pending changes is a no-op
+    await saver.flush();
+    assert.equal(calls.length, 1);
   });
 });

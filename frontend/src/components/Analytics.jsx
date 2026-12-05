@@ -640,53 +640,57 @@ export const EquityCurve = ({
       {!hideAxes && promotionMarkerCounts.total > 0 && (showPromoMarkers || showConfigMarkers) && (
         <div
           data-testid="equity-promo-inspector"
-          className="mt-3 pt-2.5 border-t border-border/35 min-h-[30px] flex flex-col gap-1.5 text-[11px] font-mono tabular-nums"
+          className="mt-3 pt-2.5 border-t border-border/35 min-h-[36px] flex flex-col gap-2 text-[11px] font-mono tabular-nums"
         >
-          <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             {focusedMarker ? (
               <>
-                <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0">
-                  <span
-                    className={cn(
-                      'font-sans font-semibold whitespace-nowrap',
-                      focusedMarker.action === 'config_change'
-                        ? 'text-accent'
+                <div className="flex flex-col sm:flex-row sm:items-center gap-y-1 sm:gap-x-1.5 sm:flex-wrap min-w-0">
+                  <div className="flex items-center gap-x-1.5 flex-wrap min-w-0">
+                    <span
+                      className={cn(
+                        'font-sans font-semibold whitespace-nowrap',
+                        focusedMarker.action === 'config_change'
+                          ? 'text-accent'
+                          : focusedMarker.action === 'demote'
+                            ? 'text-amber'
+                            : 'text-green'
+                      )}
+                    >
+                      {focusedMarker.action === 'config_change'
+                        ? `Config Edit${focusedMarker.editCount > 1 ? ` ×${focusedMarker.editCount}` : ''}`
                         : focusedMarker.action === 'demote'
-                          ? 'text-amber'
-                          : 'text-green'
-                    )}
-                  >
-                    {focusedMarker.action === 'config_change'
-                      ? `Config Edit${focusedMarker.editCount > 1 ? ` ×${focusedMarker.editCount}` : ''}`
-                      : focusedMarker.action === 'demote'
-                        ? 'Demoted 0.5×'
-                        : 'Promoted 2×'}
-                  </span>
-                  <span aria-hidden="true" className="text-dim/40">·</span>
-                  <span className="font-sans font-bold text-text truncate max-w-[160px] sm:max-w-[220px]">
-                    {focusedMarker.strategyLabel}
-                  </span>
-                  <span aria-hidden="true" className="text-dim/40">·</span>
-                  {focusedMarker.action === 'config_change' ? (
-                    <span className="text-text truncate max-w-[240px] sm:max-w-[340px]">
-                      {focusedMarker.diffSummary}
+                          ? 'Demoted 0.5×'
+                          : 'Promoted 2×'}
                     </span>
-                  ) : (
-                    <>
-                      <span className="text-text">{focusedMarker.riskStepLabel}</span>
-                      <span className="text-dim">({focusedMarker.capStepLabel} cap)</span>
-                    </>
-                  )}
-                  <span aria-hidden="true" className="text-dim/40">·</span>
-                  <span className="text-dim">{focusedMarker.timestampParts.dateTimeLabel}</span>
-                  <span aria-hidden="true" className="text-dim/40">·</span>
-                  <span className="text-text">
-                    {focusedMarker.isCurrentTier ? 'Active' : 'Held'} {focusedMarker.durationLabel}
-                  </span>
-                  <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
-                  <span className={cn('font-semibold hidden sm:inline', pnlClass(focusedMarker.curvePnl))}>
-                    Eq {fmtUSD(focusedMarker.curvePnl)}
-                  </span>
+                    <span aria-hidden="true" className="text-dim/40">·</span>
+                    <span className="font-sans font-bold text-text break-words sm:truncate sm:max-w-[220px]">
+                      {focusedMarker.strategyLabel}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0 text-[10.5px] sm:text-[11px]">
+                    <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                    {focusedMarker.action === 'config_change' ? (
+                      <span className="text-text break-words sm:truncate sm:max-w-[340px]">
+                        {focusedMarker.diffSummary}
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-text">{focusedMarker.riskStepLabel}</span>
+                        <span className="text-dim">({focusedMarker.capStepLabel} cap)</span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-dim/40">·</span>
+                    <span className="text-dim">{focusedMarker.timestampParts.dateTimeLabel}</span>
+                    <span aria-hidden="true" className="text-dim/40">·</span>
+                    <span className="text-text">
+                      {focusedMarker.isCurrentTier ? 'Active' : 'Held'} {focusedMarker.durationLabel}
+                    </span>
+                    <span aria-hidden="true" className="text-dim/40">·</span>
+                    <span className={cn('font-semibold', pnlClass(focusedMarker.curvePnl))}>
+                      Eq {fmtUSD(focusedMarker.curvePnl)}
+                    </span>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0 font-sans">
                   {typeof onJumpToTimeline === 'function' && (
@@ -697,9 +701,9 @@ export const EquityCurve = ({
                         e.stopPropagation();
                         onJumpToTimeline(focusedMarker.id);
                       }}
-                      className="px-2 py-0.5 rounded-md border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                      className="min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-lg sm:rounded-md border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 text-[11px] sm:text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                     >
-                      <History size={10} />
+                      <History size={11} />
                       <span>Timeline</span>
                     </button>
                   )}
@@ -711,15 +715,15 @@ export const EquityCurve = ({
                         e.stopPropagation();
                         onSelectPromotionEvent(null);
                       }}
-                      className="p-1 rounded-md text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer"
+                      className="min-h-[34px] min-w-[34px] sm:min-h-0 sm:min-w-0 p-1.5 sm:p-1 rounded-lg sm:rounded-md inline-flex items-center justify-center text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer"
                     >
-                      <X size={11} />
+                      <X size={13} />
                     </button>
                   )}
                 </div>
               </>
             ) : (
-              <span className="font-sans text-dim text-[11px]">
+              <span className="font-sans text-dim text-[11px] leading-snug">
                 {[
                   promotionMarkerCounts.promotes > 0
                     ? `${promotionMarkerCounts.promotes} promotion${promotionMarkerCounts.promotes === 1 ? '' : 's'}`
@@ -733,14 +737,14 @@ export const EquityCurve = ({
                 ]
                   .filter(Boolean)
                   .join(' · ')}{' '}
-                on curve — hover or click any marker to inspect epoch span
+                on curve — tap or hover any marker to inspect epoch span
               </span>
             )}
           </div>
 
           {/* Cluster event selector strip when inspecting an overlapped cluster pin */}
           {focusedCluster && (
-            <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-border/25">
+            <div className="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-border/25">
               <span className="font-sans text-[10px] text-dim">Cluster ({focusedCluster.count}):</span>
               {focusedCluster.items.map((item) => {
                 const isActive = focusedMarker?.id === item.id;
@@ -763,7 +767,7 @@ export const EquityCurve = ({
                       }
                     }}
                     className={cn(
-                      'px-2 py-0.5 rounded-md border text-[10px] font-mono transition-colors cursor-pointer',
+                      'min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-lg sm:rounded-md border text-[10.5px] sm:text-[10px] font-mono transition-colors cursor-pointer',
                       isActive
                         ? 'border-accent/50 bg-accent/15 text-text font-semibold'
                         : 'border-border/45 bg-background/40 text-dim hover:text-text'
@@ -885,125 +889,149 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
   const daysOfWeek = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   return (
-    <div className="flex flex-col gap-4 bg-surface/30 border border-border/60 rounded-2xl p-4 sm:p-6 relative shadow-md shadow-black/20" role="region" aria-label="Strategy calendar profit and loss breakdown">
+    <div className="flex flex-col gap-3.5 sm:gap-4 bg-surface/30 border border-border/60 rounded-2xl p-3.5 sm:p-6 relative shadow-md shadow-black/20" role="region" aria-label="Strategy calendar profit and loss breakdown">
       {/* Header controls & monthly totals */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/20 pb-4">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent">
-            <CalendarIcon size={16} />
-          </div>
-          <div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-base font-black text-text uppercase tracking-tight">{monthLabel} {year}</span>
-              <span className="text-[10px] text-dim font-bold uppercase tracking-widest font-mono">({monthlySummary.monthlyTrades} Trades)</span>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 border-b border-border/20 pb-3.5 sm:pb-4">
+        <div className="flex items-center justify-between gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0">
+              <CalendarIcon size={16} />
             </div>
-            <p className="text-[9.5px] text-dim/80 font-medium">Daily PnL breakdown filtered by strategy & session</p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 self-end sm:self-auto flex-wrap">
-          <div className="flex items-center gap-3">
-            <div className="flex flex-col items-end">
-              <span className="text-[8px] text-dim/50 font-black uppercase tracking-widest">Monthly P&L</span>
-              <span className={cn("text-base sm:text-lg font-black font-mono tracking-tight", monthlySummary.monthlyPnl >= 0 ? "text-green" : "text-red")}>
-                {fmtUSD(monthlySummary.monthlyPnl)}
-              </span>
-            </div>
-            <div className="flex flex-col items-end pl-3 border-l border-border/30">
-              <span className="text-[8px] text-dim/50 font-black uppercase tracking-widest">Win Rate</span>
-              <span className="text-base sm:text-lg font-black font-mono text-text">
-                {monthlySummary.winRate.toFixed(0)}%
-              </span>
+            <div className="min-w-0">
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <span className="text-sm sm:text-base font-black text-text uppercase tracking-tight">{monthLabel} {year}</span>
+                <span className="text-[10px] text-dim font-bold uppercase tracking-wider font-mono tabular-nums">({monthlySummary.monthlyTrades} Trades)</span>
+              </div>
+              <p className="text-[10px] text-dim/80 font-medium truncate">Daily PnL breakdown filtered by strategy &amp; session</p>
             </div>
           </div>
 
-          {/* View Toggle (Grid / Agenda) */}
-          <div className="flex items-center bg-background/60 border border-border/40 p-0.5 rounded-xl" role="tablist" aria-label="Strategy calendar view mode selection">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'GRID'}
-              aria-controls="strategy-calendar-view-container"
-              onClick={() => setViewMode('GRID')}
-              aria-label="Grid View"
-              title="Calendar Grid View"
-              className={cn(
-                "relative overflow-hidden p-1.5 rounded-lg transition-colors duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase",
-                viewMode === 'GRID' ? "text-white" : "text-dim hover:text-text"
-              )}
-            >
-              {viewMode === 'GRID' && (
-                <MotionSegmentedPill layoutId="analytics-calendar-view-mode" className="rounded-lg bg-accent shadow-sm z-0" />
-              )}
-              <span className="relative z-10 flex items-center gap-1">
-                <Grid size={13} />
-                <span className="hidden xs:inline">Grid</span>
-              </span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'LIST'}
-              aria-controls="strategy-calendar-view-container"
-              onClick={() => setViewMode('LIST')}
-              aria-label="Agenda View"
-              title="Daily Agenda List View"
-              className={cn(
-                "relative overflow-hidden p-1.5 rounded-lg transition-colors duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase",
-                viewMode === 'LIST' ? "text-white" : "text-dim hover:text-text"
-              )}
-            >
-              {viewMode === 'LIST' && (
-                <MotionSegmentedPill layoutId="analytics-calendar-view-mode" className="rounded-lg bg-accent shadow-sm z-0" />
-              )}
-              <span className="relative z-10 flex items-center gap-1">
-                <List size={13} />
-                <span className="hidden xs:inline">Agenda</span>
-              </span>
-            </button>
-          </div>
-
-          {/* Month Navigation */}
-          <div className="flex items-center gap-1 bg-background/50 border border-border/40 p-1 rounded-xl">
+          {/* Mobile Month Navigation right-aligned beside month title */}
+          <div className="flex sm:hidden items-center gap-1 bg-background/50 border border-border/40 p-1 rounded-xl shrink-0">
             <button
               type="button"
               onClick={handlePrevMonth}
               aria-label="Previous Month"
-              className="p-1.5 hover:bg-surface text-dim hover:text-text rounded-lg transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[32px] min-w-[32px] flex items-center justify-center"
+              className="hover:bg-surface text-dim hover:text-text rounded-lg transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[38px] min-w-[38px] flex items-center justify-center"
             >
-              <ChevronLeft size={14} />
+              <ChevronLeft size={16} />
             </button>
             <button
               type="button"
               onClick={handleNextMonth}
               aria-label="Next Month"
-              className="p-1.5 hover:bg-surface text-dim hover:text-text rounded-lg transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[32px] min-w-[32px] flex items-center justify-center"
+              className="hover:bg-surface text-dim hover:text-text rounded-lg transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[38px] min-w-[38px] flex items-center justify-center"
             >
-              <ChevronRight size={14} />
+              <ChevronRight size={16} />
             </button>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-3 w-full lg:w-auto flex-wrap">
+          <div className="flex items-center gap-3 font-mono tabular-nums">
+            <div className="flex flex-col items-start sm:items-end">
+              <span className="text-[9px] font-sans text-dim/70 font-bold uppercase tracking-wider">Monthly P&amp;L</span>
+              <span className={cn("text-sm sm:text-lg font-black tracking-tight", monthlySummary.monthlyPnl >= 0 ? "text-green" : "text-red")}>
+                {fmtUSD(monthlySummary.monthlyPnl)}
+              </span>
+            </div>
+            <div className="flex flex-col items-start sm:items-end pl-3 border-l border-border/30">
+              <span className="text-[9px] font-sans text-dim/70 font-bold uppercase tracking-wider">Win Rate</span>
+              <span className="text-sm sm:text-lg font-black text-text">
+                {monthlySummary.winRate.toFixed(0)}%
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {/* View Toggle (Grid / Agenda) */}
+            <div className="flex items-center bg-background/60 border border-border/40 p-0.5 rounded-xl" role="tablist" aria-label="Strategy calendar view mode selection">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'GRID'}
+                aria-controls="strategy-calendar-view-container"
+                onClick={() => setViewMode('GRID')}
+                aria-label="Grid View"
+                title="Calendar Grid View"
+                className={cn(
+                  "relative overflow-hidden min-h-[36px] sm:min-h-[30px] px-2.5 sm:px-2 py-1.5 rounded-lg transition-colors duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase",
+                  viewMode === 'GRID' ? "text-white" : "text-dim hover:text-text"
+                )}
+              >
+                {viewMode === 'GRID' && (
+                  <MotionSegmentedPill layoutId="analytics-calendar-view-mode" className="rounded-lg bg-accent shadow-sm z-0" />
+                )}
+                <span className="relative z-10 flex items-center gap-1">
+                  <Grid size={13} />
+                  <span>Grid</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'LIST'}
+                aria-controls="strategy-calendar-view-container"
+                onClick={() => setViewMode('LIST')}
+                aria-label="Agenda View"
+                title="Daily Agenda List View"
+                className={cn(
+                  "relative overflow-hidden min-h-[36px] sm:min-h-[30px] px-2.5 sm:px-2 py-1.5 rounded-lg transition-colors duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase",
+                  viewMode === 'LIST' ? "text-white" : "text-dim hover:text-text"
+                )}
+              >
+                {viewMode === 'LIST' && (
+                  <MotionSegmentedPill layoutId="analytics-calendar-view-mode" className="rounded-lg bg-accent shadow-sm z-0" />
+                )}
+                <span className="relative z-10 flex items-center gap-1">
+                  <List size={13} />
+                  <span>Agenda</span>
+                </span>
+              </button>
+            </div>
+
+            {/* Desktop Month Navigation */}
+            <div className="hidden sm:flex items-center gap-1 bg-background/50 border border-border/40 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={handlePrevMonth}
+                aria-label="Previous Month"
+                className="p-1.5 hover:bg-surface text-dim hover:text-text rounded-lg transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[32px] min-w-[32px] flex items-center justify-center"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={handleNextMonth}
+                aria-label="Next Month"
+                className="p-1.5 hover:bg-surface text-dim hover:text-text rounded-lg transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[32px] min-w-[32px] flex items-center justify-center"
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Main Calendar Render (Grid vs. Agenda) */}
+      {/* Main Calendar Render (Grid vs. Agenda) — initial={false} prevents mount CLS */}
       <motion.div
         key={viewMode}
         id="strategy-calendar-view-container"
-        initial={{ opacity: 0, y: 5 }}
+        initial={false}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
       >
           {viewMode === 'GRID' ? (
             <div className="grid grid-cols-7 gap-1 sm:gap-2">
               {daysOfWeek.map((day) => (
-                <div key={day} className="text-center text-[8px] xs:text-[9px] text-dim font-black uppercase tracking-wider py-1 truncate">
+                <div key={day} className="text-center text-[9px] text-dim font-bold uppercase tracking-wider py-1 truncate">
                   {day}
                 </div>
               ))}
 
               {/* Empty cells before month start */}
               {Array.from({ length: startDayOfWeek }).map((_, i) => (
-                <div key={`empty-${i}`} className="min-h-[58px] sm:min-h-[72px] rounded-xl bg-surface/10 border border-border/10 opacity-30" />
+                <div key={`empty-${i}`} className="min-h-[54px] sm:min-h-[72px] rounded-xl bg-surface/10 border border-border/10 opacity-30" />
               ))}
 
               {/* Days of month */}
@@ -1030,7 +1058,7 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                       }}
                       aria-label={tooltipContent}
                       className={cn(
-                        "min-h-[58px] sm:min-h-[72px] p-1.5 sm:p-2 rounded-xl border flex flex-col justify-between transition-[transform,background-color,border-color] duration-150 ease-[var(--ease-out-expo)] relative group cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none overflow-hidden text-left w-full",
+                        "min-h-[54px] sm:min-h-[72px] p-1 sm:p-2 rounded-xl border flex flex-col justify-between transition-[transform,background-color,border-color] duration-150 ease-[var(--ease-out-expo)] relative group cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none overflow-hidden text-left w-full",
                         hasTrades
                           ? isProfitable
                             ? "bg-green/10 border-green/30 hover:border-green/60 hover:scale-[1.02] active:scale-95"
@@ -1039,18 +1067,25 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                       )}
                     >
                       <div className="flex items-center justify-between gap-0.5 w-full min-w-0">
-                        <span className="text-[9.5px] sm:text-[11px] font-mono font-bold text-dim group-hover:text-text shrink-0">{dayNum}</span>
+                        <span className="text-[10px] sm:text-[11px] font-mono tabular-nums font-bold text-dim group-hover:text-text shrink-0">{dayNum}</span>
                         {hasTrades && (
-                          <span className="text-[6.5px] xs:text-[7.5px] font-black uppercase font-mono px-1 py-0.2 rounded bg-background/60 border border-border/20 text-dim truncate">
-                            {stats.wins}W/{stats.losses}L
-                          </span>
+                          <>
+                            <span className="sm:hidden text-[8.5px] font-mono tabular-nums font-semibold text-dim/90 shrink-0">
+                              {stats.count}t
+                            </span>
+                            <span className="hidden sm:inline-block text-[7.5px] font-black uppercase font-mono tabular-nums px-1 py-0.2 rounded bg-background/60 border border-border/20 text-dim truncate">
+                              {stats.wins}W/{stats.losses}L
+                            </span>
+                          </>
                         )}
                       </div>
 
                       {hasTrades ? (
                         <div className="flex flex-col items-end w-full min-w-0 mt-1">
-                          <span className={cn("text-[9px] xs:text-[10.5px] sm:text-xs font-black font-mono tracking-tight truncate w-full text-right leading-tight", isProfitable ? "text-green" : "text-red")}>
-                            {fmtUSD(stats.pnl)}
+                          <span className={cn("text-[9.5px] sm:text-xs font-black font-mono tabular-nums tracking-tight truncate w-full text-right leading-tight", isProfitable ? "text-green" : "text-red")}>
+                            {Math.abs(stats.pnl) >= 1000
+                              ? `${stats.pnl >= 0 ? '+' : '-'}$${(Math.abs(stats.pnl) / 1000).toFixed(1)}k`
+                              : fmtUSD(stats.pnl)}
                           </span>
                         </div>
                       ) : (
@@ -1080,37 +1115,37 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                       key={day.key}
                       type="button"
                       onClick={() => setSelectedDayDetail({ dateKey: day.key, ...day })}
-                      className="w-full text-left p-3 rounded-xl bg-surface/40 hover:bg-surface border border-border/30 hover:border-accent/40 transition-[background-color,border-color] duration-150 flex items-center justify-between gap-3 group focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+                      className="w-full min-h-[60px] text-left p-3 rounded-xl bg-surface/40 hover:bg-surface border border-border/30 hover:border-accent/40 transition-[background-color,border-color] duration-150 flex items-center justify-between gap-3 group focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
                       aria-label={`${day.key}: ${fmtUSD(day.pnl)}, ${day.wins} Wins, ${day.losses} Losses (${winRate}% Win Rate). Tap for full trade details.`}
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                         <div className={cn(
-                          "w-10 h-10 rounded-xl flex flex-col items-center justify-center font-mono shrink-0 border",
+                          "w-10 h-10 rounded-xl flex flex-col items-center justify-center font-mono tabular-nums shrink-0 border",
                           isProfitable ? "bg-green/10 border-green/30 text-green" : "bg-red/10 border-red/30 text-red"
                         )}>
                           <span className="text-[9px] uppercase font-bold text-dim">{monthLabel.substring(0, 3)}</span>
                           <span className="text-sm font-black leading-none">{day.dayNum}</span>
                         </div>
 
-                        <div className="flex flex-col">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-black font-mono text-text uppercase">{day.key}</span>
-                            <span className="text-[8px] bg-background border border-border/30 font-black px-1.5 py-0.5 rounded text-dim font-mono">
-                              {day.wins}W / {day.losses}L ({winRate}% WR)
+                        <div className="flex flex-col min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-black font-mono tabular-nums text-text uppercase">{day.key}</span>
+                            <span className="text-[9.5px] bg-background border border-border/30 font-bold px-1.5 py-0.5 rounded text-dim font-mono tabular-nums">
+                              {day.wins}W / {day.losses}L ({winRate}%)
                             </span>
                           </div>
-                          <span className="text-[9px] text-dim/80 font-medium">
+                          <span className="text-[10px] text-dim/80 font-medium">
                             {day.count} {day.count === 1 ? 'Trade' : 'Trades'} executed
                           </span>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
-                        <div className="flex flex-col items-end">
-                          <span className={cn("text-xs sm:text-sm font-black font-mono tracking-tight", isProfitable ? "text-green" : "text-red")}>
+                      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                        <div className="flex flex-col items-end font-mono tabular-nums">
+                          <span className={cn("text-xs sm:text-sm font-black tracking-tight", isProfitable ? "text-green" : "text-red")}>
                             {fmtUSD(day.pnl)}
                           </span>
-                          <span className="text-[8px] text-dim uppercase tracking-wider font-bold">Daily PnL</span>
+                          <span className="text-[9px] font-sans text-dim uppercase tracking-wider font-bold">Daily PnL</span>
                         </div>
                         <ChevronRight size={16} className="text-dim group-hover:text-accent group-hover:translate-x-0.5 transition-[transform,color] duration-150" />
                       </div>
@@ -1142,7 +1177,7 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
             )}
           >
             {selectedDayDetail && (
-              <div className="bg-surface border-t sm:border border-border/70 rounded-t-3xl sm:rounded-2xl p-4 sm:p-5 w-full max-h-[88dvh] flex flex-col gap-3.5 shadow-2xl overflow-hidden">
+              <div className="bg-surface border-t sm:border border-border/70 rounded-t-3xl sm:rounded-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-5 w-full max-h-[88dvh] flex flex-col gap-3.5 shadow-2xl overflow-hidden">
                 {/* Modal Header */}
                 <div className="flex items-start justify-between gap-3 border-b border-border/30 pb-3 shrink-0">
                   <div className="flex items-center gap-3 min-w-0">
@@ -1171,9 +1206,9 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                       type="button"
                       onClick={() => setChartTradeKey(null)}
                       aria-label="Close daily details"
-                      className="p-1.5 rounded-lg bg-background/50 border border-border/45 text-dim hover:text-text hover:bg-background transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[34px] min-w-[34px] flex items-center justify-center shrink-0"
+                      className="p-2 sm:p-1.5 rounded-lg bg-background/50 border border-border/45 text-dim hover:text-text hover:bg-background transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer min-h-[40px] min-w-[40px] sm:min-h-[34px] sm:min-w-[34px] flex items-center justify-center shrink-0"
                     >
-                      <X size={15} />
+                      <X size={16} />
                     </button>
                   </Dialog.Close>
                 </div>
@@ -1375,27 +1410,27 @@ export const RrOptimizationChart = ({ data = [], recommendedRr = 0 }) => {
   const currentStats = hoverData || safeData.find(d => d.threshold === recommendedRr) || safeData[Math.floor(safeData.length / 2)];
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="flex flex-col gap-5 sm:gap-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 min-h-[58px]">
         <div className="flex flex-col gap-0.5">
           <span className="text-[10px] text-dim font-bold uppercase tracking-widest text-left">Edge Optimization Curve</span>
-          <div className="flex items-baseline gap-3">
-            <span className={cn("text-2xl font-black font-mono tracking-tighter", hoverData ? "text-accent" : "text-text")}>
+          <div className="flex items-baseline gap-2.5 sm:gap-3">
+            <span className={cn("text-2xl font-black font-mono tabular-nums tracking-tighter", hoverData ? "text-accent" : "text-text")}>
               {Number(currentStats.threshold || 0).toFixed(1)}R
             </span>
-            <span className="text-[10px] text-dim font-black uppercase tracking-widest">
+            <span className="text-[10px] text-dim font-bold uppercase tracking-wider">
               Target Selection
             </span>
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-x-8 gap-y-1">
+        <div className="grid grid-cols-2 gap-x-6 sm:gap-x-8 gap-y-1 font-mono tabular-nums">
            <div className="flex flex-col">
-              <span className="text-[8px] text-dim font-black uppercase tracking-widest">Profit Factor</span>
-              <span className="text-xs font-black font-mono text-accent">{Number(currentStats.profitFactor || 0).toFixed(2)}</span>
+              <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider">Profit Factor</span>
+              <span className="text-xs sm:text-sm font-black text-accent">{Number(currentStats.profitFactor || 0).toFixed(2)}</span>
            </div>
            <div className="flex flex-col">
-              <span className="text-[8px] text-dim font-black uppercase tracking-widest">Win Rate</span>
-              <span className="text-xs font-black font-mono text-text">{Number(currentStats.winRate || 0).toFixed(0)}%</span>
+              <span className="text-[9.5px] font-sans text-dim font-bold uppercase tracking-wider">Win Rate</span>
+              <span className="text-xs sm:text-sm font-black text-text">{Number(currentStats.winRate || 0).toFixed(0)}%</span>
            </div>
         </div>
       </div>
@@ -1404,9 +1439,10 @@ export const RrOptimizationChart = ({ data = [], recommendedRr = 0 }) => {
         ref={containerRef}
         onMouseMove={(e) => handleInteraction(e.clientX)}
         onMouseLeave={() => { setHoverData(null); setHoverDataPos(null); }}
+        onTouchStart={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
         onTouchMove={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
         onTouchEnd={() => { setHoverData(null); setHoverDataPos(null); }}
-        className="relative h-[160px] w-full cursor-crosshair select-none touch-none"
+        className="relative h-[160px] w-full cursor-crosshair select-none touch-pan-y"
       >
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full overflow-visible">
           <defs>
@@ -2918,33 +2954,33 @@ export const TODPerformance = ({ data = [] }) => {
   const currentHourStats = hoverHour || validData.find(h => h.hour === new Date().getHours()) || validData[0] || { pnl: 0, hour: 0, winRate: 0, wins: 0, total: 0 };
 
   return (
-    <div className="flex flex-col gap-6" role="region" aria-label="Time of day performance histogram">
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 min-h-[80px] sm:min-h-[64px]">
-        <div className="flex flex-col gap-0.5">
-          <span className="text-[10px] text-dim font-bold uppercase tracking-widest">Time-of-Day Performance (Local)</span>
-          <div className="flex items-baseline gap-3">
-             <span className={cn("text-2xl font-bold font-mono tracking-tighter", (currentHourStats?.pnl || 0) >= 0 ? "text-green" : "text-red")}>
+    <div className="flex flex-col gap-5 sm:gap-6" role="region" aria-label="Time of day performance histogram">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4 min-h-[76px] sm:min-h-[64px]">
+        <div className="flex flex-col gap-0.5 font-mono tabular-nums">
+          <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-widest">Time-of-Day Performance (Local)</span>
+          <div className="flex items-baseline gap-2.5 sm:gap-3">
+             <span className={cn("text-2xl font-bold tracking-tighter", (currentHourStats?.pnl || 0) >= 0 ? "text-green" : "text-red")}>
                 {fmtUSD(currentHourStats?.pnl || 0)}
              </span>
-             <span className="text-[11px] text-dim font-mono font-bold uppercase">{(currentHourStats?.hour || 0)}:00</span>
+             <span className="text-[11px] text-dim font-bold uppercase">{(currentHourStats?.hour || 0)}:00</span>
           </div>
-          <div className="h-4">
+          <div className="min-h-[16px]">
              {currentHourStats && (
-               <span className="text-[9px] text-dim font-mono uppercase">
+               <span className="text-[10px] text-dim uppercase">
                   {Number(currentHourStats.winRate || 0).toFixed(0)}% Win Rate · {currentHourStats.wins || 0}/{currentHourStats.total || 0} Trades
                </span>
              )}
           </div>
         </div>
 
-        <div className="flex flex-row sm:flex-col items-center sm:items-end gap-3 sm:gap-1.5 pt-1">
+        <div className="flex flex-row sm:flex-col items-center sm:items-end gap-3 sm:gap-1.5 pt-0.5">
           <div className="flex items-center gap-1.5">
              <div className="w-1.5 h-1.5 rounded-full bg-green" />
-             <span className="text-[9px] text-dim font-bold uppercase tracking-widest">Profit</span>
+             <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider">Profit</span>
           </div>
           <div className="flex items-center gap-1.5">
              <div className="w-1.5 h-1.5 rounded-full bg-red" />
-             <span className="text-[9px] text-dim font-bold uppercase tracking-widest">Loss</span>
+             <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider">Loss</span>
           </div>
         </div>
       </div>
@@ -2953,9 +2989,10 @@ export const TODPerformance = ({ data = [] }) => {
         ref={containerRef}
         onMouseMove={(e) => handleInteraction(e.clientX)}
         onMouseLeave={() => { setHoverHour(null); setHoverData(null); }}
+        onTouchStart={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
         onTouchMove={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
         onTouchEnd={() => { setHoverHour(null); setHoverData(null); }}
-        className="relative h-[140px] md:h-[120px] cursor-crosshair select-none touch-none"
+        className="relative h-[140px] md:h-[120px] cursor-crosshair select-none touch-pan-y"
       >
         <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
           {hoverData && (
@@ -2993,18 +3030,18 @@ export const TODPerformance = ({ data = [] }) => {
           {/* Average Lines */}
           {avgPos > 0 && (
             <div
-              className="absolute left-0 right-0 border-t border-green/20 z-0 pointer-events-none"
+              className="absolute left-0 right-0 border-t border-green/25 z-20 pointer-events-none"
               style={{ bottom: `calc(50% + ${avgPosHeight}%)` }}
             >
-              <span className="absolute right-0 -top-3.5 text-[7px] text-green/50 font-black uppercase tracking-tighter">Avg + {fmtUSD(avgPos)}</span>
+              <span className="absolute right-0 -top-4 text-[8.5px] font-mono tabular-nums text-green/80 bg-surface/90 px-1 rounded font-bold uppercase tracking-tight">Avg + {fmtUSD(avgPos)}</span>
             </div>
           )}
           {avgNeg > 0 && (
             <div
-              className="absolute left-0 right-0 border-b border-red/20 z-0 pointer-events-none"
+              className="absolute left-0 right-0 border-b border-red/25 z-20 pointer-events-none"
               style={{ top: `calc(50% + ${avgNegHeight}%)` }}
             >
-              <span className="absolute right-0 -bottom-3.5 text-[7px] text-red/50 font-black uppercase tracking-tighter">Avg - {fmtUSD(avgNeg)}</span>
+              <span className="absolute right-0 -bottom-4 text-[8.5px] font-mono tabular-nums text-red/80 bg-surface/90 px-1 rounded font-bold uppercase tracking-tight">Avg - {fmtUSD(avgNeg)}</span>
             </div>
           )}
 

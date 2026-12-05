@@ -1,0 +1,239 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createResumeBarrier, createFrameCoalescer } from '../utils/resumeSyncGuard.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '../../..');
+
+const readRepoFile = (relPath) =>
+  fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+
+// ---------------------------------------------------------------------------
+// 1. Unit tests: Android Resume Sync Barrier & Monotonic Clock Guard
+// ---------------------------------------------------------------------------
+
+test('createResumeBarrier drops pre-resume buffered ephemeral frames until matching _resumeSeq status arrives', () => {
+  const barrier = createResumeBarrier({ maxBarrierMs: 900 });
+  const seq = barrier.beginResume(1000);
+  assert.equal(seq, 1);
+
+  // Buffered pre-resume tick, scanner, balance_update, and log frames are dropped
+  assert.deepEqual(
+    barrier.shouldAcceptFrame({ type: 'tick', _serverTs: 950, _seq: 10 }, 1050),
+    { accept: false, reason: 'pre_resume_buffered_frame' }
+  );
+  assert.deepEqual(
+    barrier.shouldAcceptFrame({ type: 'scanner', _serverTs: 960, _seq: 11 }, 1080),
+    { accept: false, reason: 'pre_resume_buffered_frame' }
+  );
+  assert.deepEqual(
+    barrier.shouldAcceptFrame({ type: 'balance_update', _serverTs: 970, _seq: 12 }, 1100),
+    { accept: false, reason: 'pre_resume_buffered_frame' }
+  );
+  assert.deepEqual(
+    barrier.shouldAcceptFrame({ type: 'log', message: 'old' }, 1120),
+    { accept: false, reason: 'pre_resume_buffered_frame' }
+  );
+
+  // A _forced status from a concurrent set_focus_mode without _resumeSeq does not prematurely unlock
+  assert.deepEqual(
+    barrier.shouldAcceptFrame({ type: 'status', _forced: true, _serverTs: 1130, _seq: 13 }, 1130),
+    { accept: false, reason: 'forced_status_during_barrier' }
+  );
+
+  // Authoritative status with matching _resumeSeq unlocks the barrier cleanly
+  const unlockRes = barrier.shouldAcceptFrame(
+    { type: 'status', _resumeSeq: 1, _serverTs: 1200, _seq: 20 },
+    1200
+  );
+  assert.equal(unlockRes.accept, true);
+  assert.equal(unlockRes.unlocked, true);
+
+  // Subsequent fresh ticks are accepted, while out-of-order older ticks are rejected
+  assert.equal(
+    barrier.shouldAcceptFrame({ type: 'tick', _serverTs: 1250, _seq: 21 }, 1250).accept,
+    true
+  );
+  assert.deepEqual(
+    barrier.shouldAcceptFrame({ type: 'tick', _serverTs: 1180, _seq: 19 }, 1260),
+    { accept: false, reason: 'stale_server_ts' }
+  );
+  assert.deepEqual(
+    barrier.shouldAcceptFrame({ type: 'tick', _serverTs: 1250, _seq: 20 }, 1265),
+    { accept: false, reason: 'stale_server_seq' }
+  );
+});
+
+test('createResumeBarrier always passes critical lifecycle events and safely releases after maxBarrierMs', () => {
+  const barrier = createResumeBarrier({ maxBarrierMs: 900 });
+  barrier.beginResume(2000);
+
+  for (const criticalType of ['trade_event', 'session_terminated', 'api_status', 'alert', 'gate']) {
+    const res = barrier.shouldAcceptFrame({ type: criticalType }, 2100);
+    assert.equal(res.accept, true, `${criticalType} must never be dropped during resume barrier`);
+    assert.equal(res.reason, 'critical_passthrough');
+  }
+
+  // Still armed at 2800ms
+  assert.equal(barrier.shouldAcceptFrame({ type: 'tick', _serverTs: 2800, _seq: 1 }, 2800).accept, false);
+
+  // Safety timeout releases barrier at >= 900ms elapsed so live updates never wedge
+  const released = barrier.shouldAcceptFrame({ type: 'tick', _serverTs: 2950, _seq: 2 }, 2950);
+  assert.equal(released.accept, true);
+  assert.equal(released.unlocked, true);
+});
+
+test('createResumeBarrier rejects stale REST /session/status snapshots older than live WebSocket state', () => {
+  const barrier = createResumeBarrier();
+  barrier.shouldAcceptFrame({ type: 'status', _serverTs: 5000, _seq: 50 }, 5000);
+
+  // REST response with older server timestamp is dropped
+  assert.equal(
+    barrier.shouldAcceptRestStatus({ reqStartedAt: 4800, serverTs: 4900, lastAuthoritativeUpdateTs: 5000 }),
+    false
+  );
+
+  // Legacy REST response without serverTs that started before a fresher WS update is dropped
+  assert.equal(
+    barrier.shouldAcceptRestStatus({ reqStartedAt: 4800, serverTs: null, lastAuthoritativeUpdateTs: 5000 }),
+    false
+  );
+
+  // Fresh REST response unlocks pending resume barrier and updates server clock
+  barrier.beginResume(5100);
+  assert.equal(
+    barrier.shouldAcceptRestStatus({ reqStartedAt: 5100, serverTs: 5200, lastAuthoritativeUpdateTs: 5000 }),
+    true
+  );
+  assert.equal(barrier.getState().pendingResumeSeq, null);
+  assert.equal(barrier.getState().lastServerTs, 5200);
+});
+
+// ---------------------------------------------------------------------------
+// 2. Unit tests: rAF Frame Coalescer (latest-wins burst suppression)
+// ---------------------------------------------------------------------------
+
+test('createFrameCoalescer collapses a burst of rapid tick/scanner frames into one latest-wins commit', () => {
+  let scheduledFn = null;
+  let cancelledCount = 0;
+  const committedTicks = [];
+  const committedScanners = [];
+
+  const coalescer = createFrameCoalescer({
+    schedule: (fn) => {
+      scheduledFn = fn;
+      return 42;
+    },
+    cancel: () => {
+      cancelledCount += 1;
+      scheduledFn = null;
+    },
+    onTick: (payload) => committedTicks.push(payload),
+    onScanner: (payload) => committedScanners.push(payload),
+  });
+
+  // Simulate 25 buffered ticks draining synchronously upon mobile Chrome unfreeze
+  for (let i = 1; i <= 25; i++) {
+    coalescer.enqueueTick({ type: 'tick', pnl: i * 10 }, 1000 + i);
+  }
+  coalescer.enqueueScanner({ type: 'scanner', pairs: ['BTCUSDT'] }, 1020);
+  coalescer.enqueueScanner({ type: 'scanner', pairs: ['ETHUSDT', 'SOLUSDT'] }, 1026);
+
+  assert.equal(coalescer.hasPending(), true);
+  assert.equal(typeof scheduledFn, 'function');
+
+  // Fire single animation frame flush
+  scheduledFn();
+
+  assert.equal(committedTicks.length, 1);
+  assert.equal(committedTicks[0].pnl, 250);
+  assert.equal(committedScanners.length, 1);
+  assert.deepEqual(committedScanners[0].pairs, ['ETHUSDT', 'SOLUSDT']);
+  assert.equal(coalescer.hasPending(), false);
+
+  // clearPending cancels queued stale ticks when authoritative status arrives
+  coalescer.enqueueTick({ type: 'tick', pnl: 999 }, 2000);
+  coalescer.clearPending();
+  assert.equal(coalescer.hasPending(), false);
+  assert.equal(cancelledCount, 1);
+  assert.equal(committedTicks.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 3. Source Contracts: Android Resume, Backpressure, CLS, & Mobile UX
+// ---------------------------------------------------------------------------
+
+test('Mobile Page Lifecycle and cold-hydration guard prevent Android resume value jumps', () => {
+  const visSrc = readRepoFile('frontend/src/hooks/useVisibility.js');
+  assert.match(visSrc, /addEventListener\('freeze'/);
+  assert.match(visSrc, /addEventListener\('resume'/);
+  assert.match(visSrc, /addEventListener\('pageshow'/);
+  assert.match(visSrc, /export const usePageWakeup/);
+
+  const mainSrc = readRepoFile('frontend/src/main.jsx');
+  assert.doesNotMatch(mainSrc, /hasHydrated\(\)\s*\|\|\s*true/, 'Cold-hydration guard must not short-circuit with || true');
+  assert.match(mainSrc, /usePageWakeup/);
+  assert.match(mainSrc, /forceResync:\s*true/);
+
+  const storeSrc = readRepoFile('frontend/src/store/trading.js');
+  assert.match(storeSrc, /createResumeBarrier/);
+  assert.match(storeSrc, /createFrameCoalescer/);
+  assert.match(storeSrc, /shouldAcceptFrame/);
+  assert.match(storeSrc, /shouldAcceptRestStatus/);
+});
+
+test('Backend and dev WS servers enforce TCP backpressure drops and unconditional _resumeSeq snapshot echo', () => {
+  const prodServer = readRepoFile('backend/node/src/server.ts');
+  assert.match(prodServer, /EPHEMERAL_BACKPRESSURE_BYTES/);
+  assert.match(prodServer, /bufferedAmount\s*>\s*EPHEMERAL_BACKPRESSURE_BYTES/);
+  assert.match(prodServer, /_resumeSeq/);
+  assert.match(prodServer, /data\.resync\s*===\s*true/);
+
+  const devServer = readRepoFile('server.ts');
+  assert.match(devServer, /DEV_EPHEMERAL_BACKPRESSURE_BYTES/);
+  assert.match(devServer, /bufferedAmount\s*>\s*DEV_EPHEMERAL_BACKPRESSURE_BYTES/);
+  assert.match(devServer, /_resumeSeq/);
+});
+
+test('CLS loopholes are eliminated across font fallbacks, SmoothMotion, Dashboard, Analytics, and History', () => {
+  const cssSrc = readRepoFile('frontend/src/index.css');
+  assert.match(cssSrc, /Plus Jakarta Sans Fallback/);
+  assert.match(cssSrc, /JetBrains Mono Fallback/);
+  assert.match(cssSrc, /size-adjust:/);
+
+  const smoothSrc = readRepoFile('frontend/src/components/ui/SmoothMotion.jsx');
+  assert.match(smoothSrc, /document\.hidden/);
+  assert.match(smoothSrc, /lastWakeupTsRef/);
+
+  const dashSrc = readRepoFile('frontend/src/views/DashboardView.jsx');
+  assert.match(dashSrc, /min-h-\[30px\]/);
+
+  const analyticsSrc = readRepoFile('frontend/src/components/Analytics.jsx');
+  assert.match(analyticsSrc, /id="strategy-calendar-view-container"[\s\S]*initial=\{false\}/);
+
+  const historySrc = readRepoFile('frontend/src/views/HistoryView.jsx');
+  assert.match(historySrc, /\(loading \|\| analyticsLoading\) \? \(\s*<ChartSkeleton height=\{340\} \/>/);
+});
+
+test('Analytics, SL Sensitivity, Adaptive Risk, and History views enforce mobile-first touch and responsive contracts', () => {
+  const slSrc = readRepoFile('frontend/src/components/SlSensitivityPanel.jsx');
+  assert.match(slSrc, /data-testid="sl-sensitivity-mobile-cards"/);
+  assert.match(slSrc, /min-h-\[40px\]/);
+
+  const riskSrc = readRepoFile('frontend/src/components/AdaptiveRiskVisualizer.jsx');
+  assert.match(riskSrc, /touch-pan-x/);
+  assert.match(riskSrc, /grid grid-cols-2 sm:flex/);
+
+  const analyticsSrc = readRepoFile('frontend/src/components/Analytics.jsx');
+  assert.match(analyticsSrc, /onTouchStart=/);
+  assert.match(analyticsSrc, /touch-pan-y/);
+  assert.match(analyticsSrc, /safe-area-inset-bottom/);
+
+  const historySrc = readRepoFile('frontend/src/views/HistoryView.jsx');
+  assert.match(historySrc, /safe-area-inset-bottom/);
+  assert.match(historySrc, /grid-cols-2 sm:grid-cols-4 lg:grid-cols-7/);
+  assert.match(historySrc, /min-w-\[38px\] min-h-\[38px\]/);
+});

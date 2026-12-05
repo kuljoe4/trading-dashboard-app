@@ -49,4 +49,7 @@ export class Settings {
 
   @Column({ type: 'integer', nullable: true })
   exchange_rate_limit: number;
+
+  @Column({ type: 'jsonb', nullable: true })
+  ui_preferences: Record<string, any> | null;
 }

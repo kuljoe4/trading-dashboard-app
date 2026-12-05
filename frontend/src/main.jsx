@@ -7,7 +7,7 @@ import { getEngineGeneration, useTradingStore } from './store/trading';
 import api, { sessionAPI, setAdminApiKey, initializeAuth } from './api/client';
 import { getSelectedEngine } from './utils/engineMode.js';
 import { useSelectedEngine } from './hooks/useSelectedEngine';
-import { useVisibility } from './hooks/useVisibility';
+import { useVisibility, usePageWakeup } from './hooks/useVisibility';
 import { AuthOverlay } from './components/AuthOverlay';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { GlobalToaster } from './components/ui/primitives';
@@ -55,7 +55,9 @@ const App = () => {
 
   const [hydrated, setHydrated] = useState(() => {
     try {
-      return useTradingStore.persist.hasHydrated() || true;
+      return typeof useTradingStore.persist?.hasHydrated === 'function'
+        ? useTradingStore.persist.hasHydrated()
+        : true;
     } catch {
       return true;
     }
@@ -182,6 +184,14 @@ const App = () => {
     console.log(`[App] Visibility changed: isHidden=${isHidden}`);
     setThrottled(isHidden);
   }, [isHidden, hydrated, setThrottled]);
+
+  const handlePageWakeup = React.useCallback((reason) => {
+    if (!hydrated) return;
+    console.log(`[App] OS page wakeup (${reason}): requesting atomic resync`);
+    setThrottled(false, { forceResync: true });
+  }, [hydrated, setThrottled]);
+
+  usePageWakeup(handlePageWakeup);
 
   useEffect(() => {
     let script = null;

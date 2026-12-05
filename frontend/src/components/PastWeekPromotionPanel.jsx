@@ -37,6 +37,7 @@ import {
   formatDurationCompact,
   formatDurationDays,
   formatRelativeAge,
+  formatTradesPerDay,
   normalizePromotionEvent,
 } from '../utils/promotionTimeline';
 import { isClosedValidTrade } from '../utils/periodicPerformance';
@@ -688,12 +689,15 @@ export const PastWeekPromotionPanel = React.memo(({
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.98, y: 4 }}
                   transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
-                  className="bg-surface border border-border rounded-t-3xl rounded-b-none md:rounded-2xl p-4 sm:p-5 shadow-2xl overflow-y-auto max-h-[88vh] flex flex-col gap-3.5"
+                  className="bg-surface border border-border rounded-t-3xl rounded-b-none md:rounded-2xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5 shadow-2xl overflow-y-auto max-h-[90vh] md:max-h-[88vh] flex flex-col gap-3.5"
                 >
+                  {/* Mobile Bottom-Sheet Drag Affordance */}
+                  <div aria-hidden="true" className="w-10 h-1 rounded-full bg-border/80 mx-auto -mt-1 mb-0.5 md:hidden shrink-0" />
+
                   {/* Header */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <Dialog.Title className="text-sm sm:text-base font-bold tracking-tight text-text truncate">
+                      <Dialog.Title className="text-sm sm:text-base font-bold tracking-tight text-text leading-snug break-words sm:truncate">
                         {isTune
                           ? `Tune Slots & Params · "${confirmItem.strategyLabel}"`
                           : isDemote
@@ -713,9 +717,9 @@ export const PastWeekPromotionPanel = React.memo(({
                         type="button"
                         disabled={submitting}
                         aria-label={isTune ? 'Close tuning modal' : isDemote ? 'Close demotion confirmation' : 'Close promotion confirmation'}
-                        className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer shrink-0"
+                        className="min-w-[40px] min-h-[40px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer shrink-0"
                       >
-                        <X size={15} />
+                        <X size={16} />
                       </button>
                     </Dialog.Close>
                   </div>
@@ -746,11 +750,11 @@ export const PastWeekPromotionPanel = React.memo(({
 
                   {/* Modular "What to Change" Selector */}
                   <div className="flex flex-col gap-2" data-testid="promotion-change-selector">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-[11px] font-semibold text-dim uppercase tracking-wider">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-dim tracking-wide">
                         What to change
                       </span>
-                      <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="Quick change presets">
+                      <div className="flex items-center gap-1.5 sm:gap-1 flex-wrap" role="group" aria-label="Quick change presets">
                         {!isTune && (
                           <>
                             <button
@@ -777,7 +781,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                 if (isDemote && isActive && updateActiveOpt) setPauseStrategyOpt(true);
                               }}
                               className={cn(
-                                'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                                'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
                                 isAllSelected
                                   ? 'bg-accent/15 border-accent/45 text-accent'
                                   : 'bg-background/60 border-border/60 text-dim hover:text-text'
@@ -798,7 +802,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                 setPauseStrategyOpt(false);
                               }}
                               className={cn(
-                                'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                                'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
                                 isRiskCapOnly
                                   ? 'bg-accent/15 border-accent/45 text-accent'
                                   : 'bg-background/60 border-border/60 text-dim hover:text-text'
@@ -819,7 +823,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                 setPauseStrategyOpt(false);
                               }}
                               className={cn(
-                                'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                                'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
                                 isRiskOnly
                                   ? 'bg-accent/15 border-accent/45 text-accent'
                                   : 'bg-background/60 border-border/60 text-dim hover:text-text'
@@ -840,7 +844,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                 setPauseStrategyOpt(false);
                               }}
                               className={cn(
-                                'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                                'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
                                 isCapOnly
                                   ? 'bg-accent/15 border-accent/45 text-accent'
                                   : 'bg-background/60 border-border/60 text-dim hover:text-text'
@@ -855,7 +859,7 @@ export const PastWeekPromotionPanel = React.memo(({
                           data-testid="promo-preset-slots-tunes"
                           onClick={applyRecommendedSlotsAndTunes}
                           className={cn(
-                            'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                            'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
                             isSlotsTunesOnly
                               ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
                               : 'bg-background/60 border-border/60 text-dim hover:text-text'
@@ -877,7 +881,7 @@ export const PastWeekPromotionPanel = React.memo(({
                               setPauseStrategyOpt(false);
                             }}
                             className={cn(
-                              'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                              'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
                               isSlOnly
                                 ? 'bg-green/15 border-green/45 text-green'
                                 : 'bg-background/60 border-border/60 text-dim hover:text-text'
@@ -900,7 +904,7 @@ export const PastWeekPromotionPanel = React.memo(({
                               setPauseStrategyOpt(true);
                             }}
                             className={cn(
-                              'px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors cursor-pointer',
+                              'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
                               isPauseOnly
                                 ? 'bg-amber/15 border-amber/45 text-amber'
                                 : 'bg-background/60 border-border/60 text-dim hover:text-text'
@@ -1063,9 +1067,9 @@ export const PastWeekPromotionPanel = React.memo(({
                                   aria-label="Decrease max open trades"
                                   disabled={targetMaxTradesOpt <= MAX_OPEN_TRADES_LIMITS.MIN}
                                   onClick={() => setTargetMaxTradesOpt((v) => Math.max(MAX_OPEN_TRADES_LIMITS.MIN, (Number(v) || curSlotCfg.currentMaxOpenTrades) - 1))}
-                                  className="w-6 h-6 rounded-md border border-border/70 bg-background/70 text-text hover:border-amber/50 hover:text-amber disabled:opacity-40 flex items-center justify-center cursor-pointer"
+                                  className="w-9 h-9 sm:w-6 sm:h-6 rounded-lg sm:rounded-md border border-border/70 bg-background/70 text-text hover:border-amber/50 hover:text-amber disabled:opacity-40 flex items-center justify-center cursor-pointer"
                                 >
-                                  <Minus size={11} />
+                                  <Minus size={12} />
                                 </button>
                                 <input
                                   type="number"
@@ -1080,7 +1084,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                       setTargetMaxTradesOpt(Math.min(MAX_OPEN_TRADES_LIMITS.MAX, Math.max(MAX_OPEN_TRADES_LIMITS.MIN, n)));
                                     }
                                   }}
-                                  className="w-11 h-6 rounded-md border border-border/70 bg-background/80 text-center text-xs font-bold text-text outline-none focus:border-cyan-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                  className="w-12 h-9 sm:w-11 sm:h-6 rounded-lg sm:rounded-md border border-border/70 bg-background/80 text-center text-xs font-bold text-text outline-none focus:border-cyan-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                                 />
                                 <button
                                   type="button"
@@ -1088,9 +1092,9 @@ export const PastWeekPromotionPanel = React.memo(({
                                   aria-label="Increase max open trades"
                                   disabled={targetMaxTradesOpt >= MAX_OPEN_TRADES_LIMITS.MAX}
                                   onClick={() => setTargetMaxTradesOpt((v) => Math.min(MAX_OPEN_TRADES_LIMITS.MAX, (Number(v) || curSlotCfg.currentMaxOpenTrades) + 1))}
-                                  className="w-6 h-6 rounded-md border border-border/70 bg-background/70 text-text hover:border-green/50 hover:text-green disabled:opacity-40 flex items-center justify-center cursor-pointer"
+                                  className="w-9 h-9 sm:w-6 sm:h-6 rounded-lg sm:rounded-md border border-border/70 bg-background/70 text-text hover:border-green/50 hover:text-green disabled:opacity-40 flex items-center justify-center cursor-pointer"
                                 >
-                                  <Plus size={11} />
+                                  <Plus size={12} />
                                 </button>
                                 {liveSlotPlan.maxTradesChanged && (
                                   <span className={cn(
@@ -1319,7 +1323,7 @@ export const PastWeekPromotionPanel = React.memo(({
                           </div>
                         </label>
                         {includeSlChangeOpt && (
-                          <div className="flex items-center gap-1 pl-6 flex-wrap" role="group" aria-label="Stop loss scale factor">
+                          <div className="flex items-center gap-1.5 sm:gap-1 pl-0 sm:pl-6 flex-wrap" role="group" aria-label="Stop loss scale factor">
                             {SL_SCALE_OPTIONS.map((scaleVal) => {
                               const isRec = hasFavorableSl && Math.abs(confirmSlRec.recommendedScale - scaleVal) < 0.01;
                               const isPicked = Math.abs(slScaleOpt - scaleVal) < 0.01;
@@ -1330,7 +1334,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                   data-testid={`promo-sl-scale-${scaleVal}`}
                                   onClick={() => setSlScaleOpt(scaleVal)}
                                   className={cn(
-                                    'px-2 py-0.5 rounded-md text-[10.5px] font-mono tabular-nums font-semibold border transition-colors cursor-pointer',
+                                    'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-mono tabular-nums font-semibold border transition-colors cursor-pointer',
                                     isPicked
                                       ? 'bg-green/20 border-green/50 text-green'
                                       : isRec
@@ -1822,30 +1826,32 @@ export const PastWeekPromotionPanel = React.memo(({
           className
         )}
       >
-        <div className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs flex-wrap">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <TrendingUp size={14} className="text-dim shrink-0" />
-            <span className="font-semibold text-text truncate">
-              Past {safeWindowDays} Days Risk Review
-            </span>
-            <span aria-hidden="true" className="text-dim/40">·</span>
-            <span className="text-[11px] text-dim truncate">
-              No closed {modeLabel.toLowerCase()} trades in the last {safeWindowDays} days
-            </span>
-            {timelineCue.count > 0 && timelineCue.lastAgeLabel && (
-              <>
-                <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
-                <span className="text-[11px] font-mono tabular-nums text-dim hidden sm:inline">
-                  Last change {timelineCue.lastAgeLabel} ({timelineCue.promotes}↑ {timelineCue.demotes}↓{timelineCue.configs > 0 ? ` ${timelineCue.configs} cfg` : ''})
-                </span>
-              </>
-            )}
+        <div className="px-3 py-3 sm:py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-2 text-xs">
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
+            <TrendingUp size={15} className="text-dim shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0 flex flex-col sm:flex-row sm:items-center sm:flex-wrap gap-x-1.5 gap-y-0.5">
+              <span className="font-semibold text-text">
+                Past {safeWindowDays} Days Risk Review
+              </span>
+              <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+              <span className="text-[11px] text-dim leading-snug">
+                No closed {modeLabel.toLowerCase()} trades in the last {safeWindowDays} days
+              </span>
+              {timelineCue.count > 0 && timelineCue.lastAgeLabel && (
+                <>
+                  <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                  <span className="text-[11px] font-mono tabular-nums text-dim">
+                    Last change {timelineCue.lastAgeLabel} ({timelineCue.promotes}↑ {timelineCue.demotes}↓{timelineCue.configs > 0 ? ` ${timelineCue.configs} cfg` : ''})
+                  </span>
+                </>
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0">
             <div
               role="group"
               aria-label="Review cycle window"
-              className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50"
+              className="grid grid-cols-4 sm:inline-flex flex-1 sm:flex-initial items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50"
             >
               {REVIEW_CYCLE_PRESETS.map((days) => (
                 <button
@@ -1854,7 +1860,7 @@ export const PastWeekPromotionPanel = React.memo(({
                   onClick={() => setReviewWindowDays(days)}
                   aria-pressed={safeWindowDays === days}
                   className={cn(
-                    'min-h-[26px] px-1.5 rounded-md text-[10.5px] font-mono tabular-nums font-semibold transition-colors cursor-pointer',
+                    'min-h-[34px] sm:min-h-[26px] px-2 sm:px-1.5 rounded-md text-[11px] sm:text-[10.5px] font-mono tabular-nums font-semibold transition-colors cursor-pointer',
                     safeWindowDays === days
                       ? 'bg-accent/15 text-accent'
                       : 'text-dim hover:text-text'
@@ -1876,7 +1882,7 @@ export const PastWeekPromotionPanel = React.memo(({
                 }
               }}
               className={cn(
-                'min-h-[34px] sm:min-h-[28px] px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                'min-h-[38px] sm:min-h-[28px] px-3 sm:px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                 showEmptyTimeline
                   ? 'bg-accent/15 border-accent/40 text-accent'
                   : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
@@ -1962,22 +1968,22 @@ export const PastWeekPromotionPanel = React.memo(({
         className
       )}
     >
-      {/* Compact Header & Featured Leader/Drag Inline Summary */}
-      <div className={cn('px-3 flex flex-col gap-2', compact ? 'py-2' : 'py-2.5 sm:px-4 sm:py-3')}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+      {/* Compact Header & Featured Leader/Drag Inline Summary (clean vertical hierarchy on mobile) */}
+      <div className={cn('px-3 flex flex-col gap-2.5 sm:gap-2', compact ? 'py-2.5 sm:py-2' : 'py-3 sm:px-4 sm:py-3')}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-2">
+          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
             {featuredIsDemote
-              ? <TrendingDown size={15} className="text-amber shrink-0" />
+              ? <TrendingDown size={15} className="text-amber shrink-0 mt-0.5 sm:mt-0" />
               : featuredUnsustainable
-                ? <AlertTriangle size={15} className="text-amber shrink-0" />
-                : <TrendingUp size={15} className="text-green shrink-0" />}
-            <div className="min-w-0 flex-1 flex flex-col">
-              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                ? <AlertTriangle size={15} className="text-amber shrink-0 mt-0.5 sm:mt-0" />
+                : <TrendingUp size={15} className="text-green shrink-0 mt-0.5 sm:mt-0" />}
+            <div className="min-w-0 flex-1 flex flex-col gap-1 sm:gap-0.5">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-x-1.5 gap-y-0.5 text-xs">
                 <span className="font-bold text-text tracking-tight">
                   Past {safeWindowDays} Days Risk Review
                 </span>
-                <span aria-hidden="true" className="text-dim/40">·</span>
-                <span className="font-mono text-[11px] text-dim tabular-nums">
+                <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                <span className="font-mono text-[11px] text-dim tabular-nums leading-snug">
                   {modeLabel} · {summary.profitableCount} up
                   {summary.unsustainableCount > 0 ? (
                     <span className="text-amber"> ({summary.unsustainableCount} fragile)</span>
@@ -1993,65 +1999,104 @@ export const PastWeekPromotionPanel = React.memo(({
               </div>
 
               {!isExpanded && featuredItem && featuredPlan && (
-                <div className="text-[11px] font-mono tabular-nums text-dim flex items-center gap-x-1.5 gap-y-0.5 flex-wrap mt-0.5">
-                  <span className="text-text font-semibold truncate max-w-[180px] sm:max-w-[260px]">
-                    #{featuredItem.rank} {featuredItem.strategyLabel}
-                  </span>
-                  <span aria-hidden="true" className="opacity-40">·</span>
-                  <span className={cn('font-bold', pnlClass(featuredItem.netPnl))}>
-                    {featuredItem.netPnl > 0 ? `+${fmtUSD(featuredItem.netPnl)}` : fmtUSD(featuredItem.netPnl)}
-                  </span>
-                  <span aria-hidden="true" className="opacity-40">·</span>
-                  <span>{featuredItem.winRate.toFixed(0)}% WR</span>
-                  <span aria-hidden="true" className="opacity-40 hidden xs:inline">·</span>
-                  <span className="hidden xs:inline">{featuredItem.profitFactor.toFixed(2)} PF</span>
-                  {Number.isFinite(featuredItem.sharpeRatio) && (
-                    <>
-                      <span aria-hidden="true" className="opacity-40 hidden sm:inline">·</span>
-                      <span className={cn('hidden sm:inline', getSharpeToneClass(featuredItem.sharpeRatio))}>
-                        Sh {featuredItem.sharpeRatio.toFixed(2)}
-                      </span>
-                    </>
-                  )}
-                  <span aria-hidden="true" className="opacity-40">·</span>
-                  <span className={cn('font-semibold', featuredIsDemote || featuredUnsustainable ? 'text-amber' : 'text-accent')}>
-                    {formatRiskPct(featuredPlan.currentRiskPerTrade)}→{formatRiskPct(featuredPlan.nextRiskPerTrade)}
-                  </span>
-                  <span className="text-dim/75">
-                    ({formatRiskPct(featuredPlan.currentMaxTotalRisk)}→{formatRiskPct(featuredPlan.nextMaxTotalRisk)} cap)
-                  </span>
-                  {featuredUnsustainable && featuredSustainability?.primaryShortLabel && (
-                    <>
+                <div className="text-[11px] font-mono tabular-nums text-dim flex flex-col gap-1 sm:gap-0.5 mt-0.5">
+                  <div className="flex items-baseline justify-between sm:justify-start gap-x-1.5 gap-y-0.5 flex-wrap">
+                    <span className="text-text font-semibold truncate max-w-[210px] sm:max-w-[260px]">
+                      #{featuredItem.rank} {featuredItem.strategyLabel}
+                    </span>
+                    <span aria-hidden="true" className="opacity-40 hidden sm:inline">·</span>
+                    <span className={cn('font-bold', pnlClass(featuredItem.netPnl))}>
+                      {featuredItem.netPnl > 0 ? `+${fmtUSD(featuredItem.netPnl)}` : fmtUSD(featuredItem.netPnl)}
+                    </span>
+                    <div className="hidden sm:inline-flex items-center gap-1.5">
                       <span aria-hidden="true" className="opacity-40">·</span>
-                      <span
-                        data-testid="collapsed-unsustainable-badge"
-                        className="text-amber font-semibold"
-                        title={featuredSustainability.primaryReason || undefined}
-                      >
-                        Unsustainable ({featuredSustainability.primaryShortLabel})
-                      </span>
-                    </>
-                  )}
-                  {featuredIsMidCycle && featuredForecast && (
-                    <>
+                      <span>{featuredItem.winRate.toFixed(0)}% WR</span>
                       <span aria-hidden="true" className="opacity-40">·</span>
-                      <span
-                        data-testid="collapsed-upcoming-forecast"
-                        className={cn('font-semibold', featuredForecast.toneClass)}
-                      >
-                        {featuredForecast.shortText}
+                      <span>{featuredItem.profitFactor.toFixed(2)} PF</span>
+                      {Number.isFinite(featuredItem.sharpeRatio) && (
+                        <>
+                          <span aria-hidden="true" className="opacity-40">·</span>
+                          <span className={getSharpeToneClass(featuredItem.sharpeRatio)}>
+                            Sh {featuredItem.sharpeRatio.toFixed(2)}
+                          </span>
+                        </>
+                      )}
+                      <span aria-hidden="true" className="opacity-40">·</span>
+                      <span className={cn('font-semibold', featuredIsDemote || featuredUnsustainable ? 'text-amber' : 'text-accent')}>
+                        {formatRiskPct(featuredPlan.currentRiskPerTrade)}→{formatRiskPct(featuredPlan.nextRiskPerTrade)}
                       </span>
-                      <span className="text-dim">
-                        ({formatDurationCompact(featuredCycle.remainingMs)} left)
+                      <span className="text-dim/75">
+                        ({formatRiskPct(featuredPlan.currentMaxTotalRisk)}→{formatRiskPct(featuredPlan.nextMaxTotalRisk)} cap)
                       </span>
-                    </>
+                    </div>
+                  </div>
+
+                  {/* Clean mobile-only secondary metrics line */}
+                  <div className="flex sm:hidden items-center gap-x-1.5 gap-y-0.5 flex-wrap text-[10.5px]">
+                    <span>{featuredItem.winRate.toFixed(0)}% WR</span>
+                    <span aria-hidden="true" className="opacity-40">·</span>
+                    <span>{featuredItem.profitFactor.toFixed(2)} PF</span>
+                    <span aria-hidden="true" className="opacity-40">·</span>
+                    <span className={cn('font-semibold', featuredIsDemote || featuredUnsustainable ? 'text-amber' : 'text-accent')}>
+                      {formatRiskPct(featuredPlan.currentRiskPerTrade)}→{formatRiskPct(featuredPlan.nextRiskPerTrade)}
+                    </span>
+                    <span className="text-dim/75">
+                      ({formatRiskPct(featuredPlan.currentMaxTotalRisk)}→{formatRiskPct(featuredPlan.nextMaxTotalRisk)} cap)
+                    </span>
+                  </div>
+
+                  {(featuredUnsustainable || (featuredIsMidCycle && featuredForecast) || featuredCycle?.tradeRateShortLabel) && (
+                    <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap text-[10.5px]">
+                      {featuredUnsustainable && featuredSustainability?.primaryShortLabel && (
+                        <span
+                          data-testid="collapsed-unsustainable-badge"
+                          className="text-amber font-semibold"
+                          title={featuredSustainability.primaryReason || undefined}
+                        >
+                          Unsustainable ({featuredSustainability.primaryShortLabel})
+                        </span>
+                      )}
+                      {featuredUnsustainable && featuredIsMidCycle && featuredForecast && (
+                        <span aria-hidden="true" className="opacity-40">·</span>
+                      )}
+                      {featuredIsMidCycle && featuredForecast && (
+                        <>
+                          <span
+                            data-testid="collapsed-upcoming-forecast"
+                            className={cn('font-semibold', featuredForecast.toneClass)}
+                          >
+                            {featuredForecast.shortText}
+                          </span>
+                          <span className="text-dim">
+                            ({formatDurationCompact(featuredCycle.remainingMs)} left)
+                          </span>
+                        </>
+                      )}
+                      {featuredCycle?.hasPostChangeWindow && featuredCycle?.tradeRateShortLabel && (
+                        <>
+                          <span aria-hidden="true" className="opacity-40">·</span>
+                          <span
+                            className={cn(
+                              'font-semibold',
+                              featuredCycle.tradeRateDirection === 'increased'
+                                ? 'text-cyan-300'
+                                : featuredCycle.tradeRateDirection === 'reduced'
+                                  ? 'text-amber'
+                                  : 'text-dim'
+                            )}
+                          >
+                            Rate {featuredCycle.tradeRateShortLabel}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+          <div className="flex items-center gap-1.5 w-full sm:w-auto shrink-0 sm:self-center">
             {!isExpanded && featuredItem && (
               <button
                 type="button"
@@ -2066,7 +2111,7 @@ export const PastWeekPromotionPanel = React.memo(({
                       : undefined
                 }
                 className={cn(
-                  'min-h-[38px] sm:min-h-[32px] px-3 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                  'flex-1 sm:flex-initial justify-center min-h-[42px] sm:min-h-[32px] px-3 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                   featuredAtBound
                     ? 'bg-background/40 border-border/50 text-dim cursor-not-allowed'
                     : featuredIsEarlyGated
@@ -2106,7 +2151,7 @@ export const PastWeekPromotionPanel = React.memo(({
                 onClick={() => openConfirmModal(worstUnderperformer, 'demote')}
                 title={`Halve risk for #${worstUnderperformer.rank} ${worstUnderperformer.strategyLabel} (${fmtUSD(worstUnderperformer.netPnl)})`}
                 className={cn(
-                  'min-h-[38px] sm:min-h-[32px] px-2.5 rounded-xl text-xs font-semibold border transition-colors hidden md:flex items-center gap-1 whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-amber focus-visible:outline-none',
+                  'min-h-[42px] sm:min-h-[32px] px-2.5 rounded-xl text-xs font-semibold border transition-colors hidden md:flex items-center gap-1 whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-amber focus-visible:outline-none',
                   worstUnderperformer.demoteRiskPlan.isAtMinCap
                     ? 'bg-background/40 border-border/50 text-dim cursor-not-allowed'
                     : 'bg-amber/10 border-amber/35 text-amber hover:bg-amber/20'
@@ -2126,10 +2171,10 @@ export const PastWeekPromotionPanel = React.memo(({
                 data-testid="toggle-promotion-timeline-btn"
                 onClick={openTimelineTab}
                 title="View promotion & demotion timeline with timestamps, duration, and metrics"
-                className="min-h-[38px] sm:min-h-[32px] px-2.5 rounded-xl border text-xs font-semibold bg-background/60 border-border/60 text-dim hover:text-text hover:border-border flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                className="min-h-[42px] sm:min-h-[32px] px-2.5 rounded-xl border text-xs font-semibold bg-background/60 border-border/60 text-dim hover:text-text hover:border-border flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
               >
-                <History size={12} className="shrink-0" />
-                <span className="hidden xs:inline">Timeline</span>
+                <History size={13} className="shrink-0" />
+                <span>Timeline</span>
                 {timelineCue.count > 0 && (
                   <span className="font-mono tabular-nums text-[11px]">({timelineCue.count})</span>
                 )}
@@ -2142,9 +2187,9 @@ export const PastWeekPromotionPanel = React.memo(({
               aria-expanded={isExpanded}
               onClick={() => setIsExpanded((prev) => !prev)}
               className={cn(
-                'min-h-[38px] sm:min-h-[32px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                'min-h-[42px] sm:min-h-[32px] px-3 sm:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                 isExpanded
-                  ? 'bg-accent/15 border-accent/40 text-accent'
+                  ? 'w-full sm:w-auto bg-accent/15 border-accent/40 text-accent'
                   : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
               )}
             >
@@ -2160,12 +2205,13 @@ export const PastWeekPromotionPanel = React.memo(({
 
       {/* Expanded Content: Segmented Review vs Promotion & Demotion Timeline */}
       <SmoothCollapse isOpen={isExpanded}>
-        <div className="px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2 border-t border-border/35 flex flex-col gap-2.5 bg-background/20">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2.5 sm:pt-2 border-t border-border/35 flex flex-col gap-3 sm:gap-2.5 bg-background/20">
+          {/* Primary Section Tabs + Review Category Filter (full-width balanced grids on mobile) */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div
               role="tablist"
               aria-label="Promotion panel sections"
-              className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-background/55 border border-border/50"
+              className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-0.5 rounded-xl bg-background/55 border border-border/50 w-full sm:w-auto"
             >
               {[
                 { id: 'review', label: `${safeWindowDays}D Review (${strategies.length})` },
@@ -2179,7 +2225,7 @@ export const PastWeekPromotionPanel = React.memo(({
                   data-testid={`promotion-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
                   className={cn(
-                    'relative overflow-hidden min-h-[30px] sm:min-h-[26px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                    'relative overflow-hidden min-h-[38px] sm:min-h-[26px] px-2.5 rounded-lg text-xs sm:text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                     activeTab === tab.id ? 'text-accent' : 'text-dim hover:text-text'
                   )}
                 >
@@ -2189,8 +2235,8 @@ export const PastWeekPromotionPanel = React.memo(({
                       className="rounded-lg bg-accent/15 border border-accent/35 z-0"
                     />
                   )}
-                  <span className="relative z-10 inline-flex items-center gap-1">
-                    {tab.id === 'timeline' && <History size={11} className="shrink-0" />}
+                  <span className="relative z-10 inline-flex items-center gap-1.5 sm:gap-1">
+                    {tab.id === 'timeline' && <History size={12} className="shrink-0" />}
                     {tab.label}
                   </span>
                 </button>
@@ -2198,11 +2244,11 @@ export const PastWeekPromotionPanel = React.memo(({
             </div>
 
             {activeTab === 'review' && summary.profitableCount > 0 && summary.underperformingCount > 0 && (
-              <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
                 {[
                   { id: 'all', label: `All (${strategies.length})` },
                   { id: 'winners', label: `Winners (${summary.profitableCount})` },
-                  { id: 'underperformers', label: `Underperformers (${summary.underperformingCount})` },
+                  { id: 'underperformers', label: `Lagging (${summary.underperformingCount})`, desktopLabel: `Underperformers (${summary.underperformingCount})` },
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -2210,7 +2256,7 @@ export const PastWeekPromotionPanel = React.memo(({
                     onClick={() => setReviewFilter(tab.id)}
                     aria-pressed={reviewFilter === tab.id}
                     className={cn(
-                      'relative overflow-hidden min-h-[30px] sm:min-h-[26px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer',
+                      'relative overflow-hidden min-h-[36px] sm:min-h-[26px] px-2 sm:px-2.5 rounded-lg text-[11px] font-semibold border transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer whitespace-nowrap flex items-center justify-center',
                       reviewFilter === tab.id
                         ? 'border-accent/40 text-accent'
                         : 'bg-background/50 border-border/50 text-dim hover:text-text'
@@ -2222,69 +2268,75 @@ export const PastWeekPromotionPanel = React.memo(({
                         className="rounded-lg bg-accent/15 z-0"
                       />
                     )}
-                    <span className="relative z-10">{tab.label}</span>
+                    <span className="relative z-10 sm:hidden">{tab.label}</span>
+                    <span className="relative z-10 hidden sm:inline">{tab.desktopLabel || tab.label}</span>
                   </button>
                 ))}
               </div>
             )}
           </div>
 
+          {/* Review Cycle, Sort & Wait-Full-Cycle Controls (clean structured rows on mobile) */}
           {activeTab === 'review' && (
-            <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5 text-[11px]">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-dim font-medium">Review cycle</span>
-                <div
-                  role="group"
-                  aria-label="Review cycle duration"
-                  className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50"
-                >
-                  {REVIEW_CYCLE_PRESETS.map((days) => (
-                    <button
-                      key={days}
-                      type="button"
-                      data-testid={`review-cycle-preset-${days}d`}
-                      aria-pressed={safeWindowDays === days}
-                      onClick={() => setReviewWindowDays(days)}
-                      className={cn(
-                        'min-h-[26px] px-2 rounded-md text-[11px] font-mono tabular-nums font-semibold transition-colors cursor-pointer',
-                        safeWindowDays === days
-                          ? 'bg-accent/15 text-accent'
-                          : 'text-dim hover:text-text'
-                      )}
-                    >
-                      {days}D
-                    </button>
-                  ))}
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 sm:gap-2 pt-0.5 text-[11px]">
+              {/* Review cycle selector */}
+              <div className="flex items-center justify-between sm:justify-start gap-2 flex-wrap">
+                <span className="text-dim font-medium whitespace-nowrap">Review cycle</span>
+                <div className="flex items-center gap-1.5 flex-1 sm:flex-initial justify-end sm:justify-start">
+                  <div
+                    role="group"
+                    aria-label="Review cycle duration"
+                    className="grid grid-cols-4 sm:inline-flex flex-1 sm:flex-initial items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50"
+                  >
+                    {REVIEW_CYCLE_PRESETS.map((days) => (
+                      <button
+                        key={days}
+                        type="button"
+                        data-testid={`review-cycle-preset-${days}d`}
+                        aria-pressed={safeWindowDays === days}
+                        onClick={() => setReviewWindowDays(days)}
+                        className={cn(
+                          'min-h-[34px] sm:min-h-[26px] px-2 rounded-md text-[11px] font-mono tabular-nums font-semibold transition-colors cursor-pointer',
+                          safeWindowDays === days
+                            ? 'bg-accent/15 text-accent'
+                            : 'text-dim hover:text-text'
+                        )}
+                      >
+                        {days}D
+                      </button>
+                    ))}
+                  </div>
+                  <label className="inline-flex items-center gap-1 px-2 min-h-[36px] sm:min-h-[28px] rounded-lg bg-background/55 border border-border/50 focus-within:border-accent/50 transition-colors shrink-0">
+                    <input
+                      type="number"
+                      min={1}
+                      max={90}
+                      inputMode="numeric"
+                      data-testid="review-cycle-custom-input"
+                      aria-label="Custom review cycle days (1 to 90)"
+                      placeholder="Custom"
+                      value={customDaysInput}
+                      onChange={(e) => setCustomDaysInput(e.target.value)}
+                      onBlur={(e) => commitCustomDays(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitCustomDays(e.currentTarget.value);
+                        }
+                      }}
+                      className="w-12 bg-transparent text-[11px] font-mono tabular-nums text-text placeholder:text-dim/70 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
+                    <span className="text-[10.5px] font-mono text-dim">d</span>
+                  </label>
                 </div>
-                <label className="inline-flex items-center gap-1 px-2 min-h-[28px] rounded-lg bg-background/55 border border-border/50 focus-within:border-accent/50 transition-colors">
-                  <input
-                    type="number"
-                    min={1}
-                    max={90}
-                    inputMode="numeric"
-                    data-testid="review-cycle-custom-input"
-                    aria-label="Custom review cycle days (1 to 90)"
-                    placeholder="Custom"
-                    value={customDaysInput}
-                    onChange={(e) => setCustomDaysInput(e.target.value)}
-                    onBlur={(e) => commitCustomDays(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        commitCustomDays(e.currentTarget.value);
-                      }
-                    }}
-                    className="w-12 bg-transparent text-[11px] font-mono tabular-nums text-text placeholder:text-dim/70 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                  />
-                  <span className="text-[10.5px] font-mono text-dim">d</span>
-                </label>
               </div>
 
-              <div className="flex items-center gap-2.5 flex-wrap">
+              {/* Sort bar + Wait cycle toggle */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5">
                 {strategies.length > 1 && (
-                  <div className="flex items-center gap-1" role="group" aria-label="Sort strategies by">
-                    <span className="text-dim font-medium">Sort</span>
-                    <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50">
+                  <div className="flex flex-col xs:flex-row xs:items-center gap-1.5 sm:gap-1" role="group" aria-label="Sort strategies by">
+                    <span className="text-dim font-medium whitespace-nowrap">Sort</span>
+                    <div className="grid grid-cols-5 sm:inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/55 border border-border/50 w-full sm:w-auto">
                       {SORT_OPTIONS.map((opt) => (
                         <button
                           key={opt.id}
@@ -2293,7 +2345,7 @@ export const PastWeekPromotionPanel = React.memo(({
                           aria-pressed={sortBy === opt.id}
                           onClick={() => setSortBy(opt.id)}
                           className={cn(
-                            'min-h-[24px] px-1.5 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer',
+                            'min-h-[34px] sm:min-h-[24px] px-1.5 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
                             sortBy === opt.id
                               ? 'bg-accent/15 text-accent'
                               : 'text-dim hover:text-text'
@@ -2305,21 +2357,23 @@ export const PastWeekPromotionPanel = React.memo(({
                     </div>
                   </div>
                 )}
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-dim hover:text-text cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    data-testid="wait-full-cycle-toggle"
-                    checked={Boolean(waitFullCycle)}
-                    onChange={(e) => setWaitFullCycle(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded border-border accent-accent cursor-pointer"
-                  />
-                  <span>Wait full {safeWindowDays}d cycle</span>
-                </label>
-                <span className="font-mono tabular-nums text-[10.5px] text-dim">
-                  Ready <strong className="text-text">{summary.readyCount ?? 0}</strong>
-                  <span aria-hidden="true" className="mx-1 opacity-40">·</span>
-                  Upcoming <strong className="text-text">{summary.upcomingCount ?? 0}</strong>
-                </span>
+                <div className="flex items-center justify-between sm:justify-start gap-2.5 min-h-[32px] sm:min-h-0">
+                  <label className="inline-flex items-center gap-2 sm:gap-1.5 text-[11px] text-dim hover:text-text cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      data-testid="wait-full-cycle-toggle"
+                      checked={Boolean(waitFullCycle)}
+                      onChange={(e) => setWaitFullCycle(e.target.checked)}
+                      className="w-4 h-4 sm:w-3.5 sm:h-3.5 rounded border-border accent-accent cursor-pointer"
+                    />
+                    <span>Wait full {safeWindowDays}d cycle</span>
+                  </label>
+                  <span className="font-mono tabular-nums text-[10.5px] text-dim whitespace-nowrap">
+                    Ready <strong className="text-text">{summary.readyCount ?? 0}</strong>
+                    <span aria-hidden="true" className="mx-1 opacity-40">·</span>
+                    Upcoming <strong className="text-text">{summary.upcomingCount ?? 0}</strong>
+                  </span>
+                </div>
               </div>
             </div>
           )}
@@ -2381,7 +2435,7 @@ export const PastWeekPromotionPanel = React.memo(({
                   key={item.strategyLabel}
                   data-testid={`promotion-strategy-card-${item.rank}`}
                   className={cn(
-                    'rounded-xl border p-2.5 sm:p-3 flex flex-col gap-2 transition-colors',
+                    'rounded-xl border p-3 sm:p-3 flex flex-col gap-2.5 sm:gap-2 transition-colors',
                     item.qualifiesForPromotion && !isUnsustainable && item.rank === 1
                       ? 'border-green/35 bg-green/[0.03]'
                       : isUnsustainable
@@ -2391,42 +2445,49 @@ export const PastWeekPromotionPanel = React.memo(({
                           : 'border-border/55 bg-surface/65'
                   )}
                 >
-                  {/* Top Row: Rank + Strategy Label + Net P&L */}
-                  <div className="flex items-start justify-between gap-2">
+                  {/* Top Row: Rank + Role + Strategy Label + Net P&L & Trade Pace */}
+                  <div className="flex items-start justify-between gap-2.5">
                     <div className="min-w-0 flex-1 flex flex-col gap-0.5">
                       <div className="flex items-center gap-1.5 text-[10.5px] leading-none flex-wrap">
                         <span className="font-mono font-bold text-dim tabular-nums">#{item.rank}</span>
                         <span aria-hidden="true" className="text-dim/40">·</span>
                         <span className={role.cls}>{role.label}</span>
-                        <span aria-hidden="true" className="text-dim/40">·</span>
-                        <span className="font-mono text-dim tabular-nums">
+                        <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                        <span className="font-mono text-dim tabular-nums hidden sm:inline">
                           {item.slDesc.compactText} · {item.tpDesc.compactText}
                         </span>
-                        <span aria-hidden="true" className="text-dim/40">·</span>
-                        <span className="font-mono text-dim tabular-nums">
+                        <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                        <span className="font-mono text-dim tabular-nums hidden sm:inline">
                           Max {curSlot.currentMaxOpenTrades}{curSlot.autoAdjust.enabled ? ` (Auto→${curSlot.autoAdjust.max})` : ''}
                         </span>
                       </div>
-                      <div className="text-xs sm:text-sm font-bold text-text truncate tracking-tight">
+                      <div className="text-[13px] sm:text-sm font-bold text-text leading-snug break-words sm:truncate tracking-tight">
                         {item.strategyLabel}
+                      </div>
+                      <div className="flex sm:hidden items-center gap-x-1.5 gap-y-0.5 flex-wrap text-[10px] font-mono tabular-nums text-dim/90 pt-0.5">
+                        <span>{item.slDesc.compactText}</span>
+                        <span aria-hidden="true" className="opacity-40">·</span>
+                        <span>{item.tpDesc.compactText}</span>
+                        <span aria-hidden="true" className="opacity-40">·</span>
+                        <span>Max {curSlot.currentMaxOpenTrades}{curSlot.autoAdjust.enabled ? ` (Auto→${curSlot.autoAdjust.max})` : ''}</span>
                       </div>
                     </div>
 
                     <div className="flex flex-col items-end shrink-0 text-right font-mono tabular-nums">
-                      <span className={cn('text-xs sm:text-sm font-bold leading-tight', pnlClass(item.netPnl))}>
+                      <span className={cn('text-sm font-bold leading-tight', pnlClass(item.netPnl))}>
                         {item.netPnl > 0 ? `+${fmtUSD(item.netPnl)}` : fmtUSD(item.netPnl)}
                       </span>
-                      <span className="text-[10px] text-dim">
-                        {item.tradesCount} {item.tradesCount === 1 ? 'trade' : 'trades'}
+                      <span className="text-[10.5px] sm:text-[10px] text-dim whitespace-nowrap">
+                        {item.tradesCount}t{Number.isFinite(item.tradesPerDay) && item.tradesCount > 0 ? ` · ${formatTradesPerDay(item.tradesPerDay)}` : ''}
                       </span>
                     </div>
                   </div>
 
-                  {/* Metrics + Scaled Risk Preview Row */}
-                  <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-border/30 text-[11px] font-mono tabular-nums">
-                    <div className="flex flex-col min-w-0">
-                      <span className="text-[9.5px] font-sans text-dim leading-none mb-0.5">Win / PF / Sh</span>
-                      <span className="text-text font-semibold truncate">
+                  {/* Metrics + Scaled Risk Preview Row (unclipped 2-row grid on mobile, 3-col on sm+) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 sm:pt-1.5 border-t border-border/30 text-[11px] font-mono tabular-nums">
+                    <div className="col-span-2 sm:col-span-1 flex flex-row sm:flex-col items-center sm:items-start justify-between gap-2 min-w-0 pb-1.5 sm:pb-0 border-b border-border/20 sm:border-b-0">
+                      <span className="text-[10px] sm:text-[9.5px] font-sans text-dim leading-none sm:mb-0.5">Win / PF / Sh</span>
+                      <span className="text-text font-semibold">
                         {item.winRate.toFixed(0)}% · {item.profitFactor.toFixed(2)}
                         {Number.isFinite(item.sharpeRatio) ? (
                           <span className={cn('ml-1', getSharpeToneClass(item.sharpeRatio))}>
@@ -2436,8 +2497,8 @@ export const PastWeekPromotionPanel = React.memo(({
                       </span>
                     </div>
                     <div className="flex flex-col min-w-0">
-                      <span className="text-[9.5px] font-sans text-dim leading-none mb-0.5">Risk / Trade</span>
-                      <span className="font-semibold truncate flex items-center gap-1">
+                      <span className="text-[10px] sm:text-[9.5px] font-sans text-dim leading-none mb-0.5">Risk / Trade</span>
+                      <span className="font-semibold flex items-center gap-1 whitespace-nowrap">
                         <span className="text-dim">{formatRiskPct(primaryPlan.currentRiskPerTrade)}</span>
                         <span className="text-dim/50">→</span>
                         <span className={primaryIsDemote || isUnsustainable ? 'text-amber' : 'text-accent'}>
@@ -2446,8 +2507,8 @@ export const PastWeekPromotionPanel = React.memo(({
                       </span>
                     </div>
                     <div className="flex flex-col min-w-0 text-right">
-                      <span className="text-[9.5px] font-sans text-dim leading-none mb-0.5">Max Strategy</span>
-                      <span className="font-semibold truncate">
+                      <span className="text-[10px] sm:text-[9.5px] font-sans text-dim leading-none mb-0.5">Max Strategy</span>
+                      <span className="font-semibold whitespace-nowrap">
                         <span className="text-dim">{formatRiskPct(primaryPlan.currentMaxTotalRisk)}</span>
                         <span className="text-dim/50"> → </span>
                         <span className={primaryIsDemote || isUnsustainable ? 'text-amber' : 'text-green'}>
@@ -2544,20 +2605,20 @@ export const PastWeekPromotionPanel = React.memo(({
                     </div>
                   )}
 
-                  {/* Cycle Progress & Upcoming Action Forecast */}
+                  {/* Cycle Progress, Post-Change Trade Rate & Upcoming Action Forecast */}
                   {cycleStatus && forecast && (
                     <div
                       data-testid={`cycle-forecast-${item.rank}`}
-                      className="flex flex-col gap-1 pt-1.5 border-t border-border/25 text-[10.5px] font-mono tabular-nums"
+                      className="flex flex-col gap-1.5 pt-2 sm:pt-1.5 border-t border-border/25 text-[10.5px] font-mono tabular-nums"
                     >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2">
                         <span className="inline-flex items-center gap-1 text-dim min-w-0">
                           <Clock
                             size={11}
                             className={cn('shrink-0', isMidCycle ? 'text-dim' : 'text-green')}
                           />
                           {isMidCycle ? (
-                            <span className="truncate">
+                            <span className="leading-snug">
                               {formatDurationDays(cycleStatus.elapsedMs)} / {safeWindowDays}d{' '}
                               <span className="text-dim/75">
                                 ({cycleStatus.anchorType === 'last_change' ? 'since change' : 'since start'})
@@ -2570,7 +2631,7 @@ export const PastWeekPromotionPanel = React.memo(({
                             </span>
                           )}
                         </span>
-                        <span className={cn('font-semibold whitespace-nowrap', forecast.toneClass)}>
+                        <span className={cn('font-semibold sm:whitespace-nowrap leading-snug', forecast.toneClass)}>
                           {isMidCycle
                             ? forecast.text
                             : primaryIsDemote
@@ -2582,9 +2643,49 @@ export const PastWeekPromotionPanel = React.memo(({
                                 : 'Action due: Hold'}
                         </span>
                       </div>
+
+                      {/* Post-Change Trade Rate Delta (Increased / Reduced / Steady) */}
+                      {cycleStatus.hasPostChangeWindow && cycleStatus.postTradesPerDay !== null && (
+                        <div
+                          data-testid={`post-change-rate-${item.rank}`}
+                          className="flex flex-col xs:flex-row xs:items-center xs:justify-between gap-0.5 xs:gap-2 text-[10.5px] text-dim"
+                        >
+                          <span className="font-sans">
+                            Post-change rate:{' '}
+                            <strong className="font-mono text-text">
+                              {formatTradesPerDay(cycleStatus.postTradesPerDay)}
+                            </strong>
+                            {cycleStatus.preTradesPerDay !== null && (
+                              <span className="font-mono text-dim">
+                                {' '}vs {formatTradesPerDay(cycleStatus.preTradesPerDay)} prior
+                              </span>
+                            )}
+                          </span>
+                          {cycleStatus.tradeRateLabel && (
+                            <span
+                              className={cn(
+                                'font-semibold whitespace-nowrap',
+                                cycleStatus.tradeRateDirection === 'increased'
+                                  ? 'text-cyan-300'
+                                  : cycleStatus.tradeRateDirection === 'reduced'
+                                    ? 'text-amber'
+                                    : 'text-dim'
+                              )}
+                            >
+                              {cycleStatus.tradeRateDirection === 'increased'
+                                ? '↑ '
+                                : cycleStatus.tradeRateDirection === 'reduced'
+                                  ? '↓ '
+                                  : '≈ '}
+                              {cycleStatus.tradeRateLabel}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       {isMidCycle && (
                         <div
-                          className="h-1 w-full rounded-full bg-background/80 overflow-hidden"
+                          className="h-1.5 sm:h-1 w-full rounded-full bg-background/80 overflow-hidden"
                           role="progressbar"
                           aria-valuenow={cycleStatus.progressPct}
                           aria-valuemin={0}
@@ -2600,9 +2701,9 @@ export const PastWeekPromotionPanel = React.memo(({
                     </div>
                   )}
 
-                  {/* Action Footer */}
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/30 flex-wrap">
-                    <span className="text-[10.5px] text-dim truncate">
+                  {/* Action Footer (clean stacked mobile bar with full-width primary thumb button) */}
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 sm:pt-1.5 border-t border-border/30">
+                    <span className="text-[10.5px] text-dim leading-snug">
                       {item.avgR !== null ? (
                         <span className="font-mono tabular-nums">
                           Avg {item.avgR >= 0 ? '+' : ''}{item.avgR.toFixed(2)}R
@@ -2618,7 +2719,7 @@ export const PastWeekPromotionPanel = React.memo(({
                       {!primaryIsDemote && primaryPlan.hardCapWarning && ' · Exceeds hardening cap'}
                     </span>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="grid grid-cols-[auto_auto_1fr] sm:flex items-center gap-1.5 w-full sm:w-auto shrink-0">
                       <button
                         type="button"
                         data-testid={`tune-card-btn-${item.rank}`}
@@ -2626,13 +2727,13 @@ export const PastWeekPromotionPanel = React.memo(({
                         onClick={() => openConfirmModal(item, 'tune')}
                         title="Adjust Max Open Trades, Auto-Adjust, and recommended strategy tunes"
                         className={cn(
-                          'min-h-[38px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none',
+                          'min-h-[42px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none',
                           totalSuggestedTunes > 0
                             ? 'bg-cyan-500/12 border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/20'
                             : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
                         )}
                       >
-                        <SlidersHorizontal size={11} className="shrink-0" />
+                        <SlidersHorizontal size={12} className="shrink-0" />
                         <span>Tune{totalSuggestedTunes > 0 ? ` (${totalSuggestedTunes})` : ''}</span>
                       </button>
 
@@ -2643,7 +2744,7 @@ export const PastWeekPromotionPanel = React.memo(({
                         onClick={() => openConfirmModal(item, primaryIsDemote ? 'promote' : 'demote')}
                         title={primaryIsDemote ? 'Promote (2× Risk)' : 'Demote (0.5× Risk)'}
                         className={cn(
-                          'min-h-[38px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                          'min-h-[42px] sm:min-h-[32px] min-w-[44px] sm:min-w-0 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                           secondaryAtBound
                             ? 'bg-background/30 border-border/40 text-dim/50 cursor-not-allowed'
                             : primaryIsDemote
@@ -2667,7 +2768,7 @@ export const PastWeekPromotionPanel = React.memo(({
                               : undefined
                         }
                         className={cn(
-                          'min-h-[38px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                          'min-h-[42px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold border transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                           primaryAtBound
                             ? 'bg-background/40 border-border/50 text-dim cursor-not-allowed'
                             : isEarlyGated

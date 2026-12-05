@@ -236,16 +236,26 @@ test('Analytics, SL Sensitivity, Adaptive Risk, and History views enforce mobile
   assert.match(historySrc, /safe-area-inset-bottom/);
   assert.match(historySrc, /grid-cols-2 sm:grid-cols-4 lg:grid-cols-7/);
   assert.match(historySrc, /min-w-\[38px\] min-h-\[38px\]/);
+
+  const dashSrc = readRepoFile('frontend/src/views/DashboardView.jsx');
+  assert.match(dashSrc, /data-testid="strategy-card"/);
+  assert.match(dashSrc, /data-testid="strategy-card-list"/);
+  assert.match(dashSrc, /grid-cols-2 sm:grid-cols-3 gap-x-3/);
+  assert.match(dashSrc, /col-span-2 sm:col-span-1 flex flex-col/);
+  assert.match(dashSrc, /min-w-\[40px\] min-h-\[40px\]/);
+  assert.match(dashSrc, /min-h-\[58px\] sm:min-h-\[46px\]/);
 });
 
 test('Zero-reset immunity: backend emits activePnl/realizedPnl on variant_stats and live-priced session snapshots', () => {
   const variantSrc = readRepoFile('backend/node/src/engine/variant-analytics.service.ts');
   assert.match(variantSrc, /realizedPnl:\s*roundEight\(cPnl\)/);
   assert.match(variantSrc, /activePnl:\s*roundEight\(aPnl\)/);
+  assert.match(variantSrc, /activeEstPnl:\s*roundTo\(aEstPnl,\s*2\)/);
 
   const broadcasterSrc = readRepoFile('backend/node/src/engine/engine-broadcaster.service.ts');
   assert.match(broadcasterSrc, /realizedPnl:\s*roundEight\(cPnl\)/);
   assert.match(broadcasterSrc, /activePnl:\s*roundEight\(a\.pnl\)/);
+  assert.match(broadcasterSrc, /activeEstPnl:\s*roundTo\(a\.estPnlToRealize \|\| 0,\s*2\)/);
 
   const tsSrc = readRepoFile('backend/node/src/engine/trading_session.service.ts');
   assert.match(tsSrc, /broadcastSnapshot[\s\S]*tickerCache[\s\S]*serializeTrade\(t, this\.config!, livePrice\)/);
@@ -294,4 +304,33 @@ test('Zero-reset immunity: ViewHeader, StrategyDetailView, DashboardView, and Tr
   const tradesSrc = readRepoFile('frontend/src/views/TradesView.jsx');
   assert.match(tradesSrc, /\(isResuming \|\| \(activeTrades \|\| \[\]\)\.length > 0\) && safeNum\(lastKnownPnl\?\.totalPnl\) !== 0/);
 });
+
+test('Engine switch masking & bottom loading bar fix: isEngineSwitching masks stale values and isSyncing clears atomically', () => {
+  const storeSrc = readRepoFile('frontend/src/store/trading.js');
+  assert.match(storeSrc, /isEngineSwitching:\s*false/);
+  assert.match(storeSrc, /isEngineSwitching:\s*!hasFreshCache/);
+  assert.match(storeSrc, /activeSyncPromise === currentSyncPromise/);
+  assert.match(storeSrc, /if \(isAuthoritative\) \{[\s\S]*merged\.isSyncing = false;[\s\S]*merged\.isEngineSwitching = false;/);
+
+  const primitivesSrc = readRepoFile('frontend/src/components/ui/primitives.jsx');
+  assert.match(primitivesSrc, /!initialStatusLoaded && !lastAuthoritativeUpdateTs \|\| isEngineSwitching/);
+
+  const dashSrc = readRepoFile('frontend/src/views/DashboardView.jsx');
+  assert.match(dashSrc, /!initialStatusLoaded && !lastAuthoritativeUpdateTs \|\| isEngineSwitching/);
+  assert.match(dashSrc, /\{!isEngineSwitching && sessionActive \? \(/);
+  assert.match(dashSrc, /isEngineSwitching=\{isEngineSwitching\}/);
+
+  const detailSrc = readRepoFile('frontend/src/views/StrategyDetailView.jsx');
+  assert.match(detailSrc, /!initialStatusLoaded && !rawLastAuthoritativeUpdateTs \|\| isEngineSwitching/);
+
+  const tradesSrc = readRepoFile('frontend/src/views/TradesView.jsx');
+  assert.match(tradesSrc, /!initialStatusLoaded && !lastAuthoritativeUpdateTs \|\| isEngineSwitching/);
+  assert.match(tradesSrc, /\{isEngineSwitching \? \(\s*<ActiveTradesSkeleton count=\{2\} \/>/);
+
+  const historySrc = readRepoFile('frontend/src/views/HistoryView.jsx');
+  assert.match(historySrc, /useSelectedEngine/);
+  assert.match(historySrc, /isEngineSwitching \|\| \(\(loading \|\| analyticsLoading\) && !currentAnalytics\)/);
+  assert.match(historySrc, /\{isEngineSwitching \? \(\s*<HistorySessionsSkeleton count=\{3\} \/>/);
+});
+
 

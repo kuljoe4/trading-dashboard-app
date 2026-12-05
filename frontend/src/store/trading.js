@@ -190,10 +190,20 @@ export const mergeTradeWithCachedPnl = (trade, cachedTradesMap = {}, holdZero = 
   const idKey = trade.id ? String(trade.id) : null;
   const symKey = trade.symbol ? String(trade.symbol) : null;
   const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]) || null;
-  if (!cached || toNumber(cached.pnl, 0) === 0) return trade;
+  if (!cached) return trade;
 
-  const shouldRestore = (holdZero || isTradeUnpricedZero(trade)) && toNumber(trade.pnl, 0) === 0;
-  if (!shouldRestore) return trade;
+  const shouldRestorePnl = toNumber(cached.pnl, 0) !== 0 && (holdZero || isTradeUnpricedZero(trade)) && toNumber(trade.pnl, 0) === 0;
+  const shouldRestoreEstOnly = !shouldRestorePnl && holdZero && toNumber(trade.est_pnl_to_realize, 0) === 0 && toNumber(cached.est_pnl_to_realize, 0) !== 0;
+
+  if (!shouldRestorePnl && !shouldRestoreEstOnly) return trade;
+
+  if (shouldRestoreEstOnly) {
+    return {
+      ...trade,
+      est_pnl_to_realize: toNumber(cached.est_pnl_to_realize, 0),
+      exit_rr: toNumber(trade.exit_rr, 0) !== 0 ? trade.exit_rr : toNumber(cached.exit_rr, 0),
+    };
+  }
 
   const ep = toNumber(trade.entry_price, 0);
   const cp = toNumber(trade.current_price, 0);
@@ -344,12 +354,14 @@ export const reconcileLastKnownPnl = ({
 
   const openActiveByLabel = {};
   const openRiskByLabel = {};
+  const openEstByLabel = {};
   for (let i = 0; i < openList.length; i++) {
     const t = openList[i];
     if (!t || (t.status && t.status !== 'OPEN')) continue;
     const lbl = t.strategy_label || 'Momentum Strategy';
     openActiveByLabel[lbl] = (openActiveByLabel[lbl] || 0) + toNumber(t.pnl, 0);
     openRiskByLabel[lbl] = (openRiskByLabel[lbl] || 0) + toNumber(t.risk_usdt, 0);
+    openEstByLabel[lbl] = (openEstByLabel[lbl] || 0) + toNumber(t.est_pnl_to_realize, 0);
   }
 
   const nextVariants = { ...(prev.variants && typeof prev.variants === 'object' ? prev.variants : {}) };
@@ -371,8 +383,23 @@ export const reconcileLastKnownPnl = ({
         toNumber(pv.realizedPnl, 0),
         holdZero
       );
+      const derivedActiveEst = v.activeEstPnl !== undefined && v.activeEstPnl !== null
+        ? v.activeEstPnl
+        : (openEstByLabel[label] !== undefined
+            ? openEstByLabel[label]
+            : (v.totalEstPnlToRealize !== undefined && v.totalEstPnlToRealize !== null
+                ? toNumber(v.totalEstPnlToRealize, 0) - toNumber(vRealized, 0)
+                : undefined));
+      const vActiveEst = openCleared
+        ? 0
+        : resolveNonZeroMetric(derivedActiveEst, toNumber(pv.activeEstPnl, 0), holdZero);
+      const vTotalEst = openCleared
+        ? vRealized
+        : resolveNonZeroMetric(v.totalEstPnlToRealize, toNumber(pv.totalEstPnlToRealize, 0), holdZero);
       nextVariants[label] = {
         activePnl: vActive,
+        activeEstPnl: vActiveEst,
+        totalEstPnlToRealize: vTotalEst,
         realizedPnl: vRealized,
         totalPnl: vTotal,
         totalRiskPct: openCleared ? 0 : resolveNonZeroMetric(v.totalRiskPct, toNumber(pv.totalRiskPct, 0), holdZero),
@@ -385,10 +412,14 @@ export const reconcileLastKnownPnl = ({
   }
   if (stopped || (isAuthoritativeTradeList && openList.length === 0 && !holdZero)) {
     for (const label of Object.keys(nextVariants)) {
+      const realized = toNumber(nextVariants[label].realizedPnl, toNumber(nextVariants[label].totalPnl, 0));
       nextVariants[label] = {
         ...nextVariants[label],
         activePnl: 0,
-        totalPnl: toNumber(nextVariants[label].realizedPnl, toNumber(nextVariants[label].totalPnl, 0)),
+        activeEstPnl: 0,
+        totalEstPnlToRealize: realized,
+        totalRiskPct: 0,
+        totalPnl: realized,
       };
     }
   }
@@ -429,6 +460,7 @@ export const resolveVariantStats = (nextStats, currentStats, isResuming = false)
       activePnl: resolveNonZeroMetric(next.activePnl, prev.activePnl, isResuming),
       unrealizedPnl: resolveNonZeroMetric(next.unrealizedPnl, prev.unrealizedPnl, isResuming),
       returnPct: resolveNonZeroMetric(next.returnPct, prev.returnPct, isResuming),
+      activeEstPnl: resolveNonZeroMetric(next.activeEstPnl, prev.activeEstPnl, isResuming),
       totalEstPnlToRealize: resolveNonZeroMetric(next.totalEstPnlToRealize, prev.totalEstPnlToRealize, isResuming),
       totalRiskPct: resolveNonZeroMetric(next.totalRiskPct, prev.totalRiskPct, isResuming),
       totalSlUsed: resolveNonZeroMetric(next.totalSlUsed, prev.totalSlUsed, isResuming),
@@ -1189,6 +1221,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   entryCount: 0, hitCount: 0,
   alerts: [],
   initialStatusLoaded: false,
+  isEngineSwitching: false,
   isSyncing: false, isSyncingOnResume: false, configSyncing: false,
   sessionsLoading: false, historyLoading: false, analyticsLoading: false,
   debugToolsEnabled: localStorage.getItem('debug_tools_enabled') === 'true',
@@ -1507,16 +1540,18 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       useTradingStore.persist.setOptions({ name: engineStorageKey('momentum_trading_store', targetMode) });
     }
 
-    // 6. Switch reactive API client baseURL + selectedEngine URL/listeners
+    // 6. Switch reactive API client baseURL BEFORE restoring target snapshot
     setApiEngineMode(targetMode);
-    setSelectedEngine(targetMode, { pushHistory, resetRouteToRoot });
-    if (resetRouteToRoot && typeof window !== 'undefined') {
-      window.dispatchEvent(new HashChangeEvent('hashchange'));
-    }
 
-    // 7. Synchronously restore cached or localStorage-hydrated snapshot for targetMode
+    // 7. Synchronously restore targetMode snapshot BEFORE notifying useSelectedEngine listeners
+    // so no intermediate render can ever show outgoing engine numbers under the new engine's badge.
+    // When targetMode lacks a fresh (<5s) warm cache, set isEngineSwitching=true so KPI views render
+    // zero-CLS shimmer placeholders instead of flashing stale localStorage/old-snapshot values before
+    // the authoritative status arrives.
     const cachedSnap = engineSnapshots[targetMode];
     const hasWarmCache = Boolean(cachedSnap && cachedSnap.initialStatusLoaded);
+    const cacheAge = cachedSnap ? (Date.now() - (cachedSnap._prewarmedTs || cachedSnap._snapshotTs || 0)) : Infinity;
+    const hasFreshCache = hasWarmCache && cacheAge < 5000;
     const nextSnap = cachedSnap ? { ...cachedSnap } : buildBaseEngineSnapshot(targetMode);
     const prewarmAge = cachedSnap?._prewarmedTs ? (Date.now() - cachedSnap._prewarmedTs) : Infinity;
     const needsFreshDetailFetch = !hasWarmCache || prewarmAge > 2000;
@@ -1529,17 +1564,26 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       wsStatus: 'offline',
       wsError: null,
       apiError: null,
-      isSyncing: !hasWarmCache,
+      isEngineSwitching: !hasFreshCache,
+      isSyncing: !hasFreshCache,
       isSyncingOnResume: Boolean(nextSnap.sessionActive && needsFreshDetailFetch),
-      ...(nextSnap.sessionActive && needsFreshDetailFetch ? { _lastFocusChangeTs: Date.now() } : {}),
+      ...(nextSnap.sessionActive && hasFreshCache && needsFreshDetailFetch ? { _lastFocusChangeTs: Date.now() } : { _lastFocusChangeTs: 0 }),
       configSyncing: false,
       sessionsLoading: needsFreshDetailFetch && !hasSessionsInSnap,
       historyLoading: needsFreshDetailFetch && !hasHistoryInSnap,
       analyticsLoading: needsFreshDetailFetch && !nextSnap.analytics,
     });
 
-    // 8. Reconcile freshly in background without blocking the first paint frame
-    if (nextSnap.sessionActive) {
+    // Notify URL & useSelectedEngine subscribers atomically after store swap
+    setSelectedEngine(targetMode, { pushHistory, resetRouteToRoot });
+    if (resetRouteToRoot && typeof window !== 'undefined') {
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    }
+
+    // 8. Reconcile freshly in background without blocking the first paint frame.
+    // Only connect WS eagerly when we already have a warm verified snapshot indicating an active session;
+    // on cold switches, let sync() verify running state first and open WS immediately on confirmation.
+    if (hasWarmCache && nextSnap.sessionActive) {
       get().connectWS();
     }
     if (needsFreshDetailFetch) {
@@ -1569,14 +1613,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     const isHiddenBg = typeof document !== 'undefined' && document.hidden;
     if (isOffline || (retryCount > 0 && (isHiddenBg || get().isThrottled))) {
-      set({ isSyncing: false, isSyncingOnResume: false });
+      set({ isSyncing: false, isSyncingOnResume: false, isEngineSwitching: false });
       return;
     }
 
     const reqGen = engineGeneration;
     const reqEngine = getSelectedEngine();
 
-    activeSyncPromise = (async () => {
+    const currentSyncPromise = (async () => {
       try {
         const prevSt = get();
         const prevSessionActive = prevSt.sessionActive;
@@ -1591,7 +1635,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const incomingSid = res.data.strategyId || res.data.strategy_id || null;
 
         // Monotonic REST freshness guard: drop slow REST responses that are older than newer live WS frames
-        const mustAcceptRest = !get().initialStatusLoaded || options?.forceDetails === true;
+        const mustAcceptRest = !get().initialStatusLoaded || get().isEngineSwitching || options?.forceDetails === true;
         if (
           !mustAcceptRest &&
           !resumeBarrier.shouldAcceptRestStatus({
@@ -1600,7 +1644,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             lastAuthoritativeUpdateTs: get().lastAuthoritativeUpdateTs,
           })
         ) {
-          set({ isSyncing: false, isSyncingOnResume: false });
+          set({ isSyncing: false, isSyncingOnResume: false, isEngineSwitching: false });
           return;
         }
         if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
@@ -1667,14 +1711,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
         // SRE P3: Reset syncing feedback states if request was aborted
         if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') {
-          set({ isSyncing: false, isSyncingOnResume: false });
+          set({ isSyncing: false, isSyncingOnResume: false, isEngineSwitching: false });
           return;
         }
 
         // SRE: Do not endlessly retry on 4xx client errors (401, 403, 404, 451)
         const httpStatus = e?.response?.status;
         if (httpStatus >= 400 && httpStatus < 500) {
-          set({ isSyncing: false, isSyncingOnResume: false });
+          set({ isSyncing: false, isSyncingOnResume: false, isEngineSwitching: false });
           return;
         }
 
@@ -1689,7 +1733,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
 
         if (nowOffline || nowBackgrounded) {
           console.warn('[Store] Sync paused while offline/backgrounded:', e?.message || e);
-          set({ isSyncing: false, isSyncingOnResume: false });
+          set({ isSyncing: false, isSyncingOnResume: false, isEngineSwitching: false });
           return;
         }
 
@@ -1708,18 +1752,29 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           } else {
             console.error("Manual sync failed", e);
           }
-          set({ isSyncing: false, isSyncingOnResume: false });
+          set({ isSyncing: false, isSyncingOnResume: false, isEngineSwitching: false });
         }
       } finally {
-        activeSyncPromise = null;
+        if (activeSyncPromise === currentSyncPromise) {
+          activeSyncPromise = null;
+        }
       }
     })();
 
+    activeSyncPromise = currentSyncPromise;
     return activeSyncPromise;
   },
   setThrottled: (t, options = {}) => {
     const wasThrottled = get().isThrottled;
     const isResumingWakeup = !t && (wasThrottled || options?.forceResync === true);
+    // Deduplicate back-to-back visibilitychange + resume/pageshow wakeups on Android Chrome
+    // so a second wakeup within 250ms doesn't invalidate the first in-flight resumeSeq echo.
+    if (isResumingWakeup && !wasThrottled && get().isSyncingOnResume) {
+      const barrierSt = resumeBarrier.getState();
+      if (barrierSt.pendingResumeSeq !== null && (Date.now() - barrierSt.barrierSetAt) < 250) {
+        return;
+      }
+    }
     const isSyncingOnResume = isResumingWakeup && get().sessionActive;
     console.log(`[Store] setThrottled: ${wasThrottled} -> ${t} (forceResync=${!!options?.forceResync}). isSyncingOnResume will be: ${isSyncingOnResume}`);
     set({
@@ -2130,6 +2185,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       )
     );
 
+    const isEngineSwitchCommit = Boolean(isAuthoritative && st.isEngineSwitching && !isUnpricedSnapshot);
+    const hasAuthoritativeTradesArray = Boolean(isAuthoritative && Array.isArray(updates.activeTrades));
+    const isAuthoritativeEmptyTrades = Boolean(hasAuthoritativeTradesArray && !isStopped && updates.activeTrades.length === 0);
+    const holdOpenMetricsOnResume = !isStopped && !isNewSessionId && !isEngineSwitchCommit && !isAuthoritativeEmptyTrades && sessionCurrentlyActive && (st.isSyncingOnResume || inFocusTransition);
+
     if (isResuming && st.sessionActive && !isNewSessionId) {
        // 1. Session Persistence Guard: ignore sessionActive: false unless backend explicitly says 'stopped'
        if (updates.sessionActive === false && !isStopped) {
@@ -2140,9 +2200,9 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
        if (Array.isArray(updates.activeTrades)) {
          if (updates.activeTrades.length > 0 || currentActiveTrades.length === 0) {
            merged.activeTrades = updates.activeTrades
-             .map(t => normalizeTrade(t, currentActiveTrades.find(x => x.id === t.id || x.symbol === t.symbol), isResuming || isUnpricedSnapshot))
+             .map(t => normalizeTrade(t, currentActiveTrades.find(x => x.id === t.id || x.symbol === t.symbol), isResuming || isUnpricedSnapshot || holdOpenMetricsOnResume))
              .filter(Boolean)
-             .map(t => mergeTradeWithCachedPnl(t, cachedTradesMap, isResuming || isUnpricedSnapshot));
+             .map(t => mergeTradeWithCachedPnl(t, cachedTradesMap, isResuming || isUnpricedSnapshot || holdOpenMetricsOnResume));
          } else {
            merged.activeTrades = currentActiveTrades;
          }
@@ -2173,12 +2233,12 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
          merged.tradeHistory = currentTradeHistory;
        }
     } else {
-       // Normal merge (including authoritative REST sync) with cached trade PnL retention on unpriced startup/resume ticks
+       // Normal merge (including authoritative REST sync) with cached trade PnL & Est retention on startup/resume snapshots
        if (Array.isArray(updates.activeTrades)) {
          merged.activeTrades = updates.activeTrades
-           .map(t => normalizeTrade(t, currentActiveTrades.find(x => x.id === t.id || x.symbol === t.symbol), isUnpricedSnapshot))
+           .map(t => normalizeTrade(t, currentActiveTrades.find(x => x.id === t.id || x.symbol === t.symbol), isUnpricedSnapshot || holdOpenMetricsOnResume))
            .filter(Boolean)
-           .map(t => mergeTradeWithCachedPnl(t, cachedTradesMap, isUnpricedSnapshot));
+           .map(t => mergeTradeWithCachedPnl(t, cachedTradesMap, isUnpricedSnapshot || holdOpenMetricsOnResume));
        } else if (isNewSessionId) {
          merged.activeTrades = [];
        }
@@ -2200,17 +2260,25 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     }
 
     // BOLT: Anti-Flicker & Metric Retention Guard across transient updates & unpriced REST snapshots.
-    const guardZero = !isStopped && !isNewSessionId && sessionCurrentlyActive && (isResuming || st.isSyncingOnResume || inFocusTransition || isUnpricedSnapshot);
+    // On an authoritative switch commit (isEngineSwitching) or authoritative status with an explicit
+    // empty activeTrades array, accept the real live values directly instead of letting stale
+    // localStorage / pre-resume values block real $0.00 metrics for 2.5s.
+    const guardZero = !isStopped && !isNewSessionId && !isEngineSwitchCommit && sessionCurrentlyActive && (
+      isResuming ||
+      isUnpricedSnapshot ||
+      holdOpenMetricsOnResume
+    );
+    const resetBaseline = isNewSessionId || isEngineSwitchCommit;
     if (sessionCurrentlyActive && !isStopped) {
-       const prevTotalPnl = isNewSessionId ? 0 : (toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0));
-       const prevRealizedPnl = isNewSessionId ? 0 : (toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0));
-       const prevActivePnl = isNewSessionId ? 0 : (toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0));
-       const prevEntryCount = isNewSessionId ? 0 : toNumber(st.entryCount, 0);
-       const prevHitCount = isNewSessionId ? 0 : toNumber(st.hitCount, 0);
-       const prevRiskPct = isNewSessionId ? 0 : toNumber(st.totalRiskPct, 0);
-       const prevSlUsed = isNewSessionId ? 0 : toNumber(st.totalSlUsed, 0);
-       const prevEstPnl = isNewSessionId ? 0 : toNumber(st.totalEstPnlToRealize, 0);
-       const prevVariantStats = isNewSessionId ? {} : st.variantStats;
+       const prevTotalPnl = resetBaseline ? 0 : (toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0));
+       const prevRealizedPnl = resetBaseline ? 0 : (toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0));
+       const prevActivePnl = resetBaseline ? 0 : (toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0));
+       const prevEntryCount = resetBaseline ? 0 : toNumber(st.entryCount, 0);
+       const prevHitCount = resetBaseline ? 0 : toNumber(st.hitCount, 0);
+       const prevRiskPct = resetBaseline ? 0 : toNumber(st.totalRiskPct, 0);
+       const prevSlUsed = resetBaseline ? 0 : toNumber(st.totalSlUsed, 0);
+       const prevEstPnl = resetBaseline ? 0 : toNumber(st.totalEstPnlToRealize, 0);
+       const prevVariantStats = resetBaseline ? {} : st.variantStats;
 
        const incomingActivePnl = updates.activePnl ?? updates.active_pnl;
        const computedMergedActivePnl = Array.isArray(merged.activeTrades)
@@ -2220,7 +2288,9 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
          ? computedMergedActivePnl
          : (incomingActivePnl !== undefined && incomingActivePnl !== null ? incomingActivePnl : computedMergedActivePnl);
 
-       merged.activePnl = resolveNonZeroMetric(effectiveIncomingActive, prevActivePnl, guardZero);
+       merged.activePnl = isAuthoritativeEmptyTrades
+         ? 0
+         : resolveNonZeroMetric(effectiveIncomingActive, prevActivePnl, guardZero);
        const rawRealizedInput = updates.realizedPnl ?? updates.realized_pnl;
        merged.realizedPnl = resolveNonZeroMetric(
          rawRealizedInput !== undefined && rawRealizedInput !== null
@@ -2239,30 +2309,32 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
          ? toNumber(merged.realizedPnl, 0) + toNumber(merged.activePnl, 0)
          : nextPnl;
        merged.totalPnl = resolveNonZeroMetric(resolvedTotalCandidate, prevTotalPnl, guardZero);
-       merged.balance = resolveNonZeroMetric(updates.balance, st.balance, guardZero);
-       merged.totalRiskPct = resolveNonZeroMetric(updates.totalRiskPct, prevRiskPct, guardZero);
-       merged.totalSlUsed = resolveNonZeroMetric(updates.totalSlUsed, prevSlUsed, guardZero);
+       merged.balance = resolveNonZeroMetric(updates.balance, resetBaseline ? 0 : st.balance, guardZero);
+       merged.totalRiskPct = isAuthoritativeEmptyTrades ? 0 : resolveNonZeroMetric(updates.totalRiskPct, prevRiskPct, guardZero);
+       merged.totalSlUsed = isAuthoritativeEmptyTrades ? 0 : resolveNonZeroMetric(updates.totalSlUsed, prevSlUsed, guardZero);
        const incomingEstPnl = updates.totalEstPnlToRealize ?? updates.total_est_pnl_to_realize;
-       merged.totalEstPnlToRealize = resolveNonZeroMetric(incomingEstPnl, prevEstPnl, guardZero);
+       merged.totalEstPnlToRealize = isAuthoritativeEmptyTrades ? 0 : resolveNonZeroMetric(incomingEstPnl, prevEstPnl, guardZero);
        if (updates.entryCount !== undefined) {
          merged.entryCount = guardZero ? Math.max(toNumber(updates.entryCount, 0), prevEntryCount) : toNumber(updates.entryCount, 0);
-       } else if (isNewSessionId) {
+       } else if (resetBaseline) {
          merged.entryCount = 0;
        }
        if (updates.hitCount !== undefined) {
          merged.hitCount = guardZero ? Math.max(toNumber(updates.hitCount, 0), prevHitCount) : toNumber(updates.hitCount, 0);
-       } else if (isNewSessionId) {
+       } else if (resetBaseline) {
          merged.hitCount = 0;
        }
        if (updates.variantStats !== undefined) {
-         merged.variantStats = resolveVariantStats(updates.variantStats, prevVariantStats, guardZero);
-       } else if (isNewSessionId) {
+         merged.variantStats = isEngineSwitchCommit
+           ? updates.variantStats
+           : resolveVariantStats(updates.variantStats, prevVariantStats, guardZero);
+       } else if (resetBaseline) {
          merged.variantStats = {};
        }
     }
 
     merged.lastKnownPnl = reconcileLastKnownPnl({
-      prevCache: isNewSessionId ? createEmptyLastKnownPnl(incomingSid) : st.lastKnownPnl,
+      prevCache: resetBaseline ? createEmptyLastKnownPnl(incomingSid) : st.lastKnownPnl,
       sessionId: merged.strategyId,
       sessionActive: Boolean(merged.sessionActive && !isStopped),
       stopped: isStopped,
@@ -2317,8 +2389,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     }
 
     if (isAuthoritative) {
+      merged.isSyncing = false;
+      merged.isEngineSwitching = false;
       merged.isSyncingOnResume = isUnpricedSnapshot;
       merged.initialStatusLoaded = true;
+      if (!isUnpricedSnapshot) {
+        merged._lastFocusChangeTs = 0;
+      }
     }
     merged.lastAuthoritativeUpdateTs = Date.now();
 
@@ -3304,25 +3381,26 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               (toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 || toNumber(st.activePnl, 0) !== 0 || currentActiveTrades.some(t => toNumber(t.pnl) !== 0))
             )
           );
-          const guardZero = isResuming || rawIncomingUnpriced;
-          const prevTotalPnl = toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0);
-          const prevRealizedPnl = toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0);
-          const prevActivePnl = toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0);
+          const isEngineSwitchStatus = Boolean(st.isEngineSwitching && !rawIncomingUnpriced);
+          const hasStatusTradesArray = Array.isArray(d.activeTrades);
+          const isStatusEmptyTrades = !stop && hasStatusTradesArray && d.activeTrades.length === 0;
+          const guardZero = !stop && !isEngineSwitchStatus && (rawIncomingUnpriced || (!hasStatusTradesArray && isResuming));
+          const prevTotalPnl = isEngineSwitchStatus ? 0 : (toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0));
+          const prevRealizedPnl = isEngineSwitchStatus ? 0 : (toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0));
+          const prevActivePnl = isEngineSwitchStatus ? 0 : (toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0));
 
           const computedNtActivePnl = nt.reduce((sum, t) => sum + toNumber(t?.pnl, 0), 0);
           const incomingActiveStatus = d.activePnl ?? d.active_pnl;
           const effectiveIncomingStatusActive = (rawIncomingUnpriced && computedNtActivePnl !== 0)
             ? computedNtActivePnl
             : (incomingActiveStatus !== undefined ? incomingActiveStatus : (nt.length > 0 ? computedNtActivePnl : undefined));
-          const nextActivePnl = stop
+          const nextActivePnl = stop || isStatusEmptyTrades
             ? 0
-            : (Array.isArray(d.activeTrades) && d.activeTrades.length === 0)
-              ? 0
-              : resolveNonZeroMetric(
-                  effectiveIncomingStatusActive,
-                  prevActivePnl,
-                  guardZero
-                );
+            : resolveNonZeroMetric(
+                effectiveIncomingStatusActive,
+                prevActivePnl,
+                guardZero
+              );
           const rawRealizedStatus = d.realizedPnl ?? d.realized_pnl;
           const nextRealizedPnl = resolveNonZeroMetric(
             rawRealizedStatus !== undefined && rawRealizedStatus !== null
@@ -3344,19 +3422,23 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             prevTotalPnl,
             guardZero
           );
-          const nextVariantStats = stop ? {} : resolveVariantStats(d.variant_stats, st.variantStats, guardZero);
-          const nextTotalRiskPct = stop ? 0 : resolveNonZeroMetric(d.totalRiskPct, st.totalRiskPct, guardZero);
-          const nextTotalSlUsed = stop ? 0 : resolveNonZeroMetric(d.totalSlUsed, st.totalSlUsed, guardZero);
-          const nextTotalEstPnlToRealize = stop ? 0 : resolveNonZeroMetric(d.totalEstPnlToRealize ?? d.total_est_pnl_to_realize, st.totalEstPnlToRealize, guardZero);
+          const nextVariantStats = stop
+            ? {}
+            : (isEngineSwitchStatus && d.variant_stats && typeof d.variant_stats === 'object'
+                ? d.variant_stats
+                : resolveVariantStats(d.variant_stats, isEngineSwitchStatus ? {} : st.variantStats, guardZero));
+          const nextTotalRiskPct = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalRiskPct, isEngineSwitchStatus ? 0 : st.totalRiskPct, guardZero);
+          const nextTotalSlUsed = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalSlUsed, isEngineSwitchStatus ? 0 : st.totalSlUsed, guardZero);
+          const nextTotalEstPnlToRealize = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalEstPnlToRealize ?? d.total_est_pnl_to_realize, isEngineSwitchStatus ? 0 : st.totalEstPnlToRealize, guardZero);
           const nextEntryCount = d.stats?.entryCount !== undefined
             ? (guardZero ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(st.entryCount, 0)) : toNumber(d.stats.entryCount, 0))
-            : st.entryCount;
+            : (isEngineSwitchStatus ? 0 : st.entryCount);
           const nextHitCount = d.stats?.hitCount !== undefined
             ? (guardZero ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(st.hitCount, 0)) : toNumber(d.stats.hitCount, 0))
-            : st.hitCount;
+            : (isEngineSwitchStatus ? 0 : st.hitCount);
 
           const nextLastKnownPnl = reconcileLastKnownPnl({
-            prevCache: st.lastKnownPnl,
+            prevCache: isEngineSwitchStatus ? createEmptyLastKnownPnl(resolvedSid) : st.lastKnownPnl,
             sessionId: resolvedSid,
             sessionActive: nextActiveSession,
             stopped: stop,
@@ -3371,7 +3453,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             totalSlUsed: nextTotalSlUsed,
             totalEstPnlToRealize: nextTotalEstPnlToRealize,
             holdZero: guardZero,
-            isAuthoritativeTradeList: stop || Array.isArray(d.activeTrades),
+            isAuthoritativeTradeList: stop || hasStatusTradesArray,
           });
 
           return {
@@ -3382,7 +3464,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             pausedStrategies: d.paused_strategies ?? st.pausedStrategies ?? [],
             strategyGateStates: d.strategy_gate_states ?? st.strategyGateStates ?? {},
             strategyId: d.strategyId || st.strategyId,
-            balance: resolveNonZeroMetric(d.balance, st.balance, guardZero),
+            balance: resolveNonZeroMetric(d.balance, isEngineSwitchStatus ? 0 : st.balance, guardZero),
             realizedPnl: nextRealizedPnl,
             activePnl: nextActivePnl,
             totalPnl: nextTotalPnl,
@@ -3439,6 +3521,8 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             jitterFactor: d.jitterFactor ?? st.jitterFactor,
             apiStatus: d.apiStatus || st.apiStatus,
             initialStatusLoaded: true,
+            isSyncing: false,
+            isEngineSwitching: false,
             isSyncingOnResume: rawIncomingUnpriced
           };
         });

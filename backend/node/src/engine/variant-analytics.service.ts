@@ -79,6 +79,7 @@ export class VariantAnalyticsService {
         totalPnl: roundEight(cPnl + aPnl),
         realizedPnl: roundEight(cPnl),
         activePnl: roundEight(aPnl),
+        activeEstPnl: roundTo(aEstPnl, 2),
         entryCount: cCount + aCount,
         hitCount: cHits + aHits,
         totalRiskPct: roundTo(aRisk * balanceRatio, 2),

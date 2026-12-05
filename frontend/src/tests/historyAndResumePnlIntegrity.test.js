@@ -569,4 +569,313 @@ describe('Trade History Adaptive Session Filtering & Resume PnL Integrity', () =
     assert.equal(st.activePnl, 30, 'activePnl must retain 20+10=30 during partial unpriced resume');
     assert.equal(st.isSyncingOnResume, true, 'isSyncingOnResume remains true until all open cached trades have live prices');
   });
+
+  test('sync() clears isSyncing and isEngineSwitching on authoritative status success (prevents stuck bottom loading bar)', async () => {
+    useTradingStore.setState({
+      sessionActive: false,
+      strategyId: null,
+      isSyncing: true,
+      isEngineSwitching: true,
+      isSyncingOnResume: true,
+      initialStatusLoaded: false,
+      lastAuthoritativeUpdateTs: 0,
+      balance: 10000,
+      totalPnl: 0,
+      activePnl: 0,
+      activeTrades: [],
+    });
+
+    const origStatus = sessionAPI.status;
+    sessionAPI.status = async () => ({
+      data: {
+        running: true,
+        strategyId: 'paper-sync-clear-1',
+        balance: 9915.35,
+        totalPnl: -84.65,
+        realizedPnl: -84.65,
+        activePnl: 0,
+        totalRiskPct: 0,
+        totalSlUsed: 0,
+        totalEstPnlToRealize: 0,
+        activeTrades: [],
+        _serverTs: Date.now(),
+      },
+    });
+
+    try {
+      await useTradingStore.getState().sync(0);
+      const st = useTradingStore.getState();
+      assert.equal(st.isSyncing, false, 'isSyncing must clear on authoritative sync success so BottomNav loading bar stops');
+      assert.equal(st.isEngineSwitching, false, 'isEngineSwitching must clear on authoritative sync success');
+      assert.equal(st.isSyncingOnResume, false, 'isSyncingOnResume must clear on priced/empty authoritative sync');
+      assert.equal(st.initialStatusLoaded, true);
+      assert.equal(st.balance, 9915.35);
+      assert.equal(st.totalPnl, -84.65);
+    } finally {
+      sessionAPI.status = origStatus;
+    }
+  });
+
+  test('cold engine switch immediately replaces stale persisted non-zero metrics with authoritative real $0 open metrics', () => {
+    const staleCache = {
+      ...createEmptyLastKnownPnl('paper-stale-sess'),
+      totalPnl: -20,
+      realizedPnl: -7.5,
+      activePnl: -12.5,
+      totalRiskPct: 0.6,
+      totalSlUsed: 60,
+      totalEstPnlToRealize: -4.2,
+      variants: {
+        'Paper Strat': { totalPnl: -20, realizedPnl: -7.5, activePnl: -12.5, totalRiskPct: 0.6, returnPct: -0.2 },
+      },
+    };
+
+    useTradingStore.setState({
+      sessionActive: true,
+      strategyId: 'paper-stale-sess',
+      isEngineSwitching: true,
+      isSyncing: true,
+      isSyncingOnResume: true,
+      _lastFocusChangeTs: Date.now(),
+      balance: 9980,
+      totalPnl: -20,
+      realizedPnl: -7.5,
+      activePnl: -12.5,
+      totalRiskPct: 0.6,
+      totalSlUsed: 60,
+      totalEstPnlToRealize: -4.2,
+      lastKnownPnl: staleCache,
+      activeTrades: [],
+      variantStats: {
+        'Paper Strat': { totalPnl: -20, realizedPnl: -7.5, activePnl: -12.5, totalRiskPct: 0.6, returnPct: -0.2 },
+      },
+    });
+
+    useTradingStore.getState().updateStats({
+      _authoritative: true,
+      running: true,
+      sessionActive: true,
+      strategyId: 'paper-stale-sess',
+      balance: 9915.35,
+      totalPnl: -84.65,
+      realizedPnl: -84.65,
+      activePnl: 0,
+      totalRiskPct: 0,
+      totalSlUsed: 0,
+      totalEstPnlToRealize: 0,
+      activeTrades: [],
+      variantStats: {
+        'Paper Strat': { totalPnl: -84.65, realizedPnl: -84.65, activePnl: 0, totalRiskPct: 0, returnPct: -0.85 },
+      },
+    });
+
+    const st = useTradingStore.getState();
+    assert.equal(st.isEngineSwitching, false);
+    assert.equal(st.isSyncing, false);
+    assert.equal(st.balance, 9915.35);
+    assert.equal(st.totalPnl, -84.65);
+    assert.equal(st.activePnl, 0, 'must not retain stale persisted activePnl=-12.5 when Paper actually has 0 open trades');
+    assert.equal(st.totalRiskPct, 0, 'must not retain stale persisted totalRiskPct=0.6');
+    assert.equal(st.totalSlUsed, 0);
+    assert.equal(st.totalEstPnlToRealize, 0);
+    assert.equal(st.lastKnownPnl.activePnl, 0);
+    assert.equal(st.lastKnownPnl.totalRiskPct, 0);
+    assert.equal(st.variantStats['Paper Strat'].activePnl, 0);
+  });
+
+  test('authoritative resume with explicit activeTrades: [] clears open-position metrics even during focus/resume window', () => {
+    useTradingStore.setState({
+      sessionActive: true,
+      strategyId: 'sess-closed-while-sleeping',
+      totalPnl: 0,
+      realizedPnl: 0,
+      activePnl: 0,
+      totalRiskPct: 0,
+      totalSlUsed: 0,
+      totalEstPnlToRealize: 0,
+      lastKnownPnl: createEmptyLastKnownPnl('sess-closed-while-sleeping'),
+      activeTrades: [],
+      variantStats: {},
+      wsStatus: 'live',
+      isThrottled: false,
+      isSyncingOnResume: false,
+      _lastFocusChangeTs: 0,
+    });
+
+    // Establish open trade before phone sleeps
+    useTradingStore.getState().updateStats({
+      _authoritative: true,
+      running: true,
+      sessionActive: true,
+      strategyId: 'sess-closed-while-sleeping',
+      totalPnl: 30,
+      realizedPnl: 7.5,
+      activePnl: 22.5,
+      totalRiskPct: 1.4,
+      totalSlUsed: 140,
+      totalEstPnlToRealize: 11.2,
+      activeTrades: [
+        {
+          id: 'tr-sleep-1',
+          symbol: 'ETHUSDT',
+          strategy_label: 'Alpha 15m',
+          direction: 'LONG',
+          status: 'OPEN',
+          entry_price: 3000,
+          current_price: 3040,
+          pnl: 22.5,
+        },
+      ],
+    });
+
+    // Wake up while resume & focus transition flags are still active, and backend authoritatively reports 0 open trades
+    useTradingStore.setState({ isSyncingOnResume: true, isSyncing: true, _lastFocusChangeTs: Date.now() });
+    useTradingStore.getState().updateStats({
+      _authoritative: true,
+      running: true,
+      sessionActive: true,
+      strategyId: 'sess-closed-while-sleeping',
+      totalPnl: 35,
+      realizedPnl: 35,
+      activePnl: 0,
+      totalRiskPct: 0,
+      totalSlUsed: 0,
+      totalEstPnlToRealize: 0,
+      activeTrades: [],
+    });
+
+    const st = useTradingStore.getState();
+    assert.equal(st.activePnl, 0);
+    assert.equal(st.totalRiskPct, 0);
+    assert.equal(st.totalSlUsed, 0);
+    assert.equal(st.totalEstPnlToRealize, 0);
+    assert.equal(st.totalPnl, 35);
+    assert.equal(st.realizedPnl, 35);
+    assert.equal(st.isSyncingOnResume, false);
+    assert.equal(st.isSyncing, false);
+    assert.equal(st._lastFocusChangeTs, 0);
+  });
+
+  test('variant activeEstPnl and trade est_pnl_to_realize stay preserved alongside Session Return and Active P&L on resume and clear on closure', () => {
+    useTradingStore.setState({
+      sessionActive: true,
+      strategyId: 'sess-est-sync',
+      totalPnl: 0,
+      realizedPnl: 0,
+      activePnl: 0,
+      totalEstPnlToRealize: 0,
+      lastKnownPnl: createEmptyLastKnownPnl('sess-est-sync'),
+      activeTrades: [],
+      variantStats: {},
+      wsStatus: 'live',
+      isThrottled: false,
+      isSyncingOnResume: false,
+      _lastFocusChangeTs: 0,
+    });
+
+    // 1. Live priced state with non-zero est_pnl_to_realize and variant activeEstPnl
+    useTradingStore.getState().updateStats({
+      _authoritative: true,
+      running: true,
+      sessionActive: true,
+      strategyId: 'sess-est-sync',
+      totalPnl: 55,
+      realizedPnl: 20,
+      activePnl: 35,
+      totalEstPnlToRealize: 45,
+      activeTrades: [
+        {
+          id: 'tr-est-1',
+          symbol: 'SOLUSDT',
+          strategy_label: 'Alpha 15m',
+          direction: 'LONG',
+          status: 'OPEN',
+          entry_price: 150,
+          current_price: 155,
+          pnl: 35,
+          est_pnl_to_realize: 25,
+        },
+      ],
+      variantStats: {
+        'Alpha 15m': {
+          totalPnl: 55,
+          realizedPnl: 20,
+          activePnl: 35,
+          activeEstPnl: 25,
+          totalEstPnlToRealize: 45,
+        },
+      },
+    });
+
+    let st = useTradingStore.getState();
+    assert.equal(st.lastKnownPnl.variants['Alpha 15m'].activeEstPnl, 25);
+    assert.equal(st.lastKnownPnl.trades['tr-est-1'].est_pnl_to_realize, 25);
+
+    // 2. Resume snapshot arrives where pnl is priced (35) but est_pnl_to_realize / activeEstPnl transiently drop to 0
+    useTradingStore.setState({ isSyncingOnResume: true, isThrottled: true, _lastFocusChangeTs: Date.now() });
+    useTradingStore.getState().updateStats({
+      _authoritative: true,
+      running: true,
+      sessionActive: true,
+      strategyId: 'sess-est-sync',
+      totalPnl: 55,
+      realizedPnl: 20,
+      activePnl: 35,
+      totalEstPnlToRealize: 0,
+      activeTrades: [
+        {
+          id: 'tr-est-1',
+          symbol: 'SOLUSDT',
+          strategy_label: 'Alpha 15m',
+          direction: 'LONG',
+          status: 'OPEN',
+          entry_price: 150,
+          current_price: 155,
+          pnl: 35,
+          est_pnl_to_realize: 0,
+        },
+      ],
+      variantStats: {
+        'Alpha 15m': {
+          totalPnl: 55,
+          realizedPnl: 20,
+          activePnl: 35,
+          activeEstPnl: 0,
+          totalEstPnlToRealize: 0,
+        },
+      },
+    });
+
+    st = useTradingStore.getState();
+    assert.equal(st.activeTrades[0].est_pnl_to_realize, 25, 'est_pnl_to_realize must stay cached during resume even when pnl is already priced');
+    assert.equal(st.variantStats['Alpha 15m'].activeEstPnl, 25, 'variant activeEstPnl must stay cached during resume');
+    assert.equal(st.lastKnownPnl.variants['Alpha 15m'].activeEstPnl, 25);
+
+    // 3. Authoritative closure clears activeEstPnl cleanly
+    useTradingStore.setState({ isSyncingOnResume: false, isThrottled: false, _lastFocusChangeTs: 0 });
+    useTradingStore.getState().updateStats({
+      _authoritative: true,
+      running: true,
+      sessionActive: true,
+      strategyId: 'sess-est-sync',
+      totalPnl: 45,
+      realizedPnl: 45,
+      activePnl: 0,
+      totalEstPnlToRealize: 45,
+      activeTrades: [],
+      variantStats: {
+        'Alpha 15m': {
+          totalPnl: 45,
+          realizedPnl: 45,
+          activePnl: 0,
+          activeEstPnl: 0,
+          totalEstPnlToRealize: 45,
+        },
+      },
+    });
+
+    st = useTradingStore.getState();
+    assert.equal(st.lastKnownPnl.variants['Alpha 15m'].activeEstPnl, 0);
+    assert.equal(st.lastKnownPnl.variants['Alpha 15m'].totalEstPnlToRealize, 45);
+  });
 });

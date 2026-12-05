@@ -165,7 +165,8 @@ const MonthlyRevenueChart = React.memo(({
   hasSession = false,
   sessionLabel = 'This Session',
   nowTick = Date.now(),
-  isLoadingHistory = false
+  isLoadingHistory = false,
+  isEngineSwitching = false
 }) => {
   const [internalTimeframe, setInternalTimeframe] = useState('7D');
   const timeframe = controlledTimeframe || internalTimeframe;
@@ -238,7 +239,7 @@ const MonthlyRevenueChart = React.memo(({
 
   const activeScope = scope === 'session' && hasSession ? 'session' : 'all';
   const scopeText = activeScope === 'session' ? sessionLabel : 'All Sessions';
-  const showLoadingMetrics = Boolean(isLoadingHistory && validTrades.length === 0);
+  const showLoadingMetrics = Boolean(isEngineSwitching || (isLoadingHistory && validTrades.length === 0));
 
   return (
     <div className="bg-surface border border-border rounded-2xl p-3.5 sm:p-5 shadow-md shadow-black/20 flex flex-col gap-3.5 overflow-hidden w-full">
@@ -679,13 +680,15 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
   };
 
   const activeEstPnl = safeNum(s.activeEstPnl);
-  const closedPnl = safeNum(s.totalPnl) - safeNum(s.activePnl);
+  const closedPnl = (s.realizedPnl !== undefined && s.realizedPnl !== null && Number.isFinite(Number(s.realizedPnl)))
+    ? safeNum(s.realizedPnl)
+    : (safeNum(s.totalPnl) - safeNum(s.activePnl));
   const totalEstToRealize = closedPnl + activeEstPnl;
 
   const isCompact = viewMode === 'compact';
   const isList = viewMode === 'list';
 
-  // Mobile-Optimized List view rendering (Prevents overlaps, clean responsive hierarchy, icon cues & color-coded PnL)
+  // Mobile-Optimized List view rendering (2-line mobile tap row showing Return & Slots; compact single-row on sm+)
   if (isList) {
     const isPosActive = s.activePnl >= 0;
     const isPosReturn = s.totalPnl >= 0;
@@ -697,91 +700,105 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
         onMouseEnter={onMouseEnter}
         role="button"
         tabIndex={0}
+        data-testid="strategy-card-list"
         className={cn(
-          "bg-surface border border-border/40 rounded-xl p-2.5 sm:px-3 sm:py-2 flex items-center justify-between gap-2.5 w-full shadow-sm cursor-pointer hover:border-accent/40 hover:bg-white/[0.02] transition-[background-color,border-color,box-shadow] duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden min-h-[42px]",
+          "bg-surface border border-border/45 rounded-2xl sm:rounded-xl px-3 py-2.5 sm:px-3 sm:py-2 flex items-center justify-between gap-2.5 w-full shadow-sm cursor-pointer hover:border-accent/40 hover:bg-white/[0.02] active:scale-[0.99] transition-[transform,background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden min-h-[58px] sm:min-h-[46px]",
           className
         )}
         aria-label={`View details for ${s.strategy_label} strategy, active P&L ${fmtUSD(s.activePnl)}, session return ${fmtUSD(s.totalPnl)}`}
       >
-        {/* Left: Color Status Dot Cue, Strategy Name & Timeframe Badge */}
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+        {/* Left: Status Indicator, Full-Width Strategy Name & Mobile Meta Subline */}
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <Tooltip content={s.sessionActive ? "Engine Status: Active" : "Engine Status: Stopped"}>
             <span className={cn(
               "w-2 h-2 rounded-full shrink-0 transition-colors duration-200",
-              s.sessionActive
-                ? "bg-green shadow-[0_0_8px_rgba(0,229,160,0.5)] animate-pulse"
-                : "bg-dim/40"
+              paused
+                ? "bg-amber"
+                : s.sessionActive
+                  ? "bg-green shadow-[0_0_8px_rgba(0,229,160,0.45)]"
+                  : "bg-dim/40"
             )} />
           </Tooltip>
 
-          <Tooltip content={`Strategy: ${s.strategy_label}`}>
-            <h3 className="font-black font-mono text-xs tracking-tight uppercase text-text group-hover:text-accent transition-colors cursor-help truncate max-w-[120px] xs:max-w-[180px] sm:max-w-none">
-              {s.strategy_label}
-            </h3>
-          </Tooltip>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2 min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Tooltip content={`Strategy: ${s.strategy_label}`}>
+                <h3 className="font-bold font-mono text-[13px] sm:text-xs tracking-tight text-text group-hover:text-accent transition-colors cursor-help truncate">
+                  {s.strategy_label}
+                </h3>
+              </Tooltip>
 
-          {/* Timeframe Icon Cue Badge */}
-          <Tooltip content={`Timeframe scan interval: ${config.scan_interval}`}>
-            <span className="text-[8px] font-mono font-black text-accent bg-accent/10 border border-accent/20 px-1.5 py-0.5 rounded uppercase shrink-0 hidden xs:flex items-center gap-1 cursor-help">
-              <Zap size={9} />
-              {config.scan_interval}
-            </span>
-          </Tooltip>
+              {paused && (
+                <span className="text-[10px] font-semibold text-amber shrink-0">Paused</span>
+              )}
+              {isGated && !paused && (
+                <Tooltip content={gateInfo?.gateReason || 'Gated by Risk Rules'}>
+                  <span className="text-[10px] font-semibold text-amber shrink-0 cursor-help">
+                    {formatGateBadgeLabel(gateInfo.gateState)}
+                  </span>
+                </Tooltip>
+              )}
+            </div>
 
-          {paused && (
-            <Tooltip content="Strategy Engine Paused">
-              <div className="p-1 rounded bg-amber/10 border border-amber/20 text-amber shrink-0 flex items-center justify-center cursor-help">
-                <Pause size={10} fill="currentColor" />
-              </div>
+            {/* Mobile-only unboxed second line: timeframe · session return · slots */}
+            <div className="flex sm:hidden items-center gap-1.5 text-[10.5px] font-mono tabular-nums text-dim min-w-0 flex-wrap">
+              <span className="text-accent/90 font-semibold">{config.scan_interval}</span>
+              <span aria-hidden="true" className="opacity-45">·</span>
+              <span className={cn("font-semibold", isPosReturn ? "text-green/90" : "text-red/90")}>
+                Ret {fmtUSD(s.totalPnl)} ({sessionReturnPct >= 0 ? '+' : ''}{sessionReturnPct.toFixed(1)}%)
+              </span>
+              <span aria-hidden="true" className="opacity-45">·</span>
+              <span className={activeCount > 0 ? "text-text/85 font-semibold" : "text-dim"}>
+                {activeCount}/{maxOpen} slots
+              </span>
+            </div>
+
+            {/* Desktop inline timeframe metadata */}
+            <Tooltip content={`Timeframe scan interval: ${config.scan_interval}`}>
+              <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-dim shrink-0 cursor-help">
+                <span aria-hidden="true" className="opacity-40">·</span>
+                {config.scan_interval}
+              </span>
             </Tooltip>
-          )}
-
-          {isGated && !paused && (
-            <Tooltip content={gateInfo?.gateReason || 'Gated by Risk Rules'}>
-              <div className="p-1 rounded bg-amber/10 border border-amber/20 text-amber shrink-0 flex items-center justify-center cursor-help">
-                <AlertCircle size={10} className="animate-pulse" />
-              </div>
-            </Tooltip>
-          )}
+          </div>
         </div>
 
-        {/* Right: Color-Coded Active PnL & Session Return Badges + Position Allocation Pill */}
-        <div className="flex items-center gap-1.5 xs:gap-2 sm:gap-3 shrink-0 font-mono text-xs">
-          {/* Active PnL Color-Coded Badge */}
+        {/* Right: Unboxed Tabular Active P&L + Desktop Return/Slots + Mobile Disclosure Chevron */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0 font-mono tabular-nums">
           <Tooltip content={`Active Open P&L: ${fmtUSD(s.activePnl)} (${(() => {
             const currentAccBal = storeBalance || startingBalance;
             const activePct = currentAccBal > 0 ? (s.activePnl / currentAccBal) * 100 : 0;
             return `${activePct >= 0 ? '+' : ''}${activePct.toFixed(2)}%`;
           })()})`}>
             <div className={cn(
-              "px-2 py-0.5 rounded-lg border flex items-center gap-1 font-black text-[10px] xs:text-[11px] leading-none shrink-0",
-              isPosActive ? "bg-green/10 border-green/25 text-green" : "bg-red/10 border-red/25 text-red"
+              "flex items-center gap-0.5 font-extrabold text-[13px] sm:text-xs leading-none shrink-0",
+              isPosActive ? "text-green" : "text-red"
             )}>
-              {isPosActive ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+              {isPosActive ? <ArrowUpRight size={13} className="shrink-0" /> : <ArrowDownRight size={13} className="shrink-0" />}
               <span>{fmtUSD(s.activePnl)}</span>
             </div>
           </Tooltip>
 
-          {/* Session Return Color-Coded Badge */}
           <Tooltip content={`Total Session Return: ${fmtUSD(s.totalPnl)} (${sessionReturnPct.toFixed(2)}%)`}>
-            <div className={cn(
-              "px-2 py-0.5 rounded-lg border flex items-center gap-1 font-black text-[11px] leading-none shrink-0 hidden sm:flex",
-              isPosReturn ? "bg-green/10 border-green/20 text-green/90" : "bg-red/10 border-red/20 text-red/90"
+            <span className={cn(
+              "hidden sm:inline-flex items-center text-[11px] font-bold leading-none shrink-0",
+              isPosReturn ? "text-green/85" : "text-red/85"
             )}>
-              <span>{sessionReturnPct >= 0 ? '+' : ''}{sessionReturnPct.toFixed(1)}%</span>
-            </div>
+              {sessionReturnPct >= 0 ? '+' : ''}{sessionReturnPct.toFixed(1)}%
+            </span>
           </Tooltip>
 
-          {/* Position Slot Capacity Pill */}
           <Tooltip content={`Active Positions: ${activeCount} out of ${maxOpen} maximum slots`}>
-            <div className={cn(
-              "px-1.5 sm:px-2 py-0.5 rounded-full border text-[9px] xs:text-[10px] font-black font-mono shrink-0 flex items-center gap-1",
-              activeCount > 0 ? "bg-accent/15 border-accent/30 text-accent" : "bg-background/60 border-border/30 text-dim"
+            <span className={cn(
+              "hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold shrink-0",
+              activeCount > 0 ? "text-accent" : "text-dim"
             )}>
-              <Users size={10} />
+              <Users size={11} />
               <span>{activeCount}/{maxOpen}</span>
-            </div>
+            </span>
           </Tooltip>
+
+          <ChevronRight size={15} className="text-dim/45 group-hover:text-accent sm:hidden shrink-0 transition-colors" aria-hidden="true" />
         </div>
       </div>
     );
@@ -794,33 +811,37 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
       onMouseEnter={onMouseEnter}
       role="button"
       tabIndex={0}
+      data-testid="strategy-card"
       className={cn(
-        "bg-surface border border-border/40 rounded-xl flex flex-col w-full h-full shadow-sm cursor-pointer hover:border-accent/30 transition-[background-color,border-color,box-shadow] duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden",
-        isCompact ? "p-2.5 gap-2" : "p-3 sm:p-3.5 gap-2.5",
+        "bg-surface border border-border/45 rounded-2xl sm:rounded-xl flex flex-col w-full h-full shadow-sm cursor-pointer hover:border-accent/35 active:scale-[0.995] transition-[transform,background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden",
+        isCompact ? "p-3 sm:p-2.5 gap-2.5 sm:gap-2" : "p-3.5 sm:p-3.5 gap-3 sm:gap-2.5",
         className
       )}
       aria-label={`View details for ${s.strategy_label} strategy, active positions P&L is ${fmtUSD(s.activePnl)}, total session return is ${fmtUSD(s.totalPnl)}`}
     >
-      {/* Card Header */}
+      {/* Card Header: Clear Title Hierarchy + Mobile-Safe >=40px Action Buttons */}
       <div className="flex justify-between items-start gap-2.5">
-        <div className="flex flex-col gap-1 min-w-0 flex-1">
+        <div className="flex flex-col gap-1.5 min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className={cn("font-black font-mono tracking-tight truncate uppercase leading-none text-text group-hover:text-accent transition-colors", isCompact ? "text-xs" : "text-xs sm:text-sm")}>
+            <h3 className={cn(
+              "font-extrabold font-mono tracking-tight truncate leading-snug text-text group-hover:text-accent transition-colors",
+              isCompact ? "text-[13px] sm:text-xs" : "text-[14px] sm:text-sm"
+            )}>
               {s.strategy_label}
             </h3>
 
-            {/* Status Badges (Mode badge omitted since ViewHeader already displays Paper/Testnet/Live) */}
+            {/* Status Indicators (Mode badge omitted since ViewHeader already displays Paper/Testnet/Live) */}
             <div className="flex items-center gap-1.5 flex-wrap">
               <StatusBadge status={s.sessionActive} />
 
               {paused && (
-                <span className="text-[8.5px] font-black uppercase text-amber flex items-center gap-1">
-                  <span className="w-1 h-1 rounded-full bg-amber" /> Paused
+                <span className="text-[10px] font-bold uppercase tracking-wide text-amber inline-flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" /> Paused
                 </span>
               )}
               {isGated && !paused && (
                 <Tooltip content={gateInfo.gateReason || 'Gated by Risk Rules'}>
-                  <span className="text-[8.5px] font-black uppercase text-amber flex items-center gap-1 cursor-help">
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-amber inline-flex items-center gap-1 cursor-help">
                     <span className="w-1.5 h-1.5 rounded-full bg-amber animate-pulse shrink-0" />
                     {formatGateBadgeLabel(gateInfo.gateState)}
                   </span>
@@ -829,93 +850,57 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
             </div>
           </div>
 
-          <div className="flex gap-1.5 items-center flex-wrap">
-            <span className="bg-accent/10 text-accent border border-accent/20 text-[7.5px] font-black px-1.5 py-0.5 rounded uppercase tracking-tighter shrink-0 font-mono">
-              {config.scan_interval} · {config.scan_pct_threshold}%
-            </span>
+          {/* Unboxed Strategy Metadata Line (no competing micro-pill soup) */}
+          <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap text-[10.5px] sm:text-[10px] font-mono tabular-nums text-dim leading-tight">
+            <span className="text-text/85 font-semibold">{config.scan_interval}</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>{config.scan_pct_threshold}%</span>
             {config.htf_ema_cross_boost_enabled !== false && (
-              <Tooltip content={`HTF EMA Cross Ranking Active: ${config.htf_ema_cross_interval || '4h'} timeframe (${config.htf_ema_fast_period || 9}/${config.htf_ema_slow_period || 21} EMAs, Boost Weight: ${config.htf_ema_cross_rr_weight || 1.5}x)`}>
-                <span className="bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 text-[7.5px] font-black px-1.5 py-0.5 rounded uppercase tracking-tighter shrink-0 font-mono flex items-center gap-1 cursor-help">
-                  ⚡ {(config.htf_ema_cross_interval || '4h').toUpperCase()} HTF
-                </span>
-              </Tooltip>
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <Tooltip content={`HTF EMA Cross Ranking Active: ${config.htf_ema_cross_interval || '4h'} timeframe (${config.htf_ema_fast_period || 9}/${config.htf_ema_slow_period || 21} EMAs, Boost Weight: ${config.htf_ema_cross_rr_weight || 1.5}x)`}>
+                  <span className="text-cyan-400 font-semibold cursor-help">
+                    {(config.htf_ema_cross_interval || '4h').toUpperCase()} HTF
+                  </span>
+                </Tooltip>
+              </>
             )}
             {config.tp_mode === 'exp_rr_seq_switch' && s.peakRrSwitchHits >= (config.peak_rr_switch_count || 1) && (
-              <Tooltip content={`Strategy has achieved peak RR threshold ${config.peak_rr_switch_threshold}R. Using alternate switched milestone guards.`}>
-                <span className="bg-blue/10 text-blue border border-blue/30 text-[7.5px] font-black px-1.5 py-0.5 rounded uppercase tracking-tighter shrink-0 font-mono flex items-center gap-1 cursor-help">
-                  <RefreshCw size={8} className="text-blue shrink-0" />
-                  SWITCHED
-                </span>
-              </Tooltip>
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <Tooltip content={`Strategy has achieved peak RR threshold ${config.peak_rr_switch_threshold}R. Using alternate switched milestone guards.`}>
+                  <span className="text-blue font-semibold inline-flex items-center gap-1 cursor-help">
+                    <RefreshCw size={9} className="text-blue shrink-0" />
+                    Switched
+                  </span>
+                </Tooltip>
+              </>
             )}
             {isZeroActiveRiskExpanded && (
-              <Tooltip content={`Dynamic Capacity Expanded: All open trades risk-protected (0.00 USDT active risk). Max trades boosted to ${maxOpen} (Step +${config.auto_adjust_max_trades_step || 1}, Max ${config.auto_adjust_max_trades_max || 5}).`}>
-                <span className="bg-green/10 text-green border border-green/20 text-[7.5px] font-black px-1.5 py-0.5 rounded uppercase tracking-tighter shrink-0 font-mono flex items-center gap-1 cursor-help">
-                  ⚡ MAX {activeCount}/{maxOpen}
-                </span>
-              </Tooltip>
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <Tooltip content={`Dynamic Capacity Expanded: All open trades risk-protected (0.00 USDT active risk). Max trades boosted to ${maxOpen} (Step +${config.auto_adjust_max_trades_step || 1}, Max ${config.auto_adjust_max_trades_max || 5}).`}>
+                  <span className="text-green font-semibold cursor-help">
+                    Boost {activeCount}/{maxOpen}
+                  </span>
+                </Tooltip>
+              </>
             )}
-            {(() => {
-              const rawHitRate = s.entryCount > 0 ? ((s.hitCount || 0) / s.entryCount) * 100 : 0;
-              const hitRate = Math.min(100, Math.max(0, rawHitRate));
-              const hasStratMetrics = Boolean(stratMetrics && (stratMetrics.count > 0 || stratMetrics.wins > 0 || stratMetrics.losses > 0));
-              const pfVal = hasStratMetrics ? stratMetrics.profitFactor : 0;
-              const sharpeVal = hasStratMetrics ? stratMetrics.sharpe : 0;
-              const sortinoVal = hasStratMetrics ? stratMetrics.sortino : 0;
-
-              const pfText = s.entryCount > 0 && hasStratMetrics ? Number(pfVal).toFixed(2) : '---';
-              const sharpeText = s.entryCount > 0 && hasStratMetrics ? Number(sharpeVal).toFixed(2) : '---';
-              const sortinoText = s.entryCount > 0 && hasStratMetrics ? Number(sortinoVal).toFixed(2) : '---';
-
-              if (isCompact) {
-                return (
-                  <div className="bg-accent/10 border border-accent/25 text-accent text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded flex items-center gap-1 flex-wrap font-mono">
-                    <span>WR: {hitRate.toFixed(0)}%</span>
-                    <span>·</span>
-                    <span>PF: {pfText}</span>
-                  </div>
-                );
-              }
-
-              return (
-                <div className="bg-accent/10 border border-accent/25 text-accent text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded flex items-center gap-1.5 flex-wrap font-mono">
-                  <span>WR: {hitRate.toFixed(0)}% ({s.hitCount || 0}/{s.entryCount || 0})</span>
-                  <span>·</span>
-                  <Tooltip content="Profit Factor (Gross Wins / Gross Losses). Recommended: > 1.0 (Profitable), >= 2.0 (Strong)">
-                    <span className="cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Profit Factor: ${pfText}. Recommended greater than 1.0`}>
-                      PF: {pfText}
-                    </span>
-                  </Tooltip>
-                  <span>·</span>
-                  <Tooltip content="Sharpe Ratio (Risk-Adjusted Return). Recommended: >= 1.0 (Acceptable), >= 1.5 (Good), >= 2.0 (Excellent)">
-                    <span className="cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sharpe Ratio: ${sharpeText}. Recommended >= 1.0 Acceptable, >= 1.5 Good, >= 2.0 Excellent`}>
-                      Sh: {sharpeText}
-                    </span>
-                  </Tooltip>
-                  <span>·</span>
-                  <Tooltip content="Sortino Ratio (Downside Risk-Adjusted Return). Recommended: >= 1.0 (Acceptable), >= 2.0 (Good), >= 3.0 (Excellent)">
-                    <span className="cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sortino Ratio: ${sortinoText}. Recommended >= 1.0 Acceptable, >= 2.0 Good, >= 3.0 Excellent`}>
-                      So: {sortinoText}
-                    </span>
-                  </Tooltip>
-                </div>
-              );
-            })()}
           </div>
         </div>
 
-        {/* Inline Action Buttons */}
-        <div className="flex items-center gap-1 shrink-0 relative z-20">
+        {/* Touch-Safe Inline Action Buttons (>=40x40px on mobile to prevent mis-taps into card details) */}
+        <div className="flex items-center gap-1.5 sm:gap-1 shrink-0 relative z-20">
           {!hideEdit && (
             <Tooltip content="Edit Strategy Config">
               <button
                 type="button"
                 onClick={handleEditClick}
                 onMouseEnter={onEditMouseEnter}
-                className="w-7 h-7 flex items-center justify-center hover:bg-white/5 text-dim hover:text-accent rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-accent outline-none cursor-pointer"
+                className="w-10 h-10 sm:w-8 sm:h-8 min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center bg-background/60 sm:bg-transparent border border-border/40 sm:border-transparent hover:bg-white/5 hover:border-border/60 text-dim hover:text-accent rounded-xl sm:rounded-lg active:scale-95 transition-[transform,background-color,border-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-accent outline-none cursor-pointer"
                 aria-label="Edit Strategy"
               >
-                <Edit3 size={12.5} />
+                <Edit3 size={14} className="sm:w-[13px] sm:h-[13px]" />
               </button>
             </Tooltip>
           )}
@@ -927,26 +912,82 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
               aria-busy={isPausing}
               aria-disabled={isPausing}
               className={cn(
-                "w-7 h-7 flex items-center justify-center rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-accent outline-none",
-                isPausing ? "cursor-wait opacity-60 text-dim" : (paused ? "hover:bg-green/10 text-green cursor-pointer" : "hover:bg-amber/10 text-amber cursor-pointer")
+                "w-10 h-10 sm:w-8 sm:h-8 min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center bg-background/60 sm:bg-transparent border border-border/40 sm:border-transparent rounded-xl sm:rounded-lg active:scale-95 transition-[transform,background-color,border-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-accent outline-none",
+                isPausing
+                  ? "cursor-wait opacity-60 text-dim"
+                  : (paused
+                      ? "hover:bg-green/10 hover:border-green/30 text-green cursor-pointer"
+                      : "hover:bg-amber/10 hover:border-amber/30 text-amber cursor-pointer")
               )}
               aria-label={isPausing ? (paused ? "Resuming Strategy Engine" : "Pausing Strategy Engine") : (paused ? "Resume Strategy Engine" : "Pause Strategy Engine")}
             >
-              {isPausing ? <Loader2 size={12.5} className="animate-spin text-accent" /> : (paused ? <Play size={12.5} fill="currentColor" /> : <Pause size={12.5} fill="currentColor" />)}
+              {isPausing
+                ? <Loader2 size={14} className="animate-spin text-accent sm:w-[13px] sm:h-[13px]" />
+                : (paused
+                    ? <Play size={14} fill="currentColor" className="sm:w-[13px] sm:h-[13px]" />
+                    : <Pause size={14} fill="currentColor" className="sm:w-[13px] sm:h-[13px]" />)}
             </button>
           </Tooltip>
         </div>
       </div>
 
-      {/* Compact 3-Column Metrics + Integrated Slot Capacity Runway (items-start + reserved subline eliminates live-tick height jumps) */}
-      <div className="grid grid-cols-3 gap-2.5 items-start pt-2 border-t border-border/20 mt-auto">
+      {/* Clean Single-Strip Performance Telemetry (WR · PF · Sh · So) */}
+      {(() => {
+        const rawHitRate = s.entryCount > 0 ? ((s.hitCount || 0) / s.entryCount) * 100 : 0;
+        const hitRate = Math.min(100, Math.max(0, rawHitRate));
+        const hasStratMetrics = Boolean(stratMetrics && (stratMetrics.count > 0 || stratMetrics.wins > 0 || stratMetrics.losses > 0));
+        const pfVal = hasStratMetrics ? stratMetrics.profitFactor : 0;
+        const sharpeVal = hasStratMetrics ? stratMetrics.sharpe : 0;
+        const sortinoVal = hasStratMetrics ? stratMetrics.sortino : 0;
+
+        const pfText = s.entryCount > 0 && hasStratMetrics ? Number(pfVal).toFixed(2) : '---';
+        const sharpeText = s.entryCount > 0 && hasStratMetrics ? Number(sharpeVal).toFixed(2) : '---';
+        const sortinoText = s.entryCount > 0 && hasStratMetrics ? Number(sortinoVal).toFixed(2) : '---';
+
+        if (isCompact) {
+          return (
+            <div className="flex items-center gap-2 text-[10.5px] sm:text-[9.5px] font-mono tabular-nums text-dim bg-background/45 border border-border/25 rounded-lg px-2.5 py-1">
+              <span className="text-text/90 font-semibold">WR: {hitRate.toFixed(0)}%</span>
+              <span aria-hidden="true" className="opacity-35">·</span>
+              <span className="text-accent font-semibold">PF: {pfText}</span>
+            </div>
+          );
+        }
+
+        return (
+          <div className="flex items-center gap-x-2 gap-y-1 flex-wrap text-[10.5px] sm:text-[9.5px] font-mono tabular-nums text-dim bg-background/45 border border-border/25 rounded-lg px-2.5 py-1.5 sm:py-1">
+            <span className="text-text/90 font-semibold">WR: {hitRate.toFixed(0)}% <span className="text-dim font-normal">({s.hitCount || 0}/{s.entryCount || 0})</span></span>
+            <span aria-hidden="true" className="opacity-35">·</span>
+            <Tooltip content="Profit Factor (Gross Wins / Gross Losses). Recommended: > 1.0 (Profitable), >= 2.0 (Strong)">
+              <span className="text-accent font-semibold cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Profit Factor: ${pfText}. Recommended greater than 1.0`}>
+                PF: {pfText}
+              </span>
+            </Tooltip>
+            <span aria-hidden="true" className="opacity-35">·</span>
+            <Tooltip content="Sharpe Ratio (Risk-Adjusted Return). Recommended: >= 1.0 (Acceptable), >= 1.5 (Good), >= 2.0 (Excellent)">
+              <span className="cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sharpe Ratio: ${sharpeText}. Recommended >= 1.0 Acceptable, >= 1.5 Good, >= 2.0 Excellent`}>
+                Sh: {sharpeText}
+              </span>
+            </Tooltip>
+            <span aria-hidden="true" className="opacity-35">·</span>
+            <Tooltip content="Sortino Ratio (Downside Risk-Adjusted Return). Recommended: >= 1.0 (Acceptable), >= 2.0 (Good), >= 3.0 (Excellent)">
+              <span className="cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sortino Ratio: ${sortinoText}. Recommended >= 1.0 Acceptable, >= 2.0 Good, >= 3.0 Excellent`}>
+                So: {sortinoText}
+              </span>
+            </Tooltip>
+          </div>
+        );
+      })()}
+
+      {/* Responsive Financial Grid: 2-col P&L/Return + full-width Slots bar on mobile; 3-col on sm+ */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2.5 sm:gap-2.5 items-start pt-2.5 sm:pt-2 border-t border-border/25 mt-auto">
         <div className="flex flex-col min-w-0">
-          <span className="text-[8px] text-dim font-black uppercase tracking-widest leading-none">Active P&amp;L</span>
-          <div className="flex items-baseline gap-1 mt-1 flex-wrap min-h-[16px]">
-            <span className="font-black font-mono tracking-tight leading-none text-xs sm:text-sm tabular-nums" style={{ color: pnlColor(s.activePnl) }}>
+          <span className="text-[10px] sm:text-[9px] text-dim font-semibold uppercase tracking-wider leading-none">Active P&amp;L</span>
+          <div className="flex items-baseline gap-1 mt-1.5 sm:mt-1 flex-wrap min-h-[18px] sm:min-h-[16px]">
+            <span className="font-black font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums" style={{ color: pnlColor(s.activePnl) }}>
               {fmtUSD(s.activePnl)}
             </span>
-            <span className="text-[8px] font-bold font-mono tabular-nums" style={{ color: pnlColor(s.activePnl) }}>
+            <span className="text-[10.5px] sm:text-[9px] font-bold font-mono tabular-nums" style={{ color: pnlColor(s.activePnl) }}>
               {(() => {
                 const currentAccBal = storeBalance || startingBalance;
                 const activePct = currentAccBal > 0 ? (s.activePnl / currentAccBal) * 100 : 0;
@@ -955,42 +996,51 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
             </span>
           </div>
           {!isCompact && (
-            <span className="text-[8px] text-dim/60 font-mono truncate mt-0.5 min-h-[12px] tabular-nums">
+            <div className="flex items-center flex-wrap gap-x-1.5 text-[10px] sm:text-[9px] text-dim/80 font-mono leading-snug mt-1 min-h-[15px] sm:min-h-[12px] tabular-nums">
               {(activeEstPnl !== 0 || totalEstToRealize !== 0) ? (
-                <>Est <span className="font-bold" style={{ color: pnlColor(activeEstPnl) }}>{fmtUSD(activeEstPnl)}</span> · Proj <span className="font-bold" style={{ color: pnlColor(totalEstToRealize) }}>{fmtUSD(totalEstToRealize)}</span></>
+                <>
+                  <span>Est <strong className="font-bold" style={{ color: pnlColor(activeEstPnl) }}>{fmtUSD(activeEstPnl)}</strong></span>
+                  <span aria-hidden="true" className="opacity-40">·</span>
+                  <span>Proj <strong className="font-bold" style={{ color: pnlColor(totalEstToRealize) }}>{fmtUSD(totalEstToRealize)}</strong></span>
+                </>
               ) : (
-                <span className="opacity-70">{formatTakeProfitDescriptor(config).compactText}</span>
+                <span className="opacity-75 truncate">{formatTakeProfitDescriptor(config).compactText}</span>
               )}
-            </span>
+            </div>
           )}
         </div>
 
-        <div className="flex flex-col min-w-0">
-          <span className="text-[8px] text-dim font-black uppercase tracking-widest leading-none">Session Return</span>
-          <div className="flex items-baseline gap-1 mt-1 flex-wrap min-h-[16px]">
-            <span className="font-black font-mono tracking-tight leading-none text-xs sm:text-sm tabular-nums" style={{ color: pnlColor(s.totalPnl) }}>
+        <div className="flex flex-col items-end text-right sm:items-start sm:text-left min-w-0">
+          <span className="text-[10px] sm:text-[9px] text-dim font-semibold uppercase tracking-wider leading-none">Session Return</span>
+          <div className="flex items-baseline justify-end sm:justify-start gap-1 mt-1.5 sm:mt-1 flex-wrap min-h-[18px] sm:min-h-[16px]">
+            <span className="font-black font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums" style={{ color: pnlColor(s.totalPnl) }}>
               {fmtUSD(s.totalPnl)}
             </span>
-            <span className="text-[8px] font-bold font-mono tabular-nums" style={{ color: pnlColor(s.totalPnl) }}>
+            <span className="text-[10.5px] sm:text-[9px] font-bold font-mono tabular-nums" style={{ color: pnlColor(s.totalPnl) }}>
               ({sessionReturnPct >= 0 ? '+' : ''}{sessionReturnPct.toFixed(2)}%)
             </span>
           </div>
           {!isCompact && (
-            <span className="text-[8px] text-dim/60 font-mono truncate mt-0.5 min-h-[12px] tabular-nums">
-              Realized: <span className="font-bold" style={{ color: pnlColor(closedPnl) }}>{fmtUSD(closedPnl)}</span>
+            <span className="text-[10px] sm:text-[9px] text-dim/80 font-mono leading-snug mt-1 min-h-[15px] sm:min-h-[12px] tabular-nums">
+              Realized: <strong className="font-bold" style={{ color: pnlColor(closedPnl) }}>{fmtUSD(closedPnl)}</strong>
             </span>
           )}
         </div>
 
-        <div className="flex flex-col items-end text-right min-w-0">
-          <span className="text-[8px] text-dim font-black uppercase tracking-widest leading-none">Slots</span>
-          <div className="flex items-baseline justify-end gap-1 mt-1 w-full min-h-[16px]">
-            <span className="font-black font-mono tracking-tight text-text/90 leading-none text-xs sm:text-sm tabular-nums">
-              {activeCount}/{maxOpen}
-            </span>
+        <div className="col-span-2 sm:col-span-1 flex flex-col sm:items-end sm:text-right min-w-0 pt-2 sm:pt-0 border-t border-border/20 sm:border-t-0">
+          <div className="flex items-center justify-between sm:flex-col sm:items-end gap-1 w-full">
+            <span className="text-[10px] sm:text-[9px] text-dim font-semibold uppercase tracking-wider leading-none">Slots</span>
+            <div className="flex items-baseline justify-end gap-1.5 sm:mt-1 min-h-[16px]">
+              <span className="font-black font-mono tracking-tight text-text/90 leading-none text-xs sm:text-sm tabular-nums">
+                {activeCount}/{maxOpen}
+              </span>
+              <span className="text-[10px] font-mono text-dim sm:hidden">
+                {activeCount > 0 ? 'open' : 'standby'}
+              </span>
+            </div>
           </div>
           <div
-            className="h-1.5 w-full max-w-[96px] bg-border/40 rounded-full overflow-hidden relative mt-1.5"
+            className="h-1.5 w-full sm:max-w-[96px] bg-border/40 rounded-full overflow-hidden relative mt-1.5"
             role="progressbar"
             aria-valuenow={Math.round(capacityPct)}
             aria-valuemin="0"
@@ -1384,7 +1434,7 @@ export function DashboardView({ initialStrategy }) {
     variantScannerResults, variantStats, isThrottled, setThrottled, isEcoMode, entryCount, hitCount,
     healthEnabled, isSyncing, setSyncing, historyLoading, configSyncing, isAdaptiveTightened, apiStatus, effectivePeriodMs, isSyncingOnResume,
     fetchTradeHistory, fetchAnalytics, tradeHistory, sessionTradeHistory, sessionTradeHistoryId, tradeHistoryCounts, sessionTradeHistoryCounts,
-    initialStatusLoaded, lastAuthoritativeUpdateTs
+    initialStatusLoaded, lastAuthoritativeUpdateTs, isEngineSwitching
   } = useTradingStore(state => ({
     sessionActive: state.sessionActive,
     sessionPaused: state.sessionPaused,
@@ -1440,7 +1490,8 @@ export function DashboardView({ initialStrategy }) {
     tradeHistoryCounts: state.tradeHistoryCounts,
     sessionTradeHistoryCounts: state.sessionTradeHistoryCounts,
     initialStatusLoaded: state.initialStatusLoaded,
-    lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs
+    lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs,
+    isEngineSwitching: state.isEngineSwitching
   }), shallow)
 
   useEffect(() => {
@@ -1455,7 +1506,7 @@ export function DashboardView({ initialStrategy }) {
   const activeTradingMode = config?.trading_mode || (config?.paper_mode === false ? 'live' : 'paper');
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume;
   const showResumingFeedback = sessionActive && isResuming;
-  const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs;
+  const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs || isEngineSwitching;
   const effectiveTotalPnl = (safeNum(totalPnl) === 0 && sessionActive && (isResuming || (activeTrades || []).length > 0) && safeNum(lastKnownPnl?.totalPnl) !== 0)
     ? safeNum(lastKnownPnl?.totalPnl)
     : safeNum(totalPnl);
@@ -1562,8 +1613,8 @@ export function DashboardView({ initialStrategy }) {
       grouped.get(label).push(t);
     }
 
-    const storeBal = useTradingStore.getState().balance;
-    const storeTotalPnl = useTradingStore.getState().totalPnl || 0;
+    const storeBal = balance;
+    const storeTotalPnl = effectiveTotalPnl || 0;
     const startingBal = activeTradingMode === 'paper'
       ? (config?.paper_starting_balance || 10000)
       : (activeTradingMode === 'testnet'
@@ -1580,7 +1631,7 @@ export function DashboardView({ initialStrategy }) {
     }
 
     return map;
-  }, [strategyId, sessionScopedHistory, validTradeHistory, activeTradingMode, config]);
+  }, [strategyId, sessionScopedHistory, validTradeHistory, activeTradingMode, config, balance, effectiveTotalPnl]);
 
   const { activePnlMap, activeRiskMap, activeEstPnlToRealizeMap, activeTradeCountsMap, totalActivePnl, peakActivePnl, minActivePnl, oldestActiveEntryTs, latestActiveUpdateTs, maxRR } = useMemo(() => {
     const strategyLabel = currentStrategy.strategy_label;
@@ -1669,6 +1720,7 @@ export function DashboardView({ initialStrategy }) {
     }
 
     const cachedTrades = lastKnownPnl?.trades || {};
+    const isSingleStrategy = variants.length === 0;
     for (const label of Object.keys(pnlMap)) {
       if (pnlMap[label] === 0 && sessionActive && (countMap[label] > 0 || isResuming)) {
         const cachedVarActive = safeNum(
@@ -1690,6 +1742,38 @@ export function DashboardView({ initialStrategy }) {
           if (labelTradeSum !== 0) pnlMap[label] = labelTradeSum;
         }
       }
+
+      if (estPnlMap[label] === 0 && sessionActive && (countMap[label] > 0 || isResuming)) {
+        const vs = safeVariantStats[label];
+        const cachedVar = lastKnownPnl?.variants?.[label];
+        const directActiveEst = safeNum(vs?.activeEstPnl);
+        if (directActiveEst !== 0) {
+          estPnlMap[label] = directActiveEst;
+        } else if (vs?.totalEstPnlToRealize !== undefined && vs?.totalEstPnlToRealize !== null && vs?.realizedPnl !== undefined && vs?.realizedPnl !== null) {
+          const derivedVarEst = safeNum(vs.totalEstPnlToRealize) - safeNum(vs.realizedPnl);
+          if (derivedVarEst !== 0) estPnlMap[label] = derivedVarEst;
+        } else if (safeNum(cachedVar?.activeEstPnl) !== 0) {
+          estPnlMap[label] = safeNum(cachedVar.activeEstPnl);
+        } else if (trades.length > 0) {
+          let labelEstSum = 0;
+          for (let i = 0; i < trades.length; i++) {
+            const tr = trades[i];
+            if ((tr?.strategy_label || strategyLabel) === label) {
+              const cachedTr = (tr.id && cachedTrades[tr.id]) || (tr.symbol && cachedTrades[tr.symbol]);
+              labelEstSum += safeNum(cachedTr?.est_pnl_to_realize);
+            }
+          }
+          if (labelEstSum !== 0) estPnlMap[label] = labelEstSum;
+        }
+        if (estPnlMap[label] === 0 && isSingleStrategy && label === strategyLabel) {
+          const globalEstTotal = safeNum(totalEstPnlToRealize || lastKnownPnl?.totalEstPnlToRealize);
+          const globalRealized = safeNum(storeRealizedPnl || lastKnownPnl?.realizedPnl);
+          const derivedGlobalActiveEst = globalEstTotal - globalRealized;
+          if (globalEstTotal !== 0 && derivedGlobalActiveEst !== 0) {
+            estPnlMap[label] = derivedGlobalActiveEst;
+          }
+        }
+      }
     }
 
     if (maxRrAchieved === 0 && sessionActive && (isResuming || trades.length > 0) && safeNum(lastKnownPnl?.maxRr) > 0) {
@@ -1708,7 +1792,7 @@ export function DashboardView({ initialStrategy }) {
       latestActiveUpdateTs: latestUpdateTs > 0 ? latestUpdateTs : null,
       maxRR: maxRrAchieved
     };
-  }, [activeTrades, currentStrategy.strategy_label, config.strategy_variants, sessionActive, isResuming, storeActivePnl, lastKnownPnl, safeVariantStats]);
+  }, [activeTrades, currentStrategy.strategy_label, config.strategy_variants, sessionActive, isResuming, storeActivePnl, lastKnownPnl, safeVariantStats, totalEstPnlToRealize, storeRealizedPnl]);
 
   const { todaysPnl, todaysPnlPct } = useMemo(() => {
     const now = new Date(nowTick);
@@ -2461,12 +2545,12 @@ export function DashboardView({ initialStrategy }) {
         </div>
 
         {/* Primary Workspace: Active Strategy Cards Promoted to Top */}
-        <div className="bg-surface border border-border rounded-xl p-3 sm:p-4 flex flex-col shadow-sm mb-3">
-          <div className="flex items-center justify-between gap-2 mb-2.5 min-h-[30px]">
-            <SectionLabel className="mb-0 flex items-center gap-1.5">
+        <div className="bg-surface border border-border rounded-2xl sm:rounded-xl p-3 sm:p-4 flex flex-col shadow-sm mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3 sm:mb-2.5 min-h-[36px] sm:min-h-[30px]">
+            <SectionLabel className="mb-0 flex items-center gap-1.5 shrink-0">
               <Zap size={13} className="text-accent" /> Active Strategy
             </SectionLabel>
-            <div className="inline-flex items-center bg-background/60 border border-border/40 p-0.5 rounded-lg" role="tablist" aria-label="Strategy card view mode selection">
+            <div className="inline-flex items-center bg-background/60 border border-border/40 p-0.5 rounded-xl sm:rounded-lg shrink-0" role="tablist" aria-label="Strategy card view mode selection">
               {[
                 { id: 'detailed', label: 'Detailed', aria: 'Detailed strategy cards view' },
                 { id: 'compact', label: 'Compact', aria: 'Compact strategy cards view' },
@@ -2482,7 +2566,7 @@ export function DashboardView({ initialStrategy }) {
                     aria-controls="active-strategy-cards-container"
                     onClick={() => handleCardViewModeChange(tab.id)}
                     className={cn(
-                      "relative overflow-hidden h-6 sm:h-6 px-2.5 rounded-md text-[9px] font-black uppercase tracking-wider inline-flex items-center justify-center transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none",
+                      "relative overflow-hidden min-h-[34px] sm:min-h-[26px] px-3 sm:px-2.5 rounded-lg sm:rounded-md text-[10px] sm:text-[9px] font-bold uppercase tracking-wider inline-flex items-center justify-center whitespace-nowrap shrink-0 transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none",
                       isSelectedTab ? "text-white" : "text-dim hover:text-text"
                     )}
                     aria-label={tab.aria}
@@ -2490,7 +2574,7 @@ export function DashboardView({ initialStrategy }) {
                     {isSelectedTab && (
                       <MotionSegmentedPill
                         layoutId="dashboard-card-view-mode"
-                        className="rounded-md bg-accent shadow-xs z-0"
+                        className="rounded-lg sm:rounded-md bg-accent shadow-xs z-0"
                       />
                     )}
                     <span className="relative z-10">{tab.label}</span>
@@ -2510,7 +2594,7 @@ export function DashboardView({ initialStrategy }) {
               cardViewMode === 'list' ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2 auto-rows-fr items-stretch"
             )}
           >
-            {sessionActive ? (
+            {!isEngineSwitching && sessionActive ? (
               <>
                 {(() => {
                   const activeVariants = (config?.strategy_variants || []).filter(v => v && v.enabled !== false);
@@ -2629,18 +2713,25 @@ export function DashboardView({ initialStrategy }) {
                   );
                 })()}
               </>
-            ) : (!initialStatusLoaded || (sessionsLoading && !lastSession && (!sessionList || sessionList.length === 0))) ? (
+            ) : (isEngineSwitching || !initialStatusLoaded || (sessionsLoading && !lastSession && (!sessionList || sessionList.length === 0))) ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 col-span-1 md:col-span-2" role="status" aria-busy="true" aria-label="Checking session status">
                 {[0, 1].map((i) => (
-                  <div key={i} className="h-[118px] rounded-xl bg-background/50 border border-border/35 p-3.5 flex flex-col justify-between">
-                    <div className="flex items-center justify-between">
-                      <SkeletonBlock className="w-32 h-4 rounded" />
-                      <SkeletonBlock className="w-16 h-5 rounded-full opacity-75" />
+                  <div key={i} className="min-h-[168px] sm:min-h-[132px] rounded-2xl sm:rounded-xl bg-background/50 border border-border/35 p-3.5 flex flex-col justify-between gap-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-col gap-1.5 flex-1">
+                        <SkeletonBlock className="w-36 h-4 rounded" />
+                        <SkeletonBlock className="w-24 h-3 rounded opacity-70" />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <SkeletonBlock className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg opacity-70" />
+                        <SkeletonBlock className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg opacity-70" />
+                      </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      <SkeletonBlock className="h-8 rounded-lg opacity-70" />
-                      <SkeletonBlock className="h-8 rounded-lg opacity-70" />
-                      <SkeletonBlock className="h-8 rounded-lg opacity-70" />
+                    <SkeletonBlock className="w-full h-6 rounded-lg opacity-55" />
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-border/20">
+                      <SkeletonBlock className="h-9 rounded-lg opacity-70" />
+                      <SkeletonBlock className="h-9 rounded-lg opacity-70" />
+                      <SkeletonBlock className="col-span-2 sm:col-span-1 h-6 sm:h-9 rounded-lg opacity-65" />
                     </div>
                   </div>
                 ))}
@@ -2708,6 +2799,7 @@ export function DashboardView({ initialStrategy }) {
             sessionLabel={sessionActive ? 'This Session' : (lastSession ? 'Last Session' : 'Session')}
             nowTick={nowTick}
             isLoadingHistory={historyLoading}
+            isEngineSwitching={isEngineSwitching}
           />
 
           <div className="bg-surface border border-border rounded-xl px-3 py-2.5 sm:px-3.5 shadow-sm flex flex-col gap-2.5 overflow-hidden w-full">

@@ -21,9 +21,10 @@ const preloadTradeDetailModal = () => {
 import { Filter, SlidersHorizontal, ChevronDown, RotateCcw } from 'lucide-react'
 
 const TradesView = () => {
-  const { activeTrades, totalPnl, activePnl: storeActivePnl, lastKnownPnl, totalRiskPct, totalSlUsed, config, healthEnabled, isThrottled, wsStatus, isSyncingOnResume, initialStatusLoaded, lastAuthoritativeUpdateTs, sessionActive, totalEstPnlToRealize } = useTradingStore(state => ({
+  const { activeTrades, totalPnl, realizedPnl, activePnl: storeActivePnl, lastKnownPnl, totalRiskPct, totalSlUsed, config, healthEnabled, isThrottled, wsStatus, isSyncingOnResume, isEngineSwitching, initialStatusLoaded, lastAuthoritativeUpdateTs, sessionActive, totalEstPnlToRealize } = useTradingStore(state => ({
     activeTrades: state.activeTrades,
     totalPnl: state.totalPnl,
+    realizedPnl: state.realizedPnl,
     activePnl: state.activePnl,
     lastKnownPnl: state.lastKnownPnl,
     totalRiskPct: state.totalRiskPct,
@@ -33,6 +34,7 @@ const TradesView = () => {
     isThrottled: state.isThrottled,
     wsStatus: state.wsStatus,
     isSyncingOnResume: state.isSyncingOnResume,
+    isEngineSwitching: state.isEngineSwitching,
     initialStatusLoaded: state.initialStatusLoaded,
     lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs,
     sessionActive: state.sessionActive,
@@ -91,7 +93,7 @@ const TradesView = () => {
 
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume
   const showResumingFeedback = sessionActive && isResuming
-  const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs
+  const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs || isEngineSwitching
 
   // BOLT OPTIMIZATION: Combine active trade calculations into a single-pass loop-fused useMemo
   const effectiveTotalPnl = (safeNum(totalPnl) === 0 && sessionActive && (isResuming || (activeTrades || []).length > 0) && safeNum(lastKnownPnl?.totalPnl) !== 0)
@@ -118,8 +120,24 @@ const TradesView = () => {
     if (pnl === 0 && sessionActive && (isResuming || len > 0) && cachedActive !== 0) {
       pnl = cachedActive;
     }
-    if (estPnl === 0 && sessionActive && (isResuming || len > 0) && safeNum(totalEstPnlToRealize || lastKnownPnl?.totalEstPnlToRealize) !== 0) {
-      estPnl = safeNum(totalEstPnlToRealize || lastKnownPnl?.totalEstPnlToRealize);
+    if (estPnl === 0 && sessionActive && (isResuming || len > 0)) {
+      const cachedTrades = lastKnownPnl?.trades || {};
+      let cachedTradeEst = 0;
+      for (let i = 0; i < len; i++) {
+        const tr = trades[i];
+        const cTr = (tr?.id && cachedTrades[tr.id]) || (tr?.symbol && cachedTrades[tr.symbol]);
+        cachedTradeEst += safeNum(cTr?.est_pnl_to_realize);
+      }
+      if (cachedTradeEst !== 0) {
+        estPnl = cachedTradeEst;
+      } else {
+        const totalEst = safeNum(totalEstPnlToRealize || lastKnownPnl?.totalEstPnlToRealize);
+        const effRealized = safeNum(realizedPnl || lastKnownPnl?.realizedPnl);
+        const derivedActiveEst = totalEst - effRealized;
+        if (totalEst !== 0 && derivedActiveEst !== 0) {
+          estPnl = derivedActiveEst;
+        }
+      }
     }
     if (maxRr === 0 && sessionActive && (isResuming || len > 0) && safeNum(lastKnownPnl?.maxRr) > 0) {
       maxRr = safeNum(lastKnownPnl?.maxRr);
@@ -131,7 +149,7 @@ const TradesView = () => {
       trueProjectedPnl: projected,
       peakRr: maxRr
     };
-  }, [activeTrades, effectiveTotalPnl, sessionActive, isResuming, storeActivePnl, lastKnownPnl, totalEstPnlToRealize]);
+  }, [activeTrades, effectiveTotalPnl, realizedPnl, sessionActive, isResuming, storeActivePnl, lastKnownPnl, totalEstPnlToRealize]);
 
   const selectedTrade = (activeTrades || []).find(t => t.id === selectedTradeId || t.symbol === selectedTradeId)
 
@@ -199,6 +217,7 @@ const TradesView = () => {
           valueLoading={coldUnhydrated}
           color={effectiveTotalRiskPct > config.max_total_risk_pct * 0.8 ? "text-amber" : "text-text"}
           subValue={`Cap: ${config.max_total_risk_pct || 5}% · SL: ${formatStopLossDescriptor(config).compactText}`}
+          subValueLoading={coldUnhydrated}
           tooltipText="Combined stop-loss risk across all active trades relative to account balance."
         />
         <StatCard
@@ -208,6 +227,7 @@ const TradesView = () => {
           valueLoading={coldUnhydrated}
           color="text-accent"
           subValue={`Exit: ${formatTakeProfitDescriptor(config).compactText}`}
+          subValueLoading={coldUnhydrated}
           tooltipText="Maximum Reward-to-Risk ratio achieved across currently open positions."
         />
         <StatCard
@@ -217,6 +237,7 @@ const TradesView = () => {
           valueLoading={coldUnhydrated}
           color="text-accent"
           subValue={`Max: ${config.max_open_trades || 5} Slots · ${activeTrades.length > 0 ? 'Active' : 'Standby'}`}
+          subValueLoading={coldUnhydrated}
           tooltipText={`Currently open trade slots: ${activeTrades.length} / ${config.max_open_trades || 5}`}
         />
       </div>
@@ -421,7 +442,9 @@ const TradesView = () => {
               </SectionLabel>
             </div>
 
-        {(!activeTrades || activeTrades.length === 0) ? (
+        {isEngineSwitching ? (
+          <ActiveTradesSkeleton count={2} />
+        ) : (!activeTrades || activeTrades.length === 0) ? (
           !initialStatusLoaded ? (
             <ActiveTradesSkeleton count={2} />
           ) : (

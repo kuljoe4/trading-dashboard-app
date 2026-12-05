@@ -782,9 +782,9 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
 AlertLogBar.displayName = 'AlertLogBar';
 
 export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false }) => {
-  const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isEcoMode, isSyncingOnResume, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs } = useTradingStore()
+  const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isEcoMode, isSyncingOnResume, isEngineSwitching, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs } = useTradingStore()
   const tradingMode = config.trading_mode || 'paper'
-  const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs
+  const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs || isEngineSwitching
 
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume
   const showResumingFeedback = propsResuming ?? (sessionActive && isResuming)

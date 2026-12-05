@@ -6,6 +6,7 @@ import { fmtUSD, pnlColor, pnlClass, safeNum } from '../lib/theme'
 import { getExpectancyStatus, getSharpeStatus, getSortinoStatus, getRrRecommendationStatus, calculatePerformanceMetrics } from '../lib/analytics'
 import { sessionAPI, presetsAPI } from '../api/client'
 import { useTradingStore, normalizeTrade } from '../store/trading'
+import { useSelectedEngine } from '../hooks/useSelectedEngine'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
 import {
   resolveAdaptiveHistoryTradeLimit,
@@ -2159,7 +2160,8 @@ SessionGroup.displayName = 'SessionGroup'
 const PAGE_SIZE = 10
 
 export const HistoryView = () => {
-  const { tradeHistory, tradeHistoryCounts, updateStats, sidebarCollapsed, sessionList, sessionListCounts, fetchSessions, analytics, lifetimeAnalytics, fetchLifetimeAnalytics, healthEnabled, historyLoading, sessionsLoading, analyticsLoading, fetchTradeHistory, isThrottled, wsStatus, config, updateConfig, sessionActive, strategyId, addAlert } = useTradingStore(state => ({
+  const selectedEngine = useSelectedEngine()
+  const { tradeHistory, tradeHistoryCounts, updateStats, sidebarCollapsed, sessionList, sessionListCounts, fetchSessions, analytics, lifetimeAnalytics, fetchLifetimeAnalytics, healthEnabled, historyLoading, sessionsLoading, analyticsLoading, isEngineSwitching, fetchTradeHistory, isThrottled, wsStatus, config, updateConfig, sessionActive, strategyId, addAlert } = useTradingStore(state => ({
     tradeHistory: state.tradeHistory,
     tradeHistoryCounts: state.tradeHistoryCounts,
     updateStats: state.updateStats,
@@ -2174,6 +2176,7 @@ export const HistoryView = () => {
     historyLoading: state.historyLoading,
     sessionsLoading: state.sessionsLoading,
     analyticsLoading: state.analyticsLoading,
+    isEngineSwitching: state.isEngineSwitching,
     fetchTradeHistory: state.fetchTradeHistory,
     isThrottled: state.isThrottled,
     wsStatus: state.wsStatus,
@@ -2225,7 +2228,17 @@ export const HistoryView = () => {
     }
   }, [sessionActive, strategyId, updateConfig, addAlert])
 
-  const [lifetimeMode, setLifetimeMode] = useState(() => localStorage.getItem('history_trade_mode') || 'paper')
+  const [lifetimeMode, setLifetimeMode] = useState(() => selectedEngine || localStorage.getItem('history_trade_mode') || 'paper')
+  const prevSelectedEngineRef = React.useRef(selectedEngine)
+  useEffect(() => {
+    if (selectedEngine && prevSelectedEngineRef.current !== selectedEngine) {
+      prevSelectedEngineRef.current = selectedEngine
+      setLifetimeMode(selectedEngine)
+      try {
+        localStorage.setItem('history_trade_mode', selectedEngine)
+      } catch (_) {}
+    }
+  }, [selectedEngine])
   const [promotionPresets, setPromotionPresets] = useState([])
   const [promotingLabel, setPromotingLabel] = useState(null)
   const [selectedPromotionEventId, setSelectedPromotionEventId] = useState(null)
@@ -3448,7 +3461,7 @@ export const HistoryView = () => {
               {/* High-level Micro-metrics summary */}
               {!analyticsExpanded && (
                 <div className="grid grid-cols-3 sm:flex items-center gap-3 sm:gap-6 w-full sm:w-auto sm:ml-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-border/20 min-h-[34px]">
-                  {(loading || analyticsLoading) && !currentAnalytics ? (
+                  {isEngineSwitching || ((loading || analyticsLoading) && !currentAnalytics) ? (
                     <>
                       <div className="flex flex-col gap-1" aria-label="Loading lifetime analytics">
                         <span className="text-[8px] text-dim font-black uppercase tracking-widest opacity-60">Net P&L</span>
@@ -3508,7 +3521,7 @@ export const HistoryView = () => {
           >
                 {/* 1. Stat Cards Grid (Static card headers stay visible; only dynamic values shimmer while analytics load) */}
                 {(() => {
-                  const isAnalyticsLoading = (loading || analyticsLoading) && !currentAnalytics;
+                  const isAnalyticsLoading = isEngineSwitching || ((loading || analyticsLoading) && !currentAnalytics);
                   return (
                 <>
                 <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 auto-rows-fr items-stretch gap-3 md:gap-4 gap-y-4">
@@ -4052,7 +4065,9 @@ export const HistoryView = () => {
             </div>
           </div>
 
-          {allSessionsWithTrades.length === 0 && orphans.length === 0 ? (
+          {isEngineSwitching ? (
+            <HistorySessionsSkeleton count={3} />
+          ) : allSessionsWithTrades.length === 0 && orphans.length === 0 ? (
             loading || historyLoading || sessionsLoading ? (
               <HistorySessionsSkeleton count={3} />
             ) : (

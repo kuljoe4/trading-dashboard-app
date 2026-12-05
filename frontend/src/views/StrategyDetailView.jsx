@@ -331,7 +331,7 @@ const entrySnapshotOpportunity = (trade) => {
 const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOpenScanner }) => {
   const {
     config, scannerResults, variantScannerResults, analytics, wsStatus, isSyncing,
-    isThrottled, isSyncingOnResume, sessionActive, pausedStrategies, sessionPaused,
+    isThrottled, isSyncingOnResume, isEngineSwitching, sessionActive, pausedStrategies, sessionPaused,
     activeTrades, tradeHistory, sessionTradeHistory, strategyId, logs, strategyGateStates, lastAuthoritativeUpdateTs,
     rawLastAuthoritativeUpdateTs, initialStatusLoaded, historyLoading,
     lastScanTs, gateState, gateReason, storeBalance, totalSessionPnl, lastKnownPnl, healthEnabled
@@ -344,6 +344,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     isSyncing: state.isSyncing,
     isThrottled: state.isThrottled,
     isSyncingOnResume: state.isSyncingOnResume,
+    isEngineSwitching: state.isEngineSwitching,
     sessionActive: state.sessionActive,
     pausedStrategies: state.pausedStrategies || [],
     sessionPaused: state.sessionPaused,
@@ -2487,7 +2488,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
       {/* Compact 4-Card KPI Strip */}
       {(() => {
-        const coldUnhydrated = !initialStatusLoaded && !rawLastAuthoritativeUpdateTs;
+        const coldUnhydrated = !initialStatusLoaded && !rawLastAuthoritativeUpdateTs || isEngineSwitching;
         const cachedVarPnl = lastKnownPnl?.variants?.[s?.strategy_label];
         const rawActivePnl = Number(s?.activePnl || 0);
         const liveTradesPnl = strategyActiveTrades.reduce((acc, t) => acc + (Number(t?.pnl) || 0), 0);

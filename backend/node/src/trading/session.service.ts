@@ -3469,6 +3469,29 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         })
       : undefined;
 
+    const effectiveActiveTrades = engineStatus.running
+      ? (engineStatus.activeTrades || [])
+      : activeTrades;
+    const effectiveBalance = engineStatus.running
+      ? (session.paperMode ? engineStatus.balance_paper : engineStatus.balance_live)
+      : session.balance;
+    const fallbackActivePnl = effectiveActiveTrades.reduce(
+      (sum: number, t: any) => sum + (Number(t?.pnl) || 0),
+      0,
+    );
+    const effectiveSlUsed = engineStatus.running
+      ? (Number(engineStatus.total_risk) || 0)
+      : effectiveActiveTrades.reduce(
+          (sum: number, t: any) => sum + (Number(t?.risk_usdt) || 0),
+          0,
+        );
+    const effectiveRiskPct = effectiveBalance > 0
+      ? (effectiveSlUsed / effectiveBalance) * 100
+      : 0;
+    const effectiveEstPnlToRealize = engineStatus.running
+      ? engineStatus.total_est_pnl_to_realize
+      : undefined;
+
     return {
       running: session.running,
       paused: engineStatus.paused,
@@ -3477,39 +3500,28 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       strategyId: session.id,
       paperMode: session.paperMode,
       tradingMode: session.tradingMode,
-      balance: engineStatus.running
-        ? session.paperMode
-          ? engineStatus.balance_paper
-          : engineStatus.balance_live
-        : session.balance,
+      balance: effectiveBalance,
       realizedPnl: engineStatus.running
         ? engineStatus.realized_pnl
         : session.totalPnl,
       activePnl: engineStatus.running
         ? engineStatus.active_pnl
-        : 0,
+        : fallbackActivePnl,
       totalPnl: engineStatus.running
         ? engineStatus.total_pnl
-        : session.totalPnl,
+        : (Number(session.totalPnl) || 0) + fallbackActivePnl,
       stats: engineStatus.running ? engineStatus.stats : undefined,
       variant_stats: engineStatus.running ? engineStatus.variant_stats : undefined,
       logLines: logs,
-      activeTrades: engineStatus.running
-        ? (engineStatus.activeTrades || [])
-        : activeTrades,
+      activeTrades: effectiveActiveTrades,
       scannerResults: engineStatus.scannerResults,
       variant_opportunities: engineStatus.variant_opportunities || engineStatus.variantScannerResults || [],
       activeWindows: engineStatus.activeWindows,
       gateState: engineStatus.gateState,
       scannerPaused: engineStatus.scannerPaused,
-      totalRiskPct: session.paperMode
-        ? engineStatus.balance_paper > 0
-          ? (engineStatus.total_risk / engineStatus.balance_paper) * 100
-          : 0
-        : engineStatus.balance_live > 0
-          ? (engineStatus.total_risk / engineStatus.balance_live) * 100
-          : 0,
-      totalSlUsed: engineStatus.total_risk,
+      totalRiskPct: effectiveRiskPct,
+      totalSlUsed: effectiveSlUsed,
+      totalEstPnlToRealize: effectiveEstPnlToRealize,
       apiStatus: engineStatus.apiStatus,
       lastUdsBalanceReason: engineStatus.lastUdsBalanceReason ?? null,
       lastUdsBalanceTs: engineStatus.lastUdsBalanceTs ?? null,

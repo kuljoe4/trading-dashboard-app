@@ -858,13 +858,14 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
             {(() => {
               const rawHitRate = s.entryCount > 0 ? ((s.hitCount || 0) / s.entryCount) * 100 : 0;
               const hitRate = Math.min(100, Math.max(0, rawHitRate));
-              const pfVal = stratMetrics ? stratMetrics.profitFactor : 0;
-              const sharpeVal = stratMetrics ? stratMetrics.sharpe : 0;
-              const sortinoVal = stratMetrics ? stratMetrics.sortino : 0;
+              const hasStratMetrics = Boolean(stratMetrics && (stratMetrics.count > 0 || stratMetrics.wins > 0 || stratMetrics.losses > 0));
+              const pfVal = hasStratMetrics ? stratMetrics.profitFactor : 0;
+              const sharpeVal = hasStratMetrics ? stratMetrics.sharpe : 0;
+              const sortinoVal = hasStratMetrics ? stratMetrics.sortino : 0;
 
-              const pfText = s.entryCount > 0 ? Number(pfVal).toFixed(2) : '---';
-              const sharpeText = s.entryCount > 0 ? Number(sharpeVal).toFixed(2) : '---';
-              const sortinoText = s.entryCount > 0 ? Number(sortinoVal).toFixed(2) : '---';
+              const pfText = s.entryCount > 0 && hasStratMetrics ? Number(pfVal).toFixed(2) : '---';
+              const sharpeText = s.entryCount > 0 && hasStratMetrics ? Number(sharpeVal).toFixed(2) : '---';
+              const sortinoText = s.entryCount > 0 && hasStratMetrics ? Number(sortinoVal).toFixed(2) : '---';
 
               if (isCompact) {
                 return (
@@ -1455,7 +1456,7 @@ export function DashboardView({ initialStrategy }) {
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume;
   const showResumingFeedback = sessionActive && isResuming;
   const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs;
-  const effectiveTotalPnl = (safeNum(totalPnl) === 0 && sessionActive && isResuming && safeNum(lastKnownPnl?.totalPnl) !== 0)
+  const effectiveTotalPnl = (safeNum(totalPnl) === 0 && sessionActive && (isResuming || (activeTrades || []).length > 0) && safeNum(lastKnownPnl?.totalPnl) !== 0)
     ? safeNum(lastKnownPnl?.totalPnl)
     : safeNum(totalPnl);
   const effectiveTotalRiskPct = (safeNum(totalRiskPct) === 0 && sessionActive && (isResuming || (activeTrades || []).length > 0) && safeNum(lastKnownPnl?.totalRiskPct) > 0)

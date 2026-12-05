@@ -782,8 +782,9 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
 AlertLogBar.displayName = 'AlertLogBar';
 
 export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false }) => {
-  const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isEcoMode, isSyncingOnResume, sessionActive } = useTradingStore()
+  const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isEcoMode, isSyncingOnResume, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs } = useTradingStore()
   const tradingMode = config.trading_mode || 'paper'
+  const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs
 
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume
   const showResumingFeedback = propsResuming ?? (sessionActive && isResuming)
@@ -881,32 +882,50 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
             <div className="flex items-center gap-2 sm:gap-3 font-mono text-[9.5px] sm:text-[10px] tabular-nums font-bold flex-nowrap overflow-x-auto no-scrollbar min-w-0 flex-1">
               <div className="flex items-center gap-1 text-dim shrink-0">
                 <span className="text-[8.5px] uppercase tracking-wider opacity-60 font-sans">BAL</span>
-                <span className="text-text font-black">${netBal.toFixed(2)}</span>
+                {coldUnhydrated ? (
+                  <span aria-hidden="true" className="inline-block h-2.5 w-14 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none" />
+                ) : (
+                  <span className="text-text font-black">${netBal.toFixed(2)}</span>
+                )}
               </div>
               <span className="text-border/40 select-none">|</span>
               <div className="flex items-center gap-1 shrink-0">
                 <span className="text-[8.5px] uppercase tracking-wider text-dim opacity-60 font-sans">PNL</span>
-                <span className={cn(
-                  "font-black",
-                  netPnlVal > 0 ? "text-green" : netPnlVal < 0 ? "text-red" : "text-text"
-                )}>
-                  {netPnlVal >= 0 ? '+' : ''}${netPnlVal.toFixed(2)} ({netPnlVal >= 0 ? '+' : ''}{pnlPct.toFixed(2)}%)
-                </span>
+                {coldUnhydrated ? (
+                  <span aria-hidden="true" className="inline-block h-2.5 w-16 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none" />
+                ) : (
+                  <span className={cn(
+                    "font-black",
+                    netPnlVal > 0 ? "text-green" : netPnlVal < 0 ? "text-red" : "text-text"
+                  )}>
+                    {netPnlVal >= 0 ? '+' : ''}${netPnlVal.toFixed(2)} ({netPnlVal >= 0 ? '+' : ''}{pnlPct.toFixed(2)}%)
+                  </span>
+                )}
               </div>
               <span className="text-border/40 select-none hidden xs:inline">|</span>
               <div className="flex items-center gap-1 shrink-0 hidden xs:flex">
                 <span className="text-[8.5px] uppercase tracking-wider text-dim opacity-60 font-sans">POS</span>
-                <span className="text-text font-black">{openPositions.length}/{maxOpen}</span>
-                {openPositions.length > 0 && (
-                  <span className={cn("text-[9px] font-black", activePnlSum >= 0 ? "text-green" : "text-red")}>
-                    ({activePnlSum >= 0 ? '+' : ''}${activePnlSum.toFixed(2)})
-                  </span>
+                {coldUnhydrated ? (
+                  <span aria-hidden="true" className="inline-block h-2.5 w-8 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none" />
+                ) : (
+                  <>
+                    <span className="text-text font-black">{openPositions.length}/{maxOpen}</span>
+                    {openPositions.length > 0 && (
+                      <span className={cn("text-[9px] font-black", activePnlSum >= 0 ? "text-green" : "text-red")}>
+                        ({activePnlSum >= 0 ? '+' : ''}${activePnlSum.toFixed(2)})
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
               <span className="text-border/40 select-none hidden sm:inline">|</span>
               <div className="flex items-center gap-1 shrink-0 hidden sm:flex">
                 <span className="text-[8.5px] uppercase tracking-wider text-dim opacity-60 font-sans">RISK</span>
-                <span className="text-text font-black">{liveRisk.toFixed(1)}%</span>
+                {coldUnhydrated ? (
+                  <span aria-hidden="true" className="inline-block h-2.5 w-8 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none" />
+                ) : (
+                  <span className="text-text font-black">{liveRisk.toFixed(1)}%</span>
+                )}
               </div>
               <span className="text-border/40 select-none hidden md:inline">|</span>
               <div className="flex items-center gap-1 shrink-0 hidden md:flex">

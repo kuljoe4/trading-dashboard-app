@@ -333,6 +333,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     config, scannerResults, variantScannerResults, analytics, wsStatus, isSyncing,
     isThrottled, isSyncingOnResume, sessionActive, pausedStrategies, sessionPaused,
     activeTrades, tradeHistory, sessionTradeHistory, strategyId, logs, strategyGateStates, lastAuthoritativeUpdateTs,
+    rawLastAuthoritativeUpdateTs, initialStatusLoaded, historyLoading,
     lastScanTs, gateState, gateReason, storeBalance, totalSessionPnl, lastKnownPnl, healthEnabled
   } = useTradingStore(state => ({
     config: state.config,
@@ -353,6 +354,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     logs: state.logs || [],
     strategyGateStates: state.strategyGateStates || {},
     lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs || Date.now(),
+    rawLastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs || 0,
+    initialStatusLoaded: state.initialStatusLoaded,
+    historyLoading: state.historyLoading,
     lastScanTs: state.lastScanTs,
     gateState: state.gateState || 'ACTIVE',
     gateReason: state.gateReason || 'OK',
@@ -2483,6 +2487,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
       {/* Compact 4-Card KPI Strip */}
       {(() => {
+        const coldUnhydrated = !initialStatusLoaded && !rawLastAuthoritativeUpdateTs;
         const cachedVarPnl = lastKnownPnl?.variants?.[s?.strategy_label];
         const rawActivePnl = Number(s?.activePnl || 0);
         const liveTradesPnl = strategyActiveTrades.reduce((acc, t) => acc + (Number(t?.pnl) || 0), 0);
@@ -2495,17 +2500,35 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         const effectiveTotalPnl = rawTotalPnl !== 0
           ? rawTotalPnl
           : (Number(cachedVarPnl?.totalPnl) || (stratPerformance.sumPnl + effectiveActivePnl));
-        const effectiveRealizedPnl = (effectiveTotalPnl - effectiveActivePnl);
+        const rawRealizedPnl = s?.realizedPnl !== undefined && s?.realizedPnl !== null
+          ? Number(s.realizedPnl)
+          : (effectiveTotalPnl - effectiveActivePnl);
+        const effectiveRealizedPnl = rawRealizedPnl !== 0
+          ? rawRealizedPnl
+          : (Number(cachedVarPnl?.realizedPnl) || (effectiveTotalPnl - effectiveActivePnl));
         const rawRiskPct = Number(s?.totalRiskPct || 0);
         const effectiveRiskPct = rawRiskPct > 0
           ? rawRiskPct
-          : ((showResumingFeedback || activeTradeCount > 0) ? (Number(lastKnownPnl?.totalRiskPct) || 0) : 0);
+          : ((showResumingFeedback || activeTradeCount > 0)
+              ? (Number(cachedVarPnl?.totalRiskPct) || Number(lastKnownPnl?.totalRiskPct) || 0)
+              : 0);
+        const expectedEntries = Math.max(Number(s?.entryCount || 0), Number(cachedVarPnl?.entryCount || 0));
+        const expectedHits = Math.max(Number(s?.hitCount || 0), Number(cachedVarPnl?.hitCount || 0));
+        const perfHistoryLoading = coldUnhydrated || (historyLoading && stratPerformance.total === 0 && (expectedEntries > 0 || !initialStatusLoaded));
+        const displayTotalTrades = stratPerformance.total > 0 ? stratPerformance.total : expectedEntries;
+        const displayWins = stratPerformance.total > 0 ? stratPerformance.wins : expectedHits;
+        const displayLosses = stratPerformance.total > 0 ? stratPerformance.losses : Math.max(0, expectedEntries - expectedHits);
+        const displayHitRate = stratPerformance.total > 0
+          ? stratPerformance.hitRate
+          : (expectedEntries > 0 ? Math.min(100, Math.max(0, (expectedHits / expectedEntries) * 100)) : 0);
         return (
       <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-2 sm:gap-2.5 mb-2.5 sm:mb-3">
         <StatCard
           compact
           label="Active P&L"
           value={fmtUSD(effectiveActivePnl)}
+          valueLoading={coldUnhydrated}
+          subValueLoading={coldUnhydrated}
           color={pnlClass(effectiveActivePnl)}
           subValue={`Session: ${fmtUSD(effectiveTotalPnl)} · Realized: ${fmtUSD(effectiveRealizedPnl)}`}
           tooltipText="Unrealized P&L on active positions, total Session Return (realized + unrealized), and cumulative realized strategy P&L."
@@ -2514,6 +2537,8 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           compact
           label="Exposure & Slots"
           value={`${Number(effectiveRiskPct || 0).toFixed(1)}% / ${strategyConfig.max_total_risk_pct || 5}%`}
+          valueLoading={coldUnhydrated}
+          subValueLoading={coldUnhydrated}
           color={effectiveRiskPct > (strategyConfig.max_total_risk_pct || 5) * 0.8 ? "text-amber" : "text-text"}
           subValue={`${activeTradeCount}/${strategyConfig.max_open_trades || 3} Open · $${riskPerTradeUsdt.toFixed(0)}/tr`}
           tooltipText="Total active risk exposure against portfolio cap, open trade slots, and configured risk per trade."
@@ -2521,15 +2546,18 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         <StatCard
           compact
           label="Win Rate"
-          value={`${stratPerformance.hitRate.toFixed(1)}%`}
-          color={stratPerformance.hitRate >= stratPerformance.recommendedWr ? "text-green" : "text-amber"}
-          subValue={`${stratPerformance.wins}W/${stratPerformance.losses}L · Target ≥${stratPerformance.recommendedWr}%`}
-          tooltipText={`Strategy Win Rate (${stratPerformance.total} trades). Breakeven >= ${stratPerformance.breakevenWr}% at ${stratPerformance.targetRr}R, Recommended >= ${stratPerformance.recommendedWr}%.`}
+          value={`${displayHitRate.toFixed(1)}%`}
+          valueLoading={perfHistoryLoading}
+          subValueLoading={perfHistoryLoading}
+          color={displayHitRate >= stratPerformance.recommendedWr ? "text-green" : "text-amber"}
+          subValue={`${displayWins}W/${displayLosses}L · Target ≥${stratPerformance.recommendedWr}%`}
+          tooltipText={`Strategy Win Rate (${displayTotalTrades} trades). Breakeven >= ${stratPerformance.breakevenWr}% at ${stratPerformance.targetRr}R, Recommended >= ${stratPerformance.recommendedWr}%.`}
         />
         <StatCard
           compact
           label="Profit Factor"
           value={stratPerformance.total > 0 ? stratPerformance.profitFactor.toFixed(2) : '---'}
+          valueLoading={perfHistoryLoading}
           color={stratPerformance.profitFactor >= 1.5 ? "text-green" : stratPerformance.profitFactor >= 1.0 ? "text-amber" : "text-text"}
           subValue="Target ≥ 1.50"
           tooltipText="Profit Factor (Gross Wins / Gross Losses). Recommended: > 1.00 (Profitable), >= 1.50 (Solid), >= 2.00 (Excellent)."

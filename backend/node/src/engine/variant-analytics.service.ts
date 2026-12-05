@@ -77,6 +77,8 @@ export class VariantAnalyticsService {
 
       variantStats[label] = {
         totalPnl: roundEight(cPnl + aPnl),
+        realizedPnl: roundEight(cPnl),
+        activePnl: roundEight(aPnl),
         entryCount: cCount + aCount,
         hitCount: cHits + aHits,
         totalRiskPct: roundTo(aRisk * balanceRatio, 2),

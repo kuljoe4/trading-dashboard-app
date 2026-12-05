@@ -94,7 +94,7 @@ const TradesView = () => {
   const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs
 
   // BOLT OPTIMIZATION: Combine active trade calculations into a single-pass loop-fused useMemo
-  const effectiveTotalPnl = (safeNum(totalPnl) === 0 && sessionActive && isResuming && safeNum(lastKnownPnl?.totalPnl) !== 0)
+  const effectiveTotalPnl = (safeNum(totalPnl) === 0 && sessionActive && (isResuming || (activeTrades || []).length > 0) && safeNum(lastKnownPnl?.totalPnl) !== 0)
     ? safeNum(lastKnownPnl?.totalPnl)
     : safeNum(totalPnl);
 

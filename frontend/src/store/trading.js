@@ -342,12 +342,22 @@ export const reconcileLastKnownPnl = ({
   const nextSlUsed = openCleared ? 0 : resolveNonZeroMetric(totalSlUsed, toNumber(prev.totalSlUsed, 0), holdZero);
   const nextEstPnl = openCleared ? 0 : resolveNonZeroMetric(totalEstPnlToRealize, toNumber(prev.totalEstPnlToRealize, 0), holdZero);
 
+  const openActiveByLabel = {};
+  const openRiskByLabel = {};
+  for (let i = 0; i < openList.length; i++) {
+    const t = openList[i];
+    if (!t || (t.status && t.status !== 'OPEN')) continue;
+    const lbl = t.strategy_label || 'Momentum Strategy';
+    openActiveByLabel[lbl] = (openActiveByLabel[lbl] || 0) + toNumber(t.pnl, 0);
+    openRiskByLabel[lbl] = (openRiskByLabel[lbl] || 0) + toNumber(t.risk_usdt, 0);
+  }
+
   const nextVariants = { ...(prev.variants && typeof prev.variants === 'object' ? prev.variants : {}) };
   if (variantStats && typeof variantStats === 'object') {
     for (const [label, v] of Object.entries(variantStats)) {
       if (!v || typeof v !== 'object') continue;
       const pv = nextVariants[label] || {};
-      const vActiveRaw = v.activePnl ?? v.unrealizedPnl;
+      const vActiveRaw = v.activePnl ?? v.unrealizedPnl ?? (openActiveByLabel[label] !== undefined ? openActiveByLabel[label] : undefined);
       const vTotal = resolveNonZeroMetric(v.totalPnl, toNumber(pv.totalPnl, 0), holdZero);
       const vActive = stopped
         ? 0
@@ -365,6 +375,7 @@ export const reconcileLastKnownPnl = ({
         activePnl: vActive,
         realizedPnl: vRealized,
         totalPnl: vTotal,
+        totalRiskPct: openCleared ? 0 : resolveNonZeroMetric(v.totalRiskPct, toNumber(pv.totalRiskPct, 0), holdZero),
         returnPct: resolveNonZeroMetric(v.returnPct, toNumber(pv.returnPct, 0), holdZero),
         entryCount: v.entryCount !== undefined ? (holdZero ? Math.max(toNumber(v.entryCount, 0), toNumber(pv.entryCount, 0)) : toNumber(v.entryCount, 0)) : toNumber(pv.entryCount, 0),
         hitCount: v.hitCount !== undefined ? (holdZero ? Math.max(toNumber(v.hitCount, 0), toNumber(pv.hitCount, 0)) : toNumber(v.hitCount, 0)) : toNumber(pv.hitCount, 0),
@@ -613,33 +624,43 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
     const exit_ts_ms = exit_ts ? new Date(exit_ts).getTime() : (createdAt ? new Date(createdAt).getTime() : 0);
     const entry_ts_ms = entry_ts ? new Date(entry_ts).getTime() : (createdAt ? new Date(createdAt).getTime() : 0);
 
+    const unpricedIncoming = !isTerminal && isTradeUnpricedZero(t) && toNumber(p.pnl, 0) !== 0;
+    const holdTradeMetrics = isMetricResuming || unpricedIncoming;
+
     const rawPnl = t.pnl !== undefined ? toNumber(t.pnl) : p.pnl;
-    const pnl = resolveNonZeroMetric(rawPnl, p.pnl, isMetricResuming);
+    const pnl = resolveNonZeroMetric(rawPnl, p.pnl, holdTradeMetrics);
+
+    const rawPnlPct = t.pnl_pct != null ? toNumber(t.pnl_pct) : (p.pnl_pct != null ? toNumber(p.pnl_pct) : calculatedPnlPct);
+    const pnl_pct = resolveNonZeroMetric(rawPnlPct, toNumber(p.pnl_pct, 0), holdTradeMetrics);
 
     const rawRr = t.rr !== undefined ? toNumber(t.rr) : p.rr;
-    const rr = resolveNonZeroMetric(rawRr, p.rr, isMetricResuming);
+    const rr = resolveNonZeroMetric(rawRr, p.rr, holdTradeMetrics);
 
     const rawMaxRr = (t.max_rr !== undefined && t.max_rr !== null) ? toNumber(t.max_rr) : (t.max_rr_achieved !== undefined ? toNumber(t.max_rr_achieved) : p.max_rr);
-    const max_rr = resolveNonZeroMetric(rawMaxRr, p.max_rr, isMetricResuming);
+    const max_rr = resolveNonZeroMetric(rawMaxRr, p.max_rr, holdTradeMetrics);
 
     const rawMaxRrAchieved = (t.max_rr_achieved !== undefined && t.max_rr_achieved !== null) ? toNumber(t.max_rr_achieved) : (t.max_rr !== undefined ? toNumber(t.max_rr) : p.max_rr_achieved);
-    const max_rr_achieved = resolveNonZeroMetric(rawMaxRrAchieved, p.max_rr_achieved, isMetricResuming);
+    const max_rr_achieved = resolveNonZeroMetric(rawMaxRrAchieved, p.max_rr_achieved, holdTradeMetrics);
 
     const rawEstPnl = t.est_pnl_to_realize !== undefined ? toNumber(t.est_pnl_to_realize) : p.est_pnl_to_realize;
-    const est_pnl_to_realize = resolveNonZeroMetric(rawEstPnl, p.est_pnl_to_realize, isMetricResuming);
+    const est_pnl_to_realize = resolveNonZeroMetric(rawEstPnl, p.est_pnl_to_realize, holdTradeMetrics);
 
     const rawExitRr = t.exit_rr != null ? toNumber(t.exit_rr) : p.exit_rr;
-    const exit_rr = resolveNonZeroMetric(rawExitRr, p.exit_rr, isMetricResuming);
+    const exit_rr = resolveNonZeroMetric(rawExitRr, p.exit_rr, holdTradeMetrics);
 
     const rawMinRr = t.min_rr_achieved != null ? toNumber(t.min_rr_achieved) : p.min_rr_achieved;
-    const min_rr_achieved = resolveNonZeroMetric(rawMinRr, p.min_rr_achieved, isMetricResuming);
+    const min_rr_achieved = resolveNonZeroMetric(rawMinRr, p.min_rr_achieved, holdTradeMetrics);
+
+    const resolvedCurrentPrice = (holdTradeMetrics && unpricedIncoming && toNumber(p.current_price, 0) > 0)
+      ? toNumber(p.current_price, 0)
+      : (t.current_price != null ? toNumber(t.current_price) : p.current_price);
 
     return {
       ...p, ...t,
       pnl,
-      pnl_pct: t.pnl_pct != null ? toNumber(t.pnl_pct) : (p.pnl_pct != null ? toNumber(p.pnl_pct) : calculatedPnlPct),
+      pnl_pct,
       rr,
-      current_price: t.current_price != null ? toNumber(t.current_price) : p.current_price,
+      current_price: resolvedCurrentPrice,
       sl_price: t.sl_price != null ? toNumber(t.sl_price) : p.sl_price,
       current_sl: t.current_sl != null ? toNumber(t.current_sl) : (t.sl_price != null ? toNumber(t.sl_price) : p.current_sl),
       max_rr,
@@ -689,23 +710,30 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
   const exit_ts_ms = exit_ts ? new Date(exit_ts).getTime() : (createdAt ? new Date(createdAt).getTime() : 0);
   const entry_ts_ms = entry_ts ? new Date(entry_ts).getTime() : (createdAt ? new Date(createdAt).getTime() : 0);
 
+  const unpricedIncoming = !isTerminal && isTradeUnpricedZero(t) && toNumber(p.pnl, 0) !== 0;
+  const holdTradeMetrics = isMetricResuming || unpricedIncoming;
+  const resolvedCp = (holdTradeMetrics && unpricedIncoming && toNumber(p.current_price, 0) > 0)
+    ? toNumber(p.current_price, 0)
+    : cp;
+  const resolvedPnlPct = resolveNonZeroMetric(pnlPct, toNumber(p.pnl_pct, 0), holdTradeMetrics);
+
   const rawPnl = t.pnl != null ? toNumber(t.pnl) : p.pnl ?? 0;
-  const pnl = resolveNonZeroMetric(rawPnl, p.pnl ?? 0, isMetricResuming);
+  const pnl = resolveNonZeroMetric(rawPnl, p.pnl ?? 0, holdTradeMetrics);
 
   const rawRr = t.rr != null ? toNumber(t.rr) : p.rr ?? 0;
-  const rr = resolveNonZeroMetric(rawRr, p.rr ?? 0, isMetricResuming);
+  const rr = resolveNonZeroMetric(rawRr, p.rr ?? 0, holdTradeMetrics);
 
   const maxRrVal = toNumber(t.max_rr ?? t.max_rr_achieved ?? p.max_rr ?? p.max_rr_achieved ?? 0);
-  const max_rr = resolveNonZeroMetric(maxRrVal, p.max_rr ?? p.max_rr_achieved ?? 0, isMetricResuming);
+  const max_rr = resolveNonZeroMetric(maxRrVal, p.max_rr ?? p.max_rr_achieved ?? 0, holdTradeMetrics);
 
   const rawEstPnl = t.est_pnl_to_realize != null ? toNumber(t.est_pnl_to_realize) : p.est_pnl_to_realize ?? 0;
-  const est_pnl_to_realize = resolveNonZeroMetric(rawEstPnl, p.est_pnl_to_realize ?? 0, isMetricResuming);
+  const est_pnl_to_realize = resolveNonZeroMetric(rawEstPnl, p.est_pnl_to_realize ?? 0, holdTradeMetrics);
 
   const rawExitRr = t.exit_rr != null ? toNumber(t.exit_rr) : p.exit_rr ?? 0;
-  const exit_rr = resolveNonZeroMetric(rawExitRr, p.exit_rr ?? 0, isMetricResuming);
+  const exit_rr = resolveNonZeroMetric(rawExitRr, p.exit_rr ?? 0, holdTradeMetrics);
 
   const rawMinRr = t.min_rr_achieved != null ? toNumber(t.min_rr_achieved) : p.min_rr_achieved ?? 0;
-  const min_rr_achieved = resolveNonZeroMetric(rawMinRr, p.min_rr_achieved ?? 0, isMetricResuming);
+  const min_rr_achieved = resolveNonZeroMetric(rawMinRr, p.min_rr_achieved ?? 0, holdTradeMetrics);
 
   const rawTradingMode = t.trading_mode ?? t.tradingMode ?? p.trading_mode ?? p.tradingMode;
   const resolvedPaperMode = t.paper_mode ?? t.paperMode ?? p.paper_mode ?? p.paperMode ?? (rawTradingMode ? rawTradingMode === 'paper' : true);
@@ -717,13 +745,13 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
     strategy_label: t.strategy_label ?? p.strategy_label ?? 'Momentum Strategy',
     direction: (t.direction ?? t.side ?? p.direction ?? '').toString().toUpperCase(),
     entry_price: ep,
-    current_price: cp,
+    current_price: resolvedCp,
     sl_price: toNumber(t.sl_price ?? t.current_sl ?? t.sl ?? t.initial_sl ?? p.sl_price),
     current_sl: toNumber(t.current_sl ?? t.sl_price ?? t.sl ?? t.initial_sl ?? p.current_sl ?? p.sl_price),
     initial_sl: toNumber(t.initial_sl ?? t.sl_price ?? t.sl ?? p.initial_sl),
     tp_price: t.tp_price == null && t.tp == null ? p.tp_price ?? null : toNumber(t.tp_price ?? t.tp),
     pnl,
-    pnl_pct: pnlPct,
+    pnl_pct: resolvedPnlPct,
     rr,
     max_rr,
     est_pnl_to_realize,
@@ -1368,6 +1396,24 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               paper_mode: mode === 'paper',
             });
           }
+          base.lastKnownPnl = reconcileLastKnownPnl({
+            prevCache: base.lastKnownPnl,
+            sessionId: sid,
+            sessionActive: running,
+            stopped: !running,
+            activeTrades: base.activeTrades,
+            variantStats: base.variantStats,
+            totalPnl: base.totalPnl,
+            realizedPnl: base.realizedPnl,
+            activePnl: base.activePnl,
+            entryCount: base.entryCount,
+            hitCount: base.hitCount,
+            totalRiskPct: base.totalRiskPct,
+            totalSlUsed: base.totalSlUsed,
+            totalEstPnlToRealize: base.totalEstPnlToRealize,
+            holdZero: false,
+            isAuthoritativeTradeList: true,
+          });
           base.initialStatusLoaded = true;
           base.isSyncingOnResume = false;
           base.lastAuthoritativeUpdateTs = Date.now();
@@ -1472,6 +1518,10 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     const cachedSnap = engineSnapshots[targetMode];
     const hasWarmCache = Boolean(cachedSnap && cachedSnap.initialStatusLoaded);
     const nextSnap = cachedSnap ? { ...cachedSnap } : buildBaseEngineSnapshot(targetMode);
+    const prewarmAge = cachedSnap?._prewarmedTs ? (Date.now() - cachedSnap._prewarmedTs) : Infinity;
+    const needsFreshDetailFetch = !hasWarmCache || prewarmAge > 2000;
+    const hasHistoryInSnap = Array.isArray(nextSnap.tradeHistory) && nextSnap.tradeHistory.length > 0;
+    const hasSessionsInSnap = Array.isArray(nextSnap.sessionList) && nextSnap.sessionList.length > 0;
 
     set({
       ...nextSnap,
@@ -1479,19 +1529,20 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       wsStatus: 'offline',
       wsError: null,
       apiError: null,
-      isSyncing: false,
+      isSyncing: !hasWarmCache,
+      isSyncingOnResume: Boolean(nextSnap.sessionActive && needsFreshDetailFetch),
+      ...(nextSnap.sessionActive && needsFreshDetailFetch ? { _lastFocusChangeTs: Date.now() } : {}),
       configSyncing: false,
-      sessionsLoading: false,
-      historyLoading: false,
-      analyticsLoading: false,
+      sessionsLoading: needsFreshDetailFetch && !hasSessionsInSnap,
+      historyLoading: needsFreshDetailFetch && !hasHistoryInSnap,
+      analyticsLoading: needsFreshDetailFetch && !nextSnap.analytics,
     });
 
     // 8. Reconcile freshly in background without blocking the first paint frame
-    const prewarmAge = cachedSnap?._prewarmedTs ? (Date.now() - cachedSnap._prewarmedTs) : Infinity;
     if (nextSnap.sessionActive) {
       get().connectWS();
     }
-    if (!hasWarmCache || prewarmAge > 2000) {
+    if (needsFreshDetailFetch) {
       get().sync(0, { forceDetails: true });
       get().fetchSessions();
       get().fetchAnalytics();
@@ -2827,10 +2878,18 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       });
       if (get().isThrottled) {
         ws.send(JSON.stringify({ type: 'set_active', active: false }));
+      } else if (sessionActive) {
+        // Arm resume barrier on reconnect so any partial/unpriced tick frames arriving before the
+        // authoritative status snapshot are dropped cleanly instead of flashing zeroed metrics.
+        const resumeSeq = resumeBarrier.beginResume(Date.now());
+        ws.send(JSON.stringify({ type: 'set_active', active: true, resync: true, resumeSeq }));
       } else {
-        // Backend already sends an authoritative initial `status` snapshot on connection;
-        // avoid sending a duplicate `set_active: true` snapshot race on connect.
         ws.send(JSON.stringify({ type: 'set_active', active: true }));
+      }
+      // Re-apply active view focus subscriptions after reconnect so focused views stay synced
+      const subs = get()._subscriptions;
+      if (!get().isThrottled && subs && (subs.trades.size > 0 || subs.strategies.size > 0 || subs.scannerSymbols.size > 0)) {
+        get()._syncFocusToBackend();
       }
 
       // SRE: Optimize resume overhead. Avoid heavy multi-endpoint REST bursts on every quick tab resume.
@@ -3013,6 +3072,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           isAuthoritativeTradeList: isAuthoritativeEmptyHeartbeat || (Boolean(d._heartbeat) && !hasTargetedFocus),
         });
 
+        const isControlOnlyTick =
+          !Array.isArray(d.trades) &&
+          d.balance === undefined &&
+          nextPnl === undefined &&
+          incomingActiveTick === undefined &&
+          d.variant_stats === undefined;
+
         return {
           lastAuthoritativeUpdateTs: nowTs,
           balance: resolveNonZeroMetric(d.balance, st.balance, guardZero),
@@ -3025,12 +3091,16 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           totalEstPnlToRealize: nextTotalEstPnlToRealize,
           entryCount: nextEntryCount, hitCount: nextHitCount, activeTrades: nt, variantStats: nextVariantStats, activeWindows: d.activeWindows || st.activeWindows, gateState: d.gateState ?? st.gateState, nextSlotTs: d.nextSlotTs ?? st.nextSlotTs, hibernating: d.hibernating ?? st.hibernating, hibernationMode: d.hibernation_mode ?? st.hibernationMode, isAdaptiveTightened: d.isAdaptiveTightened ?? st.isAdaptiveTightened, agreementRequired: d.agreementRequired ?? st.agreementRequired, tradfiAgreementRequired: d.tradfiAgreementRequired ?? st.tradfiAgreementRequired, gateReason: d.reason || st.gateReason, sessionPaused: d.paused ?? st.sessionPaused, pausedStrategies: d.paused_strategies ?? st.pausedStrategies ?? [], strategyGateStates: d.strategy_gate_states ?? st.strategyGateStates ?? {}, scannerPaused: d.scannerPaused ?? st.scannerPaused, lastScanTs: d.last_scan_ts ?? st.lastScanTs, nextScanTs: d.next_scan_ts ?? st.nextScanTs, scanIntervalMs: d.scan_interval_ms ?? st.scanIntervalMs, rateLimit: d.rateLimit || st.rateLimit, rateLimitLastSync: d.rateLimit ? new Date().toISOString() : st.rateLimitLastSync, monitoring: d.monitoring || st.monitoring, isEcoMode: d.isEcoMode ?? st.isEcoMode, analytics: d.analytics || st.analytics,
           config: nextConfig,
-          tradesInPeriod: d.tradesInPeriod, maxTradesPeriod: d.maxTradesPeriod, tradesIn24h: d.tradesIn24h, maxTrades24h: d.maxTrades24h,
-          effectivePeriodMs: d.effectivePeriodMs, jitterFactor: d.jitterFactor,
+          tradesInPeriod: d.tradesInPeriod ?? st.tradesInPeriod,
+          maxTradesPeriod: d.maxTradesPeriod ?? st.maxTradesPeriod,
+          tradesIn24h: d.tradesIn24h ?? st.tradesIn24h,
+          maxTrades24h: d.maxTrades24h ?? st.maxTrades24h,
+          effectivePeriodMs: d.effectivePeriodMs ?? st.effectivePeriodMs,
+          jitterFactor: d.jitterFactor ?? st.jitterFactor,
           apiStatus: d.apiStatus || st.apiStatus,
           lastUdsBalanceReason: d.lastUdsBalanceReason ?? st.lastUdsBalanceReason,
           lastUdsBalanceTs: d.lastUdsBalanceTs ?? st.lastUdsBalanceTs,
-          isSyncingOnResume: isUnpricedResumeTick
+          isSyncingOnResume: isControlOnlyTick ? st.isSyncingOnResume : isUnpricedResumeTick
         };
       });
     };
@@ -3361,13 +3431,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             config: nextConfig,
             lastUdsBalanceReason: d.lastUdsBalanceReason ?? extractUdsBalanceFromLogs(nextLogs, st.lastUdsBalanceReason, st.lastUdsBalanceTs).reason,
             lastUdsBalanceTs: d.lastUdsBalanceTs ?? extractUdsBalanceFromLogs(nextLogs, st.lastUdsBalanceReason, st.lastUdsBalanceTs).ts,
-            tradesInPeriod: d.tradesInPeriod,
-            maxTradesPeriod: d.maxTradesPeriod,
-            tradesIn24h: d.tradesIn24h,
-            maxTrades24h: d.maxTrades24h,
-            effectivePeriodMs: d.effectivePeriodMs,
-            jitterFactor: d.jitterFactor,
+            tradesInPeriod: d.tradesInPeriod ?? st.tradesInPeriod,
+            maxTradesPeriod: d.maxTradesPeriod ?? st.maxTradesPeriod,
+            tradesIn24h: d.tradesIn24h ?? st.tradesIn24h,
+            maxTrades24h: d.maxTrades24h ?? st.maxTrades24h,
+            effectivePeriodMs: d.effectivePeriodMs ?? st.effectivePeriodMs,
+            jitterFactor: d.jitterFactor ?? st.jitterFactor,
             apiStatus: d.apiStatus || st.apiStatus,
+            initialStatusLoaded: true,
             isSyncingOnResume: rawIncomingUnpriced
           };
         });

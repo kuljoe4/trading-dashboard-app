@@ -237,3 +237,61 @@ test('Analytics, SL Sensitivity, Adaptive Risk, and History views enforce mobile
   assert.match(historySrc, /grid-cols-2 sm:grid-cols-4 lg:grid-cols-7/);
   assert.match(historySrc, /min-w-\[38px\] min-h-\[38px\]/);
 });
+
+test('Zero-reset immunity: backend emits activePnl/realizedPnl on variant_stats and live-priced session snapshots', () => {
+  const variantSrc = readRepoFile('backend/node/src/engine/variant-analytics.service.ts');
+  assert.match(variantSrc, /realizedPnl:\s*roundEight\(cPnl\)/);
+  assert.match(variantSrc, /activePnl:\s*roundEight\(aPnl\)/);
+
+  const broadcasterSrc = readRepoFile('backend/node/src/engine/engine-broadcaster.service.ts');
+  assert.match(broadcasterSrc, /realizedPnl:\s*roundEight\(cPnl\)/);
+  assert.match(broadcasterSrc, /activePnl:\s*roundEight\(a\.pnl\)/);
+
+  const tsSrc = readRepoFile('backend/node/src/engine/trading_session.service.ts');
+  assert.match(tsSrc, /broadcastSnapshot[\s\S]*tickerCache[\s\S]*serializeTrade\(t, this\.config!, livePrice\)/);
+  assert.match(tsSrc, /totalEstPnlToRealize,/);
+
+  const sessionSvcSrc = readRepoFile('backend/node/src/trading/session.service.ts');
+  assert.match(sessionSvcSrc, /totalEstPnlToRealize:\s*effectiveEstPnlToRealize/);
+  assert.match(sessionSvcSrc, /fallbackActivePnl/);
+});
+
+test('Zero-reset immunity: store seals reconnect barrier, unpriced trade fields, partial ticks, and atomic engine switch loading', () => {
+  const storeSrc = readRepoFile('frontend/src/store/trading.js');
+  // 1. ws.onopen arms resume barrier with resync + resumeSeq and re-syncs active focus subscriptions
+  assert.match(storeSrc, /resumeBarrier\.beginResume\(Date\.now\(\)\)[\s\S]*type:\s*'set_active',\s*active:\s*true,\s*resync:\s*true,\s*resumeSeq/);
+  assert.match(storeSrc, /_syncFocusToBackend\(\)/);
+  // 2. normalizeTrade holds current_price and pnl_pct when incoming trade is unpriced zero
+  assert.match(storeSrc, /const unpricedIncoming = !isTerminal && isTradeUnpricedZero\(t\) && toNumber\(p\.pnl, 0\) !== 0/);
+  assert.match(storeSrc, /const resolvedCurrentPrice = \(holdTradeMetrics && unpricedIncoming/);
+  // 3. switchEngine atomically sets loading flags when switching without warm cache
+  assert.match(storeSrc, /historyLoading:\s*needsFreshDetailFetch && !hasHistoryInSnap/);
+  assert.match(storeSrc, /sessionsLoading:\s*needsFreshDetailFetch && !hasSessionsInSnap/);
+  assert.match(storeSrc, /isSyncingOnResume:\s*Boolean\(nextSnap\.sessionActive && needsFreshDetailFetch\)/);
+  // 4. applyTickPayload guards control-only ticks and never overwrites temporal risk metrics with undefined
+  assert.match(storeSrc, /const isControlOnlyTick =/);
+  assert.match(storeSrc, /tradesInPeriod:\s*d\.tradesInPeriod \?\? st\.tradesInPeriod/);
+  assert.match(storeSrc, /isSyncingOnResume:\s*isControlOnlyTick \? st\.isSyncingOnResume : isUnpricedResumeTick/);
+  // 5. reconcileLastKnownPnl derives variant activePnl from open trades and preserves totalRiskPct
+  assert.match(storeSrc, /openActiveByLabel\[lbl\]/);
+  assert.match(storeSrc, /totalRiskPct:\s*openCleared \? 0 : resolveNonZeroMetric/);
+});
+
+test('Zero-reset immunity: ViewHeader, StrategyDetailView, DashboardView, and TradesView never flash default zeros while loading', () => {
+  const primitivesSrc = readRepoFile('frontend/src/components/ui/primitives.jsx');
+  assert.match(primitivesSrc, /const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs/);
+
+  const detailSrc = readRepoFile('frontend/src/views/StrategyDetailView.jsx');
+  assert.match(detailSrc, /const coldUnhydrated = !initialStatusLoaded && !rawLastAuthoritativeUpdateTs/);
+  assert.match(detailSrc, /const perfHistoryLoading = coldUnhydrated \|\| \(historyLoading && stratPerformance\.total === 0/);
+  assert.match(detailSrc, /valueLoading=\{perfHistoryLoading\}/);
+  assert.match(detailSrc, /valueLoading=\{coldUnhydrated\}/);
+
+  const dashSrc = readRepoFile('frontend/src/views/DashboardView.jsx');
+  assert.match(dashSrc, /const hasStratMetrics = Boolean\(stratMetrics && \(stratMetrics\.count > 0 \|\| stratMetrics\.wins > 0 \|\| stratMetrics\.losses > 0\)\)/);
+  assert.match(dashSrc, /const pfText = s\.entryCount > 0 && hasStratMetrics \? Number\(pfVal\)\.toFixed\(2\) : '---'/);
+
+  const tradesSrc = readRepoFile('frontend/src/views/TradesView.jsx');
+  assert.match(tradesSrc, /\(isResuming \|\| \(activeTrades \|\| \[\]\)\.length > 0\) && safeNum\(lastKnownPnl\?\.totalPnl\) !== 0/);
+});
+

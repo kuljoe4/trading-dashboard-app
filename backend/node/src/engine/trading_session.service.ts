@@ -1641,7 +1641,12 @@ export class TradingSessionService implements OnApplicationShutdown {
     }
     const serializedActiveTrades = this.positionTracker
       .activeList()
-      .map((t) => this.engineBroadcaster.serializeTrade(t, this.config!));
+      .map((t) => {
+        const livePrice = (typeof (this.tickerCache as any)?.getPrice === 'function'
+          ? (this.tickerCache as any).getPrice(t.symbol)
+          : undefined) ?? (t as any).last_price ?? (t as any).mark_price ?? undefined;
+        return this.engineBroadcaster.serializeTrade(t, this.config!, livePrice);
+      });
     const activePnl = serializedActiveTrades.reduce(
       (sum: number, t: any) => sum + (Number(t?.pnl) || 0),
       0,
@@ -1649,6 +1654,13 @@ export class TradingSessionService implements OnApplicationShutdown {
     const realizedPnl = roundEight(this.sessionState.stats?.totalPnl ?? 0);
     const totalPnl = roundEight(realizedPnl + activePnl);
     const balance = this.getBalance();
+    const totalSlUsed = roundEight(this.positionTracker.totalRisk());
+    const totalRiskPct = balance > 0 ? roundEight((totalSlUsed / balance) * 100) : 0;
+    const activeEstPnl = serializedActiveTrades.reduce(
+      (sum: number, t: any) => sum + (Number(t?.est_pnl_to_realize) || 0),
+      0,
+    );
+    const totalEstPnlToRealize = roundEight(realizedPnl + activeEstPnl);
     const strategyConfigs = this.getStrategyConfigs();
 
     this.broadcast("session", {
@@ -1669,6 +1681,10 @@ export class TradingSessionService implements OnApplicationShutdown {
       realized_pnl: roundEight(realizedPnl),
       active_pnl: roundEight(activePnl),
       total_pnl: totalPnl,
+      totalRiskPct,
+      totalSlUsed,
+      totalEstPnlToRealize,
+      total_est_pnl_to_realize: totalEstPnlToRealize,
       stats: this.sessionState.stats,
       variant_stats: strategyConfigs.length > 0
         ? this.variantAnalytics.calculateVariantStats(
@@ -1941,6 +1957,12 @@ export class TradingSessionService implements OnApplicationShutdown {
     const realizedPnl = roundEight(this.sessionState.stats.totalPnl || 0);
     const totalPnl = roundEight(realizedPnl + activePnl);
 
+    const activeEstPnl = serializedActiveTrades.reduce(
+      (sum: number, t: any) => sum + (Number(t?.est_pnl_to_realize) || 0),
+      0,
+    );
+    const totalEstPnlToRealize = roundEight(realizedPnl + activeEstPnl);
+
     const lastRisk = this.engineBroadcaster.getLastRiskResult();
 
     return {
@@ -1961,6 +1983,7 @@ export class TradingSessionService implements OnApplicationShutdown {
       realized_pnl: realizedPnl,
       active_pnl: roundEight(activePnl),
       total_pnl: totalPnl,
+      total_est_pnl_to_realize: totalEstPnlToRealize,
       stats: this.sessionState.stats,
       activeTrades: serializedActiveTrades,
       total_risk: this.positionTracker.totalRisk(),

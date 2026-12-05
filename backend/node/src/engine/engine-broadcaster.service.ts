@@ -700,6 +700,8 @@ export class EngineBroadcasterService {
         const cPnl = Number(c.pnl) || 0;
         variantStats[l] = {
             totalPnl: roundEight(cPnl + a.pnl),
+            realizedPnl: roundEight(cPnl),
+            activePnl: roundEight(a.pnl),
             entryCount: c.count + a.count,
             hitCount: c.hits + a.hits,
             totalRiskPct: roundTo(balance > 0 ? (a.risk / balance) * 100 : 0, 2),

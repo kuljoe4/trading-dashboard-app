@@ -26,6 +26,7 @@ import {
   sanitizeLogFilters,
 } from '../utils/filterPersistence.js'
 import { createResumeBarrier, createFrameCoalescer } from '../utils/resumeSyncGuard.js'
+import { computeStrategyConfigDiffs } from '../utils/configDiff.js'
 
 const toNumber = (v, f = 0) => { const p = Number(v); return Number.isFinite(p) ? p : f; }
 const MAX_LOG_LINES = 500;
@@ -39,10 +40,11 @@ let wsReconnectTimeout = null;
 let lastAuxFetchTs = 0;
 let resumeSyncSafetyTimeout = null;
 let engineGeneration = 0;
-const resumeBarrier = createResumeBarrier({ maxBarrierMs: 900 });
+const resumeBarrier = createResumeBarrier({ maxBarrierMs: 2200 });
 let activeFrameCoalescer = null;
 const engineSnapshots = {};
 const prewarmInFlight = {};
+const inFlightAuxRequests = new Map();
 
 export const getEngineGeneration = () => engineGeneration;
 
@@ -86,6 +88,7 @@ export const getEngineSnapshotData = (mode) => {
 const clearEngineTimers = () => {
   activeSyncPromise = null;
   lastAuxFetchTs = 0;
+  inFlightAuxRequests.clear();
   resumeBarrier.clearBarrier();
   resumeBarrier.resetServerClock();
   if (activeFrameCoalescer) {
@@ -1551,7 +1554,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     const cachedSnap = engineSnapshots[targetMode];
     const hasWarmCache = Boolean(cachedSnap && cachedSnap.initialStatusLoaded);
     const cacheAge = cachedSnap ? (Date.now() - (cachedSnap._prewarmedTs || cachedSnap._snapshotTs || 0)) : Infinity;
-    const hasFreshCache = hasWarmCache && cacheAge < 5000;
+    const hasFreshCache = hasWarmCache && cacheAge < 2500;
     const nextSnap = cachedSnap ? { ...cachedSnap } : buildBaseEngineSnapshot(targetMode);
     const prewarmAge = cachedSnap?._prewarmedTs ? (Date.now() - cachedSnap._prewarmedTs) : Infinity;
     const needsFreshDetailFetch = !hasWarmCache || prewarmAge > 2000;
@@ -1581,9 +1584,9 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     }
 
     // 8. Reconcile freshly in background without blocking the first paint frame.
-    // Only connect WS eagerly when we already have a warm verified snapshot indicating an active session;
-    // on cold switches, let sync() verify running state first and open WS immediately on confirmation.
-    if (hasWarmCache && nextSnap.sessionActive) {
+    // Only connect WS eagerly when we have a fresh (<2.5s) verified snapshot indicating an active session;
+    // on stale or cold switches, let sync() commit authoritatively once before opening WS to avoid dual-commit rushes.
+    if (hasFreshCache && nextSnap.sessionActive) {
       get().connectWS();
     }
     if (needsFreshDetailFetch) {
@@ -1634,8 +1637,8 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const running = !!res.data.running;
         const incomingSid = res.data.strategyId || res.data.strategy_id || null;
 
-        // Monotonic REST freshness guard: drop slow REST responses that are older than newer live WS frames
-        const mustAcceptRest = !get().initialStatusLoaded || get().isEngineSwitching || options?.forceDetails === true;
+        // Monotonic REST freshness guard: never let a slower REST status overwrite newer live WS frames
+        const mustAcceptRest = !get().initialStatusLoaded || get().isEngineSwitching;
         if (
           !mustAcceptRest &&
           !resumeBarrier.shouldAcceptRestStatus({
@@ -1899,15 +1902,20 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   fetchSessions: async (limit) => {
     const reqGen = engineGeneration;
     const reqEngine = getSelectedEngine();
+    const stSnapshot = get();
+    const hasExplicitLimit = limit !== undefined && limit !== null && limit !== '';
+    const resolvedLimit = hasExplicitLimit
+      ? (limit === 'ALL' || limit === 'all' ? 500 : Math.min(Math.max(Number(limit) || 20, 1), 500))
+      : (stSnapshot.sessionListLimit || 20);
+    const dedupKey = `sessions:${reqEngine}:${reqGen}:${resolvedLimit}`;
+    if (inFlightAuxRequests.has(dedupKey)) {
+      return inFlightAuxRequests.get(dedupKey);
+    }
     set({ sessionsLoading: true });
-    try {
-      const stSnapshot = get();
-      const hasExplicitLimit = limit !== undefined && limit !== null && limit !== '';
-      const resolvedLimit = hasExplicitLimit
-        ? (limit === 'ALL' || limit === 'all' ? 500 : Math.min(Math.max(Number(limit) || 20, 1), 500))
-        : (stSnapshot.sessionListLimit || 20);
-      const r = await sessionAPI.list(resolvedLimit, true);
-      if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
+    const promise = (async () => {
+      try {
+        const r = await sessionAPI.list(resolvedLimit, true);
+        if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
       const payload = r?.data;
       const rawList = Array.isArray(payload) ? payload : (Array.isArray(payload?.sessions) ? payload.sessions : []);
       const incomingSessions = rawList.map(s => ({ ...s, startTimeMs: s.startTime ? new Date(s.startTime).getTime() : 0 }));
@@ -1938,11 +1946,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           ...(hasExplicitLimit ? { sessionListLimit: resolvedLimit } : {}),
         };
       });
-    } catch (e) {} finally {
-      if (reqGen === engineGeneration && getSelectedEngine() === reqEngine) {
-        set({ sessionsLoading: false });
+      } catch (e) {} finally {
+        if (inFlightAuxRequests.get(dedupKey) === promise) {
+          inFlightAuxRequests.delete(dedupKey);
+        }
+        if (reqGen === engineGeneration && getSelectedEngine() === reqEngine) {
+          set({ sessionsLoading: false });
+        }
       }
-    }
+    })();
+    inFlightAuxRequests.set(dedupKey, promise);
+    return promise;
   },
   fetchLifetimeAnalytics: async (m = 'paper') => {
     const reqGen = engineGeneration;
@@ -1961,34 +1975,51 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   fetchAnalytics: async () => {
     const reqGen = engineGeneration;
     const reqEngine = getSelectedEngine();
-    try {
-      const r = await sessionAPI.analytics();
-      if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
-      if (r && r.data) {
-        set({ analytics: r.data });
-      }
-    } catch (e) {
-      if (reqGen === engineGeneration) {
-        console.warn('[Store] fetchAnalytics error:', e);
-      }
+    const dedupKey = `analytics:${reqEngine}:${reqGen}`;
+    if (inFlightAuxRequests.has(dedupKey)) {
+      return inFlightAuxRequests.get(dedupKey);
     }
+    const promise = (async () => {
+      try {
+        const r = await sessionAPI.analytics();
+        if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
+        if (r && r.data) {
+          set({ analytics: r.data });
+        }
+      } catch (e) {
+        if (reqGen === engineGeneration) {
+          console.warn('[Store] fetchAnalytics error:', e);
+        }
+      } finally {
+        if (inFlightAuxRequests.get(dedupKey) === promise) {
+          inFlightAuxRequests.delete(dedupKey);
+        }
+      }
+    })();
+    inFlightAuxRequests.set(dedupKey, promise);
+    return promise;
   },
   fetchTradeHistory: async (sid = 'all', limit) => {
     const reqGen = engineGeneration;
     const reqEngine = getSelectedEngine();
+    const isAll = !sid || sid === 'all';
+    const hasExplicitLimit = limit !== undefined && limit !== null && limit !== '';
+    const stSnapshot = get();
+    const knownTotal = isAll
+      ? stSnapshot.tradeHistoryCounts?.total
+      : (stSnapshot.sessionTradeHistoryId === sid ? stSnapshot.sessionTradeHistoryCounts?.total : null);
+    const resolvedLimit = hasExplicitLimit
+      ? (limit === 'ALL' || limit === 'all' ? 50000 : Math.min(Math.max(Number(limit) || 250, 1), 50000))
+      : (knownTotal ? Math.min(Math.max(Number(knownTotal), 1), 50000) : (stSnapshot.historyLimit || 250));
+    const dedupKey = `history:${reqEngine}:${reqGen}:${isAll ? 'all' : sid}:${resolvedLimit}`;
+    if (inFlightAuxRequests.has(dedupKey)) {
+      return inFlightAuxRequests.get(dedupKey);
+    }
     set({ historyLoading: true });
-    try {
-      const isAll = !sid || sid === 'all';
-      const hasExplicitLimit = limit !== undefined && limit !== null && limit !== '';
-      const stSnapshot = get();
-      const knownTotal = isAll
-        ? stSnapshot.tradeHistoryCounts?.total
-        : (stSnapshot.sessionTradeHistoryId === sid ? stSnapshot.sessionTradeHistoryCounts?.total : null);
-      const resolvedLimit = hasExplicitLimit
-        ? (limit === 'ALL' || limit === 'all' ? 50000 : Math.min(Math.max(Number(limit) || 250, 1), 50000))
-        : (knownTotal ? Math.min(Math.max(Number(knownTotal), 1), 50000) : (stSnapshot.historyLimit || 250));
-      const r = await sessionAPI.history(sid, resolvedLimit);
-      if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
+    const promise = (async () => {
+      try {
+        const r = await sessionAPI.history(sid, resolvedLimit);
+        if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
       const rawTrades = r.data?.trades || [];
       const rawCounts = r.data?.closedCounts;
       const serverCounts = rawCounts && typeof rawCounts === 'object'
@@ -2060,11 +2091,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           ...(hasExplicitLimit ? { historyLimit: resolvedLimit } : {}),
         };
       });
-    } catch (e) {} finally {
-      if (reqGen === engineGeneration && getSelectedEngine() === reqEngine) {
-        set({ historyLoading: false });
+      } catch (e) {} finally {
+        if (inFlightAuxRequests.get(dedupKey) === promise) {
+          inFlightAuxRequests.delete(dedupKey);
+        }
+        if (reqGen === engineGeneration && getSelectedEngine() === reqEngine) {
+          set({ historyLoading: false });
+        }
       }
-    }
+    })();
+    inFlightAuxRequests.set(dedupKey, promise);
+    return promise;
   },
   fetchLogs: async (limit = 50) => {
     const reqGen = engineGeneration;
@@ -2180,7 +2217,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         hasUnpricedCachedTrade ||
         (
           incomingActiveList.every(isTradeUnpricedZero) &&
-          (toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 || toNumber(st.activePnl, 0) !== 0 || currentActiveTrades.some(t => toNumber(t.pnl, 0) !== 0))
+          (
+            st.isEngineSwitching ||
+            !st.initialStatusLoaded ||
+            toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 ||
+            toNumber(st.activePnl, 0) !== 0 ||
+            currentActiveTrades.some(t => toNumber(t.pnl, 0) !== 0)
+          )
         )
       )
     );
@@ -2501,6 +2544,18 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         console.log('[Config Trace] Syncing patch to backend session:', targetId);
         const res = await sessionAPI.update(targetId, patch);
         console.log('[Config Trace] Sync successful:', res?.data);
+        // Record whitelisted trading parameter diffs (Dynamic R:R ratchets, limits, risk, signals, watchlist)
+        try {
+          if (typeof sessionAPI.recordPromotionEvent === 'function') {
+            const diffPayloads = computeStrategyConfigDiffs(prevConfig, newConfig, {
+              mode: getSelectedEngine() || newConfig.trading_mode || (newConfig.paper_mode ? 'paper' : 'live'),
+              source: 'session_update',
+            });
+            for (let i = 0; i < diffPayloads.length; i++) {
+              sessionAPI.recordPromotionEvent(diffPayloads[i]).catch(() => {});
+            }
+          }
+        } catch (_) {}
       } catch (e) {
         console.error("[Store] Failed to patch config on backend", e);
         set({
@@ -3000,7 +3055,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
 
     const applyTickPayload = (d, nowTs) => {
       if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
-      if (get().isThrottled) return;
+      if (get().isThrottled || get().isEngineSwitching) return;
       if (get().isSyncingOnResume) {
         console.log(`[Store] Received tick. Checking PnL readiness.`);
       }
@@ -3177,14 +3232,16 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           apiStatus: d.apiStatus || st.apiStatus,
           lastUdsBalanceReason: d.lastUdsBalanceReason ?? st.lastUdsBalanceReason,
           lastUdsBalanceTs: d.lastUdsBalanceTs ?? st.lastUdsBalanceTs,
-          isSyncingOnResume: isControlOnlyTick ? st.isSyncingOnResume : isUnpricedResumeTick
+          isSyncingOnResume: isControlOnlyTick
+            ? st.isSyncingOnResume
+            : (isUnpricedResumeTick || (st.isSyncingOnResume && !d._heartbeat && nt.length > 0 && emptyOrUnpricedTrades))
         };
       });
     };
 
     const applyScannerPayload = (d, nowTs) => {
       if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
-      if (get().isThrottled) return;
+      if (get().isThrottled || get().isEngineSwitching) return;
       if (nowTs - lsu < 200) return; lsu = nowTs;
       set(st => {
         const currentScannerResults = Array.isArray(st.scannerResults) ? st.scannerResults : [];
@@ -3378,13 +3435,27 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             hasUnpricedCachedStatusTrade ||
             (
               d.activeTrades.every(isTradeUnpricedZero) &&
-              (toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 || toNumber(st.activePnl, 0) !== 0 || currentActiveTrades.some(t => toNumber(t.pnl) !== 0))
+              (
+                st.isEngineSwitching ||
+                !st.initialStatusLoaded ||
+                toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 ||
+                toNumber(st.activePnl, 0) !== 0 ||
+                currentActiveTrades.some(t => toNumber(t.pnl) !== 0)
+              )
             )
           );
           const isEngineSwitchStatus = Boolean(st.isEngineSwitching && !rawIncomingUnpriced);
           const hasStatusTradesArray = Array.isArray(d.activeTrades);
-          const isStatusEmptyTrades = !stop && hasStatusTradesArray && d.activeTrades.length === 0;
-          const guardZero = !stop && !isEngineSwitchStatus && (rawIncomingUnpriced || (!hasStatusTradesArray && isResuming));
+          const isUnconfirmedEmptyResumeStatus = Boolean(
+            !stop &&
+            isResuming &&
+            d._resumeSeq === undefined &&
+            hasStatusTradesArray &&
+            d.activeTrades.length === 0 &&
+            currentActiveTrades.length > 0
+          );
+          const isStatusEmptyTrades = !stop && hasStatusTradesArray && d.activeTrades.length === 0 && !isUnconfirmedEmptyResumeStatus;
+          const guardZero = !stop && !isEngineSwitchStatus && (rawIncomingUnpriced || isUnconfirmedEmptyResumeStatus || (!hasStatusTradesArray && isResuming));
           const prevTotalPnl = isEngineSwitchStatus ? 0 : (toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0));
           const prevRealizedPnl = isEngineSwitchStatus ? 0 : (toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0));
           const prevActivePnl = isEngineSwitchStatus ? 0 : (toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0));

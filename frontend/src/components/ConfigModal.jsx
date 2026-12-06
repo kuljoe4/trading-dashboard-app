@@ -3,7 +3,7 @@ import { useSelectedEngine } from '../hooks/useSelectedEngine'
 import React, { useCallback, useEffect, useMemo, useState, useId, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, Plus, Trash2, Save, FolderOpen, Search, Settings2, ShieldCheck, Clock, CheckCircle2, Check, Zap, XCircle, Activity, LayoutGrid, Briefcase, TrendingUp, Target, ArrowRight, Copy, RefreshCw, ClipboardPaste, Download, Upload, Info, AlertTriangle, Lock, Sparkles, Award, MoreHorizontal, MoreVertical, SlidersHorizontal, ChevronDown, ChevronRight, Layers, Edit3, Filter, GitMerge } from 'lucide-react'
+import { X, Plus, Trash2, Save, FolderOpen, Search, Settings2, ShieldCheck, Clock, CheckCircle2, Check, Zap, XCircle, Activity, LayoutGrid, Briefcase, TrendingUp, Target, ArrowRight, Copy, RefreshCw, ClipboardPaste, Download, Upload, Info, AlertTriangle, Lock, Sparkles, Award, MoreHorizontal, MoreVertical, SlidersHorizontal, ChevronDown, ChevronRight, Layers, Edit3, Filter, GitMerge, GitCompareArrows } from 'lucide-react'
 import { cn, Btn, Tooltip, PaperBadge, DemoBadge, LiveBadge, CopyButton, VisuallyHidden, ModalAlertTicker, StatCard } from './ui/primitives'
 import { SmoothCollapse, SmoothSwap, SmoothHeightContainer, MotionSegmentedPill } from './ui/SmoothMotion'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
@@ -11,6 +11,7 @@ import * as Switch from '@radix-ui/react-switch'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ConfirmationModal } from './ConfirmationModal'
 import { PastWeekPromotionPanel } from './PastWeekPromotionPanel'
+import PresetDiffCompareModal from './PresetDiffCompareModal'
 import { CONFIG_LIMITS } from '../constants/configLimits'
 import { settingsAPI, presetsAPI, sessionAPI, smartOptimizerAPI, sessionConfigAllowedKeys, formatApiErrorMessage } from '../api/client'
 import { useTradingStore } from '../store/trading'
@@ -3152,6 +3153,7 @@ const PresetItem = React.memo(React.forwardRef(({
   onDuplicate,
   onPromoteVariant,
   onEditBase,
+  onCompare,
   lastEditedLabel = 'Active',
   usageMeta = null,
 }, ref) => {
@@ -3465,6 +3467,17 @@ const PresetItem = React.memo(React.forwardRef(({
               >
                 <Copy size={12} /> Save as new
               </Btn>
+
+              {onCompare && (
+                <Btn
+                  variant="ghost"
+                  data-testid={`preset-item-compare-${preset.name}`}
+                  onClick={() => onCompare(preset)}
+                  className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border text-dim hover:text-accent font-semibold flex items-center justify-center gap-1"
+                >
+                  <GitCompareArrows size={12} /> Compare
+                </Btn>
+              )}
 
               {isLoaded && isDirty && (
                 <Btn
@@ -4236,6 +4249,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     return null;
   });
   const [presetToDelete, setPresetToDelete] = useState(null);
+  const [compareModalState, setCompareModalState] = useState({ open: false, leftId: '__active__', rightId: '' });
   const [presetSearch, setPresetSearch] = useState('');
   const [libraryExpanded, setLibraryExpanded] = useState(false);
   const [recentExpanded, setRecentExpanded] = useState(false);
@@ -5950,6 +5964,101 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       setPromotingStrategyLabel(null);
     }
   }, [buildConfigToSave, editingVariantIdx, baseConfigBackup, loadedPresetName, isEdit, sessionActive, strategyId, updateConfig, persistDraft, recordRecentlyUsed, addAlert, promotionPanelMode, recordPromotionEvent]);
+
+  const openPresetCompare = React.useCallback((leftId = '__active__', rightId = '') => {
+    setCompareModalState({ open: true, leftId, rightId });
+  }, []);
+
+  const handleApplySelectedPresetFields = React.useCallback((patch, sourceName, count) => {
+    if (!patch || typeof patch !== 'object' || Object.keys(patch).length === 0) return;
+    setCfg((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.signal_params && typeof patch.signal_params === 'object') {
+        next.signal_params = { ...(prev.signal_params || {}), ...patch.signal_params };
+      }
+      persistDraft(next, loadedPresetName);
+      return next;
+    });
+    addAlert({
+      level: 'success',
+      title: 'Fields Copied to Draft',
+      message: `Applied ${count} parameter${count === 1 ? '' : 's'} from "${sourceName}" into active draft.`,
+    });
+  }, [loadedPresetName, persistDraft, addAlert]);
+
+  const handleRollbackTimelineFromModal = React.useCallback(async (rollbackPlan, options = {}) => {
+    if (!rollbackPlan?.canApply) return false;
+    const targetLabel = rollbackPlan.strategyLabel || 'Strategy';
+    setPromotingStrategyLabel(targetLabel);
+    try {
+      const actionsTaken = [];
+      if (options.updateActive !== false && rollbackPlan.activePatch && Object.keys(rollbackPlan.activePatch).length > 0) {
+        const currentCanonical = buildConfigToSave();
+        const nextCanonical = { ...currentCanonical, ...rollbackPlan.activePatch };
+
+        if (editingVariantIdx !== null && baseConfigBackup) {
+          setBaseConfigBackup(nextCanonical);
+          const updatedVariant = Array.isArray(nextCanonical.strategy_variants)
+            ? nextCanonical.strategy_variants[editingVariantIdx]
+            : null;
+          if (updatedVariant) {
+            setCfg((prev) => ({ ...prev, ...updatedVariant }));
+          }
+        } else {
+          setCfg(nextCanonical);
+          persistDraft(nextCanonical, loadedPresetName);
+        }
+
+        if (isEdit && sessionActive && strategyId) {
+          await sessionAPI.update(strategyId, rollbackPlan.activePatch);
+          updateConfig(rollbackPlan.activePatch);
+          actionsTaken.push('active session');
+        } else {
+          updateConfig(rollbackPlan.activePatch);
+          actionsTaken.push('active draft');
+        }
+      }
+
+      if (options.savePreset && rollbackPlan.presetResult?.name && rollbackPlan.presetResult?.payload) {
+        const { name, payload } = rollbackPlan.presetResult;
+        const res = await presetsAPI.save(name, payload, { overwrite: true });
+        const savedPreset = res?.data?.preset || res?.data;
+        setPresets((prev) => {
+          const safePrev = Array.isArray(prev) ? prev : [];
+          const nextObj = (savedPreset && typeof savedPreset === 'object' && savedPreset.name)
+            ? savedPreset
+            : { name, config: payload };
+          return [...safePrev.filter((p) => p && p.name !== name), nextObj].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        });
+        actionsTaken.push(`preset "${name}"`);
+      }
+
+      if (actionsTaken.length > 0 && rollbackPlan.auditPayload) {
+        recordPromotionEvent({
+          ...rollbackPlan.auditPayload,
+          mode: promotionPanelMode || rollbackPlan.auditPayload.mode,
+          applied_targets: actionsTaken,
+          source: 'presets_modal',
+        }).catch(() => {});
+      }
+
+      addAlert({
+        level: 'success',
+        title: 'Timeline Rollback Applied',
+        message: `"${targetLabel}" restored ${rollbackPlan.appliedChanges?.length || 0} parameter${(rollbackPlan.appliedChanges?.length || 0) === 1 ? '' : 's'} (${actionsTaken.join(' & ')}).`,
+      });
+      return true;
+    } catch (err) {
+      addAlert({
+        level: 'error',
+        title: 'Rollback Failed',
+        message: err?.response?.data?.message || err?.message || 'Could not apply timeline rollback.',
+      });
+      return false;
+    } finally {
+      setPromotingStrategyLabel(null);
+    }
+  }, [buildConfigToSave, editingVariantIdx, baseConfigBackup, loadedPresetName, isEdit, sessionActive, strategyId, updateConfig, persistDraft, addAlert, promotionPanelMode, recordPromotionEvent]);
 
   const handleOpenSaveAsNew = React.useCallback((presetToCopy = null) => {
     const targetConfig = presetToCopy ? presetToCopy.config : cfg;
@@ -9554,6 +9663,22 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 </button>
                 <button
                   type="button"
+                  data-testid="presets-compare-open-btn"
+                  disabled={!Array.isArray(presets) || presets.length === 0}
+                  onClick={() => openPresetCompare('__active__', presets[0]?.name || '')}
+                  title="Compare presets or active draft diffs side-by-side"
+                  className={cn(
+                    "min-h-[42px] sm:min-h-0 sm:h-9 px-2.5 rounded-xl border text-xs font-semibold transition-colors shrink-0 flex items-center gap-1.5 whitespace-nowrap",
+                    !Array.isArray(presets) || presets.length === 0
+                      ? "border-border/40 text-dim/40 cursor-not-allowed"
+                      : "border-border/70 text-dim hover:text-accent hover:border-accent/45 hover:bg-background/60 cursor-pointer"
+                  )}
+                >
+                  <GitCompareArrows size={13} className="shrink-0" />
+                  <span className="hidden xs:inline">Compare</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setOpenSectionId(openSectionId === 'presets_tools' ? null : 'presets_tools')}
                   aria-expanded={openSectionId === 'presets_tools'}
                   className={cn(
@@ -9944,6 +10069,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                         }}
                         onDuplicate={() => duplicatePreset(p)}
                         onEditBase={() => navigateToLastEdited('summary')}
+                        onCompare={(targetPreset) => openPresetCompare('__active__', targetPreset.name)}
                         lastEditedLabel={lastEditedLabel}
                         usageMeta={presetPartition.metaByName.get(p.name) || null}
                       />
@@ -10062,6 +10188,19 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     >
                       Set as variants
                     </Btn>
+                    {selectedPresetNames.size === 2 && (
+                      <Btn
+                        variant="ghost"
+                        data-testid="presets-compare-selected-btn"
+                        onClick={() => {
+                          const [first, second] = Array.from(selectedPresetNames);
+                          openPresetCompare(first, second);
+                        }}
+                        className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 sm:h-8 px-3 border border-accent/45 bg-accent/12 hover:bg-accent/20 text-accent text-xs font-semibold flex items-center justify-center gap-1"
+                      >
+                        <GitCompareArrows size={12} /> Compare (2)
+                      </Btn>
+                    )}
                     <Btn
                       variant="ghost"
                       onClick={handleCopySelectedPresets}
@@ -10101,6 +10240,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 sessionActive={sessionActive}
                 promotingLabel={promotingStrategyLabel}
                 onPromoteStrategy={handlePromotePastWeekFromModal}
+                onRollbackEvent={handleRollbackTimelineFromModal}
                 promotionEvents={promotionEvents}
                 promotionEventsLoading={promotionEventsLoading}
                 compact
@@ -10273,6 +10413,20 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         targetConfig={saveModalState.targetConfig || cfg}
         existingPresets={presets}
       />
+
+      {compareModalState.open && (
+        <PresetDiffCompareModal
+          open={compareModalState.open}
+          onOpenChange={(open) => setCompareModalState((prev) => ({ ...prev, open }))}
+          presets={presets}
+          activeConfig={canonicalModalConfig}
+          activeName={loadedPresetName || cfg.strategy_label || 'Current Draft'}
+          initialLeftId={compareModalState.leftId}
+          initialRightId={compareModalState.rightId}
+          onLoadPreset={loadPreset}
+          onApplySelectedFields={handleApplySelectedPresetFields}
+        />
+      )}
 
       <AnimatePresence>
         {showPasteOverlay && (

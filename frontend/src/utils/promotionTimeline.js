@@ -151,14 +151,11 @@ export function normalizePromotionEvent(raw) {
   const prevMax = Number(raw.prev_max_total_risk_pct ?? raw.prevMaxTotalRisk ?? 0);
   const nextMax = Number(raw.next_max_total_risk_pct ?? raw.nextMaxTotalRisk ?? 0);
 
-  const changes = action === 'config_change' ? normalizeConfigChangesList(raw.changes) : [];
+  const changes = normalizeConfigChangesList(raw.changes);
   const rawCats = Array.isArray(raw.categories)
     ? raw.categories.map((c) => String(c || '').toLowerCase()).filter((c) => VALID_CONFIG_CATEGORIES.has(c))
     : [];
-  const categories =
-    action === 'config_change'
-      ? Array.from(new Set(rawCats.length > 0 ? rawCats : changes.map((c) => c.category)))
-      : [];
+  const categories = Array.from(new Set(rawCats.length > 0 ? rawCats : changes.map((c) => c.category)));
   const editCount =
     action === 'config_change'
       ? Math.max(1, Math.min(100, Number(raw.edit_count ?? raw.editCount ?? 1) || 1))
@@ -318,27 +315,24 @@ export function buildPromotionEventPayload({
     ? 1
     : (resolvedAction === 'demote' ? 0.5 : 2);
 
-  // Build structured changes list when emitting a standalone review tune (`config_change`)
-  let structuredChanges = [];
-  let structuredCategories = [];
-  if (isStandaloneTune) {
-    const rawItems = [];
-    if (Array.isArray(slotPlan?.changes)) rawItems.push(...slotPlan.changes);
-    if (Array.isArray(slAdjustment?.changes)) {
-      for (const ch of slAdjustment.changes) {
-        rawItems.push({
-          field: ch.field,
-          label: ch.label,
-          category: 'exit',
-          before: ch.beforeText ?? String(ch.before ?? '—'),
-          after: ch.afterText ?? String(ch.after ?? '—'),
-        });
-      }
+  // Build structured before/after changes for standalone tunes AND bundled promote/demote edits
+  // (e.g. Dynamic R:R Ratchet ladder updates, SL scale adjustments, or concurrent slot changes).
+  const rawStructuredItems = [];
+  if (Array.isArray(slotPlan?.changes)) rawStructuredItems.push(...slotPlan.changes);
+  if (Array.isArray(slAdjustment?.changes)) {
+    for (const ch of slAdjustment.changes) {
+      rawStructuredItems.push({
+        field: ch.field,
+        label: ch.label,
+        category: 'exit',
+        before: ch.beforeText ?? String(ch.before ?? '—'),
+        after: ch.afterText ?? String(ch.after ?? '—'),
+      });
     }
-    if (Array.isArray(tunePlan?.changes)) rawItems.push(...tunePlan.changes);
-    structuredChanges = normalizeConfigChangesList(rawItems);
-    structuredCategories = Array.from(new Set(structuredChanges.map((c) => c.category)));
   }
+  if (Array.isArray(tunePlan?.changes)) rawStructuredItems.push(...tunePlan.changes);
+  const structuredChanges = normalizeConfigChangesList(rawStructuredItems);
+  const structuredCategories = Array.from(new Set(structuredChanges.map((c) => c.category)));
 
   return {
     action: resolvedAction,
@@ -359,7 +353,7 @@ export function buildPromotionEventPayload({
     source: source === 'presets_modal' || source === 'manual' ? source : 'history',
     window_days: resolvedWindowDays,
     note: noteParts.join(' · ').slice(0, 240),
-    ...(isStandaloneTune && structuredChanges.length > 0
+    ...(structuredChanges.length > 0
       ? {
           edit_count: 1,
           categories: structuredCategories,

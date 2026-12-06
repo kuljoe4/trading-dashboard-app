@@ -281,7 +281,7 @@ test('Zero-reset immunity: store seals reconnect barrier, unpriced trade fields,
   // 4. applyTickPayload guards control-only ticks and never overwrites temporal risk metrics with undefined
   assert.match(storeSrc, /const isControlOnlyTick =/);
   assert.match(storeSrc, /tradesInPeriod:\s*d\.tradesInPeriod \?\? st\.tradesInPeriod/);
-  assert.match(storeSrc, /isSyncingOnResume:\s*isControlOnlyTick \? st\.isSyncingOnResume : isUnpricedResumeTick/);
+  assert.match(storeSrc, /isSyncingOnResume:\s*isControlOnlyTick\s*\?\s*st\.isSyncingOnResume\s*:\s*\(?isUnpricedResumeTick/);
   // 5. reconcileLastKnownPnl derives variant activePnl from open trades and preserves totalRiskPct
   assert.match(storeSrc, /openActiveByLabel\[lbl\]/);
   assert.match(storeSrc, /totalRiskPct:\s*openCleared \? 0 : resolveNonZeroMetric/);

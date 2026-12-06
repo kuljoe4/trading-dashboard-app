@@ -25,6 +25,7 @@ import { ConfirmationModal } from '../components/ConfirmationModal'
 import { PastWeekPromotionPanel } from '../components/PastWeekPromotionPanel'
 import { buildActiveConfigPromotionUpdate, buildPromotedPresetPayload, formatRiskPct, summarizePromotionChanges } from '../utils/strategyPromotion'
 import { buildPromotionEventPayload } from '../utils/promotionTimeline'
+import { computeStrategyConfigDiffs } from '../utils/configDiff'
 import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { formatDuration } from '../lib/formatters'
 import { lazyWithRetry } from '../lib/lazy'
@@ -2195,11 +2196,44 @@ export const HistoryView = () => {
     return 'history'
   }) // 'history' | 'backtest'
 
+  const [lifetimeMode, setLifetimeMode] = useState(() => selectedEngine || localStorage.getItem('history_trade_mode') || 'paper')
+  const prevSelectedEngineRef = React.useRef(selectedEngine)
+  useEffect(() => {
+    if (selectedEngine && prevSelectedEngineRef.current !== selectedEngine) {
+      prevSelectedEngineRef.current = selectedEngine
+      setLifetimeMode(selectedEngine)
+      try {
+        localStorage.setItem('history_trade_mode', selectedEngine)
+      } catch (_) {}
+    }
+  }, [selectedEngine])
+  const [promotionPresets, setPromotionPresets] = useState([])
+  const [promotingLabel, setPromotingLabel] = useState(null)
+  const [selectedPromotionEventId, setSelectedPromotionEventId] = useState(null)
+  const [timelineFocusRequest, setTimelineFocusRequest] = useState(null)
+  const promotionPanelRef = React.useRef(null)
+  const equityChartRef = React.useRef(null)
+  const {
+    promotionEvents,
+    promotionEventsLoading,
+    recordPromotionEvent,
+  } = usePromotionEvents({ mode: lifetimeMode })
+
   const handleApplyBacktestConfig = React.useCallback(async (newConfig) => {
     try {
+      const prevConfigSnapshot = config
       if (sessionActive && strategyId) {
         await sessionAPI.update(strategyId, newConfig)
         updateConfig(newConfig)
+        try {
+          const diffPayloads = computeStrategyConfigDiffs(prevConfigSnapshot, newConfig, {
+            mode: lifetimeMode || newConfig.trading_mode || (newConfig.paper_mode ? 'paper' : 'live'),
+            source: 'session_update',
+          })
+          for (let i = 0; i < diffPayloads.length; i++) {
+            recordPromotionEvent(diffPayloads[i]).catch(() => {})
+          }
+        } catch (_) {}
         if (addAlert) {
           addAlert({
             level: 'success',
@@ -2226,30 +2260,7 @@ export const HistoryView = () => {
         })
       }
     }
-  }, [sessionActive, strategyId, updateConfig, addAlert])
-
-  const [lifetimeMode, setLifetimeMode] = useState(() => selectedEngine || localStorage.getItem('history_trade_mode') || 'paper')
-  const prevSelectedEngineRef = React.useRef(selectedEngine)
-  useEffect(() => {
-    if (selectedEngine && prevSelectedEngineRef.current !== selectedEngine) {
-      prevSelectedEngineRef.current = selectedEngine
-      setLifetimeMode(selectedEngine)
-      try {
-        localStorage.setItem('history_trade_mode', selectedEngine)
-      } catch (_) {}
-    }
-  }, [selectedEngine])
-  const [promotionPresets, setPromotionPresets] = useState([])
-  const [promotingLabel, setPromotingLabel] = useState(null)
-  const [selectedPromotionEventId, setSelectedPromotionEventId] = useState(null)
-  const [timelineFocusRequest, setTimelineFocusRequest] = useState(null)
-  const promotionPanelRef = React.useRef(null)
-  const equityChartRef = React.useRef(null)
-  const {
-    promotionEvents,
-    promotionEventsLoading,
-    recordPromotionEvent,
-  } = usePromotionEvents({ mode: lifetimeMode })
+  }, [config, sessionActive, strategyId, updateConfig, addAlert, lifetimeMode, recordPromotionEvent])
 
   useEffect(() => {
     let mounted = true
@@ -2410,6 +2421,68 @@ export const HistoryView = () => {
         level: 'error',
         title: isTune ? 'Tuning Failed' : (isDemote ? 'Demotion Failed' : 'Promotion Failed'),
         message: err?.response?.data?.message || err?.message || (isTune ? 'Could not persist strategy slot or tune adjustments.' : (isDemote ? 'Could not persist halved strategy risk limits.' : 'Could not persist doubled strategy risk limits.')),
+      })
+      return false
+    } finally {
+      setPromotingLabel(null)
+    }
+  }, [config, sessionActive, strategyId, updateConfig, addAlert, lifetimeMode, recordPromotionEvent])
+
+  const handleRollbackTimelineEvent = React.useCallback(async (rollbackPlan, options = {}) => {
+    if (!rollbackPlan?.canApply) return false
+    const targetLabel = rollbackPlan.strategyLabel || 'Strategy'
+    setPromotingLabel(targetLabel)
+    try {
+      const actionsTaken = []
+      if (options.updateActive !== false && rollbackPlan.activePatch && Object.keys(rollbackPlan.activePatch).length > 0) {
+        if (sessionActive && strategyId) {
+          await sessionAPI.update(strategyId, rollbackPlan.activePatch)
+          updateConfig(rollbackPlan.activePatch)
+          actionsTaken.push('active session')
+        } else {
+          updateConfig(rollbackPlan.activePatch)
+          try {
+            const nextDraft = { ...(config || {}), ...rollbackPlan.activePatch }
+            sessionStorage.setItem(engineStorageKey('config_draft'), JSON.stringify(nextDraft))
+          } catch (_) {}
+          actionsTaken.push('active draft')
+        }
+      }
+
+      if (options.savePreset && rollbackPlan.presetResult?.name && rollbackPlan.presetResult?.payload) {
+        const { name, payload } = rollbackPlan.presetResult
+        const res = await presetsAPI.save(name, payload, { overwrite: true })
+        const savedPreset = res?.data?.preset || res?.data
+        setPromotionPresets((prev) => {
+          const list = Array.isArray(prev) ? prev : []
+          const nextObj = (savedPreset && typeof savedPreset === 'object' && savedPreset.name)
+            ? savedPreset
+            : { name, config: payload }
+          return [...list.filter((p) => p && p.name !== name), nextObj].sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+        })
+        actionsTaken.push(`preset "${name}"`)
+      }
+
+      if (actionsTaken.length > 0 && rollbackPlan.auditPayload) {
+        recordPromotionEvent({
+          ...rollbackPlan.auditPayload,
+          mode: lifetimeMode || rollbackPlan.auditPayload.mode,
+          applied_targets: actionsTaken,
+          source: 'history',
+        }).catch(() => {})
+      }
+
+      addAlert?.({
+        level: 'success',
+        title: 'Timeline Rollback Applied',
+        message: `"${targetLabel}" restored ${rollbackPlan.appliedChanges?.length || 0} parameter${(rollbackPlan.appliedChanges?.length || 0) === 1 ? '' : 's'} (${actionsTaken.join(' & ')}).`,
+      })
+      return true
+    } catch (err) {
+      addAlert?.({
+        level: 'error',
+        title: 'Rollback Failed',
+        message: err?.response?.data?.message || err?.message || 'Could not apply timeline rollback.',
       })
       return false
     } finally {
@@ -3406,6 +3479,7 @@ export const HistoryView = () => {
             sessionActive={sessionActive}
             promotingLabel={promotingLabel}
             onPromoteStrategy={handlePromotePastWeekStrategy}
+            onRollbackEvent={handleRollbackTimelineEvent}
             promotionEvents={promotionEvents}
             promotionEventsLoading={promotionEventsLoading}
             selectedEventId={selectedPromotionEventId}

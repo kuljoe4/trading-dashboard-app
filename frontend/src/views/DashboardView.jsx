@@ -1859,8 +1859,11 @@ export function DashboardView({ initialStrategy }) {
     }
   }, [showScanner]);
   useEffect(() => {
-    if (typeof fetchSessions === 'function') fetchSessions();
-    if (typeof fetchAnalytics === 'function') fetchAnalytics();
+    // Avoid firing duplicate HTTP bursts while switchEngine() already owns the transition fetches
+    if (!useTradingStore.getState().isEngineSwitching) {
+      if (typeof fetchSessions === 'function') fetchSessions();
+      if (typeof fetchAnalytics === 'function') fetchAnalytics();
+    }
 
     const toggleScanner = () => setShowScanner(prev => !prev);
     window.addEventListener('toggle-scanner', toggleScanner);
@@ -2325,9 +2328,13 @@ export function DashboardView({ initialStrategy }) {
               <SectionLabel className="mb-0 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                 <Activity size={13} className="text-accent shrink-0" /> Global Metrics
               </SectionLabel>
-              <span className="sm:hidden text-[10px] font-mono tabular-nums text-dim truncate">
-                {(activeTrades || []).length}/{config.max_open_trades} Slots · Cap {Number(config.max_total_risk_pct || 5).toFixed(1)}%
-              </span>
+              {coldUnhydrated ? (
+                <span className="sm:hidden inline-block h-3.5 w-28 rounded bg-border/35 animate-pulse" aria-hidden="true" />
+              ) : (
+                <span className="sm:hidden text-[10px] font-mono tabular-nums text-dim truncate">
+                  {(activeTrades || []).length}/{config.max_open_trades} Slots · Cap {Number(config.max_total_risk_pct || 5).toFixed(1)}%
+                </span>
+              )}
             </div>
 
             {/* Unified equal-height control track */}

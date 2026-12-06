@@ -106,14 +106,15 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
             barrierSetAt = 0;
             unlocked = true;
           } else if (payload._forced !== true) {
-            // Legacy backend without _resumeSeq support: accept authoritative non-forced status
-            // only if it isn't older than our last known server timestamp
-            if (
-              typeof payload._serverTs === 'number' &&
-              lastServerTs > 0 &&
-              payload._serverTs < lastServerTs
-            ) {
-              return { accept: false, reason: 'stale_status_during_barrier' };
+            // Legacy backend without _resumeSeq support: reject pre-resume buffered status frames
+            // older than either our last known server timestamp or 5s before the resume wakeup.
+            if (typeof payload._serverTs === 'number') {
+              if (lastServerTs > 0 && payload._serverTs < lastServerTs) {
+                return { accept: false, reason: 'stale_status_during_barrier' };
+              }
+              if (lastServerTs > 0 && payload._serverTs < barrierSetAt - 5000) {
+                return { accept: false, reason: 'stale_buffered_status_during_barrier' };
+              }
             }
             pendingResumeSeq = null;
             barrierSetAt = 0;

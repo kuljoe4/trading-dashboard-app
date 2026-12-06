@@ -18,6 +18,7 @@ import {
   Plus,
   Minus,
   Zap,
+  Lock,
 } from 'lucide-react';
 import { cn, Btn, Tooltip } from './ui/primitives';
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion';
@@ -37,9 +38,11 @@ import {
   formatDurationCompact,
   formatDurationDays,
   formatRelativeAge,
+  formatTimestampParts,
   formatTradesPerDay,
   normalizePromotionEvent,
 } from '../utils/promotionTimeline';
+import { evaluateCompulsoryCycleLock } from '../utils/timelineRollback';
 import { isClosedValidTrade } from '../utils/periodicPerformance';
 import { analyzeSlSensitivityAndDuration, computeSlAdjustmentPlan } from '../utils/slSensitivity';
 import {
@@ -154,6 +157,7 @@ export const PastWeekPromotionPanel = React.memo(({
   sessionActive = false,
   promotingLabel = null,
   onPromoteStrategy,
+  onRollbackEvent = null,
   promotionEvents = [],
   promotionEventsLoading = false,
   selectedEventId = null,
@@ -173,6 +177,10 @@ export const PastWeekPromotionPanel = React.memo(({
   const [waitFullCycle, setWaitFullCycle] = usePersistedFilter(
     `${storageKey}_wait_full_cycle`,
     true
+  );
+  const [strictWaitFullCycle, setStrictWaitFullCycle] = usePersistedFilter(
+    `${storageKey}_strict_wait_full_cycle`,
+    false
   );
   const [sortBy, setSortBy] = usePersistedFilter(`${storageKey}_sort_by`, 'quality');
   const [customDaysInput, setCustomDaysInput] = useState('');
@@ -283,6 +291,17 @@ export const PastWeekPromotionPanel = React.memo(({
     for (let i = 0; i < strategies.length; i++) {
       const s = strategies[i];
       map.set(s.strategyLabel, Boolean(computeSlAdjustmentPlan(s.effectiveConfig, 0.75)?.supported));
+    }
+    return map;
+  }, [strategies]);
+
+  const cycleStatusByStrategy = useMemo(() => {
+    const map = new Map();
+    for (let i = 0; i < strategies.length; i++) {
+      const s = strategies[i];
+      if (s?.strategyLabel && s?.cycleStatus) {
+        map.set(s.strategyLabel, s.cycleStatus);
+      }
     }
     return map;
   }, [strategies]);
@@ -534,6 +553,13 @@ export const PastWeekPromotionPanel = React.memo(({
     } = confirmDerived;
     const isActive = Boolean(item.locationFlags?.isActive);
     const shouldUpdateActive = isActive ? updateActiveOpt : activateInactiveOpt;
+
+    const confirmLock = evaluateCompulsoryCycleLock({
+      waitFullCycle: Boolean(waitFullCycle),
+      strictWaitFullCycle: Boolean(strictWaitFullCycle),
+      cycleStatus: item.cycleStatus || null,
+    });
+    if (confirmLock.locked) return;
 
     if (requiresSustainabilityOverride && !overrideUnsustainableOpt) return;
 
@@ -1768,43 +1794,89 @@ export const PastWeekPromotionPanel = React.memo(({
                     )}
                   </div>
 
-                  {/* Actions */}
-                  <div className="flex flex-col-reverse sm:flex-row gap-2 pt-1">
-                    <Dialog.Close asChild disabled={submitting}>
-                      <Btn
-                        type="button"
-                        variant="ghost"
-                        disabled={submitting}
-                        className="flex-1 min-h-[42px] sm:min-h-[36px] text-xs"
-                      >
-                        Cancel
-                      </Btn>
-                    </Dialog.Close>
-                    <Btn
-                      type="button"
-                      variant="primary"
-                      loading={submitting}
-                      disabled={submitting || nothingSelected || blockedBySustainability}
-                      onClick={handleConfirmSubmit}
-                      className={cn(
-                        'flex-1 min-h-[42px] sm:min-h-[36px] text-xs font-semibold',
-                        isDemote
-                          ? 'bg-amber text-black hover:bg-amber/90'
-                          : requiresSustainabilityOverride
-                            ? 'bg-amber text-black hover:bg-amber/90'
-                            : 'bg-accent text-white'
-                      )}
-                    >
-                      <Check size={14} />
-                      <span>
-                        {blockedBySustainability
-                          ? 'Acknowledge Warning to Apply'
-                          : changeSummary.hasAnyChange
-                            ? `Apply ${changeSummary.summaryLabel}`
-                            : 'Select a Change'}
-                      </span>
-                    </Btn>
-                  </div>
+                  {/* Compulsory Review-Cycle Lock Guard */}
+                  {(() => {
+                    const confirmCycleLock = evaluateCompulsoryCycleLock({
+                      waitFullCycle: Boolean(waitFullCycle),
+                      strictWaitFullCycle: Boolean(strictWaitFullCycle),
+                      cycleStatus,
+                    });
+                    const lockedByCompulsoryCycle = confirmCycleLock.locked;
+                    const unlockParts = confirmCycleLock.unlocksAtMs
+                      ? formatTimestampParts(confirmCycleLock.unlocksAtMs)
+                      : null;
+
+                    return (
+                      <>
+                        {lockedByCompulsoryCycle && (
+                          <div
+                            data-testid="confirm-compulsory-cycle-lock-banner"
+                            className="p-2.5 rounded-xl border border-amber/40 bg-amber/10 text-[11px] text-amber flex flex-col gap-1.5"
+                          >
+                            <div className="flex items-start gap-2">
+                              <Lock size={14} className="shrink-0 mt-0.5" />
+                              <div className="min-w-0 leading-relaxed">
+                                <span className="font-semibold">Compulsory review lock active:</span>{' '}
+                                wait <strong className="font-mono tabular-nums">{formatDurationCompact(confirmCycleLock.remainingMs)}</strong>{' '}
+                                remaining in this {safeWindowDays}d cycle before changing parameters
+                                {unlockParts ? ` (unlocks ${unlockParts.dateTimeLabel})` : ''}.
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="confirm-unlock-compulsory-cycle-btn"
+                              onClick={() => setStrictWaitFullCycle(false)}
+                              className="self-start text-[10.5px] font-semibold underline hover:text-text cursor-pointer pl-5"
+                            >
+                              Turn off compulsory lock
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Actions */}
+                        <div className="flex flex-col-reverse sm:flex-row gap-2 pt-1">
+                          <Dialog.Close asChild disabled={submitting}>
+                            <Btn
+                              type="button"
+                              variant="ghost"
+                              disabled={submitting}
+                              className="flex-1 min-h-[42px] sm:min-h-[36px] text-xs"
+                            >
+                              Cancel
+                            </Btn>
+                          </Dialog.Close>
+                          <Btn
+                            type="button"
+                            variant="primary"
+                            loading={submitting}
+                            disabled={submitting || nothingSelected || blockedBySustainability || lockedByCompulsoryCycle}
+                            onClick={handleConfirmSubmit}
+                            className={cn(
+                              'flex-1 min-h-[42px] sm:min-h-[36px] text-xs font-semibold',
+                              lockedByCompulsoryCycle
+                                ? 'bg-background/70 border border-amber/35 text-amber cursor-not-allowed'
+                                : isDemote
+                                  ? 'bg-amber text-black hover:bg-amber/90'
+                                  : requiresSustainabilityOverride
+                                    ? 'bg-amber text-black hover:bg-amber/90'
+                                    : 'bg-accent text-white'
+                            )}
+                          >
+                            {lockedByCompulsoryCycle ? <Lock size={13} /> : <Check size={14} />}
+                            <span>
+                              {lockedByCompulsoryCycle
+                                ? `Locked · ${formatDurationCompact(confirmCycleLock.remainingMs)} left`
+                                : blockedBySustainability
+                                  ? 'Acknowledge Warning to Apply'
+                                  : changeSummary.hasAnyChange
+                                    ? `Apply ${changeSummary.summaryLabel}`
+                                    : 'Select a Change'}
+                            </span>
+                          </Btn>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </motion.div>
               </Dialog.Content>
             </Dialog.Portal>
@@ -1907,6 +1979,13 @@ export const PastWeekPromotionPanel = React.memo(({
                 selectedEventId={selectedEventId}
                 onSelectEvent={onSelectEvent}
                 onJumpToChart={onJumpToChart}
+                activeConfig={activeConfig}
+                presets={presets}
+                cycleStatusByStrategy={cycleStatusByStrategy}
+                waitFullCycle={Boolean(waitFullCycle)}
+                strictWaitFullCycle={Boolean(strictWaitFullCycle)}
+                reviewWindowDays={safeWindowDays}
+                onRollbackEvent={onRollbackEvent}
               />
             </div>
           )}
@@ -2357,16 +2436,45 @@ export const PastWeekPromotionPanel = React.memo(({
                     </div>
                   </div>
                 )}
-                <div className="flex items-center justify-between sm:justify-start gap-2.5 min-h-[32px] sm:min-h-0">
-                  <label className="inline-flex items-center gap-2 sm:gap-1.5 text-[11px] text-dim hover:text-text cursor-pointer select-none">
+                <div className="flex flex-wrap items-center justify-between sm:justify-start gap-x-3 gap-y-1.5 min-h-[32px] sm:min-h-0">
+                  <label className="inline-flex items-center gap-2 sm:gap-1.5 text-[11px] text-dim hover:text-text cursor-pointer select-none min-h-[34px] sm:min-h-0">
                     <input
                       type="checkbox"
                       data-testid="wait-full-cycle-toggle"
                       checked={Boolean(waitFullCycle)}
-                      onChange={(e) => setWaitFullCycle(e.target.checked)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setWaitFullCycle(checked);
+                        if (!checked && strictWaitFullCycle) {
+                          setStrictWaitFullCycle(false);
+                        }
+                      }}
                       className="w-4 h-4 sm:w-3.5 sm:h-3.5 rounded border-border accent-accent cursor-pointer"
                     />
                     <span>Wait full {safeWindowDays}d cycle</span>
+                  </label>
+                  <label
+                    className={cn(
+                      'inline-flex items-center gap-2 sm:gap-1.5 text-[11px] cursor-pointer select-none min-h-[34px] sm:min-h-0',
+                      strictWaitFullCycle ? 'text-amber font-semibold' : 'text-dim hover:text-text'
+                    )}
+                    title="Compulsory lock blocks manual promotes, demotes, and tunes until the remaining review cycle time completes"
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid="compulsory-wait-cycle-toggle"
+                      checked={Boolean(strictWaitFullCycle)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setStrictWaitFullCycle(checked);
+                        if (checked && !waitFullCycle) {
+                          setWaitFullCycle(true);
+                        }
+                      }}
+                      className="w-4 h-4 sm:w-3.5 sm:h-3.5 rounded border-border accent-amber cursor-pointer"
+                    />
+                    <Lock size={11} className={strictWaitFullCycle ? 'text-amber shrink-0' : 'text-dim shrink-0'} />
+                    <span>Compulsory lock</span>
                   </label>
                   <span className="font-mono tabular-nums text-[10.5px] text-dim whitespace-nowrap">
                     Ready <strong className="text-text">{summary.readyCount ?? 0}</strong>
@@ -2391,6 +2499,13 @@ export const PastWeekPromotionPanel = React.memo(({
                 selectedEventId={selectedEventId}
                 onSelectEvent={onSelectEvent}
                 onJumpToChart={onJumpToChart}
+                activeConfig={activeConfig}
+                presets={presets}
+                cycleStatusByStrategy={cycleStatusByStrategy}
+                waitFullCycle={Boolean(waitFullCycle)}
+                strictWaitFullCycle={Boolean(strictWaitFullCycle)}
+                reviewWindowDays={safeWindowDays}
+                onRollbackEvent={onRollbackEvent}
               />
             )
           ) : (
@@ -2421,6 +2536,12 @@ export const PastWeekPromotionPanel = React.memo(({
               const cycleStatus = item.cycleStatus || null;
               const isMidCycle = Boolean(cycleStatus && !cycleStatus.isCycleComplete);
               const isEarlyGated = Boolean(waitFullCycle && isMidCycle);
+              const cardCycleLock = evaluateCompulsoryCycleLock({
+                waitFullCycle: Boolean(waitFullCycle),
+                strictWaitFullCycle: Boolean(strictWaitFullCycle),
+                cycleStatus,
+              });
+              const isStrictlyLocked = cardCycleLock.locked;
               const itemSustainability = item.sustainability || null;
               const isUnsustainable = Boolean(
                 !primaryIsDemote && item.qualifiesForPromotion && itemSustainability?.status === 'unsustainable'
@@ -2723,33 +2844,45 @@ export const PastWeekPromotionPanel = React.memo(({
                       <button
                         type="button"
                         data-testid={`tune-card-btn-${item.rank}`}
-                        disabled={isBusy}
+                        disabled={isBusy || isStrictlyLocked}
                         onClick={() => openConfirmModal(item, 'tune')}
-                        title="Adjust Max Open Trades, Auto-Adjust, and recommended strategy tunes"
+                        title={
+                          isStrictlyLocked
+                            ? `Locked for ${formatDurationCompact(cardCycleLock.remainingMs)} until ${safeWindowDays}d review cycle completes`
+                            : 'Adjust Max Open Trades, Auto-Adjust, and recommended strategy tunes'
+                        }
                         className={cn(
-                          'min-h-[42px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none',
-                          totalSuggestedTunes > 0
-                            ? 'bg-cyan-500/12 border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/20'
-                            : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
+                          'min-h-[42px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none',
+                          isStrictlyLocked
+                            ? 'bg-background/35 border-border/45 text-dim/55 cursor-not-allowed'
+                            : totalSuggestedTunes > 0
+                              ? 'bg-cyan-500/12 border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/20 cursor-pointer'
+                              : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border cursor-pointer'
                         )}
                       >
-                        <SlidersHorizontal size={12} className="shrink-0" />
+                        {isStrictlyLocked ? <Lock size={11} className="shrink-0" /> : <SlidersHorizontal size={12} className="shrink-0" />}
                         <span>Tune{totalSuggestedTunes > 0 ? ` (${totalSuggestedTunes})` : ''}</span>
                       </button>
 
                       <button
                         type="button"
                         data-testid={primaryIsDemote ? `promote-card-btn-${item.rank}` : `demote-card-btn-${item.rank}`}
-                        disabled={secondaryAtBound || isBusy}
+                        disabled={secondaryAtBound || isBusy || isStrictlyLocked}
                         onClick={() => openConfirmModal(item, primaryIsDemote ? 'promote' : 'demote')}
-                        title={primaryIsDemote ? 'Promote (2× Risk)' : 'Demote (0.5× Risk)'}
+                        title={
+                          isStrictlyLocked
+                            ? `Locked for ${formatDurationCompact(cardCycleLock.remainingMs)} until ${safeWindowDays}d review cycle completes`
+                            : primaryIsDemote
+                              ? 'Promote (2× Risk)'
+                              : 'Demote (0.5× Risk)'
+                        }
                         className={cn(
-                          'min-h-[42px] sm:min-h-[32px] min-w-[44px] sm:min-w-0 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-                          secondaryAtBound
+                          'min-h-[42px] sm:min-h-[32px] min-w-[44px] sm:min-w-0 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                          secondaryAtBound || isStrictlyLocked
                             ? 'bg-background/30 border-border/40 text-dim/50 cursor-not-allowed'
                             : primaryIsDemote
-                              ? 'bg-background/60 border-border/60 text-dim hover:text-green hover:border-green/40'
-                              : 'bg-background/60 border-border/60 text-dim hover:text-amber hover:border-amber/40'
+                              ? 'bg-background/60 border-border/60 text-dim hover:text-green hover:border-green/40 cursor-pointer'
+                              : 'bg-background/60 border-border/60 text-dim hover:text-amber hover:border-amber/40 cursor-pointer'
                         )}
                       >
                         {primaryIsDemote ? '2×' : '0.5×'}
@@ -2758,45 +2891,51 @@ export const PastWeekPromotionPanel = React.memo(({
                       <button
                         type="button"
                         data-testid={primaryIsDemote ? `demote-card-btn-${item.rank}` : `promote-card-btn-${item.rank}`}
-                        disabled={primaryAtBound || isBusy}
+                        disabled={primaryAtBound || isBusy || isStrictlyLocked}
                         onClick={() => openConfirmModal(item, primaryIsDemote ? 'demote' : 'promote')}
                         title={
-                          isUnsustainable && itemSustainability?.primaryReason
-                            ? `Unsustainable for 2×: ${itemSustainability.primaryReason} — click to review options`
-                            : isEarlyGated && cycleStatus
-                              ? `${formatDurationCompact(cycleStatus.remainingMs)} remaining in ${safeWindowDays}d cycle — click to override early`
-                              : undefined
+                          isStrictlyLocked
+                            ? `Compulsory lock active: ${formatDurationCompact(cardCycleLock.remainingMs)} remaining in ${safeWindowDays}d cycle`
+                            : isUnsustainable && itemSustainability?.primaryReason
+                              ? `Unsustainable for 2×: ${itemSustainability.primaryReason} — click to review options`
+                              : isEarlyGated && cycleStatus
+                                ? `${formatDurationCompact(cycleStatus.remainingMs)} remaining in ${safeWindowDays}d cycle — click to override early`
+                                : undefined
                         }
                         className={cn(
-                          'min-h-[42px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold border transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-                          primaryAtBound
-                            ? 'bg-background/40 border-border/50 text-dim cursor-not-allowed'
+                          'min-h-[42px] sm:min-h-[32px] px-3 rounded-lg text-xs font-semibold border transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                          primaryAtBound || isStrictlyLocked
+                            ? 'bg-background/40 border-amber/30 text-amber/80 cursor-not-allowed'
                             : isEarlyGated
                               ? primaryIsDemote || isUnsustainable
-                                ? 'bg-background/70 border-amber/30 text-amber/90 hover:bg-amber/15'
-                                : 'bg-background/70 border-border/70 text-dim hover:text-text hover:border-green/40'
+                                ? 'bg-background/70 border-amber/30 text-amber/90 hover:bg-amber/15 cursor-pointer'
+                                : 'bg-background/70 border-border/70 text-dim hover:text-text hover:border-green/40 cursor-pointer'
                               : primaryIsDemote
-                                ? 'bg-amber/15 border-amber/40 text-amber hover:bg-amber/25'
+                                ? 'bg-amber/15 border-amber/40 text-amber hover:bg-amber/25 cursor-pointer'
                                 : isUnsustainable
-                                  ? 'bg-amber/12 border-amber/40 text-amber hover:bg-amber/20'
+                                  ? 'bg-amber/12 border-amber/40 text-amber hover:bg-amber/20 cursor-pointer'
                                   : item.qualifiesForPromotion
-                                    ? 'bg-green/15 border-green/40 text-green hover:bg-green/25'
-                                    : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent'
+                                    ? 'bg-green/15 border-green/40 text-green hover:bg-green/25 cursor-pointer'
+                                    : 'bg-background/70 border-border/70 text-text hover:border-accent/45 hover:text-accent cursor-pointer'
                         )}
                       >
-                        {!primaryAtBound && <Layers size={12} className="shrink-0" />}
-                        <span>
+                        {isStrictlyLocked
+                          ? <Lock size={12} className="shrink-0" />
+                          : !primaryAtBound && <Layers size={12} className="shrink-0" />}
+                        <span className="font-mono tabular-nums sm:font-sans">
                           {isScalingThis
                             ? (primaryIsDemote ? 'Demoting...' : 'Promoting...')
-                            : primaryAtBound
-                              ? (primaryIsDemote ? 'At Min Floor' : 'At 100% Cap')
-                              : primaryRiskAtBound
-                                ? (primaryIsDemote ? 'Tune / Pause' : 'Tune SL')
-                                : isUnsustainable
-                                  ? 'Review 2×'
-                                  : isEarlyGated
-                                    ? (primaryIsDemote ? 'Early 0.5× Risk' : 'Early 2× Risk')
-                                    : (primaryIsDemote ? 'Demote 0.5× Risk' : 'Promote 2× Risk')}
+                            : isStrictlyLocked
+                              ? `Locked · ${formatDurationCompact(cardCycleLock.remainingMs)}`
+                              : primaryAtBound
+                                ? (primaryIsDemote ? 'At Min Floor' : 'At 100% Cap')
+                                : primaryRiskAtBound
+                                  ? (primaryIsDemote ? 'Tune / Pause' : 'Tune SL')
+                                  : isUnsustainable
+                                    ? 'Review 2×'
+                                    : isEarlyGated
+                                      ? (primaryIsDemote ? 'Early 0.5× Risk' : 'Early 2× Risk')
+                                      : (primaryIsDemote ? 'Demote 0.5× Risk' : 'Promote 2× Risk')}
                         </span>
                       </button>
                     </div>

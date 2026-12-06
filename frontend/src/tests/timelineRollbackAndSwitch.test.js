@@ -360,11 +360,59 @@ test('Store, Dashboard, Promotion Panel, and ConfigModal wire rollback, compulso
 
   const configModalSrc = readRepoFile('frontend/src/components/ConfigModal.jsx');
   assert.match(configModalSrc, /PresetDiffCompareModal/);
+  assert.match(configModalSrc, /testId="presets-search-open-btn"/);
+  assert.match(configModalSrc, /testId="presets-search-expanded-bar"/);
+  assert.match(configModalSrc, /doneTestId="presets-search-done-btn"/);
+  assert.match(configModalSrc, /testId="signals-search-open-btn"/);
   assert.match(configModalSrc, /data-testid="presets-compare-open-btn"/);
   assert.match(configModalSrc, /data-testid="presets-compare-selected-btn"/);
   assert.match(configModalSrc, /handleRollbackTimelineFromModal/);
+  assert.match(configModalSrc, /rollbackPlan\?\.canRollback/);
+  assert.match(configModalSrc, /flattenedPatch\[`signal_params_\$\{k\}`\]/);
+  assert.doesNotMatch(configModalSrc, /hidden xs:inline">Compare</);
+  assert.match(configModalSrc, /from 'zustand\/shallow'/);
+  assert.match(configModalSrc, /updateConfig: state\.updateConfig,\s*\}\),\s*shallow\)/);
+  assert.match(configModalSrc, /const EMPTY_ARRAY = Object\.freeze\(\[\]\)/);
+
+  const inlineSearchSrc = readRepoFile('frontend/src/components/InlineExpandableSearch.jsx');
+  assert.match(inlineSearchSrc, /data-search-trigger="true"/);
+  assert.match(inlineSearchSrc, /requestAnimationFrame/);
+  assert.match(inlineSearchSrc, /e\.key === 'Escape'/);
+  assert.match(inlineSearchSrc, /e\.key === 'Enter'/);
+
+  const mainSrc = readRepoFile('frontend/src/main.jsx');
+  assert.match(mainSrc, /\[data-search-trigger="true"\]/);
+
+  const decisionLogSrc = readRepoFile('frontend/src/components/DecisionLog.jsx');
+  assert.match(decisionLogSrc, /InlineSearchBar/);
+  assert.match(decisionLogSrc, /testId="decision-log-search-open-btn"/);
+
+  const strategyDetailSrc = readRepoFile('frontend/src/views/StrategyDetailView.jsx');
+  assert.match(strategyDetailSrc, /InlineSearchBar/);
+  assert.match(strategyDetailSrc, /testId="strategy-reasons-search-open-btn"/);
+
+  const symbolPickerSrc = readRepoFile('frontend/src/components/SymbolCatalogPicker.jsx');
+  assert.match(symbolPickerSrc, /InlineSearchBar/);
+  assert.match(symbolPickerSrc, /testId="symbol-picker-search-open-btn"/);
+
+  const tradesViewSrc = readRepoFile('frontend/src/views/TradesView.jsx');
+  assert.match(tradesViewSrc, /InlineSearchBar/);
+  assert.match(tradesViewSrc, /testId="trades-search-open-btn"/);
+
+  const compareModalSrc = readRepoFile('frontend/src/components/PresetDiffCompareModal.jsx');
+  assert.match(compareModalSrc, /wasOpenRef/);
+  assert.match(compareModalSrc, /pointer-events-auto/);
+  assert.match(compareModalSrc, /data-vaul-no-drag/);
+  assert.match(compareModalSrc, /flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y/);
+  assert.match(compareModalSrc, /\[content-visibility:auto\]/);
+  assert.match(compareModalSrc, /snapshotActiveRef/);
+  assert.match(compareModalSrc, /w-full h-full sm:max-w-4xl/);
 
   const historySrc = readRepoFile('frontend/src/views/HistoryView.jsx');
+  assert.match(historySrc, /InlineSearchBar/);
+  assert.match(historySrc, /testId="history-search-open-btn"/);
+  assert.match(historySrc, /testId="session-filter-search-open-btn"/);
   assert.match(historySrc, /handleRollbackTimelineEvent/);
+  assert.match(historySrc, /rollbackPlan\?\.canRollback/);
   assert.match(historySrc, /computeStrategyConfigDiffs/);
 });

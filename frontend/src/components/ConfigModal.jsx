@@ -12,9 +12,14 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ConfirmationModal } from './ConfirmationModal'
 import { PastWeekPromotionPanel } from './PastWeekPromotionPanel'
 import PresetDiffCompareModal from './PresetDiffCompareModal'
+import { InlineSearchBar, InlineSearchTrigger } from './InlineExpandableSearch'
 import { CONFIG_LIMITS } from '../constants/configLimits'
 import { settingsAPI, presetsAPI, sessionAPI, smartOptimizerAPI, sessionConfigAllowedKeys, formatApiErrorMessage } from '../api/client'
 import { useTradingStore } from '../store/trading'
+import { shallow } from 'zustand/shallow'
+
+const EMPTY_ARRAY = Object.freeze([]);
+const EMPTY_OBJECT = Object.freeze({});
 import { isSignalLayer } from '../utils/signalIdentity.js'
 import { analyzeConfigPatch, isLikelyPartialConfigPatch } from '../utils/configPatch.js'
 import { resolveStrategyConfig } from '../utils/strategyConfig.js'
@@ -197,14 +202,15 @@ const SignalListWithCollapse = React.memo(({
 }) => {
   const [showAll, setShowAll] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('active'); // 'all' | 'active' | 'momentum' | 'trend' | 'breakout'
 
   const categories = [
     { id: 'all', label: 'All' },
-    { id: 'active', label: 'Active Only' },
-    { id: 'momentum', label: 'Momentum / MACD' },
-    { id: 'trend', label: 'Trend / EMA' },
-    { id: 'breakout', label: 'Breakout / Vol' },
+    { id: 'active', label: 'Active' },
+    { id: 'momentum', label: 'Momentum' },
+    { id: 'trend', label: 'Trend' },
+    { id: 'breakout', label: 'Breakout' },
   ];
 
   const filteredSignals = useMemo(() => {
@@ -248,44 +254,49 @@ const SignalListWithCollapse = React.memo(({
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Search & Filter Toolbar */}
-      <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between bg-surface/40 p-2.5 rounded-xl border border-border/50">
-        <div className="relative flex-1">
-          <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim/50 pointer-events-none" />
-          <input
-            type="text"
-            placeholder="Search signals..."
+      {/* Single-Row Expandable Inline Search & Category Toolbar */}
+      <div className="bg-surface/40 px-2 py-1.5 rounded-xl border border-border/50">
+        {searchOpen ? (
+          <InlineSearchBar
+            size="sm"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-surface border border-border/80 rounded-lg pl-7 pr-7 py-1 min-h-[32px] text-xs font-mono focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none transition-all"
+            onChange={setSearchQuery}
+            onClose={() => setSearchOpen(false)}
+            placeholder="Search signals..."
+            ariaLabel="Search signals"
+            testId="signals-search-expanded-bar"
+            doneTestId="signals-search-done-btn"
           />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-dim hover:text-accent p-0.5 rounded"
-            >
-              <X size={12} />
-            </button>
-          )}
-        </div>
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
-          {categories.map(c => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => setCategoryFilter(c.id)}
-              className={cn(
-                "px-2.5 py-1 rounded-md text-[9px] font-bold uppercase tracking-wider transition-all whitespace-nowrap cursor-pointer",
-                categoryFilter === c.id
-                  ? "bg-accent/15 border border-accent/30 text-accent font-black"
-                  : "bg-surface/50 border border-border/30 text-dim hover:text-text"
-              )}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
+        ) : (
+          <div className="flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px]">
+            <InlineSearchTrigger
+              size="sm"
+              value={searchQuery}
+              onOpen={() => setSearchOpen(true)}
+              onClear={() => setSearchQuery('')}
+              ariaLabel="Search signals"
+              title="Search signals"
+              testId="signals-search-open-btn"
+            />
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 min-w-0">
+              {categories.map(c => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(c.id)}
+                  className={cn(
+                    "min-h-[32px] sm:min-h-0 sm:h-7 px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all whitespace-nowrap cursor-pointer shrink-0",
+                    categoryFilter === c.id
+                      ? "bg-accent/15 border border-accent/35 text-accent font-black"
+                      : "bg-surface/50 border border-border/35 text-dim hover:text-text"
+                  )}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -957,7 +968,7 @@ ConfigField.displayName = 'ConfigField'
 const ManualMonitorInput = React.memo(({ onAdd }) => {
   const [value, setValue] = useState('');
   const [isOpen, setIsOpen] = useState(false);
-  const scannerResults = useTradingStore(state => state.scannerResults || []);
+  const scannerResults = useTradingStore(state => state.scannerResults || EMPTY_ARRAY);
   const inputRef = useRef(null);
 
   const options = useMemo(() => {
@@ -1131,10 +1142,10 @@ const SchedulerHtfQueue = React.memo(({
   onSetMinScore,
   onPinSymbol,
 }) => {
-  const availableSymbols = useTradingStore(state => state.availableSymbols || []);
-  const scannerResults = useTradingStore(state => state.scannerResults || []);
-  const variantScannerResults = useTradingStore(state => state.variantScannerResults || {});
-  const activeTrades = useTradingStore(state => state.activeTrades || []);
+  const availableSymbols = useTradingStore(state => state.availableSymbols || EMPTY_ARRAY);
+  const scannerResults = useTradingStore(state => state.scannerResults || EMPTY_ARRAY);
+  const variantScannerResults = useTradingStore(state => state.variantScannerResults || EMPTY_OBJECT);
+  const activeTrades = useTradingStore(state => state.activeTrades || EMPTY_ARRAY);
   const fetchAvailableSymbols = useTradingStore(state => state.fetchAvailableSymbols);
 
   useEffect(() => {
@@ -1348,7 +1359,7 @@ const SchedulerMacdQueue = React.memo(({
   onSetRankingEnabled,
   onPinSymbol,
 }) => {
-  const activeTrades = useTradingStore((state) => state.activeTrades || []);
+  const activeTrades = useTradingStore((state) => state.activeTrades || EMPTY_ARRAY);
   const [ranks, setRanks] = useState([]);
   const [loading, setLoading] = useState(false);
   const [scannedCount, setScannedCount] = useState(0);
@@ -1573,8 +1584,8 @@ const WatchlistDropdownInput = React.memo(({
   rotateMode = 'score',
   htfCatalogEnabled = false,
 }) => {
-  const scannerResults = useTradingStore(state => state.scannerResults || []);
-  const availableSymbols = useTradingStore(state => state.availableSymbols || []);
+  const scannerResults = useTradingStore(state => state.scannerResults || EMPTY_ARRAY);
+  const availableSymbols = useTradingStore(state => state.availableSymbols || EMPTY_ARRAY);
   const fetchAvailableSymbols = useTradingStore(state => state.fetchAvailableSymbols);
 
   useEffect(() => {
@@ -1882,7 +1893,7 @@ const SectionTabs = React.memo(({ section, onSectionChange, errors }) => {
 
   return (
     <div
-      className="flex items-center justify-between gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1 relative z-40 w-full min-w-0"
+      className="flex items-center justify-between gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-0.5 sm:py-1 relative z-40 w-full min-w-0"
       data-vaul-no-drag
       role="tablist"
       aria-label="Configuration sections"
@@ -2914,7 +2925,7 @@ const SavePresetModal = ({ isOpen, onClose, onSave, defaultName = '', configSumm
   };
 
   return (
-    <div className="absolute inset-0 z-[120] flex items-end sm:items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-200" data-vaul-no-drag>
+    <div className="absolute inset-0 z-[120] flex items-end sm:items-center justify-center p-2 sm:p-4 bg-black/80 overflow-y-auto animate-in fade-in duration-150" data-vaul-no-drag>
       <div
         role="dialog"
         aria-labelledby="save-preset-modal-title"
@@ -3206,7 +3217,8 @@ const PresetItem = React.memo(React.forwardRef(({
             : isLoaded
               ? "border-accent/40 bg-accent/[0.04] hover:bg-accent/[0.07]"
               : "border-border/55 bg-surface-elevated/35 hover:bg-surface-elevated/60 hover:border-border-hover",
-        isEditingVariant && "ring-1 ring-violet-500 bg-violet-500/[0.08]"
+        isEditingVariant && "ring-1 ring-violet-500 bg-violet-500/[0.08]",
+        "[content-visibility:auto] [contain-intrinsic-size:auto_112px]"
       )}
     >
       {/* Card Primary Surface — Compact Vertical Rhythm */}
@@ -3397,6 +3409,17 @@ const PresetItem = React.memo(React.forwardRef(({
                 <Layers size={11} className="text-violet-400 shrink-0" />
                 <span>+ Variant</span>
               </button>
+              {onCompare && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onCompare(preset); }}
+                  aria-label={`Compare ${preset.name} with active draft`}
+                  title={`Compare "${preset.name}" against active draft`}
+                  className="min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 sm:h-7 px-2 rounded-lg border border-border/70 text-[11px] font-semibold text-dim hover:text-accent hover:border-accent/45 hover:bg-accent/10 transition-colors flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <GitCompareArrows size={12} />
+                </button>
+              )}
             </>
           )}
         </div>
@@ -3889,7 +3912,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     fetchTradeHistory: state.fetchTradeHistory,
     strategyId: state.strategyId,
     updateConfig: state.updateConfig,
-  }));
+  }), shallow);
 
   const presetSearchInputRef = useRef(null);
 
@@ -4249,8 +4272,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     return null;
   });
   const [presetToDelete, setPresetToDelete] = useState(null);
-  const [compareModalState, setCompareModalState] = useState({ open: false, leftId: '__active__', rightId: '' });
+  const [compareModalState, setCompareModalState] = useState({ open: false, leftId: '__active__', rightId: '', activeSnapshot: null });
   const [presetSearch, setPresetSearch] = useState('');
+  const [presetSearchOpen, setPresetSearchOpen] = useState(false);
   const [libraryExpanded, setLibraryExpanded] = useState(false);
   const [recentExpanded, setRecentExpanded] = useState(false);
   const [selectedPresetNames, setSelectedPresetNames] = useState(new Set());
@@ -5966,29 +5990,60 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, [buildConfigToSave, editingVariantIdx, baseConfigBackup, loadedPresetName, isEdit, sessionActive, strategyId, updateConfig, persistDraft, recordRecentlyUsed, addAlert, promotionPanelMode, recordPromotionEvent]);
 
   const openPresetCompare = React.useCallback((leftId = '__active__', rightId = '') => {
-    setCompareModalState({ open: true, leftId, rightId });
+    setCompareModalState({ open: true, leftId, rightId, activeSnapshot: buildConfigToSave() });
+  }, [buildConfigToSave]);
+
+  const handleCompareOpenChange = React.useCallback((open) => {
+    setCompareModalState((prev) => (open ? { ...prev, open: true } : { ...prev, open: false, activeSnapshot: null }));
   }, []);
 
   const handleApplySelectedPresetFields = React.useCallback((patch, sourceName, count) => {
     if (!patch || typeof patch !== 'object' || Object.keys(patch).length === 0) return;
-    setCfg((prev) => {
-      const next = { ...prev, ...patch };
-      if (patch.signal_params && typeof patch.signal_params === 'object') {
-        next.signal_params = { ...(prev.signal_params || {}), ...patch.signal_params };
-      }
-      persistDraft(next, loadedPresetName);
-      return next;
-    });
+    hasUserLocalOverrideRef.current = true;
+    suppressDraftSaveRef.current = false;
+
+    const flattenedPatch = { ...patch };
+    if (patch.signal_params && typeof patch.signal_params === 'object') {
+      Object.entries(patch.signal_params).forEach(([k, v]) => {
+        flattenedPatch[`signal_params_${k}`] = v;
+      });
+    }
+
+    if (editingVariantIdx !== null && baseConfigBackup) {
+      const nextBase = {
+        ...baseConfigBackup,
+        ...patch,
+        ...(patch.signal_params && typeof patch.signal_params === 'object'
+          ? { signal_params: { ...(baseConfigBackup.signal_params || {}), ...patch.signal_params } }
+          : {}),
+      };
+      setBaseConfigBackup(nextBase);
+      if (!isEdit) persistDraft(nextBase, loadedPresetName);
+    } else {
+      setCfg((prev) => {
+        const next = { ...prev, ...flattenedPatch };
+        if (patch.signal_params && typeof patch.signal_params === 'object') {
+          next.signal_params = { ...(prev.signal_params || {}), ...patch.signal_params };
+        }
+        validate(next);
+        if (!isEdit) persistDraft(next, loadedPresetName);
+        return next;
+      });
+    }
+
+    setIsDirty(true);
+    setHasPendingSessionChanges(true);
     addAlert({
       level: 'success',
       title: 'Fields Copied to Draft',
       message: `Applied ${count} parameter${count === 1 ? '' : 's'} from "${sourceName}" into active draft.`,
     });
-  }, [loadedPresetName, persistDraft, addAlert]);
+  }, [editingVariantIdx, baseConfigBackup, isEdit, loadedPresetName, persistDraft, validate, addAlert]);
 
   const handleRollbackTimelineFromModal = React.useCallback(async (rollbackPlan, options = {}) => {
-    if (!rollbackPlan?.canApply) return false;
-    const targetLabel = rollbackPlan.strategyLabel || 'Strategy';
+    if (!(rollbackPlan?.canRollback || rollbackPlan?.canApply)) return false;
+    const targetLabel = rollbackPlan.target?.strategyLabel || rollbackPlan.strategyLabel || 'Strategy';
+    const restoredCount = rollbackPlan.activeItems?.length || rollbackPlan.appliedChanges?.length || rollbackPlan.reversibleItems?.length || 0;
     setPromotingStrategyLabel(targetLabel);
     try {
       const actionsTaken = [];
@@ -6005,7 +6060,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             setCfg((prev) => ({ ...prev, ...updatedVariant }));
           }
         } else {
-          setCfg(nextCanonical);
+          setCfg(flattenConfig(nextCanonical));
           persistDraft(nextCanonical, loadedPresetName);
         }
 
@@ -6045,7 +6100,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       addAlert({
         level: 'success',
         title: 'Timeline Rollback Applied',
-        message: `"${targetLabel}" restored ${rollbackPlan.appliedChanges?.length || 0} parameter${(rollbackPlan.appliedChanges?.length || 0) === 1 ? '' : 's'} (${actionsTaken.join(' & ')}).`,
+        message: `"${targetLabel}" restored ${restoredCount} parameter${restoredCount === 1 ? '' : 's'} (${actionsTaken.join(' & ')}).`,
       });
       return true;
     } catch (err) {
@@ -6887,8 +6942,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       }}
       className="signal-stack-editor flex flex-col flex-1 min-h-0 h-full bg-surface text-text overflow-hidden relative outline-none"
     >
-      <div className="relative z-40 bg-surface/95 backdrop-blur-md border-b border-border shrink-0">
-        <div className="px-2.5 sm:px-4 py-1 sm:py-1.5 flex justify-between items-center relative z-20 transition-all">
+      <div className="relative z-40 bg-surface border-b border-border shrink-0">
+        <div className="px-2.5 sm:px-4 py-0.5 sm:py-1 flex justify-between items-center relative z-20">
           <div className="min-w-0 flex-1 mr-2">
              <div className="text-xs sm:text-sm font-black tracking-tight truncate uppercase flex items-center gap-1.5">
                <span className="truncate">
@@ -7019,10 +7074,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           ) : (
             section !== 'presets' && (
               <div className={cn(
-                "px-3 sm:px-4 py-1 border-t border-b flex items-center justify-between gap-2 text-xs transition-all relative z-30",
+                "px-3 sm:px-4 py-0.5 sm:py-1 border-t border-b items-center justify-between gap-2 text-xs relative z-30",
                 isDirty
-                  ? "bg-amber-950/20 border-amber-500/30 text-amber-200"
-                  : "bg-surface/80 backdrop-blur-md border-border/60 text-text/90"
+                  ? "flex bg-amber-950/25 border-amber-500/30 text-amber-200"
+                  : "hidden sm:flex bg-surface border-border/60 text-text/90"
               )}>
                 {/* Left: Dot/Status, Strategy Name (Full Width on Mobile), and Status Pill */}
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -7109,7 +7164,14 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       </div>
       <ModalAlertTicker />
 
-      <div ref={scrollBodyRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar px-2.5 pt-1.5 sm:px-4 sm:pt-2.5 pb-2 sm:pb-3 overscroll-contain" data-vaul-no-drag>
+      <div
+        ref={scrollBodyRef}
+        className={cn(
+          "flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain",
+          section === 'presets' ? "p-0 pb-2 sm:pb-3" : "px-2.5 pt-1.5 sm:px-4 sm:pt-2.5 pb-2 sm:pb-3"
+        )}
+        data-vaul-no-drag
+      >
         <SmoothSwap contentKey={section} duration={0.18} yOffset={4}>
         {section === 'summary' && (
           <ActiveSummaryPanel
@@ -9620,78 +9682,88 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           />
         )}
 
+        </SmoothSwap>
+
         {section === 'presets' && (
           <div id="config-panel-presets"
             role="tabpanel"
             aria-labelledby="config-tab-presets"
-            className="flex flex-col gap-0 animate-in fade-in duration-200 -mx-2.5 sm:-mx-4 -mt-1.5 sm:-mt-2.5"
+            className="flex flex-col gap-0"
           >
-            {/* Compact Single-Row Sticky Search & Primary Actions (keeps >=85% viewport scrollable on mobile) */}
-            <div className="sticky top-0 z-20 bg-surface/95 backdrop-blur-md flex flex-col gap-1 px-3 sm:px-4 py-1.5 border-b border-border/45">
-              <div className="flex items-center gap-1.5">
-                <div className="relative flex-1 min-w-0">
-                  <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-dim pointer-events-none" />
-                  <input
-                    ref={presetSearchInputRef}
-                    type="text"
-                    inputMode="search"
-                    placeholder="Search presets"
-                    aria-label="Search presets by name or mode"
+            {/* Compact Single-Row Sticky Toolbar flush against Config header (standard expandable inline search) */}
+            <div className="sticky top-0 z-20 bg-surface flex flex-col gap-1 px-2.5 sm:px-4 py-1 border-b border-border/45">
+              {presetSearchOpen ? (
+                <InlineSearchBar
+                  size="sm"
+                  inputRef={presetSearchInputRef}
+                  value={presetSearch}
+                  onChange={setPresetSearch}
+                  onClose={() => setPresetSearchOpen(false)}
+                  placeholder="Search presets..."
+                  ariaLabel="Search presets by name or mode"
+                  testId="presets-search-expanded-bar"
+                  doneTestId="presets-search-done-btn"
+                />
+              ) : (
+                <div className="flex items-center gap-1 sm:gap-1.5 min-h-[36px] sm:min-h-[32px]">
+                  <InlineSearchTrigger
+                    size="sm"
+                    shortcutHint
                     value={presetSearch}
-                    onChange={(e) => setPresetSearch(e.target.value)}
-                    className="w-full bg-background/75 border border-border/70 hover:border-border rounded-xl min-h-[42px] sm:min-h-0 sm:h-9 pl-8 pr-8 text-xs font-medium text-text placeholder:text-dim/60 focus:border-accent focus:bg-background focus:outline-none transition-all"
+                    onOpen={() => setPresetSearchOpen(true)}
+                    onClear={() => setPresetSearch('')}
+                    ariaLabel="Search presets"
+                    activeAriaLabel={`Edit preset search: ${presetSearch}`}
+                    clearAriaLabel="Clear active preset search"
+                    title="Search presets"
+                    testId="presets-search-open-btn"
                   />
-                  {presetSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setPresetSearch('')}
-                      aria-label="Clear search"
-                      className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center text-dim hover:text-text rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenSaveAsNew(null)}
+                    className="flex-1 sm:flex-initial min-h-[36px] sm:min-h-0 sm:h-8 px-2.5 sm:px-3 rounded-xl bg-accent hover:bg-accent/90 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap"
+                  >
+                    <Plus size={12} className="shrink-0" />
+                    <span className="hidden sm:inline">Save as Preset</span>
+                    <span className="sm:hidden">Save</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="presets-compare-open-btn"
+                    disabled={!Array.isArray(presets) || presets.length === 0}
+                    onClick={() => openPresetCompare('__active__', presets[0]?.name || '')}
+                    title="Compare presets or active draft diffs side-by-side"
+                    className={cn(
+                      "flex-1 sm:flex-initial min-h-[36px] sm:min-h-0 sm:h-8 px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap",
+                      !Array.isArray(presets) || presets.length === 0
+                        ? "border-border/40 text-dim/40 cursor-not-allowed"
+                        : "border-border/70 text-dim hover:text-accent hover:border-accent/45 hover:bg-background/60 cursor-pointer"
+                    )}
+                  >
+                    <GitCompareArrows size={13} className="shrink-0" />
+                    <span>Compare</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOpenSectionId(openSectionId === 'presets_tools' ? null : 'presets_tools')}
+                    aria-expanded={openSectionId === 'presets_tools'}
+                    aria-label="Import, export, and clipboard preset tools"
+                    title="Import, export & JSON tools"
+                    className={cn(
+                      "w-[36px] sm:w-auto min-h-[36px] sm:min-h-0 sm:h-8 sm:px-2.5 rounded-xl border text-xs font-semibold cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 sm:ml-auto",
+                      openSectionId === 'presets_tools'
+                        ? "bg-accent/12 border-accent/45 text-accent"
+                        : "border-border/70 text-dim hover:text-text hover:bg-background/60"
+                    )}
+                  >
+                    <SlidersHorizontal size={13} className="shrink-0" />
+                    <span className="hidden sm:inline">Tools</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleOpenSaveAsNew(null)}
-                  className="min-h-[42px] sm:min-h-0 sm:h-9 px-3 rounded-xl bg-accent hover:bg-accent/90 text-white text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 shrink-0 whitespace-nowrap"
-                >
-                  <Plus size={13} />
-                  <span className="hidden sm:inline">Save as Preset</span>
-                  <span className="sm:hidden">Save</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="presets-compare-open-btn"
-                  disabled={!Array.isArray(presets) || presets.length === 0}
-                  onClick={() => openPresetCompare('__active__', presets[0]?.name || '')}
-                  title="Compare presets or active draft diffs side-by-side"
-                  className={cn(
-                    "min-h-[42px] sm:min-h-0 sm:h-9 px-2.5 rounded-xl border text-xs font-semibold transition-colors shrink-0 flex items-center gap-1.5 whitespace-nowrap",
-                    !Array.isArray(presets) || presets.length === 0
-                      ? "border-border/40 text-dim/40 cursor-not-allowed"
-                      : "border-border/70 text-dim hover:text-accent hover:border-accent/45 hover:bg-background/60 cursor-pointer"
-                  )}
-                >
-                  <GitCompareArrows size={13} className="shrink-0" />
-                  <span className="hidden xs:inline">Compare</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOpenSectionId(openSectionId === 'presets_tools' ? null : 'presets_tools')}
-                  aria-expanded={openSectionId === 'presets_tools'}
-                  className={cn(
-                    "min-h-[42px] sm:min-h-0 sm:h-9 px-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 flex items-center gap-1.5 whitespace-nowrap",
-                    openSectionId === 'presets_tools'
-                      ? "bg-accent/12 border-accent/45 text-accent"
-                      : "border-border/70 text-dim hover:text-text hover:bg-background/60"
-                  )}
-                >
-                  <SlidersHorizontal size={13} className="shrink-0" />
-                  <span>Tools</span>
-                </button>
-              </div>
+              )}
 
               {/* Collapsible Import / Export / Clipboard Tools */}
               <AnimatePresence>
@@ -9841,15 +9913,15 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 );
               })()}
 
-              {/* Mobile-First Usage & Progressive Mode Filter Controls */}
+              {/* Mobile-First Single-Row Usage Track & Icon-First Mode Filter Trigger */}
               <div className="flex flex-col gap-1">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
-                  {/* Segmented Usage Track: All | Active | Recently Used | Others */}
+                <div className="flex items-center gap-1.5">
+                  {/* Segmented Usage Track: All | Active | Recent | Others */}
                   <div
                     role="group"
                     aria-label="Filter presets by usage"
                     data-testid="presets-usage-filter"
-                    className="flex-1 min-w-0 grid grid-cols-4 sm:flex sm:items-center gap-1 p-0.5 rounded-xl bg-background/65 border border-border/50"
+                    className="flex-1 min-w-0 grid grid-cols-4 sm:flex sm:items-center gap-0.5 sm:gap-1 p-0.5 rounded-xl bg-background/65 border border-border/50"
                   >
                     {[
                       { id: 'all', label: 'All', mobileLabel: 'All', count: presetPartition.counts.all },
@@ -9863,7 +9935,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                         aria-pressed={presetUsageFilter === f.id}
                         onClick={() => setPresetUsageFilter(f.id)}
                         className={cn(
-                          "min-h-[38px] sm:min-h-0 sm:h-8 px-1.5 sm:px-2.5 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer sm:flex-1",
+                          "min-h-[34px] sm:min-h-0 sm:h-8 px-1 sm:px-2.5 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-0.5 sm:gap-1 cursor-pointer sm:flex-1",
                           presetUsageFilter === f.id
                             ? f.id === 'active'
                               ? "bg-green/15 text-green border border-green/35"
@@ -9875,62 +9947,40 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                       >
                         <span className="sm:hidden">{f.mobileLabel}</span>
                         <span className="hidden sm:inline">{f.label}</span>
-                        <span className="text-[10px] font-mono tabular-nums opacity-80">
-                          ({f.count})
+                        <span className="text-[9.5px] sm:text-[10px] font-mono tabular-nums opacity-75">
+                          {f.count}
                         </span>
                       </button>
                     ))}
                   </div>
 
-                  {/* Secondary Mode Filter Disclosure Row / Toggle */}
-                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                    <div className="sm:hidden flex items-center gap-1.5 text-[11px] font-mono text-dim px-0.5 min-w-0">
-                      <span>
-                        Mode:{' '}
-                        <strong className={cn("font-semibold", presetTabFilter !== 'all' ? "text-accent" : "text-text")}>
-                          {presetTabFilter === 'all' ? 'All' : presetTabFilter === 'live' ? 'Live' : presetTabFilter === 'testnet' ? 'Testnet' : presetTabFilter === 'paper' ? 'Paper' : 'Variants'}
-                        </strong>
-                      </span>
-                      {presetTabFilter !== 'all' && (
-                        <>
-                          <span aria-hidden="true" className="opacity-40">·</span>
-                          <button
-                            type="button"
-                            onClick={() => setPresetTabFilter('all')}
-                            className="text-red font-sans font-semibold hover:underline cursor-pointer"
-                          >
-                            Reset
-                          </button>
-                        </>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid="presets-filters-toggle"
-                      aria-expanded={presetFiltersExpanded}
-                      aria-label={presetFiltersExpanded ? 'Hide mode filters' : 'Show mode filters'}
-                      onClick={handleTogglePresetFilters}
-                      className={cn(
-                        "min-h-[34px] sm:min-h-0 sm:h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                        presetFiltersExpanded || presetTabFilter !== 'all'
-                          ? "bg-accent/15 border-accent/40 text-accent"
-                          : "bg-background/65 border-border/50 text-dim hover:text-text hover:border-border"
-                      )}
-                    >
-                      <Filter size={11} className="shrink-0" />
-                      <span>Filters</span>
-                      {presetTabFilter !== 'all' && (
-                        <span className="font-mono text-[10px] tabular-nums">(1)</span>
-                      )}
-                      <ChevronDown size={12} className={cn("transition-transform duration-200", presetFiltersExpanded && "rotate-180")} />
-                    </button>
-                  </div>
+                  {/* Secondary Mode Filter Toggle (icon-only on mobile, icon + label on sm+) */}
+                  <button
+                    type="button"
+                    data-testid="presets-filters-toggle"
+                    aria-expanded={presetFiltersExpanded}
+                    aria-label={presetFiltersExpanded ? 'Hide mode filters' : 'Show mode filters'}
+                    title="Filter by trading mode"
+                    onClick={handleTogglePresetFilters}
+                    className={cn(
+                      "min-h-[36px] sm:min-h-0 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-colors whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                      presetFiltersExpanded || presetTabFilter !== 'all'
+                        ? "bg-accent/15 border-accent/40 text-accent"
+                        : "bg-background/65 border-border/50 text-dim hover:text-text hover:border-border"
+                    )}
+                  >
+                    <Filter size={12} className="shrink-0" />
+                    <span className="hidden sm:inline">Filters</span>
+                    {presetTabFilter !== 'all' && (
+                      <span className="font-mono text-[10px] tabular-nums">1</span>
+                    )}
+                    <ChevronDown size={11} className={cn("hidden sm:inline transition-transform duration-200", presetFiltersExpanded && "rotate-180")} />
+                  </button>
                 </div>
 
-                {/* Desktop Quiet Active Mode Summary when Collapsed */}
+                {/* Quiet Active Mode Summary when Collapsed */}
                 {!presetFiltersExpanded && presetTabFilter !== 'all' && (
-                  <div className="hidden sm:flex items-center justify-between gap-2 text-[11px] font-mono text-dim px-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dim px-1">
                     <div className="flex items-center gap-1.5">
                       <span>
                         Mode:{' '}
@@ -10250,10 +10300,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             </div>
           </div>
         )}
-        </SmoothSwap>
       </div>
 
-      <div className="p-2 sm:p-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-border bg-surface/95 backdrop-blur-md flex flex-col gap-2 sticky bottom-0 shrink-0 z-30">
+      <div className="p-2 sm:p-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-border bg-surface flex flex-col gap-2 sticky bottom-0 shrink-0 z-30">
         {/* Mobile Keyboard Accessory Bar: Prev / Next field stepper + Done dismissal while typing */}
         {isInputFocused && (
           <div className="flex sm:hidden items-center justify-between gap-2 pb-1 border-b border-border/40">
@@ -10417,9 +10466,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       {compareModalState.open && (
         <PresetDiffCompareModal
           open={compareModalState.open}
-          onOpenChange={(open) => setCompareModalState((prev) => ({ ...prev, open }))}
+          onOpenChange={handleCompareOpenChange}
           presets={presets}
-          activeConfig={canonicalModalConfig}
+          activeConfig={compareModalState.activeSnapshot || canonicalModalConfig}
           activeName={loadedPresetName || cfg.strategy_label || 'Current Draft'}
           initialLeftId={compareModalState.leftId}
           initialRightId={compareModalState.rightId}

@@ -254,15 +254,18 @@ const App = () => {
       }
       if (e.key === '/') {
         e.preventDefault();
-        const searchInputs = Array.from(document.querySelectorAll('input[placeholder*="Search"]'));
-        // Prioritize the first visible search input on the screen
-        const visibleSearchInput = searchInputs.find(
-          (input) => input.offsetWidth > 0 || input.offsetHeight > 0 || input.offsetParent !== null
-        );
-        const searchInput = visibleSearchInput || searchInputs.pop();
-        if (searchInput) {
-          searchInput.focus();
-          searchInput.select();
+        const isVisible = (el) => el && (el.offsetWidth > 0 || el.offsetHeight > 0 || el.offsetParent !== null);
+        const searchInputs = Array.from(document.querySelectorAll('input[placeholder*="Search"], input[inputmode="search"]'));
+        const visibleSearchInput = searchInputs.find(isVisible);
+        if (visibleSearchInput) {
+          visibleSearchInput.focus();
+          visibleSearchInput.select();
+          return;
+        }
+        const searchTriggers = Array.from(document.querySelectorAll('[data-search-trigger="true"]'));
+        const visibleTrigger = searchTriggers.find(isVisible);
+        if (visibleTrigger) {
+          visibleTrigger.click();
         }
       }
     };

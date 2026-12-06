@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { useTradingStore } from '../store/trading'
 import { cn, CopyButton, Tooltip, VisuallyHidden } from './ui/primitives'
 import { SmoothCollapse } from './ui/SmoothMotion'
+import { InlineSearchBar, InlineSearchTrigger } from './InlineExpandableSearch'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating'
 
 // BOLT OPTIMIZATION: Module-level pre-compiled regexes replace linear .some() array lookups & string transformations per word in log rendering
@@ -311,6 +312,7 @@ export const DecisionLog = React.memo(() => {
   const searchInputRef = useRef(null)
   const [isAtTop, setIsAtTop] = useState(true)
   const [search, setSearch] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [logLimit, setLogLimit] = useState(() => {
     return localStorage.getItem('decision_log_limit') || '50';
@@ -474,95 +476,101 @@ export const DecisionLog = React.memo(() => {
   return (
     <div className="flex flex-col gap-3 h-[500px] min-h-0 overflow-hidden">
       <div className="flex flex-col gap-2">
-        {/* Primary Compact Search, Disclosure & Utility Bar */}
-        <div className="flex items-center gap-1.5">
-          <div className="relative group flex-1 min-w-0">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-dim/50 group-focus-within:text-accent pointer-events-none transition-colors" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              inputMode="search"
-              placeholder="Search activity logs..."
-              aria-label="Search activity logs"
+        {/* Single-Row Expandable Inline Search, Disclosure & Utility Bar */}
+        {searchOpen ? (
+          <InlineSearchBar
+            size="md"
+            inputRef={searchInputRef}
+            value={search}
+            onChange={setSearch}
+            onClose={() => setSearchOpen(false)}
+            placeholder="Search activity logs..."
+            ariaLabel="Search activity logs"
+            testId="decision-log-search-expanded-bar"
+            doneTestId="decision-log-search-done-btn"
+          />
+        ) : (
+          <div className="flex items-center gap-1.5 min-h-[40px] sm:min-h-[36px]">
+            <InlineSearchTrigger
+              size="md"
+              shortcutHint
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => e.key === 'Escape' && setSearch('')}
-              className="w-full min-h-[42px] sm:min-h-[36px] bg-surface border border-border rounded-xl pl-9 pr-9 py-2 text-xs font-medium text-text placeholder:text-dim/60 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-all"
+              onOpen={() => setSearchOpen(true)}
+              onClear={() => setSearch('')}
+              ariaLabel="Search activity logs"
+              clearAriaLabel="Clear activity log search"
+              title="Search activity logs"
+              testId="decision-log-search-open-btn"
             />
-            {search ? (
-                <Tooltip content="Clear Search">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearch('');
-                      searchInputRef.current?.focus();
-                    }}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center text-dim hover:text-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none rounded-lg transition-colors cursor-pointer"
-                    aria-label="Clear Search"
-                  >
-                    <XCircle size={16} />
-                  </button>
-                </Tooltip>
-            ) : (
-              <kbd className="hidden sm:inline-block absolute right-3 top-1/2 -translate-y-1/2 bg-surface/50 border border-border/80 text-[9px] font-black text-accent/80 shadow-sm font-mono px-1.5 py-0.5 rounded pointer-events-none select-none transition-opacity duration-200 group-focus-within:opacity-0">
-                /
-              </kbd>
+
+            <button
+              type="button"
+              data-testid="decision-log-filters-toggle"
+              onClick={handleToggleFilters}
+              aria-expanded={filtersExpanded}
+              aria-label={filtersExpanded ? 'Collapse log filters' : 'Expand log filters'}
+              title="Filter log levels & limit"
+              className={cn(
+                "min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                filtersExpanded || activeFilterCount > 0
+                  ? "bg-accent/15 border-accent/40 text-accent"
+                  : "bg-surface border-border text-dim hover:text-text hover:border-accent/30"
+              )}
+            >
+              <SlidersHorizontal size={13} className="shrink-0" />
+              <span className="hidden sm:inline">Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="font-mono text-[10px] tabular-nums">({activeFilterCount})</span>
+              )}
+              <ChevronDown size={13} className={cn("transition-transform duration-200", filtersExpanded && "rotate-180")} />
+            </button>
+
+            {(activeFilterCount > 0 || search.trim() !== '') && (
+              <Tooltip content="Reset log filters">
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  aria-label="Reset log filters"
+                  className="w-[40px] h-[40px] sm:w-9 sm:h-9 rounded-xl border border-red/25 text-red hover:bg-red/10 transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none"
+                >
+                  <RotateCcw size={14} />
+                </button>
+              </Tooltip>
             )}
+
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 ml-auto">
+              <CopyButton
+                value={copyAllText}
+                className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] bg-surface border border-border rounded-xl"
+                tooltip="Copy All Visible Logs"
+              />
+              <Tooltip content="Export Visible Logs (JSON)">
+                <button
+                  type="button"
+                  onClick={handleExportLogs}
+                  disabled={visibleLogs.length === 0}
+                  aria-label="Export visible logs as JSON"
+                  className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] p-1.5 rounded-xl border border-border bg-surface text-dim hover:text-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center disabled:opacity-40"
+                >
+                  <Download size={14} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Refresh Logs">
+                <button
+                  type="button"
+                  onClick={() => handleFetchLogs(logLimit)}
+                  disabled={isRefreshing}
+                  aria-label="Refresh decision logs"
+                  className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] p-1.5 rounded-xl border border-border bg-surface text-dim hover:text-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center disabled:opacity-50"
+                >
+                  <RotateCw size={14} className={cn("transition-transform", isRefreshing && "animate-spin text-accent")} />
+                </button>
+              </Tooltip>
+            </div>
           </div>
+        )}
 
-          <button
-            type="button"
-            data-testid="decision-log-filters-toggle"
-            onClick={handleToggleFilters}
-            aria-expanded={filtersExpanded}
-            aria-label={filtersExpanded ? 'Collapse log filters' : 'Expand log filters'}
-            className={cn(
-              "min-h-[42px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-              filtersExpanded || activeFilterCount > 0
-                ? "bg-accent/15 border-accent/40 text-accent"
-                : "bg-surface border-border text-dim hover:text-text hover:border-accent/30"
-            )}
-          >
-            <SlidersHorizontal size={13} className="shrink-0" />
-            <span>Filters</span>
-            {activeFilterCount > 0 && (
-              <span className="font-mono text-[10px] tabular-nums">({activeFilterCount})</span>
-            )}
-            <ChevronDown size={13} className={cn("transition-transform duration-200", filtersExpanded && "rotate-180")} />
-          </button>
-
-          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-            <CopyButton
-              value={copyAllText}
-              className="min-h-[36px] min-w-[36px] bg-surface border border-border rounded-xl"
-              tooltip="Copy All Visible Logs"
-            />
-            <Tooltip content="Export Visible Logs (JSON)">
-              <button
-                type="button"
-                onClick={handleExportLogs}
-                disabled={visibleLogs.length === 0}
-                aria-label="Export visible logs as JSON"
-                className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl border border-border bg-surface text-dim hover:text-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center disabled:opacity-40"
-              >
-                <Download size={14} />
-              </button>
-            </Tooltip>
-            <Tooltip content="Refresh Logs">
-              <button
-                type="button"
-                onClick={() => handleFetchLogs(logLimit)}
-                disabled={isRefreshing}
-                aria-label="Refresh decision logs"
-                className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl border border-border bg-surface text-dim hover:text-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center disabled:opacity-50"
-              >
-                <RotateCw size={14} className={cn("transition-transform", isRefreshing && "animate-spin text-accent")} />
-              </button>
-            </Tooltip>
-          </div>
-        </div>
-
-        {/* Quiet 1-Line Collapsed Summary + Mobile Utilities */}
+        {/* Quiet 1-Line Collapsed Summary */}
         {!filtersExpanded && (
           <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dim px-0.5">
             <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
@@ -576,44 +584,6 @@ export const DecisionLog = React.memo(() => {
               <span>
                 Limit: <strong className={cn("font-semibold tabular-nums", logLimit !== '50' ? "text-accent" : "text-text")}>{logLimit}</strong>
               </span>
-              {(activeFilterCount > 0 || search.trim() !== '') && (
-                <>
-                  <span aria-hidden="true" className="opacity-40">·</span>
-                  <button
-                    type="button"
-                    onClick={handleResetFilters}
-                    className="text-red font-sans font-semibold hover:underline cursor-pointer"
-                  >
-                    Reset
-                  </button>
-                </>
-              )}
-            </div>
-
-            <div className="flex sm:hidden items-center gap-1 shrink-0">
-              <CopyButton
-                value={copyAllText}
-                className="min-h-[32px] min-w-[32px] bg-surface border border-border rounded-lg"
-                tooltip="Copy All Visible Logs"
-              />
-              <button
-                type="button"
-                onClick={handleExportLogs}
-                disabled={visibleLogs.length === 0}
-                aria-label="Export visible logs as JSON"
-                className="min-h-[32px] min-w-[32px] p-1 rounded-lg border border-border bg-surface text-dim hover:text-accent transition-colors cursor-pointer inline-flex items-center justify-center disabled:opacity-40"
-              >
-                <Download size={13} />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleFetchLogs(logLimit)}
-                disabled={isRefreshing}
-                aria-label="Refresh decision logs"
-                className="min-h-[32px] min-w-[32px] p-1 rounded-lg border border-border bg-surface text-dim hover:text-accent transition-colors cursor-pointer inline-flex items-center justify-center disabled:opacity-50"
-              >
-                <RotateCw size={13} className={cn("transition-transform", isRefreshing && "animate-spin text-accent")} />
-              </button>
             </div>
           </div>
         )}

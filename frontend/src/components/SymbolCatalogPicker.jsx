@@ -17,6 +17,7 @@ import { useTradingStore } from '../store/trading';
 import { usePersistedFilter } from '../hooks/usePersistedFilter';
 import { cn, Tooltip } from './ui/primitives';
 import { SmoothCollapse } from './ui/SmoothMotion';
+import { InlineSearchBar, InlineSearchTrigger } from './InlineExpandableSearch';
 import {
   extractHtfEmaCross,
   matchesHtfCrossFilters,
@@ -80,6 +81,7 @@ export const SymbolCatalogPicker = React.memo(({
   const preferFresh = storeConfig?.htf_ema_cross_prefer_fresh !== false;
 
   const [query, setQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('catalog'); // 'catalog' | 'strategies'
   const [category, setCategory] = usePersistedFilter('symbol_picker_category', 'all', ['all', 'crypto', 'tradfi', 'movers']); // 'all' | 'crypto' | 'tradfi' | 'movers'
   const [sortBy, setSortBy] = usePersistedFilter('symbol_picker_sort', 'volume', ['volume', 'ema_cross', 'change', 'alpha']); // 'volume' | 'ema_cross' | 'change' | 'alpha'
@@ -307,64 +309,70 @@ export const SymbolCatalogPicker = React.memo(({
 
   return (
     <div className="flex flex-col gap-2.5 w-full min-w-0">
-      {/* Top Search & Source Switcher Row */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full min-w-0">
-        <div className="relative flex-1 min-w-0">
-          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
-          <input
-            ref={resolvedInputRef}
-            type="text"
-            value={query}
-            onFocus={() => setIsOpen(true)}
-            onChange={(e) => {
-              setQuery(e.target.value.toUpperCase());
-              setIsOpen(true);
-              if (activeTab !== 'catalog') setActiveTab('catalog');
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && directTypedSymbol) {
-                e.preventDefault();
-                onAddSymbol?.(directTypedSymbol);
-                setQuery('');
-              } else if (e.key === 'Escape') {
-                setQuery('');
-              }
-            }}
-            placeholder="Search any Binance Futures pair (BTC, SOL, XAU, TSLA)..."
-            aria-label="Search symbols to add to static watchlist"
-            className="w-full bg-background/60 border border-border rounded-lg pl-8 pr-28 py-1.5 text-xs font-mono text-text placeholder:text-muted/50 focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 transition-colors"
-          />
-          <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-            {directTypedSymbol && (
+      {/* Single-Row Expandable Inline Search & Source Switcher */}
+      {searchOpen ? (
+        <InlineSearchBar
+          size="sm"
+          inputRef={resolvedInputRef}
+          value={query}
+          transformValue={(v) => v.toUpperCase()}
+          onFocus={() => setIsOpen(true)}
+          onChange={(val) => {
+            setQuery(val);
+            setIsOpen(true);
+            if (activeTab !== 'catalog') setActiveTab('catalog');
+          }}
+          onSubmit={
+            directTypedSymbol
+              ? () => {
+                  onAddSymbol?.(directTypedSymbol);
+                  setQuery('');
+                }
+              : undefined
+          }
+          onClose={() => setSearchOpen(false)}
+          placeholder="Search Binance Futures pair (BTC, SOL, XAU)..."
+          ariaLabel="Search symbols to add to static watchlist"
+          clearAriaLabel="Clear symbol search"
+          testId="symbol-picker-search-expanded-bar"
+          doneTestId="symbol-picker-search-done-btn"
+          inputClassName="font-mono"
+          trailingSlot={
+            directTypedSymbol ? (
               <button
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   onAddSymbol?.(directTypedSymbol);
                   setQuery('');
                 }}
-                className="px-1.5 py-0.5 rounded bg-accent text-background text-[10px] font-mono font-semibold hover:bg-accent/90 transition-colors flex items-center gap-0.5 cursor-pointer shrink-0"
+                className="px-1.5 py-0.5 rounded-md bg-accent text-background text-[10px] font-mono font-semibold hover:bg-accent/90 transition-colors flex items-center gap-0.5 cursor-pointer shrink-0"
               >
                 <Plus size={11} />
                 <span>Add</span>
               </button>
-            )}
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label="Clear symbol search"
-                className="text-muted hover:text-text p-0.5 cursor-pointer"
-              >
-                <X size={13} />
-              </button>
-            )}
-          </div>
-        </div>
+            ) : null
+          }
+        />
+      ) : (
+        <div className="flex items-center gap-1.5 w-full min-w-0 min-h-[36px] sm:min-h-[32px]">
+          <InlineSearchTrigger
+            size="sm"
+            value={query}
+            onOpen={() => {
+              setSearchOpen(true);
+              setIsOpen(true);
+              if (activeTab !== 'catalog') setActiveTab('catalog');
+            }}
+            onClear={() => setQuery('')}
+            ariaLabel="Search symbols to add to static watchlist"
+            clearAriaLabel="Clear symbol search"
+            title="Search pairs"
+            testId="symbol-picker-search-open-btn"
+          />
 
-        {/* Toggle Catalog vs From Strategy */}
-        <div className="flex items-center gap-1.5 shrink-0">
           {/* Segmented Source Tabs: Market Catalog vs Copy from Strategy */}
-          <div className="inline-flex items-center rounded-lg border border-border/70 bg-background/50 p-0.5">
+          <div className="flex-1 sm:flex-initial grid grid-cols-2 sm:inline-flex items-center rounded-xl border border-border/70 bg-background/50 p-0.5 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -372,13 +380,13 @@ export const SymbolCatalogPicker = React.memo(({
                 setIsOpen(true);
               }}
               className={cn(
-                'px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 cursor-pointer',
+                'min-h-[30px] sm:min-h-0 sm:h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap',
                 activeTab === 'catalog' && isOpen
                   ? 'bg-surface text-text shadow-xs'
                   : 'text-muted hover:text-text'
               )}
             >
-              <Globe size={12} className="text-accent" />
+              <Globe size={12} className="text-accent shrink-0" />
               <span>Catalog</span>
               <span className="font-mono text-[10px] text-muted tabular-nums">{universe.length}</span>
             </button>
@@ -389,14 +397,15 @@ export const SymbolCatalogPicker = React.memo(({
                 setIsOpen(true);
               }}
               className={cn(
-                'px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 cursor-pointer',
+                'min-h-[30px] sm:min-h-0 sm:h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap',
                 activeTab === 'strategies' && isOpen
                   ? 'bg-surface text-text shadow-xs'
                   : 'text-muted hover:text-text'
               )}
             >
-              <Layers size={12} className="text-accent" />
-              <span>From Strategy</span>
+              <Layers size={12} className="text-accent shrink-0" />
+              <span className="sm:hidden">Strategies</span>
+              <span className="hidden sm:inline">From Strategy</span>
               {otherStrategies.length > 0 && (
                 <span className="font-mono text-[10px] text-muted tabular-nums">{otherStrategies.length}</span>
               )}
@@ -411,13 +420,13 @@ export const SymbolCatalogPicker = React.memo(({
               })}
               disabled={availableSymbolsLoading}
               aria-label="Refresh symbol catalog"
-              className="p-1.5 rounded-lg border border-border/70 bg-background/50 text-muted hover:text-text hover:border-border transition-colors cursor-pointer disabled:opacity-50"
+              className="w-[36px] h-[36px] sm:w-8 sm:h-8 rounded-xl border border-border/70 bg-background/50 text-muted hover:text-text hover:border-border transition-colors cursor-pointer disabled:opacity-50 inline-flex items-center justify-center shrink-0 sm:ml-auto"
             >
               <RefreshCw size={13} className={cn(availableSymbolsLoading && 'animate-spin text-accent')} />
             </button>
           </Tooltip>
         </div>
-      </div>
+      )}
 
       {/* Expandable Picker Body */}
       {isOpen && (

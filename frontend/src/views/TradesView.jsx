@@ -12,6 +12,7 @@ import { useResourceFocus } from '../hooks/useResourceFocus'
 import { sessionAPI } from '../api/client'
 import { lazyWithRetry } from '../lib/lazy'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
+import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpandableSearch'
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
@@ -61,6 +62,8 @@ const TradesView = () => {
   const [filtersExpanded, setFiltersExpanded] = useState(() => {
     return localStorage.getItem('trades_filters_expanded') === 'true';
   });
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const handleStrategyFilterChange = (val) => {
     setStrategyFilter(val);
@@ -89,6 +92,8 @@ const TradesView = () => {
     handleStrategyFilterChange('ALL');
     handleDirectionFilterChange('ALL');
     handleRiskFilterChange('ALL');
+    setSearchQuery('');
+    setSearchOpen(false);
   };
 
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume
@@ -248,7 +253,16 @@ const TradesView = () => {
 
         const hasActiveFilters = strategyFilter !== 'ALL' || directionFilter !== 'ALL' || riskFilter !== 'ALL';
 
+        const searchNeedle = searchQuery.trim().toLowerCase();
         const filteredTrades = (activeTrades || []).filter(t => {
+          if (searchNeedle) {
+            const sym = String(t.symbol || '').toLowerCase();
+            const strat = String(t.strategy_label || 'Momentum Strategy').toLowerCase();
+            const dir = String(t.direction || '').toLowerCase();
+            if (!sym.includes(searchNeedle) && !strat.includes(searchNeedle) && !dir.includes(searchNeedle)) {
+              return false;
+            }
+          }
           if (strategyFilter !== 'ALL' && (t.strategy_label || 'Momentum Strategy') !== strategyFilter) {
             return false;
           }
@@ -267,56 +281,85 @@ const TradesView = () => {
           }
           return true;
         });
+        const activeFilterCount = (strategyFilter !== 'ALL' ? 1 : 0) + (directionFilter !== 'ALL' ? 1 : 0) + (riskFilter !== 'ALL' ? 1 : 0);
+        const hasAnyFilterOrSearch = hasActiveFilters || searchNeedle !== '';
 
         return (
           <div className="flex flex-col gap-3">
             {/* Mobile-First Tactical Filter Bar */}
-            <div id="active-trades-filter-toolbar" className="bg-surface border border-border rounded-2xl p-3 sm:p-3.5 shadow-xs flex flex-col gap-2.5 w-full">
-              <div className="flex items-center justify-between gap-2 w-full min-h-[40px] sm:min-h-[32px]">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-7 h-7 sm:w-6 sm:h-6 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center shrink-0">
-                    <Filter size={13} className="text-accent" />
-                  </div>
-                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                    <span className="text-xs font-semibold text-text truncate">Tactical Filters</span>
-                    {hasActiveFilters && (
-                      <span className="text-[11px] font-mono font-semibold text-accent shrink-0 tabular-nums">
-                        · {(strategyFilter !== 'ALL' ? 1 : 0) + (directionFilter !== 'ALL' ? 1 : 0) + (riskFilter !== 'ALL' ? 1 : 0)} active
+            <div id="active-trades-filter-toolbar" className="bg-surface border border-border rounded-2xl p-2.5 sm:p-3 shadow-xs flex flex-col gap-2 w-full">
+              {searchOpen ? (
+                <InlineSearchBar
+                  size="sm"
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  onClose={() => setSearchOpen(false)}
+                  placeholder="Search symbol, strategy, or side..."
+                  ariaLabel="Search active trades"
+                  testId="trades-search-expanded-bar"
+                  doneTestId="trades-search-done-btn"
+                />
+              ) : (
+                <div className="flex items-center justify-between gap-2 w-full min-h-[36px] sm:min-h-[32px]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 sm:w-6 sm:h-6 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center shrink-0">
+                      <Filter size={13} className="text-accent" />
+                    </div>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-semibold text-text truncate">Positions</span>
+                      <span className="text-[11px] font-mono text-dim tabular-nums shrink-0">
+                        {filteredTrades.length}/{(activeTrades || []).length}
                       </span>
-                    )}
+                    </div>
                   </div>
-                </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {hasActiveFilters && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <InlineSearchTrigger
+                      size="sm"
+                      shortcutHint
+                      value={searchQuery}
+                      onOpen={() => setSearchOpen(true)}
+                      onClear={() => setSearchQuery('')}
+                      ariaLabel="Search active trades"
+                      clearAriaLabel="Clear active trades search"
+                      title="Search open positions"
+                      testId="trades-search-open-btn"
+                    />
+                    {hasAnyFilterOrSearch && (
+                      <Tooltip content="Reset position filters">
+                        <button
+                          type="button"
+                          onClick={resetAllFilters}
+                          className="w-[36px] h-[36px] sm:w-8 sm:h-8 rounded-xl text-red hover:bg-red/10 border border-red/25 transition-colors duration-200 flex items-center justify-center cursor-pointer focus-visible:ring-2 focus-visible:ring-red outline-none shrink-0"
+                          aria-label="Reset position filters"
+                        >
+                          <RotateCcw size={13} />
+                        </button>
+                      </Tooltip>
+                    )}
                     <button
                       type="button"
-                      onClick={resetAllFilters}
-                      className="min-h-[40px] sm:min-h-[30px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] font-semibold text-red hover:bg-red/10 border border-red/25 transition-colors duration-200 flex items-center justify-center gap-1 cursor-pointer focus-visible:ring-2 focus-visible:ring-red outline-none whitespace-nowrap"
-                      aria-label="Reset position filters"
+                      onClick={handleToggleFilters}
+                      aria-expanded={filtersExpanded}
+                      aria-label={filtersExpanded ? "Collapse active trade filters" : "Expand active trade filters"}
+                      title="Filter by strategy, side, and risk"
+                      className={cn(
+                        "min-h-[36px] sm:min-h-[32px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-[background-color,border-color,color] duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none shrink-0 whitespace-nowrap",
+                        filtersExpanded || hasActiveFilters
+                          ? "bg-accent/15 border-accent/40 text-accent"
+                          : "bg-surface-elevated border-border text-dim hover:text-text hover:border-accent/30"
+                      )}
                     >
-                      <RotateCcw size={12} />
-                      <span>Reset</span>
+                      <SlidersHorizontal size={13} className={cn(filtersExpanded || hasActiveFilters ? "text-accent" : "text-dim")} />
+                      <span className="hidden sm:inline">Filters</span>
+                      {activeFilterCount > 0 && (
+                        <span className="font-mono text-[10px] tabular-nums">({activeFilterCount})</span>
+                      )}
+                      <ChevronDown size={12} className={cn("transition-transform duration-200", filtersExpanded && "rotate-180")} />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={handleToggleFilters}
-                    aria-expanded={filtersExpanded}
-                    aria-label={filtersExpanded ? "Collapse active trade filters" : "Expand active trade filters"}
-                    className={cn(
-                      "min-h-[40px] sm:min-h-[30px] px-3 py-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1.5 border transition-[background-color,border-color,color] duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none shrink-0 whitespace-nowrap",
-                      filtersExpanded || hasActiveFilters
-                        ? "bg-accent/15 border-accent/40 text-accent"
-                        : "bg-surface-elevated border-border text-dim hover:text-text hover:border-accent/30"
-                    )}
-                  >
-                    <SlidersHorizontal size={12} className={cn(filtersExpanded || hasActiveFilters ? "text-accent" : "text-dim")} />
-                    <span>Filters</span>
-                    <ChevronDown size={12} className={cn("transition-transform duration-200", filtersExpanded && "rotate-180")} />
-                  </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {!filtersExpanded && hasActiveFilters && (
                 <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono text-dim pt-1.5 border-t border-border/20">

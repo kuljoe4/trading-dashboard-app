@@ -44,6 +44,7 @@ import { usePersistedFilter } from '../hooks/usePersistedFilter'
 import { useNow } from '../hooks/useNow'
 import { sessionAPI } from '../api/client'
 import { ActiveTradeCard } from '../components/ActiveTradeCard'
+import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpandableSearch'
 import { lazyWithRetry } from '../lib/lazy'
 
 const LazyStrategyPerformanceOverlayChart = lazyWithRetry(() => import('../components/Analytics').then(m => ({ default: m.StrategyPerformanceOverlayChart })))
@@ -428,6 +429,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const [hideRoutineMisses, setHideRoutineMisses] = usePersistedFilter('strategy_decision_hide_misses', true)
   const [reasonsViewMode, setReasonsViewMode] = usePersistedFilter('strategy_decision_view_mode', 'timeline', ['timeline', 'story']) // 'timeline' | 'story'
   const [reasonsSearch, setReasonsSearch] = useState('')
+  const [reasonsSearchOpen, setReasonsSearchOpen] = useState(false)
   const [copiedReasonId, setCopiedReasonId] = useState(null)
   const [copiedLogScope, setCopiedLogScope] = useState(null)
   const [decisionFiltersExpanded, setDecisionFiltersExpanded] = usePersistedFilter('strategy_decision_filters_expanded', false)
@@ -3498,84 +3500,110 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
             return (
               <div className="p-2.5 sm:p-3 bg-surface/50 border border-border/50 rounded-xl flex flex-col gap-2">
-                {/* Primary Row: Outcome Tabs & Filters Disclosure Trigger */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  {/* Outcome Segmented Filter */}
-                  <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 p-1 bg-background/60 border border-border/40 rounded-xl w-full sm:w-auto">
-                    {[
-                      { id: 'all', short: 'All', label: 'All', count: reasonOutcomeCounts.all },
-                      { id: 'allowed', short: 'Allow', label: 'Allowed / Fired', count: reasonOutcomeCounts.allowed },
-                      { id: 'rejected', short: 'Reject', label: 'Rejected / Blocked', count: reasonOutcomeCounts.rejected },
-                      { id: 'waiting', short: 'Wait', label: 'Waiting / Miss', count: reasonOutcomeCounts.waiting },
-                    ].map(tab => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => {
-                          setReasonsOutcome(tab.id);
-                          setVisibleReasonsLimit(25);
-                        }}
-                        className={cn(
-                          "min-h-[40px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 min-w-0",
-                          reasonsOutcome === tab.id
-                            ? "bg-surface text-text border border-border/60 shadow-xs"
-                            : "text-dim hover:text-text"
-                        )}
-                      >
-                        <span className="sm:hidden truncate">{tab.short}</span>
-                        <span className="hidden sm:inline">{tab.label}</span>
-                        <span className="text-[10px] sm:text-[11px] font-mono text-dim tabular-nums">{tab.count}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Disclosure Controls */}
-                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                    <div className="sm:hidden flex items-center gap-1.5 text-[11px] font-mono text-dim truncate min-w-0">
-                      <span className="tabular-nums">{filteredReasons.length} shown</span>
-                      {hideRoutineMisses && reasonOutcomeCounts.routineHidden > 0 && (
-                        <>
-                          <span aria-hidden="true" className="opacity-40">·</span>
-                          <span className="truncate">{reasonOutcomeCounts.routineHidden} misses hidden</span>
-                        </>
-                      )}
+                {/* Primary Row: Outcome Tabs, Inline Search & Icon-First Filter Controls */}
+                {reasonsSearchOpen ? (
+                  <InlineSearchBar
+                    size="sm"
+                    value={reasonsSearch}
+                    onChange={setReasonsSearch}
+                    onClose={() => setReasonsSearchOpen(false)}
+                    placeholder="Filter keyword (SL, MACD, ETH)..."
+                    ariaLabel="Filter decision log by keyword"
+                    testId="strategy-reasons-search-expanded-bar"
+                    doneTestId="strategy-reasons-search-done-btn"
+                  />
+                ) : (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    {/* Outcome Segmented Filter */}
+                    <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 p-1 bg-background/60 border border-border/40 rounded-xl w-full sm:w-auto">
+                      {[
+                        { id: 'all', short: 'All', label: 'All', count: reasonOutcomeCounts.all },
+                        { id: 'allowed', short: 'Allow', label: 'Allowed / Fired', count: reasonOutcomeCounts.allowed },
+                        { id: 'rejected', short: 'Reject', label: 'Rejected / Blocked', count: reasonOutcomeCounts.rejected },
+                        { id: 'waiting', short: 'Wait', label: 'Waiting / Miss', count: reasonOutcomeCounts.waiting },
+                      ].map(tab => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => {
+                            setReasonsOutcome(tab.id);
+                            setVisibleReasonsLimit(25);
+                          }}
+                          className={cn(
+                            "min-h-[36px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 min-w-0",
+                            reasonsOutcome === tab.id
+                              ? "bg-surface text-text border border-border/60 shadow-xs"
+                              : "text-dim hover:text-text"
+                          )}
+                        >
+                          <span className="sm:hidden truncate">{tab.short}</span>
+                          <span className="hidden sm:inline">{tab.label}</span>
+                          <span className="text-[10px] sm:text-[11px] font-mono text-dim tabular-nums">{tab.count}</span>
+                        </button>
+                      ))}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {hasResettableFilters && (
+                    {/* Inline Search, Reset & Filter Disclosure Controls */}
+                    <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
+                      <div className="sm:hidden flex items-center gap-1.5 text-[11px] font-mono text-dim truncate min-w-0">
+                        <span className="tabular-nums">{filteredReasons.length} shown</span>
+                        {hideRoutineMisses && reasonOutcomeCounts.routineHidden > 0 && (
+                          <>
+                            <span aria-hidden="true" className="opacity-40">·</span>
+                            <span className="truncate">{reasonOutcomeCounts.routineHidden} hidden</span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <InlineSearchTrigger
+                          size="sm"
+                          shortcutHint
+                          value={reasonsSearch}
+                          onOpen={() => setReasonsSearchOpen(true)}
+                          onClear={() => setReasonsSearch('')}
+                          ariaLabel="Filter decision log by keyword"
+                          clearAriaLabel="Clear keyword filter"
+                          title="Search decision logs"
+                          testId="strategy-reasons-search-open-btn"
+                        />
+                        {hasResettableFilters && (
+                          <Tooltip content="Reset decision log filters">
+                            <button
+                              type="button"
+                              onClick={handleResetDecisionFilters}
+                              aria-label="Reset decision log filters"
+                              className="w-[36px] h-[36px] sm:w-8 sm:h-8 rounded-xl border border-red/25 text-red hover:bg-red/10 flex items-center justify-center cursor-pointer transition-colors shrink-0 focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none"
+                            >
+                              <RotateCcw size={13} />
+                            </button>
+                          </Tooltip>
+                        )}
                         <button
                           type="button"
-                          onClick={handleResetDecisionFilters}
-                          aria-label="Reset decision log filters"
-                          className="min-h-[36px] sm:min-h-[30px] px-2.5 py-1 rounded-xl border border-red/25 text-red hover:bg-red/10 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                          data-testid="strategy-decision-filters-toggle"
+                          onClick={handleToggleDecisionFilters}
+                          aria-expanded={decisionFiltersExpanded}
+                          aria-label={decisionFiltersExpanded ? 'Collapse decision log filters' : 'Expand decision log filters'}
+                          title="Filter by stage, symbol, and view"
+                          className={cn(
+                            "min-h-[36px] sm:min-h-[32px] px-2.5 sm:px-3 py-1 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                            decisionFiltersExpanded || secondaryFilterCount > 0
+                              ? "bg-accent/15 border-accent/40 text-accent"
+                              : "bg-background/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
+                          )}
                         >
-                          <RotateCcw size={12} />
-                          <span>Reset</span>
+                          <SlidersHorizontal size={12} className="shrink-0" />
+                          <span className="hidden sm:inline">Filters</span>
+                          {secondaryFilterCount > 0 && (
+                            <span className="font-mono text-[10px] tabular-nums">({secondaryFilterCount})</span>
+                          )}
+                          <ChevronDown size={12} className={cn("transition-transform duration-200", decisionFiltersExpanded && "rotate-180")} />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        data-testid="strategy-decision-filters-toggle"
-                        onClick={handleToggleDecisionFilters}
-                        aria-expanded={decisionFiltersExpanded}
-                        aria-label={decisionFiltersExpanded ? 'Collapse decision log filters' : 'Expand decision log filters'}
-                        className={cn(
-                          "min-h-[36px] sm:min-h-[30px] px-2.5 sm:px-3 py-1 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                          decisionFiltersExpanded || secondaryFilterCount > 0
-                            ? "bg-accent/15 border-accent/40 text-accent"
-                            : "bg-background/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
-                        )}
-                      >
-                        <SlidersHorizontal size={12} className="shrink-0" />
-                        <span>Filters</span>
-                        {secondaryFilterCount > 0 && (
-                          <span className="font-mono text-[10px] tabular-nums">({secondaryFilterCount})</span>
-                        )}
-                        <ChevronDown size={12} className={cn("transition-transform duration-200", decisionFiltersExpanded && "rotate-180")} />
-                      </button>
+                      </div>
                     </div>
                   </div>
-                </div>
+                )}
 
                 {/* Quiet 1-Line Collapsed Facet Summary + Quick Copy */}
                 {!decisionFiltersExpanded && (
@@ -3623,15 +3651,17 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       type="button"
                       disabled={filteredReasons.length === 0}
                       onClick={() => handleCopyLogScope('filtered')}
+                      aria-label={copiedLogScope === 'filtered' ? 'Copied filtered logs' : 'Copy filtered logs'}
+                      title="Copy filtered logs"
                       className={cn(
-                        "min-h-[30px] sm:min-h-[26px] px-2 py-0.5 rounded-lg border text-[11px] font-mono transition-colors inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-40",
+                        "min-h-[30px] min-w-[30px] sm:min-h-[26px] sm:min-w-0 px-2 py-0.5 rounded-lg border text-[11px] font-mono transition-colors inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer disabled:opacity-40",
                         copiedLogScope === 'filtered'
                           ? "bg-green/10 border-green/40 text-green font-semibold"
                           : "bg-background/60 border-border/50 text-text/80 hover:text-accent hover:border-accent/40"
                       )}
                     >
-                      {copiedLogScope === 'filtered' ? <Check size={11} /> : <Copy size={11} className="text-dim" />}
-                      <span>{copiedLogScope === 'filtered' ? 'Copied' : 'Copy'}</span>
+                      {copiedLogScope === 'filtered' ? <Check size={12} /> : <Copy size={12} className="text-dim" />}
+                      <span className="hidden sm:inline">{copiedLogScope === 'filtered' ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
                 )}
@@ -3681,9 +3711,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       </div>
                     </div>
 
-                    {/* Stage, Symbol & Keyword Search */}
+                    {/* Stage & Symbol Facets */}
                     <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
-                      <div className="col-span-1 sm:col-span-3">
+                      <div className="col-span-1 sm:col-span-5">
                         <select
                           aria-label="Filter by lifecycle stage"
                           value={reasonsStage}
@@ -3691,7 +3721,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                             setReasonsStage(e.target.value);
                             setVisibleReasonsLimit(25);
                           }}
-                          className="w-full min-h-[40px] sm:min-h-[34px] px-2.5 py-1.5 bg-background/70 border border-border/50 rounded-xl text-xs font-mono text-text focus:outline-none focus:border-accent"
+                          className="w-full min-h-[38px] sm:min-h-[34px] px-2.5 py-1.5 bg-background/70 border border-border/50 rounded-xl text-xs font-mono text-text focus:outline-none focus:border-accent"
                         >
                           <option value="all">All Stages</option>
                           <option value="1">1. Discovery</option>
@@ -3703,7 +3733,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                         </select>
                       </div>
 
-                      <div className="col-span-1 sm:col-span-3">
+                      <div className="col-span-1 sm:col-span-5">
                         <select
                           aria-label="Filter by symbol"
                           value={reasonsSymbol}
@@ -3711,7 +3741,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                             setReasonsSymbol(e.target.value);
                             setVisibleReasonsLimit(25);
                           }}
-                          className="w-full min-h-[40px] sm:min-h-[34px] px-2.5 py-1.5 bg-background/70 border border-border/50 rounded-xl text-xs font-mono text-text focus:outline-none focus:border-accent"
+                          className="w-full min-h-[38px] sm:min-h-[34px] px-2.5 py-1.5 bg-background/70 border border-border/50 rounded-xl text-xs font-mono text-text focus:outline-none focus:border-accent"
                         >
                           <option value="all">All Pairs ({availableReasonSymbols.length})</option>
                           {reasonsSymbol !== 'all' && !availableReasonSymbols.includes(reasonsSymbol) && (
@@ -3723,37 +3753,18 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                         </select>
                       </div>
 
-                      <div className="col-span-2 sm:col-span-4 relative">
-                        <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-dim" />
-                        <input
-                          type="text"
-                          inputMode="search"
-                          value={reasonsSearch}
-                          onChange={(e) => setReasonsSearch(e.target.value)}
-                          placeholder="Filter keyword (SL, MACD, ETH)..."
-                          className="w-full min-h-[40px] sm:min-h-[34px] pl-8 pr-8 py-1.5 bg-background/70 border border-border/50 rounded-xl text-xs font-mono text-text placeholder:text-dim/60 focus:outline-none focus:border-accent"
-                        />
-                        {reasonsSearch && (
-                          <button
-                            type="button"
-                            onClick={() => setReasonsSearch('')}
-                            className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[30px] min-h-[30px] flex items-center justify-center text-dim hover:text-text cursor-pointer rounded-md"
-                            aria-label="Clear search"
-                          >
-                            <X size={13} />
-                          </button>
-                        )}
-                      </div>
-
                       <div className="col-span-2 sm:col-span-2 flex items-center justify-between sm:justify-end gap-2 text-[11px] font-mono text-dim px-0.5">
                         <span className="tabular-nums">{filteredReasons.length} shown</span>
                         {hasResettableFilters && (
                           <button
                             type="button"
                             onClick={handleResetDecisionFilters}
-                            className="min-h-[34px] sm:min-h-[28px] px-2.5 py-1 rounded-lg border border-red/25 text-red hover:bg-red/10 font-semibold cursor-pointer transition-colors"
+                            aria-label="Reset all decision filters"
+                            title="Reset filters"
+                            className="min-h-[32px] sm:min-h-[28px] px-2 py-1 rounded-lg border border-red/25 text-red hover:bg-red/10 font-semibold cursor-pointer transition-colors inline-flex items-center gap-1"
                           >
-                            Reset
+                            <RotateCcw size={12} />
+                            <span className="sm:hidden">Reset</span>
                           </button>
                         )}
                       </div>

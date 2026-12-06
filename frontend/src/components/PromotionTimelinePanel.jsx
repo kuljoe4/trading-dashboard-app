@@ -812,16 +812,20 @@ export const PromotionTimelinePanel = ({
             <Dialog.Portal forceMount>
               <Dialog.Overlay asChild>
                 <motion.div
+                  data-vaul-no-drag
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   className={cn(
-                    'fixed inset-0 z-10120 bg-black/80 w-full h-full',
+                    'fixed inset-0 z-10120 bg-black/80 w-full h-full pointer-events-auto',
                     rollingBack ? 'cursor-wait' : 'cursor-pointer'
                   )}
                 />
               </Dialog.Overlay>
-              <Dialog.Content className="fixed bottom-0 top-auto left-0 right-0 translate-x-0 translate-y-0 z-10130 outline-none w-full max-h-[88vh] md:fixed md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:w-[calc(100%-2rem)] md:max-w-lg">
+              <Dialog.Content
+                data-vaul-no-drag
+                className="fixed bottom-0 top-auto left-0 right-0 translate-x-0 translate-y-0 z-10130 pointer-events-auto outline-none w-full max-h-[88vh] md:fixed md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 md:w-[calc(100%-2rem)] md:max-w-lg"
+              >
                 <motion.div
                   role="dialog"
                   data-testid="timeline-rollback-modal"

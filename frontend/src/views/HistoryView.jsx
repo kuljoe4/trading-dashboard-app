@@ -23,6 +23,7 @@ import { SmoothHeightContainer, SmoothSwap, SmoothCollapse, MotionSegmentedPill,
 import { ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawerSkeleton } from '../components/ui/Skeletons'
 import { ConfirmationModal } from '../components/ConfirmationModal'
 import { PastWeekPromotionPanel } from '../components/PastWeekPromotionPanel'
+import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpandableSearch'
 import { buildActiveConfigPromotionUpdate, buildPromotedPresetPayload, formatRiskPct, summarizePromotionChanges } from '../utils/strategyPromotion'
 import { buildPromotionEventPayload } from '../utils/promotionTimeline'
 import { computeStrategyConfigDiffs } from '../utils/configDiff'
@@ -1280,6 +1281,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
   const [sessionSymbolFilter, setSessionSymbolFilter] = useState('ALL');
   const [sessionFilterTab, setSessionFilterTab] = usePersistedFilter('history_session_filter_tab', 'strategy', ['strategy', 'symbol', 'combo']); // 'strategy' | 'symbol' | 'combo'
   const [sessionFilterQuery, setSessionFilterQuery] = useState('');
+  const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
 
   const handleToggleClick = React.useCallback(() => {
     if (onToggle) onToggle(session.id);
@@ -1753,90 +1755,132 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                           </Tooltip>
                         )}
                         {hasSessionFilter && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSessionStrategyFilter('ALL');
-                              setSessionSymbolFilter('ALL');
-                              setSessionFilterQuery('');
-                            }}
-                            className="min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none inline-flex items-center justify-center gap-1"
-                            aria-label="Reset session filters"
-                          >
-                            <RotateCcw size={12} />
-                            <span>Reset</span>
-                          </button>
+                          <Tooltip content="Reset session filters">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSessionStrategyFilter('ALL');
+                                setSessionSymbolFilter('ALL');
+                                setSessionFilterQuery('');
+                                setSessionSearchOpen(false);
+                              }}
+                              className="min-h-[36px] min-w-[36px] sm:min-h-[30px] sm:min-w-0 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none inline-flex items-center justify-center gap-1"
+                              aria-label="Reset session filters"
+                            >
+                              <RotateCcw size={12} />
+                              <span className="hidden sm:inline">Reset</span>
+                            </button>
+                          </Tooltip>
                         )}
                       </div>
                     </div>
 
-                    {/* Full-Width Mobile-First Mode Switcher: Strategy | Symbol | Pairs */}
-                    <div className="grid grid-cols-3 sm:inline-flex sm:self-start items-center gap-1 p-1 rounded-xl bg-background/70 border border-border/50 w-full sm:w-auto">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSessionFilterTab('strategy');
-                          setSessionFilterQuery('');
-                        }}
-                        aria-pressed={sessionFilterTab === 'strategy'}
-                        aria-label="Filter session by strategy"
-                        className={cn(
-                          "relative overflow-hidden min-h-[40px] sm:min-h-[32px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                          sessionFilterTab === 'strategy' ? "text-white" : "text-dim hover:text-text"
+                    {/* Single-Row Mode Switcher (Strategy | Symbol | Pairs) + Inline Expandable Quick Search */}
+                    {sessionSearchOpen && activeTabItemsCount > 5 ? (
+                      <InlineSearchBar
+                        size="sm"
+                        value={sessionFilterQuery}
+                        onChange={setSessionFilterQuery}
+                        onClose={() => setSessionSearchOpen(false)}
+                        placeholder={
+                          sessionFilterTab === 'strategy'
+                            ? 'Filter strategies in session...'
+                            : sessionFilterTab === 'symbol'
+                              ? 'Filter symbols in session...'
+                              : 'Filter strategy or symbol pair...'
+                        }
+                        ariaLabel="Search session filter options"
+                        clearAriaLabel="Clear session filter search"
+                        testId="session-filter-search-expanded-bar"
+                        doneTestId="session-filter-search-done-btn"
+                      />
+                    ) : (
+                      <div className="flex items-center gap-1.5 w-full">
+                        <div className="flex-1 sm:flex-initial grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-background/70 border border-border/50 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSessionFilterTab('strategy');
+                              setSessionFilterQuery('');
+                              setSessionSearchOpen(false);
+                            }}
+                            aria-pressed={sessionFilterTab === 'strategy'}
+                            aria-label="Filter session by strategy"
+                            className={cn(
+                              "relative overflow-hidden min-h-[34px] sm:min-h-[30px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                              sessionFilterTab === 'strategy' ? "text-white" : "text-dim hover:text-text"
+                            )}
+                          >
+                            {sessionFilterTab === 'strategy' && (
+                              <MotionSegmentedPill layoutId={`session-filter-tab-${session.id}`} className="rounded-lg bg-accent shadow-xs z-0" />
+                            )}
+                            <span className="relative z-10 flex items-center gap-1">
+                              <span>Strategy</span>
+                              <span className="font-mono text-[10px] opacity-80 tabular-nums">{availableSessionStrategies.length}</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSessionFilterTab('symbol');
+                              setSessionFilterQuery('');
+                              setSessionSearchOpen(false);
+                            }}
+                            aria-pressed={sessionFilterTab === 'symbol'}
+                            aria-label="Filter session by symbol"
+                            className={cn(
+                              "relative overflow-hidden min-h-[34px] sm:min-h-[30px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                              sessionFilterTab === 'symbol' ? "text-white" : "text-dim hover:text-text"
+                            )}
+                          >
+                            {sessionFilterTab === 'symbol' && (
+                              <MotionSegmentedPill layoutId={`session-filter-tab-${session.id}`} className="rounded-lg bg-accent shadow-xs z-0" />
+                            )}
+                            <span className="relative z-10 flex items-center gap-1">
+                              <span>Symbol</span>
+                              <span className="font-mono text-[10px] opacity-80 tabular-nums">{availableSessionSymbols.length}</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSessionFilterTab('combo');
+                              setSessionFilterQuery('');
+                              setSessionSearchOpen(false);
+                            }}
+                            aria-pressed={sessionFilterTab === 'combo'}
+                            aria-label="Filter session by strategy and symbol together"
+                            className={cn(
+                              "relative overflow-hidden min-h-[34px] sm:min-h-[30px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                              sessionFilterTab === 'combo' ? "text-white" : "text-dim hover:text-text"
+                            )}
+                          >
+                            {sessionFilterTab === 'combo' && (
+                              <MotionSegmentedPill layoutId={`session-filter-tab-${session.id}`} className="rounded-lg bg-accent shadow-xs z-0" />
+                            )}
+                            <span className="relative z-10 flex items-center gap-1">
+                              <span className="sm:hidden">Pairs</span>
+                              <span className="hidden sm:inline">Strategy + Symbol</span>
+                              <span className="font-mono text-[10px] opacity-80 tabular-nums">{availableSessionCombos.length}</span>
+                            </span>
+                          </button>
+                        </div>
+
+                        {activeTabItemsCount > 5 && (
+                          <InlineSearchTrigger
+                            size="sm"
+                            value={sessionFilterQuery}
+                            onOpen={() => setSessionSearchOpen(true)}
+                            onClear={() => setSessionFilterQuery('')}
+                            ariaLabel="Search session filter options"
+                            clearAriaLabel="Clear session filter search"
+                            title="Filter session breakdown"
+                            testId="session-filter-search-open-btn"
+                            className="sm:ml-auto"
+                          />
                         )}
-                      >
-                        {sessionFilterTab === 'strategy' && (
-                          <MotionSegmentedPill layoutId={`session-filter-tab-${session.id}`} className="rounded-lg bg-accent shadow-xs z-0" />
-                        )}
-                        <span className="relative z-10 flex items-center gap-1.5">
-                          <span>Strategy</span>
-                          <span className="font-mono text-[10px] opacity-80 tabular-nums">{availableSessionStrategies.length}</span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSessionFilterTab('symbol');
-                          setSessionFilterQuery('');
-                        }}
-                        aria-pressed={sessionFilterTab === 'symbol'}
-                        aria-label="Filter session by symbol"
-                        className={cn(
-                          "relative overflow-hidden min-h-[40px] sm:min-h-[32px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                          sessionFilterTab === 'symbol' ? "text-white" : "text-dim hover:text-text"
-                        )}
-                      >
-                        {sessionFilterTab === 'symbol' && (
-                          <MotionSegmentedPill layoutId={`session-filter-tab-${session.id}`} className="rounded-lg bg-accent shadow-xs z-0" />
-                        )}
-                        <span className="relative z-10 flex items-center gap-1.5">
-                          <span>Symbol</span>
-                          <span className="font-mono text-[10px] opacity-80 tabular-nums">{availableSessionSymbols.length}</span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSessionFilterTab('combo');
-                          setSessionFilterQuery('');
-                        }}
-                        aria-pressed={sessionFilterTab === 'combo'}
-                        aria-label="Filter session by strategy and symbol together"
-                        className={cn(
-                          "relative overflow-hidden min-h-[40px] sm:min-h-[32px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                          sessionFilterTab === 'combo' ? "text-white" : "text-dim hover:text-text"
-                        )}
-                      >
-                        {sessionFilterTab === 'combo' && (
-                          <MotionSegmentedPill layoutId={`session-filter-tab-${session.id}`} className="rounded-lg bg-accent shadow-xs z-0" />
-                        )}
-                        <span className="relative z-10 flex items-center gap-1.5">
-                          <span className="sm:hidden">Pairs</span>
-                          <span className="hidden sm:inline">Strategy + Symbol</span>
-                          <span className="font-mono text-[10px] opacity-80 tabular-nums">{availableSessionCombos.length}</span>
-                        </span>
-                      </button>
-                    </div>
+                      </div>
+                    )}
 
                     {/* Active Filter Summary Line */}
                     {hasSessionFilter && (
@@ -1857,38 +1901,6 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                           {filteredTrades.length} {filteredTrades.length === 1 ? 'trade' : 'trades'}
                           {avgDuration > 0 ? ` · Avg ${formatDuration(avgDuration)}` : ''}
                         </span>
-                      </div>
-                    )}
-
-                    {/* Quick Search Input when breakdown has >5 entries */}
-                    {activeTabItemsCount > 5 && (
-                      <div className="relative">
-                        <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-dim pointer-events-none" />
-                        <input
-                          type="text"
-                          inputMode="search"
-                          value={sessionFilterQuery}
-                          onChange={(e) => setSessionFilterQuery(e.target.value)}
-                          placeholder={
-                            sessionFilterTab === 'strategy'
-                              ? 'Filter strategies in session...'
-                              : sessionFilterTab === 'symbol'
-                                ? 'Filter symbols in session...'
-                                : 'Filter strategy or symbol pair...'
-                          }
-                          aria-label="Search session filter options"
-                          className="w-full min-h-[38px] sm:min-h-[32px] bg-background/70 border border-border/50 rounded-xl pl-8 pr-8 py-1.5 text-xs text-text placeholder:text-dim/60 focus:border-accent focus:outline-none transition-colors"
-                        />
-                        {sessionFilterQuery && (
-                          <button
-                            type="button"
-                            onClick={() => setSessionFilterQuery('')}
-                            aria-label="Clear session filter search"
-                            className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[28px] min-h-[28px] flex items-center justify-center text-dim hover:text-text rounded-md cursor-pointer"
-                          >
-                            <X size={13} />
-                          </button>
-                        )}
                       </div>
                     )}
 
@@ -2429,8 +2441,9 @@ export const HistoryView = () => {
   }, [config, sessionActive, strategyId, updateConfig, addAlert, lifetimeMode, recordPromotionEvent])
 
   const handleRollbackTimelineEvent = React.useCallback(async (rollbackPlan, options = {}) => {
-    if (!rollbackPlan?.canApply) return false
-    const targetLabel = rollbackPlan.strategyLabel || 'Strategy'
+    if (!(rollbackPlan?.canRollback || rollbackPlan?.canApply)) return false
+    const targetLabel = rollbackPlan.target?.strategyLabel || rollbackPlan.strategyLabel || 'Strategy'
+    const restoredCount = rollbackPlan.activeItems?.length || rollbackPlan.appliedChanges?.length || rollbackPlan.reversibleItems?.length || 0
     setPromotingLabel(targetLabel)
     try {
       const actionsTaken = []
@@ -2475,7 +2488,7 @@ export const HistoryView = () => {
       addAlert?.({
         level: 'success',
         title: 'Timeline Rollback Applied',
-        message: `"${targetLabel}" restored ${rollbackPlan.appliedChanges?.length || 0} parameter${(rollbackPlan.appliedChanges?.length || 0) === 1 ? '' : 's'} (${actionsTaken.join(' & ')}).`,
+        message: `"${targetLabel}" restored ${restoredCount} parameter${restoredCount === 1 ? '' : 's'} (${actionsTaken.join(' & ')}).`,
       })
       return true
     } catch (err) {
@@ -2517,6 +2530,7 @@ export const HistoryView = () => {
   const isFirstRender = React.useRef(true)
   const [visibleSessions, setVisibleSessions] = useState(PAGE_SIZE)
   const [search, setSearch] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [selectedTrade, setSelectedTrade] = useState(null)
   const selectedTradeIdRef = React.useRef(null)
@@ -3144,105 +3158,99 @@ export const HistoryView = () => {
           };
 
           return (
-            <div id="history-filter-toolbar" className="bg-surface/50 border border-border/50 rounded-2xl p-3 sm:p-3.5 mb-5 flex flex-col gap-3 w-full">
-              {/* Primary Row: Env Switcher, Search Input & Filters Toggle */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 w-full">
-                {/* Environment Switcher */}
-                <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 bg-background/60 border border-border/40 p-1 rounded-xl w-full md:w-auto">
-                  {['paper', 'testnet', 'live'].map(m => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => {
-                        setLifetimeMode(m);
-                        setSlSessionId('ALL');
-                        setSlStrategyLabel('ALL');
-                        localStorage.setItem('history_trade_mode', m);
-                      }}
-                      aria-pressed={lifetimeMode === m}
-                      aria-label={`Switch history to ${m} mode`}
-                      className={cn(
-                        "relative overflow-hidden min-h-[40px] sm:min-h-[32px] px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wider transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
-                        lifetimeMode === m ? "text-white" : "text-dim hover:text-text"
-                      )}
-                    >
-                      {lifetimeMode === m && (
-                        <MotionSegmentedPill layoutId="history-env-mode" className="rounded-lg bg-accent shadow-xs z-0" />
-                      )}
-                      <span className="relative z-10">{m}</span>
-                    </button>
-                  ))}
-                </div>
-
-                {/* Search & Filter Controls Cluster */}
-                <div className="flex items-center gap-2 flex-1 md:justify-end">
-                  <div className="relative group flex-1 md:max-w-[280px] min-w-0">
-                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-dim/50 group-focus-within:text-accent pointer-events-none transition-colors" />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      inputMode="search"
-                      placeholder="Search strategy, symbol, ID..."
-                      aria-label="Search trade history"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Escape' && setSearch('')}
-                      className="w-full min-h-[42px] sm:min-h-[36px] bg-background/60 border border-border/50 rounded-xl pl-9 pr-9 py-1.5 text-xs font-medium text-text placeholder:text-dim/60 focus:border-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-all"
-                    />
-                    {search ? (
-                      <Tooltip content="Clear Search">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSearch('');
-                            searchInputRef.current?.focus();
-                          }}
-                          className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center text-dim hover:text-accent focus-visible:text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg cursor-pointer"
-                          aria-label="Clear Search"
-                        >
-                          <XCircle size={15} />
-                        </button>
-                      </Tooltip>
-                    ) : (
-                      <kbd className="hidden sm:inline-block absolute right-3 top-1/2 -translate-y-1/2 bg-surface/50 border border-border/80 text-[9px] font-black text-accent/80 font-mono px-1.5 py-0.5 rounded pointer-events-none select-none transition-opacity duration-200 group-focus-within:opacity-0">
-                        /
-                      </kbd>
-                    )}
+            <div id="history-filter-toolbar" className="bg-surface/50 border border-border/50 rounded-2xl p-2.5 sm:p-3 mb-5 flex flex-col gap-2.5 w-full">
+              {/* Primary Single-Row Toolbar: Env Switcher, Inline Expandable Search & Icon-First Controls */}
+              {searchOpen ? (
+                <InlineSearchBar
+                  size="md"
+                  inputRef={searchInputRef}
+                  value={search}
+                  onChange={setSearch}
+                  onClose={() => setSearchOpen(false)}
+                  placeholder="Search strategy, symbol, ID..."
+                  ariaLabel="Search trade history"
+                  testId="history-search-expanded-bar"
+                  doneTestId="history-search-done-btn"
+                />
+              ) : (
+                <div className="flex items-center justify-between gap-1.5 sm:gap-2.5 w-full min-h-[40px] sm:min-h-[36px] flex-wrap sm:flex-nowrap">
+                  {/* Environment Switcher */}
+                  <div className="inline-flex items-center gap-0.5 sm:gap-1 bg-background/60 border border-border/40 p-1 rounded-xl shrink-0">
+                    {['paper', 'testnet', 'live'].map(m => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          setLifetimeMode(m);
+                          setSlSessionId('ALL');
+                          setSlStrategyLabel('ALL');
+                          localStorage.setItem('history_trade_mode', m);
+                        }}
+                        aria-pressed={lifetimeMode === m}
+                        aria-label={`Switch history to ${m} mode`}
+                        className={cn(
+                          "relative overflow-hidden min-h-[32px] px-2 sm:px-3 py-1 rounded-lg text-[10.5px] sm:text-[11px] font-bold uppercase tracking-wider transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
+                          lifetimeMode === m ? "text-white" : "text-dim hover:text-text"
+                        )}
+                      >
+                        {lifetimeMode === m && (
+                          <MotionSegmentedPill layoutId="history-env-mode" className="rounded-lg bg-accent shadow-xs z-0" />
+                        )}
+                        <span className="relative z-10">{m}</span>
+                      </button>
+                    ))}
                   </div>
 
-                  {hasResettableFilters && (
+                  {/* Inline Search, Reset & Filters Cluster */}
+                  <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                    <InlineSearchTrigger
+                      size="md"
+                      shortcutHint
+                      value={search}
+                      onOpen={() => setSearchOpen(true)}
+                      onClear={() => setSearch('')}
+                      ariaLabel="Search trade history"
+                      clearAriaLabel="Clear history search"
+                      title="Search trade history"
+                      testId="history-search-open-btn"
+                    />
+
+                    {hasResettableFilters && (
+                      <Tooltip content="Reset history filters">
+                        <button
+                          type="button"
+                          onClick={handleResetHistoryFilters}
+                          aria-label="Reset history filters"
+                          className="w-[40px] h-[40px] sm:w-9 sm:h-9 rounded-xl text-red hover:bg-red/10 border border-red/25 transition-colors shrink-0 cursor-pointer flex items-center justify-center focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none"
+                        >
+                          <RotateCcw size={14} />
+                        </button>
+                      </Tooltip>
+                    )}
+
                     <button
                       type="button"
-                      onClick={handleResetHistoryFilters}
-                      aria-label="Reset history filters"
-                      className="min-h-[42px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-semibold text-red hover:bg-red/10 border border-red/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1 focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none"
+                      onClick={handleToggleFilters}
+                      aria-expanded={filtersExpanded}
+                      aria-label={filtersExpanded ? "Collapse advanced history filters" : "Expand advanced history filters"}
+                      title="Time range, sort & limits"
+                      className={cn(
+                        "min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 border transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        filtersExpanded || activeFilterCount > 0
+                          ? "bg-accent/15 border-accent/40 text-accent"
+                          : "bg-background/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
+                      )}
                     >
-                      <RotateCcw size={13} />
-                      <span className="hidden sm:inline">Reset</span>
+                      <SlidersHorizontal size={14} className={cn(filtersExpanded || activeFilterCount > 0 ? "text-accent" : "text-dim")} />
+                      <span className="hidden sm:inline">Filters</span>
+                      {activeFilterCount > 0 && (
+                        <span className="font-mono text-[10px] tabular-nums opacity-85">({activeFilterCount})</span>
+                      )}
+                      <ChevronDown size={13} className={cn("transition-transform duration-200", filtersExpanded && "rotate-180")} />
                     </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleToggleFilters}
-                    aria-expanded={filtersExpanded}
-                    aria-label={filtersExpanded ? "Collapse advanced history filters" : "Expand advanced history filters"}
-                    className={cn(
-                      "min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 border transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                      filtersExpanded || activeFilterCount > 0
-                        ? "bg-accent/15 border-accent/40 text-accent"
-                        : "bg-background/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
-                    )}
-                  >
-                    <SlidersHorizontal size={13} className={cn(filtersExpanded || activeFilterCount > 0 ? "text-accent" : "text-dim")} />
-                    <span>Filters</span>
-                    {activeFilterCount > 0 && (
-                      <span className="font-mono text-[10px] tabular-nums opacity-85">({activeFilterCount})</span>
-                    )}
-                    <ChevronDown size={13} className={cn("transition-transform duration-200", filtersExpanded && "rotate-180")} />
-                  </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <SmoothHeightContainer duration={0.24}>
                 <SmoothSwap contentKey={filtersExpanded ? 'expanded' : 'collapsed'} duration={0.18} yOffset={4}>

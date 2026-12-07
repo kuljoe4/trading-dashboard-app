@@ -1,5 +1,5 @@
 import { engineStorageKey } from '../utils/engineMode.js'
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { shallow } from 'zustand/shallow'
 import * as Dialog from '@radix-ui/react-dialog'
 import { fmtUSD, pnlColor, pnlClass, safeNum } from '../lib/theme'
@@ -24,6 +24,8 @@ import { ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawer
 import { ConfirmationModal } from '../components/ConfirmationModal'
 import { PastWeekPromotionPanel } from '../components/PastWeekPromotionPanel'
 import { MultiRVerdictCard } from '../components/MultiRVerdictCard'
+import { TradeSelectivityCard } from '../components/TradeSelectivityCard'
+import { buildStrategyConfigPatch } from '../utils/tradeSelectivity'
 import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpandableSearch'
 import { buildActiveConfigPromotionUpdate, buildPromotedPresetPayload, formatRiskPct, summarizePromotionChanges } from '../utils/strategyPromotion'
 import { buildPromotionEventPayload } from '../utils/promotionTimeline'
@@ -3003,6 +3005,46 @@ export const HistoryView = () => {
   const sharpeStatus = useMemo(() => getSharpeStatus(currentAnalytics?.sharpeRatio), [currentAnalytics?.sharpeRatio]);
   const sortinoStatus = useMemo(() => getSortinoStatus(currentAnalytics?.sortinoRatio), [currentAnalytics?.sortinoRatio]);
 
+  const handleApplyMultiRPatch = useCallback((patch, verdict) => {
+    useTradingStore.getState().updateConfig(patch);
+    updateStats({
+      alerts: [{
+        id: Math.random().toString(36).substring(2, 9),
+        level: 'success',
+        title: `${verdict.label} Ready in Draft`,
+        message: `${verdict.patchSummary}. Review and save in Config when ready.`
+      }]
+    });
+  }, [updateStats]);
+
+  const handleOpenGuideBook = useCallback((sectionId) => {
+    window.dispatchEvent(new CustomEvent('open-guide-book', { detail: { sectionId } }));
+  }, []);
+
+  const handleApplySelectivityPatch = useCallback((patch, scenario, targetStrategyLabel) => {
+    const store = useTradingStore.getState();
+    const { patchPayload, targetKind, targetLabel } = buildStrategyConfigPatch(
+      store.config,
+      targetStrategyLabel,
+      patch
+    );
+    store.updateConfig(patchPayload);
+    const scopeNote =
+      targetKind === 'variant'
+        ? `Staged on "${targetLabel}" variant draft`
+        : targetKind === 'primary'
+          ? `Staged on "${targetLabel}" primary draft`
+          : `Staged on draft config (${targetLabel} is not active in current config)`;
+    updateStats({
+      alerts: [{
+        id: Math.random().toString(36).substring(2, 9),
+        level: 'success',
+        title: `${scenario.label} Ready (${targetLabel})`,
+        message: `${scopeNote}: ${scenario.patchSummary}. Review and save in Config when ready.`
+      }]
+    });
+  }, [updateStats]);
+
   const lastHistoryFetchRef = React.useRef({ key: null, limit: 0 });
   const lastSessionFetchRef = React.useRef({ key: null, limit: 0 });
 
@@ -4078,20 +4120,16 @@ export const HistoryView = () => {
                 {currentAnalytics?.rrOptimization && (currentAnalytics.rrOptimization.status === 'OPTIMAL' || currentAnalytics.rrOptimization.status === 'PRELIMINARY') && (
                   <MultiRVerdictCard
                     rrOptimization={currentAnalytics.rrOptimization}
-                    onApplyPatch={(patch, verdict) => {
-                      useTradingStore.getState().updateConfig(patch);
-                      updateStats({
-                        alerts: [{
-                          id: Math.random().toString(36).substring(2, 9),
-                          level: 'success',
-                          title: `${verdict.label} Ready in Draft`,
-                          message: `${verdict.patchSummary}. Review and save in Config when ready.`
-                        }]
-                      });
-                    }}
-                    onOpenGuide={(sectionId) => {
-                      window.dispatchEvent(new CustomEvent('open-guide-book', { detail: { sectionId } }));
-                    }}
+                    onApplyPatch={handleApplyMultiRPatch}
+                    onOpenGuide={handleOpenGuideBook}
+                  />
+                )}
+
+                {modeTrades.length >= 5 && (
+                  <TradeSelectivityCard
+                    trades={modeTrades}
+                    hitRateRatio={currentAnalytics?.rrOptimization?.hitRateRatio}
+                    onApplyPatch={handleApplySelectivityPatch}
                   />
                 )}
           </SmoothCollapse>

@@ -44,6 +44,8 @@ import { usePersistedFilter } from '../hooks/usePersistedFilter'
 import { useNow } from '../hooks/useNow'
 import { sessionAPI } from '../api/client'
 import { ActiveTradeCard } from '../components/ActiveTradeCard'
+import { TradeSelectivityCard } from '../components/TradeSelectivityCard'
+import { buildStrategyConfigPatch } from '../utils/tradeSelectivity'
 import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpandableSearch'
 import { lazyWithRetry } from '../lib/lazy'
 
@@ -436,6 +438,28 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const handleToggleDecisionFilters = useCallback(() => {
     setDecisionFiltersExpanded(prev => !prev);
   }, [setDecisionFiltersExpanded])
+
+  const handleApplySelectivityPatch = useCallback((patch, scenario, targetStrategyLabel) => {
+    const store = useTradingStore.getState();
+    const { patchPayload, targetKind, targetLabel } = buildStrategyConfigPatch(
+      store.config,
+      targetStrategyLabel || s?.strategy_label,
+      patch
+    );
+    store.updateConfig(patchPayload);
+    const scopeNote =
+      targetKind === 'variant'
+        ? `Staged on "${targetLabel}" variant draft`
+        : `Staged on "${targetLabel}" draft`;
+    store.updateStats({
+      alerts: [{
+        id: Math.random().toString(36).substring(2, 9),
+        level: 'success',
+        title: `${scenario.label} Ready (${targetLabel})`,
+        message: `${scopeNote}: ${scenario.patchSummary}. Review and save in Config when ready.`
+      }]
+    });
+  }, [s?.strategy_label]);
 
   // BOLT OPTIMIZATION: Resolve variant-specific configuration if viewing a strategy variant
   const strategyConfig = useMemo(() => {
@@ -4110,6 +4134,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               </SmoothCollapse>
             </div>
           </div>
+
+          {strategyTrades.length >= 5 && (
+            <TradeSelectivityCard
+              trades={strategyTrades}
+              strategyLabel={s?.strategy_label}
+              hitRateRatio={stratPerformance?.hitRateRatio}
+              onApplyPatch={handleApplySelectivityPatch}
+            />
+          )}
         </div>
       )}
       </SmoothSwap>

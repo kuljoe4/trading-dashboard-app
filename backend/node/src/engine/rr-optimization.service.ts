@@ -12,6 +12,37 @@ export interface RrOptimizationPoint {
   losses: number;
 }
 
+export type MultiRVerdictProfile = 'RUNNER_WIDE_TRAIL' | 'HYBRID_RATCHET_LADDER' | 'QUICK_HARVEST_TP';
+export type StrategyArchetype = 'trend_breakout' | 'mean_reversion_knife' | 'momentum_hybrid' | 'general';
+
+export interface MultiRVerdictMetrics {
+  medianMfe: number;
+  p75Mfe: number;
+  p90Mfe: number;
+  tailRatio: number;
+  outlierSharePct: number;
+  runnerHitRatePct: number;
+  strategyArchetype: StrategyArchetype;
+}
+
+export interface MultiRVerdictRecommendation {
+  profile: MultiRVerdictProfile;
+  label: string;
+  badge: string;
+  confidence: 'HIGH' | 'MODERATE' | 'PRELIMINARY';
+  summary: string;
+  rationale: string;
+  optionalPatch: {
+    tp_mode?: 'fixed' | 'exp_rr_seq';
+    tp_ratio?: number;
+    live_rr_sequence?: number[];
+    exit_rr_sequence?: number[];
+    trailing_distance?: number;
+  };
+  patchSummary: string;
+  metrics: MultiRVerdictMetrics;
+}
+
 export interface RrOptimizationResult {
   recommendedRr: number; // Legacy, same as balanced
   conservativeRr: number;
@@ -46,6 +77,9 @@ export interface RrOptimizationResult {
   recommendedMinTradeIntervalMin?: number;
   recommendedExitSignalDelayCandles?: number;
   recommendedBreakevenTimeoutCandles?: number;
+
+  // Optional Strategy-Aware Multi-R Verdict (Trend Runner vs Dynamic R:R Ratchets vs Quick Harvest)
+  multiRVerdict?: MultiRVerdictRecommendation;
 }
 
 @Injectable()
@@ -91,6 +125,7 @@ export class RrOptimizationService {
     let sumExitRr = 0;
 
     let defaultInterval = '1m';
+    let latestStrategyConfig: any = null;
 
     // BOLT OPTIMIZATION: Combine filter, map, and statistical accumulation into a single-pass loop.
     const totalInputTrades = trades.length;
@@ -112,8 +147,11 @@ export class RrOptimizationService {
             countWithDuration++;
           }
         }
-        if (t.strategy_config?.scan_interval) {
-          defaultInterval = t.strategy_config.scan_interval;
+        if (t.strategy_config) {
+          latestStrategyConfig = t.strategy_config;
+          if (t.strategy_config.scan_interval) {
+            defaultInterval = t.strategy_config.scan_interval;
+          }
         }
 
         // MFE/MAE calculations
@@ -358,9 +396,9 @@ export class RrOptimizationService {
       }
     }
 
-    // Determine range: 0.1 to P95 of max_rr_achieved
+    // Determine range: 0.1 to P95 of max_rr_achieved (cap at 25R to preserve fat-tail trend runner curves)
     const p95Mfe = tradeData[Math.floor(n * 0.05)].max_rr;
-    const sweepLimit = Math.max(0.1, Math.min(p95Mfe + 0.1, 10));
+    const sweepLimit = Math.max(0.1, Math.min(p95Mfe + 0.1, 25));
 
     let ptr = 0;
     const steps: number[] = [];
@@ -457,6 +495,145 @@ export class RrOptimizationService {
       conservativeRr = firstProfitable ? firstProfitable.threshold : curve[0].threshold;
     }
 
+    // 3. Optional Strategy-Aware Multi-R Verdict (Trend Runner vs Dynamic R:R Ratchets vs Quick Harvest)
+    const p90Mfe = roundTo(tradeData[Math.min(n - 1, Math.floor(n * 0.10))].max_rr, 2);
+    const p75Mfe = roundTo(tradeData[Math.min(n - 1, Math.floor(n * 0.25))].max_rr, 2);
+    const medianMfe = roundTo(tradeData[Math.min(n - 1, Math.floor(n * 0.50))].max_rr, 2);
+
+    let totalPositiveMfe = 0;
+    let runnerMfeSum = 0;
+    let runnerCount = 0;
+    for (let i = 0; i < n; i++) {
+      const m = tradeData[i].max_rr;
+      if (m > 0) {
+        totalPositiveMfe += m;
+        if (m >= 3) {
+          runnerMfeSum += m;
+          runnerCount++;
+        }
+      }
+    }
+
+    const tailRatio = roundTo(p90Mfe / Math.max(0.25, medianMfe), 2);
+    const outlierSharePct = totalPositiveMfe > 0 ? roundTo((runnerMfeSum / totalPositiveMfe) * 100, 1) : 0;
+    const runnerHitRatePct = roundTo((runnerCount / n) * 100, 1);
+
+    const cfgForArchetype = latestStrategyConfig || trades[0]?.strategy_config || null;
+    const enabledSignals: string[] = Array.isArray(cfgForArchetype?.enabled_signals)
+      ? cfgForArchetype.enabled_signals.map((s: any) => String(s).toLowerCase())
+      : [];
+
+    let strategyArchetype: StrategyArchetype = 'general';
+    if (
+      enabledSignals.includes('knife_catch') ||
+      (Number(cfgForArchetype?.knife_auto_ratchet_be_rr || 0) > 0 && enabledSignals.length === 0)
+    ) {
+      strategyArchetype = 'mean_reversion_knife';
+    } else if (
+      enabledSignals.some((s) =>
+        ['htf_breakout', 'supertrend', 'engulfing', 'ema_dual_cross', 'ema_close', 'macd_impulse'].includes(s)
+      )
+    ) {
+      strategyArchetype = 'trend_breakout';
+    } else if (
+      enabledSignals.some((s) =>
+        ['macd_pbc', 'macd_divergence', 'macd_convergence', 'momentum_pct', 'rsi'].includes(s)
+      )
+    ) {
+      strategyArchetype = 'momentum_hybrid';
+    }
+
+    const verdictConfidence: 'HIGH' | 'MODERATE' | 'PRELIMINARY' =
+      n >= 30 ? 'HIGH' : n >= 20 ? 'MODERATE' : 'PRELIMINARY';
+
+    const isKnifeArchetype = strategyArchetype === 'mean_reversion_knife';
+    const isFatTail =
+      (p90Mfe >= 3.5 && tailRatio >= 2.1) ||
+      (outlierSharePct >= 45 && runnerHitRatePct >= 15);
+    const isFlatTail =
+      p90Mfe < 2.2 ||
+      (tailRatio < 1.65 && runnerHitRatePct < 10) ||
+      (isKnifeArchetype && runnerHitRatePct < 20);
+
+    const verdictMetrics: MultiRVerdictMetrics = {
+      medianMfe,
+      p75Mfe,
+      p90Mfe,
+      tailRatio,
+      outlierSharePct,
+      runnerHitRatePct,
+      strategyArchetype,
+    };
+
+    let multiRVerdict: MultiRVerdictRecommendation;
+    if (isFatTail && !isKnifeArchetype) {
+      const r1 = roundTo(Math.max(1.5, Math.min(2.5, medianMfe > 0.5 ? medianMfe : 1.5)), 1);
+      const r2 = roundTo(Math.max(r1 + 1.5, p75Mfe > r1 ? p75Mfe : r1 + 1.5), 1);
+      const r3 = roundTo(Math.max(r2 + 2.0, p90Mfe > r2 ? p90Mfe : r2 + 2.0), 1);
+      const lock1 = roundTo(Math.max(0.5, r1 * 0.55), 1);
+      const lock2 = roundTo(Math.max(lock1 + 0.8, r2 * 0.65), 1);
+      const oscNote =
+        ratchetOscillationRate >= 40
+          ? ` and ${ratchetOscillationRate}% of milestone trades retraced mid-trend`
+          : '';
+      multiRVerdict = {
+        profile: 'RUNNER_WIDE_TRAIL',
+        label: 'Trend Runner · Wide Trail',
+        badge: 'Multi-R Tail',
+        confidence: verdictConfidence,
+        summary: `P90 MFE reaches ${p90Mfe.toFixed(1)}R vs ${medianMfe.toFixed(1)}R median (${tailRatio.toFixed(1)}x tail, ${outlierSharePct.toFixed(0)}% of MFE from ≥3R runs)${oscNote}.`,
+        rationale:
+          'Optional for trend strategies: delay early breakeven locks and leave wider room so normal pullbacks do not clip 5R+ outliers.',
+        optionalPatch: {
+          tp_mode: 'exp_rr_seq',
+          live_rr_sequence: [r1, r2, r3],
+          exit_rr_sequence: [0, lock1, lock2],
+          trailing_distance: recommendedTrailingDistance,
+        },
+        patchSummary: `Delay BE to ${r1}R · Ladder [${r1}R, ${r2}R, ${r3}R] → Lock [0R, ${lock1}R, ${lock2}R] · Trail ${recommendedTrailingDistance.toFixed(2)}%`,
+        metrics: verdictMetrics,
+      };
+    } else if (isFlatTail) {
+      const harvestRr = roundTo(Math.max(0.5, balancedRr || conservativeRr || 1.2), 1);
+      multiRVerdict = {
+        profile: 'QUICK_HARVEST_TP',
+        label: 'Quick Harvest · Fixed TP',
+        badge: 'High-Prob Harvest',
+        confidence: verdictConfidence,
+        summary: `P90 MFE tops near ${p90Mfe.toFixed(1)}R (median ${medianMfe.toFixed(1)}R, ${runnerHitRatePct.toFixed(0)}% reach ≥3R).`,
+        rationale:
+          'Optional for scalp / mean-reversion strategies: harvest near the statistical peak rather than holding for rare multi-R runners.',
+        optionalPatch: {
+          tp_mode: 'fixed',
+          tp_ratio: harvestRr,
+        },
+        patchSummary: `Fixed TP ${harvestRr.toFixed(1)}R (Peak PF ${roundTo(maxPF, 2).toFixed(2)})`,
+        metrics: verdictMetrics,
+      };
+    } else {
+      const m1 = roundTo(Math.max(1.0, Math.min(balancedRr || 1.5, 1.8)), 1);
+      const m2 = roundTo(Math.max(m1 + 0.8, balancedRr || 2.3), 1);
+      const m3 = roundTo(Math.max(m2 + 1.0, Math.max(aggressiveRr || 3.3, p90Mfe || 3.3)), 1);
+      const lock1 = roundTo(Math.max(0.5, m1 * 0.65), 1);
+      const lock2 = roundTo(Math.max(lock1 + 0.6, m2 * 0.72), 1);
+      multiRVerdict = {
+        profile: 'HYBRID_RATCHET_LADDER',
+        label: 'Dynamic R:R Ratchet Ladder',
+        badge: 'Staged Lock',
+        confidence: verdictConfidence,
+        summary: `MFE clusters from ${medianMfe.toFixed(1)}R median to ${p90Mfe.toFixed(1)}R P90 with ${ratchetProgressionEfficiency}% MFE realization.`,
+        rationale:
+          'Optional for swing / momentum strategies: stepped ratchets bank mid-trend waves while keeping upside open.',
+        optionalPatch: {
+          tp_mode: 'exp_rr_seq',
+          live_rr_sequence: [m1, m2, m3],
+          exit_rr_sequence: [0, lock1, lock2],
+        },
+        patchSummary: `Ladder [${m1}R, ${m2}R, ${m3}R] → Lock [0R, ${lock1}R, ${lock2}R]`,
+        metrics: verdictMetrics,
+      };
+    }
+
     return {
       recommendedRr: balancedRr,
       conservativeRr,
@@ -483,6 +660,7 @@ export class RrOptimizationService {
       recommendedMinTradeIntervalMin,
       recommendedExitSignalDelayCandles,
       recommendedBreakevenTimeoutCandles,
+      multiRVerdict,
     };
   }
 }

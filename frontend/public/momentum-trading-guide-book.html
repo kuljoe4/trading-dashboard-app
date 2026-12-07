@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Momentum Trading Terminal — Strategy &amp; Operations Guide Book</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Plus Jakarta Sans", Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    .page {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 40px 24px 72px;
+    }
+    header.cover {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 36px 32px;
+      margin-bottom: 28px;
+    }
+    .cover-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .print-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .print-btn {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    nav.toc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 24px;
+      margin-bottom: 32px;
+    }
+    nav.toc h2 {
+      margin: 0 0 12px;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    nav.toc ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 8px 18px;
+    }
+    nav.toc a {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 500;
+      padding: 4px 0;
+    }
+    nav.toc a:hover { color: var(--accent); }
+    .toc-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 12px;
+    }
+    article.chapter {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 32px;
+      margin-bottom: 24px;
+    }
+    .chapter-kicker {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    article.chapter h2 {
+      margin: 4px 0 8px;
+      font-size: 22px;
+      letter-spacing: -0.01em;
+    }
+    .chapter-summary {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 14.5px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .section { margin-top: 22px; }
+    .section h3 {
+      margin: 0 0 10px;
+      font-size: 16px;
+      color: var(--ink);
+    }
+    .section p {
+      margin: 0 0 12px;
+      font-size: 14.5px;
+      color: #1e293b;
+    }
+    ol.steps {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      font-size: 14px;
+      color: #1e293b;
+    }
+    ol.steps li { margin-bottom: 6px; }
+    .example-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin: 14px 0;
+    }
+    .example-title {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--ink);
+    }
+    .example-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--muted);
+      margin: 3px 0 12px;
+    }
+    .example-note {
+      margin: 10px 0 0 !important;
+      font-size: 13px !important;
+      color: var(--muted) !important;
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: #f1f5f9;
+      font-weight: 700;
+      font-size: 12px;
+      color: #334155;
+    }
+    tr:last-child td { border-bottom: 0; }
+    footer {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 28px;
+    }
+    @media print {
+      body { background: #fff; }
+      .page { padding: 0; max-width: 100%; }
+      .print-bar { display: none; }
+      article.chapter { break-inside: avoid; page-break-inside: avoid; border: 1px solid #cbd5e1; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="cover">
+      <div class="cover-kicker">Momentum Trading Terminal · Offline Reference</div>
+      <h1>Momentum Trading Terminal — Strategy &amp; Operations Guide Book</h1>
+      <p class="subtitle">Tutorials, Worked R:R Examples, Conditional Widget Reference &amp; Live Exchange Safety</p>
+      <div class="print-bar">
+        <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+        <span>Self-contained offline guide — open anytime in any browser or save as PDF.</span>
+      </div>
+    </header>
+
+    <nav class="toc" aria-label="Table of Contents">
+      <h2>Table of Contents</h2>
+      <ul>
+        <li><a href="#quickstart"><span class="toc-num">01</span><span>Quickstart &amp; Engine Architecture</span></a></li>
+<li><a href="#widgets"><span class="toc-num">02</span><span>Reading Conditional Widgets &amp; Signal Gates</span></a></li>
+<li><a href="#multi-r"><span class="toc-num">03</span><span>Tutorial: Multi-R Trend Trading vs. Dynamic R:R Ratchets</span></a></li>
+<li><a href="#review-analysis"><span class="toc-num">04</span><span>Tutorial: Review Analysis &amp; Optional Multi-R Verdicts</span></a></li>
+<li><a href="#safety"><span class="toc-num">05</span><span>Risk Controls, Anti-Whipsaw &amp; Exchange Safety</span></a></li>
+<li><a href="#troubleshooting"><span class="toc-num">06</span><span>Troubleshooting &amp; Status Reference</span></a></li>
+      </ul>
+    </nav>
+
+    <article id="quickstart" class="chapter">
+      <div class="chapter-kicker">Chapter 01</div>
+      <h2>Quickstart &amp; Engine Architecture</h2>
+      <p class="chapter-summary">How Paper, Testnet, and Live modes isolate state, how position sizing calculates dollar risk, and how to run your first validated session.</p>
+      <div class="section">
+          <h3>1.1 Safe Progression: Paper → Testnet → Live</h3>
+          <p>Every trading mode maintains isolated sessions, closed trade histories, and Anti-Whipsaw lockouts so testing in Paper mode never contaminates Live metrics.</p>
+<p>Start every new strategy or config variant in Paper mode for at least 20–30 closed trades so Review Analysis can produce a reliable statistical MFE curve before deploying capital.</p>
+          <ol class="steps"><li>Switch to Paper mode using the Engine Switch in the header and open Strategy Config.</li><li>Define fixed dollar risk per trade (risk_usdt) — for example $25 or $50 — and confirm Stop-Loss bounds (sl_min_pct and sl_max_pct).</li><li>Choose 1–2 complementary entry signals (e.g., HTF Breakout + Engulfing, or Knife Catch) and avoid stacking 4+ redundant filters that starve trade frequency.</li><li>Launch a session and inspect the Live Condition Widgets to confirm signals arm, pass, or block exactly as expected.</li></ol>
+          
+          
+        </div>
+<div class="section">
+          <h3>1.2 Risk-First Position Sizing Formula</h3>
+          <p>Position quantity is derived from your dollar risk budget and structural stop distance — never arbitrary margin guesswork:</p>
+          
+          
+          <div class="example-box">
+              <div class="example-title">Worked Example: Calculating Position Size from Risk</div>
+              <div class="example-meta">Long SOLUSDT · Risk = $50 · Entry = $180.00 · Structural SL = $177.30 (1.50%)</div>
+              <div class="table-wrap"><table><thead><tr><th>Parameter</th><th>Formula</th><th>Result</th></tr></thead><tbody><tr><td>Stop Distance ($)</td><td>|Entry − SL| = |$180.00 − $177.30|</td><td>$2.70 / SOL</td></tr><tr><td>Stop Distance (%)</td><td>$2.70 / $180.00 × 100</td><td>1.50%</td></tr><tr><td>Quantity</td><td>risk_usdt / Stop Distance ($) = $50 / $2.70</td><td>18.51 SOL</td></tr><tr><td>Notional Value</td><td>18.51 × $180.00</td><td>$3,331.80</td></tr><tr><td>1R Target Price</td><td>$180.00 + (1 × $2.70)</td><td>$182.70 (+$50)</td></tr><tr><td>3R Target Price</td><td>$180.00 + (3 × $2.70)</td><td>$188.10 (+$150)</td></tr></tbody></table></div>
+              <p class="example-note"><strong>Note:</strong> Safety cap: if auto_scale_min_notional bumps a tiny position to meet exchange minimum notional, the engine enforces a hard 3× intended dollar risk ceiling.</p>
+            </div>
+        </div>
+    </article>
+<article id="widgets" class="chapter">
+      <div class="chapter-kicker">Chapter 02</div>
+      <h2>Reading Conditional Widgets &amp; Signal Gates</h2>
+      <p class="chapter-summary">Visual guide to every live condition strip — including Engulfing Max Expansion Cap, MACD sub-gates, Knife Catch dual gates, Supertrend close confirmation, and In-Position runways.</p>
+      <div class="section">
+          <h3>2.1 Engulfing Pattern &amp; Max Expansion Cap</h3>
+          <p>The Engulfing strip tracks three live requirements in sequence: (1) streak candles building toward the target count, (2) engulfing breakout above/below the trigger extreme plus optional Volume confirmation (Vol ✓ / ✕), and (3) the Max Expansion Cap meter (engulfing_max_expansion_pct).</p>
+<p>Why the Max Expansion Cap matters: if a sudden spike pushes price +2.10% beyond the engulfing reference while your cap is 1.50%, chasing that candle gives poor risk/reward. The widget flips to OVER CAP (blocked) and stops entry even if the engulfing level and volume both passed.</p>
+          
+          
+          <div class="example-box">
+              <div class="example-title">Worked Example: Engulfing Max Cap Behavior</div>
+              <div class="example-meta">ETHUSDT Long · Engulfing Trigger = $3,000 · engulfing_max_expansion_pct = 1.5%</div>
+              <div class="table-wrap"><table><thead><tr><th>Live Price</th><th>Expansion %</th><th>Cap Meter</th><th>Widget State</th></tr></thead><tbody><tr><td>$2,994</td><td>0.00%</td><td>0% of 1.5% cap</td><td>ARMED — waiting for break above $3,000</td></tr><tr><td>$3,024</td><td>+0.80%</td><td>53% used (0.70% room)</td><td>PASS — clean entry inside cap</td></tr><tr><td>$3,045</td><td>+1.50%</td><td>100% used (edge)</td><td>PASS — exact cap boundary</td></tr><tr><td>$3,063</td><td>+2.10%</td><td>140% (BLOCKED)</td><td>OVER CAP — entry rejected to prevent chasing</td></tr></tbody></table></div>
+              <p class="example-note"><strong>Note:</strong> When engulfing_max_expansion_pct is set to 0, the meter explicitly displays &quot;Cap Off&quot; so you know expansion is uncapped.</p>
+            </div>
+        </div>
+<div class="section">
+          <h3>2.2 Multi-Gate Signals Quick Reference</h3>
+          <p>Each complex indicator exposes its internal sub-gates directly beneath the primary dial so you never wonder why a seemingly close signal did not fire:</p>
+          
+          <div class="table-wrap"><table><thead><tr><th>Signal Widget</th><th>What Is Visualized</th><th>Common &quot;Why Didn’t It Enter?&quot; Clue</th></tr></thead><tbody><tr><td>HTF Breakout Ladder</td><td>1:1 proportional price ladder showing Entry/Current, Breakout Level, Structural SL, and Max Cap (or Cap Off).</td><td>Price crossed the breakout line, but SL Check exceeded sl_max_pct or price exceeded breakout cap.</td></tr><tr><td>MACD PBC / Impulse</td><td>Live histogram sparkline + 2-column sub-gate grid (Trend EMA, Pullback, Slope, Window, Strict Expansion).</td><td>Histogram color is right, but Slope or Continuation Window sub-gate is still pending.</td></tr><tr><td>MACD Div / Conv</td><td>Pattern type (Regular / Hidden / Convergence), freshness age (bars ago vs window), and score progress.</td><td>Pattern was detected earlier, but barsAgo exceeded the fresh window.</td></tr><tr><td>Knife Catch</td><td>Dual independent gates: ROC % drop/spike AND Wick % rejection ratio.</td><td>ROC % hits 100%, but Wick % has not met wick_threshold yet (dial is intentionally capped below 100%).</td></tr><tr><td>Supertrend</td><td>Mode (Trend vs Crossover), Closed vs Live alignment, WAIT CLOSE countdown, and STALE crossover flag.</td><td>Live candle flipped green, but closed candle has not confirmed yet (WAIT CLOSE), or crossover already happened earlier (STALE).</td></tr><tr><td>Trigger Candle Exit</td><td>Boundary side, evaluation mode (Close vs Wick), candle offset (±N), buffer %, and Lock SL vs Close action.</td><td>Exit condition fired, but remaining confirmation delay countdown has not reached 0s yet.</td></tr></tbody></table></div>
+          
+        </div>
+    </article>
+<article id="multi-r" class="chapter">
+      <div class="chapter-kicker">Chapter 03</div>
+      <h2>Tutorial: Multi-R Trend Trading vs. Dynamic R:R Ratchets</h2>
+      <p class="chapter-summary">Three complete worked strategy tutorials showing when wide trailing runners beat tight ratchets — and when quick harvesting wins.</p>
+      <div class="section">
+          <h3>3.1 Tutorial A — Trend Runner (Wide Trail / Delayed Ratchet)</h3>
+          <p>Best for: HTF Breakout, Engulfing + Trend, Supertrend, and EMA Cross strategies where 15–25% of trades produce 5R to 15R+ trend extensions.</p>
+<p>Key mistake to avoid: moving stop-loss to Breakeven at +0.5R or +1.0R on volatile trend breakouts. Normal retests wick you out at 0R right before the 8R trend leg.</p>
+          
+          
+          <div class="example-box">
+              <div class="example-title">Worked Comparison: 30 Trades ($50 Risk) on a Fat-Tail Trend Strategy</div>
+              <div class="example-meta">20 losses (-1R), 5 scratches/small wins, 5 runners reaching 8R–12R MFE (P90 = 9.2R, Median = 1.4R)</div>
+              <div class="table-wrap"><table><thead><tr><th>Exit Style</th><th>Outcome on 5 Runners</th><th>Net R (30 Trades)</th><th>Net PnL ($50/R)</th></tr></thead><tbody><tr><td>Tight Ratchet (BE @ 0.8R, Lock 1R @ 1.8R)</td><td>4 wicked out at 0R–1R on retest; 1 hits 4R</td><td>-13.0R</td><td>-$650</td></tr><tr><td>Fixed 2.0R Take Profit</td><td>All 5 harvested at +2.0R (+10R total)</td><td>-7.5R</td><td>-$375</td></tr><tr><td>Delayed Ratchet [1.8, 3.5, 7.0] + 2× MAE Trail</td><td>1 stopped at 0R, 2 trail @ 4.5R, 2 ride @ 8.5R</td><td>+11.0R</td><td>+$550</td></tr></tbody></table></div>
+              <p class="example-note"><strong>Note:</strong> Notice how the exact same entry signals turn from losing (-$650) to strongly profitable (+$550) simply by matching exit room to a fat right-tail MFE distribution.</p>
+            </div>
+        </div>
+<div class="section">
+          <h3>3.2 Tutorial B — Dynamic R:R Ratchet Ladder (Swing / Momentum)</h3>
+          <p>Best for: MACD PBC, MACD Divergence/Convergence, and mid-timeframe momentum strategies where MFE clusters reliably between 1.5R and 4.0R before mean-reverting.</p>
+<p>Configure live_rr_sequence (trigger rungs) and exit_rr_sequence (locked SL rungs) so each milestone locks meaningful profit while staying outside normal candle noise.</p>
+          
+          
+          <div class="example-box">
+              <div class="example-title">Worked Step-Through: Ladder [1.2R, 2.2R, 3.8R] → Lock [0R, 0.8R, 1.8R]</div>
+              <div class="example-meta">Long BTCUSDT · Entry = $90,000 · Initial SL = $89,100 (1R = $900) · Risk = $50</div>
+              <div class="table-wrap"><table><thead><tr><th>Milestone Reached</th><th>Live Price</th><th>Action (Cancel-then-Replace SL)</th><th>Locked Floor</th></tr></thead><tbody><tr><td>Entry Filled</td><td>$90,000</td><td>Initial Algo SL armed at $89,100</td><td>-1.0R (-$50)</td></tr><tr><td>Hits +1.2R</td><td>$91,080</td><td>SL ratchets to Breakeven ($90,000)</td><td>0.0R ($0)</td></tr><tr><td>Hits +2.2R</td><td>$91,980</td><td>SL ratchets to +0.8R ($90,720)</td><td>+0.8R (+$40)</td></tr><tr><td>Hits +3.8R</td><td>$93,420</td><td>SL ratchets to +1.8R ($91,620)</td><td>+1.8R (+$90)</td></tr></tbody></table></div>
+              <p class="example-note"><strong>Note:</strong> The In-Position Runway widget plots each ratchet trigger rung (R1, R2, R3) and any trailing activation level directly on the live price bar.</p>
+            </div>
+        </div>
+<div class="section">
+          <h3>3.3 Tutorial C — Quick Harvest (Knife Catch / Mean Reversion)</h3>
+          <p>Best for: Knife Catch volatility fades and short-timeframe exhaustion scalps where sharp snaps revert quickly and rarely extend past 2R.</p>
+<p>Use tight auto-ratchets (knife_auto_ratchet_be_rr = 0.5, knife_auto_ratchet_lock_rr = 1.0) or a Fixed TP aligned with the Balanced / Conservative MFE peak.</p>
+          <ol class="steps"><li>Enable knife_catch with both ROC % (e.g., 3.0% move over 5 candles) and Wick % (e.g., 0.35% rejection wick).</li><li>Set tp_mode to fixed at the Balanced MFE peak (typically 1.1R–1.6R) or use aggressive early BE lock at 0.5R.</li><li>Review the Optional Multi-R Verdict after 20+ closed trades: if P90 MFE stays under 2.2R, stick with Quick Harvest rather than trying to force trend runners.</li></ol>
+          
+          
+        </div>
+    </article>
+<article id="review-analysis" class="chapter">
+      <div class="chapter-kicker">Chapter 04</div>
+      <h2>Tutorial: Review Analysis &amp; Optional Multi-R Verdicts</h2>
+      <p class="chapter-summary">How to interpret the MFE optimization curve, Breakeven Dynamics, Oscillation Rate, Hit Rate Ratio, and when to apply or dismiss Optional Multi-R recommendations.</p>
+      <div class="section">
+          <h3>4.1 Reading the Optional Multi-R Verdict</h3>
+          <p>In History → Analytics → RR Optimization, the Optional Multi-R Verdict inspects each strategy’s closed-trade MFE distribution and signal archetype to recommend one of three exit blueprints: Trend Runner · Wide Trail, Dynamic R:R Ratchet Ladder, or Quick Harvest · Fixed TP.</p>
+<p>It is strictly opt-in: clicking &quot;Apply to Draft&quot; stages the suggested parameters into your editable draft config without touching any running live session, and you can dismiss it anytime if it does not match your intent for that strategy.</p>
+          
+          <div class="table-wrap"><table><thead><tr><th>Metric</th><th>Formula / Meaning</th><th>How to Act on It</th></tr></thead><tbody><tr><td>Tail Ratio (P90 / P50)</td><td>90th percentile MFE divided by Median MFE.</td><td>&gt;= 2.1x signals fat-tail winners (favor Wide Trail / delayed BE). &lt; 1.65x signals flat tail (favor Quick Harvest).</td></tr><tr><td>≥3R Runner Share</td><td>% of total positive MFE produced by trades reaching ≥3R.</td><td>&gt;= 45% means cutting runners early destroys your edge.</td></tr><tr><td>Oscillations (%)</td><td>% of milestone trades (≥0.5R) that retraced significantly before exit.</td><td>High oscillation (&gt;45%) + high P90 MFE means early ratchets are getting wicked out by noise.</td></tr><tr><td>Realization (%)</td><td>Sum of Exit R divided by Sum of Peak MFE on milestone trades.</td><td>Under 40% means you are giving back too much peak profit — tighten trail or add a mid-rung lock.</td></tr><tr><td>BE Efficiency &amp; BE Time</td><td>% of trades reaching breakeven and average minutes to get there.</td><td>Guides recommendedBreakevenTimeoutCandles and exit signal confirmation delay.</td></tr><tr><td>Hit Rate Ratio</td><td>Recent Win Rate ÷ Baseline Win Rate.</td><td>&gt;= 1.15x = expansion regime (+1 trade/period); &lt;= 0.85x = contraction (throttle frequency).</td></tr></tbody></table></div>
+          
+        </div>
+<div class="section">
+          <h3>4.2 Sample Size Discipline</h3>
+          <p>A single lucky 10R trade out of 8 trades will skew Tail Ratio upward. Always check the confidence label on the Multi-R Verdict before adopting changes:</p>
+          <ol class="steps"><li>5–19 closed trades (Preliminary): Observe only; gather more sample data in Paper or small size.</li><li>20–29 closed trades (Moderate): Safe to test the optional suggestion as a separate Strategy Variant alongside your baseline.</li><li>30+ closed trades (High Confidence): Strong statistical signal; compare variant PnL and Profit Factor over the next cycle before promoting to Live.</li></ol>
+          
+          
+        </div>
+    </article>
+<article id="safety" class="chapter">
+      <div class="chapter-kicker">Chapter 05</div>
+      <h2>Risk Controls, Anti-Whipsaw &amp; Exchange Safety</h2>
+      <p class="chapter-summary">Built-in structural safeguards for Binance Futures execution, rate-limit protection, and pre-Live go-live checklist.</p>
+      <div class="section">
+          <h3>5.1 Capital Protection Architecture</h3>
+          <p>Stop-Loss protection uses the Binance Algo Conditional Order API as primary with automatic STOP_MARKET (explicit LOT_SIZE quantity + closePosition) fallback if unsupported.</p>
+<p>All SL ratchets execute via Cancel-then-Replace with automatic rollback to the previous protective SL if the replacement fails, plus a 0.01% minimum price delta guard to conserve order rate limits.</p>
+<p>Closing a trade always attempts to flatten the position first before canceling protective SLs, re-arming the SL immediately if illiquidity or PERCENT_PRICE blocks the close. After 5 failed close attempts with exponential backoff, the trade is flagged close_blocked with a high-visibility alert banner.</p>
+          
+          
+          
+        </div>
+<div class="section">
+          <h3>5.2 Pre-Live Go-Live Checklist</h3>
+          
+          <ol class="steps"><li>Verify 20–30+ Paper trades with positive Profit Factor (&gt; 1.25) and acceptable max drawdown.</li><li>Confirm sl_min_pct and sl_max_pct match the asset’s normal volatility so structural SL checks reject abnormally wide stops.</li><li>Check Anti-Whipsaw settings (cooldown candles / minutes) in Live mode — remember Live and Paper Anti-Whipsaw locks are isolated.</li><li>Ensure WebSocket User Data Stream is healthy (zero REST polling fallbacks; fail-fast lifecycle protects IP reputation).</li><li>Start Live with conservative risk_usdt until at least 10 live fills confirm slippage and fee drag match Paper expectations.</li></ol>
+          
+          
+        </div>
+    </article>
+<article id="troubleshooting" class="chapter">
+      <div class="chapter-kicker">Chapter 06</div>
+      <h2>Troubleshooting &amp; Status Reference</h2>
+      <p class="chapter-summary">Fast diagnostic lookup for every badge and gate status shown in the Cockpit, Condition Widgets, and Alerts.</p>
+      <div class="section">
+          <h3>6.1 Condition Widget &amp; Engine Status Cheat Sheet</h3>
+          
+          
+          <div class="table-wrap"><table><thead><tr><th>Status / Label</th><th>Exact Meaning</th><th>What To Do</th></tr></thead><tbody><tr><td>OVER CAP</td><td>Engulfing or HTF Breakout expansion exceeded max_expansion_pct.</td><td>Intended protection against chasing. Raise max_expansion_pct only if backtests show extended breakouts still work.</td></tr><tr><td>WAIT CLOSE</td><td>Live candle satisfies EMA Close or Supertrend, but closed candle has not confirmed yet.</td><td>Wait for the candle countdown timer to finish; prevents intra-bar wick fakeouts.</td></tr><tr><td>ALREADY CROSSED / STALE</td><td>Crossover signal occurred earlier; current bar is not a fresh cross.</td><td>Wait for the next fresh crossover event or switch Supertrend to Trend mode if you want continuation entries.</td></tr><tr><td>WARMING</td><td>Insufficient klines loaded for lookback SL or EMA period (e.g., 0/28 candles).</td><td>Wait for sequential kline warmup to complete (jittered to protect exchange IP weight).</td></tr><tr><td>SL CHECK BLOCKED</td><td>Calculated structural SL distance is below sl_min_pct or above sl_max_pct.</td><td>Normal risk filter. Adjust sl_max_pct or sl_out_of_bounds_action if too restrictive.</td></tr><tr><td>CLOSE BLOCKED / ILLIQUID</td><td>5 automated close attempts failed (e.g., PERCENT_PRICE / thin book).</td><td>Inspect position immediately on exchange and close manually or via limit order; protective SL remains armed.</td></tr><tr><td>API 418 / 429 ALERT</td><td>Exchange IP rate-limit warning or temporary ban detected.</td><td>Pause restarts, keep Eco Mode enabled, and let the cooldown timer expire automatically.</td></tr></tbody></table></div>
+          
+        </div>
+    </article>
+
+    <footer>
+      Momentum Trading Terminal Guide Book · Educational &amp; Operational Reference · Historical models do not guarantee future performance.
+    </footer>
+  </main>
+</body>
+</html>

@@ -175,6 +175,98 @@ describe('RrOptimizationService', () => {
       expect(result.status).toBe('OPTIMAL');
       expect(result.sampleSize).toBe(450); // 90% of 500
       expect(result.curve.length).toBeGreaterThan(0);
+      expect(result.multiRVerdict).toBeDefined();
+    });
+  });
+
+  describe('Optional Strategy-Aware Multi-R Verdict', () => {
+    it('recommends RUNNER_WIDE_TRAIL and preserves >10R curve points for fat-tail trend breakout strategies', () => {
+      const trades: Partial<TradeEntity>[] = [];
+      for (let i = 0; i < 30; i++) {
+        // 6 fat-tail runners (8R to 15R), 24 small moves (0.6R to 1.8R)
+        const maxRr = i < 6 ? 12.5 : 1.2;
+        trades.push({
+          status: 'CLOSED',
+          entry_ts: new Date(Date.now() - 3600_000),
+          exit_ts: new Date(),
+          max_rr_achieved: maxRr,
+          exit_rr: i < 6 ? 4.0 : -0.5,
+          risk_usdt: 50,
+          initial_risk_usdt: 50,
+          entry_price: 100,
+          initial_sl: 98,
+          pnl: i < 6 ? 200 : -25,
+          is_reconciliation: false,
+          strategy_config: {
+            scan_interval: '15m',
+            enabled_signals: ['htf_breakout', 'engulfing'],
+          },
+        });
+      }
+      const result = service.calculateRrOptimization(trades as TradeEntity[]);
+      expect(result.curve[result.curve.length - 1].threshold).toBeGreaterThan(10);
+      expect(result.multiRVerdict).toBeDefined();
+      expect(result.multiRVerdict?.profile).toBe('RUNNER_WIDE_TRAIL');
+      expect(result.multiRVerdict?.confidence).toBe('HIGH');
+      expect(result.multiRVerdict?.metrics.strategyArchetype).toBe('trend_breakout');
+      expect(result.multiRVerdict?.optionalPatch.tp_mode).toBe('exp_rr_seq');
+      expect(result.multiRVerdict?.optionalPatch.live_rr_sequence?.length).toBe(3);
+    });
+
+    it('recommends QUICK_HARVEST_TP for flat-tail knife_catch mean-reversion strategies', () => {
+      const trades: Partial<TradeEntity>[] = [];
+      for (let i = 0; i < 22; i++) {
+        trades.push({
+          status: 'CLOSED',
+          exit_ts: new Date(),
+          max_rr_achieved: i < 16 ? 1.5 : 0.4,
+          exit_rr: i < 16 ? 1.1 : -1.0,
+          risk_usdt: 25,
+          initial_risk_usdt: 25,
+          entry_price: 50,
+          initial_sl: 49,
+          pnl: i < 16 ? 27.5 : -25,
+          is_reconciliation: false,
+          strategy_config: {
+            scan_interval: '5m',
+            enabled_signals: ['knife_catch'],
+          },
+        });
+      }
+      const result = service.calculateRrOptimization(trades as TradeEntity[]);
+      expect(result.multiRVerdict?.profile).toBe('QUICK_HARVEST_TP');
+      expect(result.multiRVerdict?.confidence).toBe('MODERATE');
+      expect(result.multiRVerdict?.metrics.strategyArchetype).toBe('mean_reversion_knife');
+      expect(result.multiRVerdict?.optionalPatch.tp_mode).toBe('fixed');
+    });
+
+    it('recommends HYBRID_RATCHET_LADDER for balanced mid-R momentum strategies', () => {
+      const trades: Partial<TradeEntity>[] = [];
+      for (let i = 0; i < 18; i++) {
+        // Clustered 1.8R to 3.2R (moderate tail ratio < 2.1, p90 >= 2.2)
+        const maxRr = i < 4 ? 3.2 : i < 14 ? 2.2 : 1.0;
+        trades.push({
+          status: 'CLOSED',
+          exit_ts: new Date(),
+          max_rr_achieved: maxRr,
+          exit_rr: i < 14 ? 1.7 : -1.0,
+          risk_usdt: 20,
+          initial_risk_usdt: 20,
+          entry_price: 100,
+          initial_sl: 99,
+          pnl: i < 14 ? 34 : -20,
+          is_reconciliation: false,
+          strategy_config: {
+            scan_interval: '15m',
+            enabled_signals: ['macd_pbc'],
+          },
+        });
+      }
+      const result = service.calculateRrOptimization(trades as TradeEntity[]);
+      expect(result.multiRVerdict?.profile).toBe('HYBRID_RATCHET_LADDER');
+      expect(result.multiRVerdict?.confidence).toBe('PRELIMINARY');
+      expect(result.multiRVerdict?.metrics.strategyArchetype).toBe('momentum_hybrid');
+      expect(result.multiRVerdict?.optionalPatch.tp_mode).toBe('exp_rr_seq');
     });
   });
 });

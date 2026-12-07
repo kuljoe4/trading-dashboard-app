@@ -1,8 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { cn, Tooltip } from './primitives';
 import { price as fmtPrice } from '../../lib/formatters';
-import { computeConditionMeter, buildHtfLadderModel, buildMacdFilterModel, buildEngulfingPatternModel, computeConditionValueDelta, isCrossoverEventSignal } from '../../utils/candidateConditions';
-import { ConditionDial, HtfBreakoutLadder, MacdFilterStrip, EngulfingPatternStrip } from './CandidateConditionsGauge';
+import {
+  computeConditionMeter,
+  buildHtfLadderModel,
+  buildMacdFilterModel,
+  buildMacdDivConvModel,
+  buildEngulfingPatternModel,
+  buildKnifeCatchModel,
+  buildSupertrendModel,
+  computeConditionValueDelta,
+  isCrossoverEventSignal,
+} from '../../utils/candidateConditions';
+import {
+  ConditionDial,
+  HtfBreakoutLadder,
+  MacdFilterStrip,
+  MacdDivConvStrip,
+  EngulfingPatternStrip,
+  KnifeCatchStrip,
+  SupertrendStatusStrip,
+} from './CandidateConditionsGauge';
 
 const ZONE_TEXT_CLASS = {
   watching: 'text-dim',
@@ -143,6 +161,50 @@ export const SignalGauge = React.memo(({
     return false;
   }, [finalInsufficient, isFired, isRejected, isHtfBreakout, s, signalEstimation?.state, sigKey, finalValue, finalThreshold, effectiveIsExit, isLong]);
 
+  const engulfingPattern = useMemo(() => {
+    if (finalInsufficient) return null;
+    return buildEngulfingPatternModel({
+      sigKey: s.key || propSignalKey || finalLabel,
+      signalDetail: s,
+      strategyConfig,
+      isLong,
+      isExit: effectiveIsExit,
+    });
+  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig, isLong, effectiveIsExit]);
+
+  const macdDivConv = useMemo(() => {
+    if (finalInsufficient) return null;
+    return buildMacdDivConvModel({
+      sigKey: s.key || propSignalKey || finalLabel,
+      signalDetail: s,
+      strategyConfig,
+      isLong,
+      isExit: effectiveIsExit,
+    });
+  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig, isLong, effectiveIsExit]);
+
+  const knifeCatch = useMemo(() => {
+    if (finalInsufficient) return null;
+    return buildKnifeCatchModel({
+      sigKey: s.key || propSignalKey || finalLabel,
+      signalDetail: s,
+      strategyConfig,
+    });
+  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig]);
+
+  const supertrendMeta = useMemo(() => {
+    if (finalInsufficient) return null;
+    return buildSupertrendModel({
+      sigKey: s.key || propSignalKey || finalLabel,
+      signalDetail: s,
+      strategyConfig,
+      isLong,
+      isExit: effectiveIsExit,
+    });
+  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig, isLong, effectiveIsExit]);
+
+  const effectiveRejected = Boolean(isRejected || ladder?.isOverCap || engulfingPattern?.overCap);
+
   const meter = useMemo(() => computeConditionMeter({
     value: finalValue,
     threshold: finalThreshold,
@@ -150,9 +212,9 @@ export const SignalGauge = React.memo(({
     unit: finalUnit || '',
     isLong,
     isExit: effectiveIsExit,
-    fired: Boolean(isFired),
+    fired: Boolean(isFired && !effectiveRejected),
     active: isActive !== false,
-    rejected: Boolean(isRejected || ladder?.isOverCap),
+    rejected: effectiveRejected,
     alreadyCrossed: isAlreadyCrossed,
     insufficientData: Boolean(finalInsufficient),
     signalKey: s.key || propSignalKey || finalLabel,
@@ -162,7 +224,7 @@ export const SignalGauge = React.memo(({
       sigKey.includes('cross') ||
       String(s.metric || signalMetric || '').toLowerCase().includes('dual') ||
       String(s.metric || signalMetric || '').toLowerCase().includes('cross'),
-  }), [finalValue, finalThreshold, isPrice, finalUnit, isLong, effectiveIsExit, isFired, isActive, isRejected, ladder?.isOverCap, isAlreadyCrossed, finalInsufficient, s.key, propSignalKey, finalLabel, finalProx, sigKey, s.metric, signalMetric]);
+  }), [finalValue, finalThreshold, isPrice, finalUnit, isLong, effectiveIsExit, isFired, isActive, effectiveRejected, isAlreadyCrossed, finalInsufficient, s.key, propSignalKey, finalLabel, finalProx, sigKey, s.metric, signalMetric]);
 
   const formatVal = (val) => {
     if (val === undefined || val === null || Number.isNaN(Number(val))) return '---';
@@ -173,23 +235,13 @@ export const SignalGauge = React.memo(({
   };
 
   const zone = ladder
-    ? (ladder.isOverCap || isRejected ? 'blocked' : (ladder.zone === 'below' ? 'watching' : ladder.zone))
-    : (meter.dialZone || 'watching');
+    ? (effectiveRejected ? 'blocked' : (ladder.zone === 'below' ? 'watching' : ladder.zone))
+    : (effectiveRejected ? 'blocked' : (meter.dialZone || 'watching'));
   const liveFormatted = finalInsufficient ? '---' : formatVal(finalValue);
 
   const macdFilter = useMemo(() => {
     if (finalInsufficient) return null;
     return buildMacdFilterModel({
-      sigKey: s.key || propSignalKey || finalLabel,
-      signalDetail: s,
-      strategyConfig,
-      isLong,
-      isExit: effectiveIsExit,
-    });
-  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig, isLong, effectiveIsExit]);
-  const engulfingPattern = useMemo(() => {
-    if (finalInsufficient) return null;
-    return buildEngulfingPatternModel({
       sigKey: s.key || propSignalKey || finalLabel,
       signalDetail: s,
       strategyConfig,
@@ -323,7 +375,10 @@ export const SignalGauge = React.memo(({
               {macdFilter && (
                 <MacdFilterStrip macdFilter={macdFilter} changeInfo={changeInfo} />
               )}
+              {macdDivConv && <MacdDivConvStrip divConv={macdDivConv} />}
               {engulfingPattern && <EngulfingPatternStrip pattern={engulfingPattern} />}
+              {knifeCatch && <KnifeCatchStrip knifeCatch={knifeCatch} />}
+              {supertrendMeta && <SupertrendStatusStrip supertrendMeta={supertrendMeta} />}
             </div>
           </>
         )}

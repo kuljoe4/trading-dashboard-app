@@ -23,6 +23,7 @@ import { SmoothHeightContainer, SmoothSwap, SmoothCollapse, MotionSegmentedPill,
 import { ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawerSkeleton } from '../components/ui/Skeletons'
 import { ConfirmationModal } from '../components/ConfirmationModal'
 import { PastWeekPromotionPanel } from '../components/PastWeekPromotionPanel'
+import { MultiRVerdictCard } from '../components/MultiRVerdictCard'
 import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpandableSearch'
 import { buildActiveConfigPromotionUpdate, buildPromotedPresetPayload, formatRiskPct, summarizePromotionChanges } from '../utils/strategyPromotion'
 import { buildPromotionEventPayload } from '../utils/promotionTimeline'
@@ -4072,6 +4073,26 @@ export const HistoryView = () => {
                       </div>
                     </div>
                   </div>
+                )}
+
+                {currentAnalytics?.rrOptimization && (currentAnalytics.rrOptimization.status === 'OPTIMAL' || currentAnalytics.rrOptimization.status === 'PRELIMINARY') && (
+                  <MultiRVerdictCard
+                    rrOptimization={currentAnalytics.rrOptimization}
+                    onApplyPatch={(patch, verdict) => {
+                      useTradingStore.getState().updateConfig(patch);
+                      updateStats({
+                        alerts: [{
+                          id: Math.random().toString(36).substring(2, 9),
+                          level: 'success',
+                          title: `${verdict.label} Ready in Draft`,
+                          message: `${verdict.patchSummary}. Review and save in Config when ready.`
+                        }]
+                      });
+                    }}
+                    onOpenGuide={(sectionId) => {
+                      window.dispatchEvent(new CustomEvent('open-guide-book', { detail: { sectionId } }));
+                    }}
+                  />
                 )}
           </SmoothCollapse>
         </div>

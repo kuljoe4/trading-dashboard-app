@@ -1,0 +1,632 @@
+/**
+ * Single source of truth for the Momentum Trading Terminal Guide Book:
+ * - Structured chapters, step-by-step tutorials, worked numeric examples, and checklists
+ * - Self-contained print/PDF-ready HTML Guide Book generator (works offline)
+ * - Clean Markdown (.md) handbook generator
+ * - Safe client-side download helper (no window.open)
+ */
+
+export const GUIDE_BOOK_META = {
+  title: 'Momentum Trading Terminal — Strategy & Operations Guide Book',
+  shortTitle: 'Trading Guide Book',
+  subtitle: 'Tutorials, Worked R:R Examples, Conditional Widget Reference & Live Exchange Safety',
+  fileBaseName: 'Momentum-Trading-Guide-Book',
+  staticHtmlPath: '/momentum-trading-guide-book.html',
+};
+
+export const GUIDE_BOOK_CHAPTERS = [
+  {
+    id: 'quickstart',
+    number: '01',
+    title: 'Quickstart & Engine Architecture',
+    summary: 'How Paper, Testnet, and Live modes isolate state, how position sizing calculates dollar risk, and how to run your first validated session.',
+    sections: [
+      {
+        heading: '1.1 Safe Progression: Paper → Testnet → Live',
+        paragraphs: [
+          'Every trading mode maintains isolated sessions, closed trade histories, and Anti-Whipsaw lockouts so testing in Paper mode never contaminates Live metrics.',
+          'Start every new strategy or config variant in Paper mode for at least 20–30 closed trades so Review Analysis can produce a reliable statistical MFE curve before deploying capital.',
+        ],
+        steps: [
+          'Switch to Paper mode using the Engine Switch in the header and open Strategy Config.',
+          'Define fixed dollar risk per trade (risk_usdt) — for example $25 or $50 — and confirm Stop-Loss bounds (sl_min_pct and sl_max_pct).',
+          'Choose 1–2 complementary entry signals (e.g., HTF Breakout + Engulfing, or Knife Catch) and avoid stacking 4+ redundant filters that starve trade frequency.',
+          'Launch a session and inspect the Live Condition Widgets to confirm signals arm, pass, or block exactly as expected.',
+        ],
+      },
+      {
+        heading: '1.2 Risk-First Position Sizing Formula',
+        paragraphs: [
+          'Position quantity is derived from your dollar risk budget and structural stop distance — never arbitrary margin guesswork:',
+        ],
+        example: {
+          title: 'Worked Example: Calculating Position Size from Risk',
+          meta: 'Long SOLUSDT · Risk = $50 · Entry = $180.00 · Structural SL = $177.30 (1.50%)',
+          columns: ['Parameter', 'Formula', 'Result'],
+          rows: [
+            ['Stop Distance ($)', '|Entry − SL| = |$180.00 − $177.30|', '$2.70 / SOL'],
+            ['Stop Distance (%)', '$2.70 / $180.00 × 100', '1.50%'],
+            ['Quantity', 'risk_usdt / Stop Distance ($) = $50 / $2.70', '18.51 SOL'],
+            ['Notional Value', '18.51 × $180.00', '$3,331.80'],
+            ['1R Target Price', '$180.00 + (1 × $2.70)', '$182.70 (+$50)'],
+            ['3R Target Price', '$180.00 + (3 × $2.70)', '$188.10 (+$150)'],
+          ],
+          note: 'Safety cap: if auto_scale_min_notional bumps a tiny position to meet exchange minimum notional, the engine enforces a hard 3× intended dollar risk ceiling.',
+        },
+      },
+    ],
+  },
+  {
+    id: 'widgets',
+    number: '02',
+    title: 'Reading Conditional Widgets & Signal Gates',
+    summary: 'Visual guide to every live condition strip — including Engulfing Max Expansion Cap, MACD sub-gates, Knife Catch dual gates, Supertrend close confirmation, and In-Position runways.',
+    sections: [
+      {
+        heading: '2.1 Engulfing Pattern & Max Expansion Cap',
+        paragraphs: [
+          'The Engulfing strip tracks three live requirements in sequence: (1) streak candles building toward the target count, (2) engulfing breakout above/below the trigger extreme plus optional Volume confirmation (Vol ✓ / ✕), and (3) the Max Expansion Cap meter (engulfing_max_expansion_pct).',
+          'Why the Max Expansion Cap matters: if a sudden spike pushes price +2.10% beyond the engulfing reference while your cap is 1.50%, chasing that candle gives poor risk/reward. The widget flips to OVER CAP (blocked) and stops entry even if the engulfing level and volume both passed.',
+        ],
+        example: {
+          title: 'Worked Example: Engulfing Max Cap Behavior',
+          meta: 'ETHUSDT Long · Engulfing Trigger = $3,000 · engulfing_max_expansion_pct = 1.5%',
+          columns: ['Live Price', 'Expansion %', 'Cap Meter', 'Widget State'],
+          rows: [
+            ['$2,994', '0.00%', '0% of 1.5% cap', 'ARMED — waiting for break above $3,000'],
+            ['$3,024', '+0.80%', '53% used (0.70% room)', 'PASS — clean entry inside cap'],
+            ['$3,045', '+1.50%', '100% used (edge)', 'PASS — exact cap boundary'],
+            ['$3,063', '+2.10%', '140% (BLOCKED)', 'OVER CAP — entry rejected to prevent chasing'],
+          ],
+          note: 'When engulfing_max_expansion_pct is set to 0, the meter explicitly displays "Cap Off" so you know expansion is uncapped.',
+        },
+      },
+      {
+        heading: '2.2 Multi-Gate Signals Quick Reference',
+        paragraphs: [
+          'Each complex indicator exposes its internal sub-gates directly beneath the primary dial so you never wonder why a seemingly close signal did not fire:',
+        ],
+        table: {
+          columns: ['Signal Widget', 'What Is Visualized', 'Common "Why Didn’t It Enter?" Clue'],
+          rows: [
+            ['HTF Breakout Ladder', '1:1 proportional price ladder showing Entry/Current, Breakout Level, Structural SL, and Max Cap (or Cap Off).', 'Price crossed the breakout line, but SL Check exceeded sl_max_pct or price exceeded breakout cap.'],
+            ['MACD PBC / Impulse', 'Live histogram sparkline + 2-column sub-gate grid (Trend EMA, Pullback, Slope, Window, Strict Expansion).', 'Histogram color is right, but Slope or Continuation Window sub-gate is still pending.'],
+            ['MACD Div / Conv', 'Pattern type (Regular / Hidden / Convergence), freshness age (bars ago vs window), and score progress.', 'Pattern was detected earlier, but barsAgo exceeded the fresh window.'],
+            ['Knife Catch', 'Dual independent gates: ROC % drop/spike AND Wick % rejection ratio.', 'ROC % hits 100%, but Wick % has not met wick_threshold yet (dial is intentionally capped below 100%).'],
+            ['Supertrend', 'Mode (Trend vs Crossover), Closed vs Live alignment, WAIT CLOSE countdown, and STALE crossover flag.', 'Live candle flipped green, but closed candle has not confirmed yet (WAIT CLOSE), or crossover already happened earlier (STALE).'],
+            ['Trigger Candle Exit', 'Boundary side, evaluation mode (Close vs Wick), candle offset (±N), buffer %, and Lock SL vs Close action.', 'Exit condition fired, but remaining confirmation delay countdown has not reached 0s yet.'],
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: 'multi-r',
+    number: '03',
+    title: 'Tutorial: Multi-R Trend Trading vs. Dynamic R:R Ratchets',
+    summary: 'Three complete worked strategy tutorials showing when wide trailing runners beat tight ratchets — and when quick harvesting wins.',
+    sections: [
+      {
+        heading: '3.1 Tutorial A — Trend Runner (Wide Trail / Delayed Ratchet)',
+        paragraphs: [
+          'Best for: HTF Breakout, Engulfing + Trend, Supertrend, and EMA Cross strategies where 15–25% of trades produce 5R to 15R+ trend extensions.',
+          'Key mistake to avoid: moving stop-loss to Breakeven at +0.5R or +1.0R on volatile trend breakouts. Normal retests wick you out at 0R right before the 8R trend leg.',
+        ],
+        example: {
+          title: 'Worked Comparison: 30 Trades ($50 Risk) on a Fat-Tail Trend Strategy',
+          meta: '20 losses (-1R), 5 scratches/small wins, 5 runners reaching 8R–12R MFE (P90 = 9.2R, Median = 1.4R)',
+          columns: ['Exit Style', 'Outcome on 5 Runners', 'Net R (30 Trades)', 'Net PnL ($50/R)'],
+          rows: [
+            ['Tight Ratchet (BE @ 0.8R, Lock 1R @ 1.8R)', '4 wicked out at 0R–1R on retest; 1 hits 4R', '-13.0R', '-$650'],
+            ['Fixed 2.0R Take Profit', 'All 5 harvested at +2.0R (+10R total)', '-7.5R', '-$375'],
+            ['Delayed Ratchet [1.8, 3.5, 7.0] + 2× MAE Trail', '1 stopped at 0R, 2 trail @ 4.5R, 2 ride @ 8.5R', '+11.0R', '+$550'],
+          ],
+          note: 'Notice how the exact same entry signals turn from losing (-$650) to strongly profitable (+$550) simply by matching exit room to a fat right-tail MFE distribution.',
+        },
+      },
+      {
+        heading: '3.2 Tutorial B — Dynamic R:R Ratchet Ladder (Swing / Momentum)',
+        paragraphs: [
+          'Best for: MACD PBC, MACD Divergence/Convergence, and mid-timeframe momentum strategies where MFE clusters reliably between 1.5R and 4.0R before mean-reverting.',
+          'Configure live_rr_sequence (trigger rungs) and exit_rr_sequence (locked SL rungs) so each milestone locks meaningful profit while staying outside normal candle noise.',
+        ],
+        example: {
+          title: 'Worked Step-Through: Ladder [1.2R, 2.2R, 3.8R] → Lock [0R, 0.8R, 1.8R]',
+          meta: 'Long BTCUSDT · Entry = $90,000 · Initial SL = $89,100 (1R = $900) · Risk = $50',
+          columns: ['Milestone Reached', 'Live Price', 'Action (Cancel-then-Replace SL)', 'Locked Floor'],
+          rows: [
+            ['Entry Filled', '$90,000', 'Initial Algo SL armed at $89,100', '-1.0R (-$50)'],
+            ['Hits +1.2R', '$91,080', 'SL ratchets to Breakeven ($90,000)', '0.0R ($0)'],
+            ['Hits +2.2R', '$91,980', 'SL ratchets to +0.8R ($90,720)', '+0.8R (+$40)'],
+            ['Hits +3.8R', '$93,420', 'SL ratchets to +1.8R ($91,620)', '+1.8R (+$90)'],
+          ],
+          note: 'The In-Position Runway widget plots each ratchet trigger rung (R1, R2, R3) and any trailing activation level directly on the live price bar.',
+        },
+      },
+      {
+        heading: '3.3 Tutorial C — Quick Harvest (Knife Catch / Mean Reversion)',
+        paragraphs: [
+          'Best for: Knife Catch volatility fades and short-timeframe exhaustion scalps where sharp snaps revert quickly and rarely extend past 2R.',
+          'Use tight auto-ratchets (knife_auto_ratchet_be_rr = 0.5, knife_auto_ratchet_lock_rr = 1.0) or a Fixed TP aligned with the Balanced / Conservative MFE peak.',
+        ],
+        steps: [
+          'Enable knife_catch with both ROC % (e.g., 3.0% move over 5 candles) and Wick % (e.g., 0.35% rejection wick).',
+          'Set tp_mode to fixed at the Balanced MFE peak (typically 1.1R–1.6R) or use aggressive early BE lock at 0.5R.',
+          'Review the Optional Multi-R Verdict after 20+ closed trades: if P90 MFE stays under 2.2R, stick with Quick Harvest rather than trying to force trend runners.',
+        ],
+      },
+    ],
+  },
+  {
+    id: 'review-analysis',
+    number: '04',
+    title: 'Tutorial: Review Analysis & Optional Multi-R Verdicts',
+    summary: 'How to interpret the MFE optimization curve, Breakeven Dynamics, Oscillation Rate, Hit Rate Ratio, and when to apply or dismiss Optional Multi-R recommendations.',
+    sections: [
+      {
+        heading: '4.1 Reading the Optional Multi-R Verdict',
+        paragraphs: [
+          'In History → Analytics → RR Optimization, the Optional Multi-R Verdict inspects each strategy’s closed-trade MFE distribution and signal archetype to recommend one of three exit blueprints: Trend Runner · Wide Trail, Dynamic R:R Ratchet Ladder, or Quick Harvest · Fixed TP.',
+          'It is strictly opt-in: clicking "Apply to Draft" stages the suggested parameters into your editable draft config without touching any running live session, and you can dismiss it anytime if it does not match your intent for that strategy.',
+        ],
+        table: {
+          columns: ['Metric', 'Formula / Meaning', 'How to Act on It'],
+          rows: [
+            ['Tail Ratio (P90 / P50)', '90th percentile MFE divided by Median MFE.', '>= 2.1x signals fat-tail winners (favor Wide Trail / delayed BE). < 1.65x signals flat tail (favor Quick Harvest).'],
+            ['≥3R Runner Share', '% of total positive MFE produced by trades reaching ≥3R.', '>= 45% means cutting runners early destroys your edge.'],
+            ['Oscillations (%)', '% of milestone trades (≥0.5R) that retraced significantly before exit.', 'High oscillation (>45%) + high P90 MFE means early ratchets are getting wicked out by noise.'],
+            ['Realization (%)', 'Sum of Exit R divided by Sum of Peak MFE on milestone trades.', 'Under 40% means you are giving back too much peak profit — tighten trail or add a mid-rung lock.'],
+            ['BE Efficiency & BE Time', '% of trades reaching breakeven and average minutes to get there.', 'Guides recommendedBreakevenTimeoutCandles and exit signal confirmation delay.'],
+            ['Hit Rate Ratio', 'Recent Win Rate ÷ Baseline Win Rate.', '>= 1.15x = expansion regime (+1 trade/period); <= 0.85x = contraction (throttle frequency).'],
+          ],
+        },
+      },
+      {
+        heading: '4.2 Sample Size Discipline',
+        paragraphs: [
+          'A single lucky 10R trade out of 8 trades will skew Tail Ratio upward. Always check the confidence label on the Multi-R Verdict before adopting changes:',
+        ],
+        steps: [
+          '5–19 closed trades (Preliminary): Observe only; gather more sample data in Paper or small size.',
+          '20–29 closed trades (Moderate): Safe to test the optional suggestion as a separate Strategy Variant alongside your baseline.',
+          '30+ closed trades (High Confidence): Strong statistical signal; compare variant PnL and Profit Factor over the next cycle before promoting to Live.',
+        ],
+      },
+    ],
+  },
+  {
+    id: 'safety',
+    number: '05',
+    title: 'Risk Controls, Anti-Whipsaw & Exchange Safety',
+    summary: 'Built-in structural safeguards for Binance Futures execution, rate-limit protection, and pre-Live go-live checklist.',
+    sections: [
+      {
+        heading: '5.1 Capital Protection Architecture',
+        paragraphs: [
+          'Stop-Loss protection uses the Binance Algo Conditional Order API as primary with automatic STOP_MARKET (explicit LOT_SIZE quantity + closePosition) fallback if unsupported.',
+          'All SL ratchets execute via Cancel-then-Replace with automatic rollback to the previous protective SL if the replacement fails, plus a 0.01% minimum price delta guard to conserve order rate limits.',
+          'Closing a trade always attempts to flatten the position first before canceling protective SLs, re-arming the SL immediately if illiquidity or PERCENT_PRICE blocks the close. After 5 failed close attempts with exponential backoff, the trade is flagged close_blocked with a high-visibility alert banner.',
+        ],
+      },
+      {
+        heading: '5.2 Pre-Live Go-Live Checklist',
+        steps: [
+          'Verify 20–30+ Paper trades with positive Profit Factor (> 1.25) and acceptable max drawdown.',
+          'Confirm sl_min_pct and sl_max_pct match the asset’s normal volatility so structural SL checks reject abnormally wide stops.',
+          'Check Anti-Whipsaw settings (cooldown candles / minutes) in Live mode — remember Live and Paper Anti-Whipsaw locks are isolated.',
+          'Ensure WebSocket User Data Stream is healthy (zero REST polling fallbacks; fail-fast lifecycle protects IP reputation).',
+          'Start Live with conservative risk_usdt until at least 10 live fills confirm slippage and fee drag match Paper expectations.',
+        ],
+      },
+    ],
+  },
+  {
+    id: 'troubleshooting',
+    number: '06',
+    title: 'Troubleshooting & Status Reference',
+    summary: 'Fast diagnostic lookup for every badge and gate status shown in the Cockpit, Condition Widgets, and Alerts.',
+    sections: [
+      {
+        heading: '6.1 Condition Widget & Engine Status Cheat Sheet',
+        table: {
+          columns: ['Status / Label', 'Exact Meaning', 'What To Do'],
+          rows: [
+            ['OVER CAP', 'Engulfing or HTF Breakout expansion exceeded max_expansion_pct.', 'Intended protection against chasing. Raise max_expansion_pct only if backtests show extended breakouts still work.'],
+            ['WAIT CLOSE', 'Live candle satisfies EMA Close or Supertrend, but closed candle has not confirmed yet.', 'Wait for the candle countdown timer to finish; prevents intra-bar wick fakeouts.'],
+            ['ALREADY CROSSED / STALE', 'Crossover signal occurred earlier; current bar is not a fresh cross.', 'Wait for the next fresh crossover event or switch Supertrend to Trend mode if you want continuation entries.'],
+            ['WARMING', 'Insufficient klines loaded for lookback SL or EMA period (e.g., 0/28 candles).', 'Wait for sequential kline warmup to complete (jittered to protect exchange IP weight).'],
+            ['SL CHECK BLOCKED', 'Calculated structural SL distance is below sl_min_pct or above sl_max_pct.', 'Normal risk filter. Adjust sl_max_pct or sl_out_of_bounds_action if too restrictive.'],
+            ['CLOSE BLOCKED / ILLIQUID', '5 automated close attempts failed (e.g., PERCENT_PRICE / thin book).', 'Inspect position immediately on exchange and close manually or via limit order; protective SL remains armed.'],
+            ['API 418 / 429 ALERT', 'Exchange IP rate-limit warning or temporary ban detected.', 'Pause restarts, keep Eco Mode enabled, and let the cooldown timer expire automatically.'],
+          ],
+        },
+      },
+    ],
+  },
+];
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function buildGuideBookMarkdown() {
+  const lines = [
+    `# ${GUIDE_BOOK_META.title}`,
+    '',
+    `> ${GUIDE_BOOK_META.subtitle}`,
+    '',
+    '## Table of Contents',
+    ...GUIDE_BOOK_CHAPTERS.map((ch) => `- [${ch.number}. ${ch.title}](#${ch.id})`),
+    '',
+  ];
+
+  for (const ch of GUIDE_BOOK_CHAPTERS) {
+    lines.push('---', '', `## ${ch.number}. ${ch.title} {#${ch.id}}`, '', ch.summary, '');
+    for (const sec of ch.sections) {
+      lines.push(`### ${sec.heading}`, '');
+      if (Array.isArray(sec.paragraphs)) {
+        for (const p of sec.paragraphs) {
+          lines.push(p, '');
+        }
+      }
+      if (Array.isArray(sec.steps)) {
+        sec.steps.forEach((step, idx) => {
+          lines.push(`${idx + 1}. ${step}`);
+        });
+        lines.push('');
+      }
+      if (sec.table) {
+        lines.push(`| ${sec.table.columns.join(' | ')} |`);
+        lines.push(`| ${sec.table.columns.map(() => '---').join(' | ')} |`);
+        for (const row of sec.table.rows) {
+          lines.push(`| ${row.join(' | ')} |`);
+        }
+        lines.push('');
+      }
+      if (sec.example) {
+        lines.push(`**${sec.example.title}**`, '', `*${sec.example.meta}*`, '');
+        lines.push(`| ${sec.example.columns.join(' | ')} |`);
+        lines.push(`| ${sec.example.columns.map(() => '---').join(' | ')} |`);
+        for (const row of sec.example.rows) {
+          lines.push(`| ${row.join(' | ')} |`);
+        }
+        if (sec.example.note) {
+          lines.push('', `> Note: ${sec.example.note}`);
+        }
+        lines.push('');
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function buildGuideBookHtml() {
+  const tocItems = GUIDE_BOOK_CHAPTERS.map(
+    (ch) => `<li><a href="#${escapeHtml(ch.id)}"><span class="toc-num">${escapeHtml(ch.number)}</span><span>${escapeHtml(ch.title)}</span></a></li>`
+  ).join('\n');
+
+  const chaptersHtml = GUIDE_BOOK_CHAPTERS.map((ch) => {
+    const sectionsHtml = ch.sections
+      .map((sec) => {
+        const paragraphs = (sec.paragraphs || [])
+          .map((p) => `<p>${escapeHtml(p)}</p>`)
+          .join('\n');
+
+        const steps = Array.isArray(sec.steps)
+          ? `<ol class="steps">${sec.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>`
+          : '';
+
+        const table = sec.table
+          ? `<div class="table-wrap"><table><thead><tr>${sec.table.columns
+              .map((c) => `<th>${escapeHtml(c)}</th>`)
+              .join('')}</tr></thead><tbody>${sec.table.rows
+              .map((r) => `<tr>${r.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
+              .join('')}</tbody></table></div>`
+          : '';
+
+        const example = sec.example
+          ? `<div class="example-box">
+              <div class="example-title">${escapeHtml(sec.example.title)}</div>
+              <div class="example-meta">${escapeHtml(sec.example.meta)}</div>
+              <div class="table-wrap"><table><thead><tr>${sec.example.columns
+                .map((c) => `<th>${escapeHtml(c)}</th>`)
+                .join('')}</tr></thead><tbody>${sec.example.rows
+                .map((r) => `<tr>${r.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
+                .join('')}</tbody></table></div>
+              ${sec.example.note ? `<p class="example-note"><strong>Note:</strong> ${escapeHtml(sec.example.note)}</p>` : ''}
+            </div>`
+          : '';
+
+        return `<div class="section">
+          <h3>${escapeHtml(sec.heading)}</h3>
+          ${paragraphs}
+          ${steps}
+          ${table}
+          ${example}
+        </div>`;
+      })
+      .join('\n');
+
+    return `<article id="${escapeHtml(ch.id)}" class="chapter">
+      <div class="chapter-kicker">Chapter ${escapeHtml(ch.number)}</div>
+      <h2>${escapeHtml(ch.title)}</h2>
+      <p class="chapter-summary">${escapeHtml(ch.summary)}</p>
+      ${sectionsHtml}
+    </article>`;
+  }).join('\n');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(GUIDE_BOOK_META.title)}</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Plus Jakarta Sans", Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    .page {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 40px 24px 72px;
+    }
+    header.cover {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 36px 32px;
+      margin-bottom: 28px;
+    }
+    .cover-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .print-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .print-btn {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    nav.toc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 24px;
+      margin-bottom: 32px;
+    }
+    nav.toc h2 {
+      margin: 0 0 12px;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    nav.toc ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 8px 18px;
+    }
+    nav.toc a {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 500;
+      padding: 4px 0;
+    }
+    nav.toc a:hover { color: var(--accent); }
+    .toc-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 12px;
+    }
+    article.chapter {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 32px;
+      margin-bottom: 24px;
+    }
+    .chapter-kicker {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    article.chapter h2 {
+      margin: 4px 0 8px;
+      font-size: 22px;
+      letter-spacing: -0.01em;
+    }
+    .chapter-summary {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 14.5px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .section { margin-top: 22px; }
+    .section h3 {
+      margin: 0 0 10px;
+      font-size: 16px;
+      color: var(--ink);
+    }
+    .section p {
+      margin: 0 0 12px;
+      font-size: 14.5px;
+      color: #1e293b;
+    }
+    ol.steps {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      font-size: 14px;
+      color: #1e293b;
+    }
+    ol.steps li { margin-bottom: 6px; }
+    .example-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin: 14px 0;
+    }
+    .example-title {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--ink);
+    }
+    .example-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--muted);
+      margin: 3px 0 12px;
+    }
+    .example-note {
+      margin: 10px 0 0 !important;
+      font-size: 13px !important;
+      color: var(--muted) !important;
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: #f1f5f9;
+      font-weight: 700;
+      font-size: 12px;
+      color: #334155;
+    }
+    tr:last-child td { border-bottom: 0; }
+    footer {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 28px;
+    }
+    @media print {
+      body { background: #fff; }
+      .page { padding: 0; max-width: 100%; }
+      .print-bar { display: none; }
+      article.chapter { break-inside: avoid; page-break-inside: avoid; border: 1px solid #cbd5e1; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="cover">
+      <div class="cover-kicker">Momentum Trading Terminal · Offline Reference</div>
+      <h1>${escapeHtml(GUIDE_BOOK_META.title)}</h1>
+      <p class="subtitle">${escapeHtml(GUIDE_BOOK_META.subtitle)}</p>
+      <div class="print-bar">
+        <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+        <span>Self-contained offline guide — open anytime in any browser or save as PDF.</span>
+      </div>
+    </header>
+
+    <nav class="toc" aria-label="Table of Contents">
+      <h2>Table of Contents</h2>
+      <ul>
+        ${tocItems}
+      </ul>
+    </nav>
+
+    ${chaptersHtml}
+
+    <footer>
+      Momentum Trading Terminal Guide Book · Educational &amp; Operational Reference · Historical models do not guarantee future performance.
+    </footer>
+  </main>
+</body>
+</html>`;
+}
+
+export function triggerGuideBookDownload(format = 'html') {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined') return false;
+  const isMd = format === 'md' || format === 'markdown';
+  const content = isMd ? buildGuideBookMarkdown() : buildGuideBookHtml();
+  const mime = isMd ? 'text/markdown;charset=utf-8' : 'text/html;charset=utf-8';
+  const ext = isMd ? 'md' : 'html';
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${GUIDE_BOOK_META.fileBaseName}.${ext}`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return true;
+}

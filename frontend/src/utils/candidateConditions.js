@@ -1416,7 +1416,7 @@ export function buildMacdFilterModel({
   return null;
 }
 
-/** Normalizes Engulfing telemetry for a compact candle-sequence visualization. */
+/** Normalizes Engulfing telemetry for a compact candle-sequence + max expansion cap visualization. */
 export function buildEngulfingPatternModel({
   sigKey = '',
   signalDetail = {},
@@ -1436,11 +1436,71 @@ export function buildEngulfingPatternModel({
   const streakFound = Math.max(0, Number(raw.streak_found ?? (signalDetail.streak_end - signalDetail.streak_start)) || 0);
   const sequentialRaw = raw.sequential ?? resolveSignalParamClient(params, sigKey, baseType, 'engulfing_sequential', strategyConfig.engulfing_sequential !== false);
   const volumeRaw = raw.volume_confirm ?? resolveSignalParamClient(params, sigKey, baseType, 'engulfing_volume_confirm', strategyConfig.engulfing_volume_confirm || false);
-  const maxExpansion = Number(raw.max_expansion_pct ?? signalDetail.max_expansion_pct);
-  const expansion = Number(raw.expansion_pct ?? signalDetail.expansion_pct);
+  const configuredMaxExp = Number(
+    raw.max_expansion_pct ??
+    signalDetail.max_expansion_pct ??
+    resolveSignalParamClient(params, sigKey, baseType, 'engulfing_max_expansion_pct', strategyConfig.engulfing_max_expansion_pct ?? strategyConfig.engulfing_expansion_cap_pct ?? 0)
+  );
+  const maxExpansionPct = Number.isFinite(configuredMaxExp) && configuredMaxExp > 0 ? configuredMaxExp : null;
+
+  let expansion = Number(raw.expansion_pct ?? signalDetail.expansion_pct);
+  if (!Number.isFinite(expansion)) {
+    const px = Number(signalDetail.closed_value ?? signalDetail.value ?? signalDetail.live_price);
+    const boundary = direction === 'bearish'
+      ? Number(signalDetail.pattern_low ?? signalDetail.threshold)
+      : Number(signalDetail.pattern_high ?? signalDetail.threshold);
+    if (Number.isFinite(px) && Number.isFinite(boundary) && boundary > 0) {
+      const computed = direction === 'bearish'
+        ? ((boundary - px) / boundary) * 100
+        : ((px - boundary) / boundary) * 100;
+      expansion = computed > 0 ? Number(computed.toFixed(2)) : 0;
+    }
+  }
+  const expansionPct = Number.isFinite(expansion) ? Math.max(0, expansion) : null;
+  const desc = String(signalDetail.description || '');
   const fired = Boolean(signalDetail.fired);
-  const late = raw.state === 'late' || /already engulfed|late/i.test(String(signalDetail.description || ''));
-  const state = raw.state || (fired ? 'confirmed' : (late ? 'late' : (streakFound >= streakRequired ? 'waiting_break' : 'waiting_streak')));
+  const overCap = Boolean(
+    raw.over_cap ||
+    raw.state === 'over_cap' ||
+    signalDetail.rejected ||
+    (maxExpansionPct !== null && expansionPct !== null && expansionPct > maxExpansionPct) ||
+    /overextended|exceeds cap/i.test(desc)
+  );
+  const late = !overCap && (raw.state === 'late' || /already engulfed|late/i.test(desc));
+  const state = fired
+    ? 'confirmed'
+    : overCap
+      ? 'over_cap'
+      : (raw.state && raw.state !== 'waiting_break'
+          ? raw.state
+          : (late ? 'late' : (streakFound >= streakRequired ? 'waiting_break' : 'waiting_streak')));
+
+  const capUsedPct = maxExpansionPct !== null && expansionPct !== null
+    ? Math.max(0, (expansionPct / maxExpansionPct) * 100)
+    : 0;
+  const capRoomPct = maxExpansionPct !== null
+    ? Math.max(0, Number((maxExpansionPct - (expansionPct ?? 0)).toFixed(2)))
+    : null;
+
+  const explicitCapPrice = Number(raw.expansion_cap ?? signalDetail.expansion_cap);
+  let expansionCapPrice = Number.isFinite(explicitCapPrice) && explicitCapPrice > 0 ? explicitCapPrice : null;
+  if (expansionCapPrice === null && maxExpansionPct !== null) {
+    const boundary = direction === 'bearish'
+      ? Number(signalDetail.pattern_low ?? signalDetail.threshold)
+      : Number(signalDetail.pattern_high ?? signalDetail.threshold);
+    if (Number.isFinite(boundary) && boundary > 0) {
+      expansionCapPrice = direction === 'bearish'
+        ? boundary * (1 - maxExpansionPct / 100)
+        : boundary * (1 + maxExpansionPct / 100);
+    }
+  }
+
+  const volumeConfirm = volumeRaw === true || volumeRaw === 'true';
+  const volumePassed = typeof raw.volume_passed === 'boolean'
+    ? raw.volume_passed
+    : (volumeConfirm
+        ? (/insufficient volume/i.test(desc) ? false : (fired ? true : null))
+        : null);
 
   return {
     direction,
@@ -1449,13 +1509,232 @@ export function buildEngulfingPatternModel({
     streakRequired,
     streakFound,
     sequential: sequentialRaw === true || sequentialRaw === 'true',
-    volumeConfirm: volumeRaw === true || volumeRaw === 'true',
+    volumeConfirm,
+    volumePassed,
     closeOnly: Boolean(raw.close_only || mode === 'close_range' || mode === 'close_body'),
     fired,
     late,
+    overCap,
     state,
-    expansionPct: Number.isFinite(expansion) ? expansion : null,
-    maxExpansionPct: Number.isFinite(maxExpansion) ? maxExpansion : null,
+    expansionPct,
+    maxExpansionPct,
+    hasMaxCap: maxExpansionPct !== null,
+    capUsedPct: Math.round(capUsedPct),
+    capRoomPct,
+    expansionCapPrice,
+  };
+}
+
+/** Normalizes MACD Divergence / Convergence pattern telemetry even when pullback limit is disabled. */
+export function buildMacdDivConvModel({
+  sigKey = '',
+  signalDetail = {},
+  strategyConfig = {},
+  isLong = true,
+  isExit = false,
+} = {}) {
+  const baseType = getBaseSignalType(sigKey);
+  if (baseType !== 'macd_divergence' && baseType !== 'macd_convergence') return null;
+
+  const params = strategyConfig?.signal_params || {};
+  const mode = String(
+    resolveSignalParamClient(
+      params,
+      sigKey,
+      baseType,
+      'macd_div_mode',
+      baseType === 'macd_convergence' ? 'convergence' : (strategyConfig.macd_div_mode || 'all')
+    )
+  ).toLowerCase();
+  const minScore = Number(
+    signalDetail.threshold ??
+    resolveSignalParamClient(params, sigKey, baseType, 'macd_div_min_score', strategyConfig.macd_div_min_score ?? 65)
+  ) || 65;
+  const pivotWindow = Number(
+    resolveSignalParamClient(params, sigKey, baseType, 'macd_div_pivot_window', strategyConfig.macd_div_pivot_window ?? 3)
+  ) || 3;
+  const raw = signalDetail?.macd_pattern || null;
+  const score = Number.isFinite(Number(raw?.score ?? signalDetail.value)) ? Number(raw?.score ?? signalDetail.value) : 0;
+  const expectedDir = isExit ? (isLong ? 'SHORT' : 'LONG') : (isLong ? 'LONG' : 'SHORT');
+  const detectedDir = raw?.direction ? String(raw.direction).toUpperCase() : null;
+  const typeRaw = raw?.type ? String(raw.type).toLowerCase() : null;
+  const typeLabel = typeRaw === 'regular'
+    ? 'Regular Div'
+    : typeRaw === 'hidden'
+      ? 'Hidden Div'
+      : typeRaw === 'convergence'
+        ? 'Convergence'
+        : typeRaw
+          ? typeRaw.replace(/_/g, ' ')
+          : 'No pattern';
+
+  return {
+    mode,
+    minScore,
+    pivotWindow,
+    score: Math.round(score),
+    hasPattern: Boolean(raw),
+    type: typeRaw,
+    typeLabel,
+    direction: detectedDir,
+    expectedDir,
+    sideMatched: detectedDir ? detectedDir === expectedDir : false,
+    barsAgo: Number.isFinite(Number(raw?.barsAgo)) ? Number(raw.barsAgo) : null,
+    passed: Boolean(signalDetail.fired),
+    rejected: Boolean(signalDetail.rejected || signalDetail.status === 'blocked'),
+  };
+}
+
+/** Normalizes Knife Catch dual-gate telemetry (ROC % + Wick %) so both requirements are visible. */
+export function buildKnifeCatchModel({
+  sigKey = '',
+  signalDetail = {},
+  strategyConfig = {},
+} = {}) {
+  const baseType = getBaseSignalType(sigKey);
+  if (baseType !== 'knife_catch') return null;
+
+  const params = strategyConfig?.signal_params || {};
+  const rocThreshold = Number(
+    signalDetail.threshold ??
+    resolveSignalParamClient(params, sigKey, baseType, 'knife_roc_threshold', 2.0)
+  ) || 2.0;
+  const wickThreshold = Number(
+    signalDetail.wick_threshold ??
+    resolveSignalParamClient(params, sigKey, baseType, 'knife_wick_pct', 30.0)
+  ) || 30.0;
+  const lookback = Number(
+    signalDetail.lookback ??
+    resolveSignalParamClient(params, sigKey, baseType, 'knife_lookback', 3)
+  ) || 3;
+
+  const roc = Number.isFinite(Number(signalDetail.value)) ? Number(signalDetail.value) : null;
+  let wickPct = Number.isFinite(Number(signalDetail.wick_pct)) ? Number(signalDetail.wick_pct) : null;
+  if (wickPct === null) {
+    const m = String(signalDetail.description || '').match(/wick\s+([\d.]+)%/i);
+    if (m) {
+      const parsed = Number(m[1]);
+      if (Number.isFinite(parsed)) wickPct = parsed;
+    }
+  }
+
+  const rocPassed = typeof signalDetail.roc_passed === 'boolean'
+    ? signalDetail.roc_passed
+    : (roc !== null && roc >= rocThreshold);
+  const wickPassed = typeof signalDetail.wick_passed === 'boolean'
+    ? signalDetail.wick_passed
+    : (wickPct !== null && wickPct >= wickThreshold);
+
+  return {
+    roc,
+    rocThreshold,
+    rocPassed,
+    rocPctOfTarget: roc !== null && rocThreshold > 0 ? Math.min(150, Math.round((roc / rocThreshold) * 100)) : 0,
+    wickPct,
+    wickThreshold,
+    wickPassed,
+    wickPctOfTarget: wickPct !== null && wickThreshold > 0 ? Math.min(150, Math.round((wickPct / wickThreshold) * 100)) : 0,
+    lookback,
+    passed: Boolean(signalDetail.fired),
+  };
+}
+
+/** Normalizes Supertrend closed-candle evaluation, trend vs crossover mode, and wait-close state. */
+export function buildSupertrendModel({
+  sigKey = '',
+  signalDetail = {},
+  strategyConfig = {},
+  timeframe = '5m',
+  isLong = true,
+  isExit = false,
+  nowMs = Date.now(),
+} = {}) {
+  const baseType = getBaseSignalType(sigKey);
+  if (baseType !== 'supertrend') return null;
+
+  const params = strategyConfig?.signal_params || {};
+  const meta = signalDetail?.supertrend_meta || {};
+  const mode = String(meta.mode || resolveSignalParamClient(params, sigKey, baseType, 'supertrend_mode', 'trend')).toLowerCase();
+  const period = Number(meta.period ?? resolveSignalParamClient(params, sigKey, baseType, 'supertrend_period', 10)) || 10;
+  const multiplier = Number(meta.multiplier ?? resolveSignalParamClient(params, sigKey, baseType, 'supertrend_multiplier', 3)) || 3;
+  const wantUp = isExit ? !isLong : isLong;
+
+  const closedVal = Number.isFinite(Number(signalDetail.closed_value ?? signalDetail.value))
+    ? Number(signalDetail.closed_value ?? signalDetail.value)
+    : null;
+  const liveVal = Number.isFinite(Number(signalDetail.live_price))
+    ? Number(signalDetail.live_price)
+    : closedVal;
+  const stVal = Number.isFinite(Number(signalDetail.threshold)) && Number(signalDetail.threshold) > 0
+    ? Number(signalDetail.threshold)
+    : null;
+
+  const closedAligned = typeof meta.closed_aligned === 'boolean'
+    ? meta.closed_aligned
+    : (closedVal !== null && stVal !== null ? (wantUp ? closedVal > stVal : closedVal < stVal) : Boolean(signalDetail.fired));
+  const liveAligned = typeof meta.live_aligned === 'boolean'
+    ? meta.live_aligned
+    : (liveVal !== null && stVal !== null ? (wantUp ? liveVal > stVal : liveVal < stVal) : closedAligned);
+  const direction = meta.direction || (closedVal !== null && stVal !== null ? (closedVal >= stVal ? 'up' : 'down') : null);
+  const fired = Boolean(signalDetail.fired);
+  const staleCross = Boolean(meta.stale_cross || (mode === 'crossover' && !fired && closedAligned));
+  const waitClose = Boolean(!fired && !staleCross && liveAligned && !closedAligned);
+
+  const tfMs = timeframeToMs(timeframe) || 60000;
+  const candleCloseTs = tfMs > 0 && Number.isFinite(nowMs) ? Math.ceil((nowMs + 1) / tfMs) * tfMs : 0;
+
+  return {
+    mode,
+    period,
+    multiplier,
+    timeframe,
+    tfMs,
+    candleCloseTs,
+    direction,
+    wantUp,
+    closedVal,
+    liveVal,
+    stVal,
+    closedAligned,
+    liveAligned,
+    staleCross,
+    waitClose,
+    fired,
+  };
+}
+
+/** Normalizes Trigger Candle Exit boundary & action metadata for in-position exit cards. */
+export function buildTriggerCandleModel({
+  sigKey = '',
+  signalDetail = {},
+  strategyConfig = {},
+  isLong = true,
+} = {}) {
+  const baseType = getBaseSignalType(sigKey);
+  if (baseType !== 'trigger_candle_exit' && baseType !== 'entry_candle_boundary') return null;
+
+  const params = strategyConfig?.signal_params || {};
+  const d = signalDetail?.details || {};
+  const n = Number(d.n ?? resolveSignalParamClient(params, sigKey, baseType, 'trigger_candle_exit_n', strategyConfig.trigger_candle_exit_n ?? 0)) || 0;
+  const offsetMode = String(d.offset_mode || resolveSignalParamClient(params, sigKey, baseType, 'trigger_candle_exit_offset_mode', strategyConfig.trigger_candle_exit_offset_mode || 'prev_and_next'));
+  const evalMode = String(d.eval_mode || resolveSignalParamClient(params, sigKey, baseType, 'trigger_candle_exit_mode', strategyConfig.trigger_candle_exit_mode || 'close'));
+  const bufferPct = Number(resolveSignalParamClient(params, sigKey, baseType, 'trigger_candle_exit_buffer_pct', strategyConfig.trigger_candle_exit_buffer_pct ?? 0)) || 0;
+  const targetTf = String(d.target_tf || resolveSignalParamClient(params, sigKey, baseType, 'trigger_candle_exit_timeframe', strategyConfig.trigger_candle_exit_timeframe || 'default'));
+  const action = String(strategyConfig.exit_signal_actions?.[sigKey] || 'close');
+  const boundaryPrice = Number.isFinite(Number(d.boundary_price ?? signalDetail.threshold)) ? Number(d.boundary_price ?? signalDetail.threshold) : null;
+  const rawBoundary = Number.isFinite(Number(d.raw_boundary)) ? Number(d.raw_boundary) : null;
+
+  return {
+    n,
+    offsetMode,
+    evalMode,
+    bufferPct,
+    targetTf,
+    action,
+    boundarySide: isLong ? 'Low' : 'High',
+    boundaryPrice,
+    rawBoundary,
+    fired: Boolean(signalDetail.fired),
   };
 }
 
@@ -1643,7 +1922,12 @@ export function computeConditionValueDelta(prevItem, currItem) {
 
   const textChanged = Boolean(prevItem.liveText && currItem.liveText && prevItem.liveText !== currItem.liveText);
   const stateChanged = Boolean(prevItem.stateLabel && currItem.stateLabel && prevItem.stateLabel !== currItem.stateLabel);
-  const changed = numericChanged || textChanged || dialDelta !== 0 || stateChanged || histChanged || alignedChanged;
+  const engulfChanged = Boolean(
+    (prevItem.engulfingPattern?.expansionPct ?? null) !== (currItem.engulfingPattern?.expansionPct ?? null) ||
+    Boolean(prevItem.engulfingPattern?.overCap) !== Boolean(currItem.engulfingPattern?.overCap)
+  );
+  const knifeChanged = Boolean((prevItem.knifeCatch?.wickPct ?? null) !== (currItem.knifeCatch?.wickPct ?? null));
+  const changed = numericChanged || textChanged || dialDelta !== 0 || stateChanged || histChanged || alignedChanged || engulfChanged || knifeChanged;
 
   if (!changed) return null;
 
@@ -1764,12 +2048,42 @@ export function buildCandidateConditionsModel({
         ? Math.max(0.5, Math.abs(tpPrice - entryPrice) / safeRiskUnit)
         : Number(tradeCfg.tp_ratio || 2.0);
       const slR = (isLong ? (slPrice - entryPrice) : (entryPrice - slPrice)) / safeRiskUnit;
+      const tpMode = String(tradeCfg.tp_mode || 'fixed').toLowerCase();
+      const isDynamicRr = tpMode === 'exp_rr_seq' || tpMode === 'exp_rr_seq_switch';
+      const rawLiveSeq = isDynamicRr && Array.isArray(tradeCfg.live_rr_sequence)
+        ? tradeCfg.live_rr_sequence.map(Number).filter((v) => Number.isFinite(v) && v > 0)
+        : [];
+      const rawExitSeq = isDynamicRr && Array.isArray(tradeCfg.exit_rr_sequence)
+        ? tradeCfg.exit_rr_sequence.map(Number)
+        : [];
+      const nextUnreachedRung = rawLiveSeq.find((r) => r > currentR) ?? (rawLiveSeq.length > 0 ? rawLiveSeq[rawLiveSeq.length - 1] : null);
+      const trailEnabled = Boolean(tradeCfg.trailing_stop_enabled || activeTrade.is_knife);
+      const trailActR = trailEnabled && Number.isFinite(Number(tradeCfg.trailing_activation_rr)) && Number(tradeCfg.trailing_activation_rr) > 0
+        ? Number(tradeCfg.trailing_activation_rr)
+        : null;
+
       const minR = Math.min(-1.1, slR - 0.15, currentR < -1 ? currentR - 0.15 : -1.1);
-      const maxR = Math.max(targetR * 1.08, currentR + 0.25, 2.0);
+      const maxR = Math.max(
+        targetR * 1.08,
+        currentR + 0.25,
+        nextUnreachedRung !== null ? Math.min(nextUnreachedRung * 1.08, Math.max(targetR * 1.25, currentR + 2.5)) : 0,
+        trailActR !== null ? Math.min(trailActR * 1.1, Math.max(targetR, currentR + 2)) : 0,
+        2.0
+      );
       const span = Math.max(1, maxR - minR);
       const rawToPct = (rVal) => ((rVal - minR) / span) * 100;
       const toPct = (rVal) => Math.max(1, Math.min(99, Math.round(rawToPct(rVal) * 10) / 10));
       const rawLivePct = rawToPct(currentR);
+      const ratchetRungs = rawLiveSeq
+        .map((trigR, i) => ({
+          triggerR: trigR,
+          lockR: Number.isFinite(rawExitSeq[i]) ? rawExitSeq[i] : 0,
+          pct: toPct(trigR),
+          inRange: trigR >= minR && trigR <= maxR,
+          reached: currentR >= trigR,
+        }))
+        .filter((r) => r.inRange);
+
       positionRunway = {
         slPct: toPct(slR),
         entryPct: toPct(0),
@@ -1783,6 +2097,10 @@ export function buildCandidateConditionsModel({
         liveOffLeft: rawLivePct < 0,
         liveOffRight: rawLivePct > 100,
         rTicks: buildRunwayRTicks(minR, maxR, toPct),
+        ratchetRungs,
+        nextRatchetR: nextUnreachedRung,
+        trailingActivationR: trailActR,
+        trailingActivationPct: trailActR !== null && trailActR <= maxR ? toPct(trailActR) : null,
       };
     }
 
@@ -1931,6 +2249,13 @@ export function buildCandidateConditionsModel({
         isLong,
         isExit: true,
       });
+      const macdDivConv = buildMacdDivConvModel({
+        sigKey,
+        signalDetail: s,
+        strategyConfig: tradeCfg,
+        isLong,
+        isExit: true,
+      });
       const engulfingPattern = buildEngulfingPatternModel({
         sigKey,
         signalDetail: s,
@@ -1938,6 +2263,41 @@ export function buildCandidateConditionsModel({
         isLong,
         isExit: true,
       });
+      const knifeCatch = buildKnifeCatchModel({
+        sigKey,
+        signalDetail: s,
+        strategyConfig: tradeCfg,
+      });
+      const supertrendMeta = buildSupertrendModel({
+        sigKey,
+        signalDetail: s,
+        strategyConfig: tradeCfg,
+        timeframe: tf,
+        isLong,
+        isExit: true,
+        nowMs,
+      });
+      const triggerCandle = buildTriggerCandleModel({
+        sigKey,
+        signalDetail: s,
+        strategyConfig: tradeCfg,
+        isLong,
+      });
+      const exitAction = String(tradeCfg.exit_signal_actions?.[sigKey] || '');
+      const remainingDelaySec = Number(s.remaining_delay || 0) > 0 ? Math.ceil(Number(s.remaining_delay)) : 0;
+
+      if (supertrendMeta?.waitClose && !isTriggered && !isBlockedExit && !isAlreadyCrossed) {
+        stateLabel = 'WAIT CLOSE';
+        tone = 'accent';
+        meter = {
+          ...meter,
+          dialPct: Math.min(98, Math.max(88, Math.round(meter.dialPct >= 100 ? 98 : meter.dialPct))),
+          rawDialPct: Math.min(98, Math.max(88, Math.round(meter.dialPct >= 100 ? 98 : meter.dialPct))),
+          dialZone: 'near',
+          dialStatus: 'Wait Close',
+          dialOverText: 'Crossed · wait close',
+        };
+      }
 
       return {
         key: sigKey,
@@ -1948,7 +2308,13 @@ export function buildCandidateConditionsModel({
         paramsText,
         closeConfirm,
         macdFilter,
+        macdDivConv,
         engulfingPattern,
+        knifeCatch,
+        supertrendMeta,
+        triggerCandle,
+        exitAction,
+        remainingDelaySec,
         liveValue: !s.insufficientData && Number.isFinite(Number(effectiveExitValue)) ? Number(effectiveExitValue) : null,
         targetValue: Number.isFinite(Number(effectiveExitThreshold)) ? Number(effectiveExitThreshold) : null,
         unit: s.unit || '',
@@ -2191,8 +2557,44 @@ export function buildCandidateConditionsModel({
       isLong,
       false
     ));
+    const engulfingPattern = buildEngulfingPatternModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+      isLong,
+      isExit: false,
+    });
+    const macdFilter = buildMacdFilterModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+      isLong,
+      isExit: false,
+    });
+    const macdDivConv = buildMacdDivConvModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+      isLong,
+      isExit: false,
+    });
+    const knifeCatch = buildKnifeCatchModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+    });
+    const supertrendMeta = buildSupertrendModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+      timeframe: tf,
+      isLong,
+      isExit: false,
+      nowMs,
+    });
+
     const isWarming = Boolean(s.insufficientData);
-    const isRejected = Boolean(s.rejected || s.status === 'blocked' || ladder?.isOverCap);
+    const isRejected = Boolean(s.rejected || s.status === 'blocked' || ladder?.isOverCap || engulfingPattern?.overCap);
     const isPassed = Boolean(
       !isRejected && (
         s.fired ||
@@ -2200,7 +2602,10 @@ export function buildCandidateConditionsModel({
       )
     );
     const isCloseWaitPending = Boolean(
-      closeConfirm && !isWarming && !isRejected && !isPassed && closeConfirm.state === 'wait_close'
+      !isWarming && !isRejected && !isPassed && (
+        (closeConfirm && closeConfirm.state === 'wait_close') ||
+        (supertrendMeta && supertrendMeta.waitClose)
+      )
     );
     const entryValNum = Number(effectiveValue);
     const entryThrNum = Number(effectiveThreshold);
@@ -2222,7 +2627,7 @@ export function buildCandidateConditionsModel({
       !isPassed &&
       !ladder &&
       !isCloseWaitPending &&
-      (s.status === 'stale' || isCrossoverOnPassedSide)
+      (s.status === 'stale' || supertrendMeta?.staleCross || isCrossoverOnPassedSide)
     );
 
     if (!isAlreadyCrossed && !isPassed && !isWarming && !isRejected && !isIndicatorPair && effectiveThresholdIsPrice) {
@@ -2238,6 +2643,8 @@ export function buildCandidateConditionsModel({
       prox = 0;
     } else if (isCloseWaitPending) {
       prox = Math.min(98, Math.max(88, prox));
+    } else if (knifeCatch && !knifeCatch.passed && knifeCatch.rocPassed && !knifeCatch.wickPassed) {
+      prox = Math.min(94, Math.max(55, Math.round((knifeCatch.wickPctOfTarget + 100) / 2)));
     }
 
     let stateLabel = 'WATCHING';
@@ -2248,7 +2655,7 @@ export function buildCandidateConditionsModel({
       stateLabel = 'WARMING';
       tone = 'warning';
     } else if (isRejected) {
-      stateLabel = 'REJECTED';
+      stateLabel = engulfingPattern?.overCap ? 'OVER CAP' : 'REJECTED';
       tone = 'danger';
     } else if (isPassed) {
       stateLabel = 'PASS';
@@ -2298,6 +2705,32 @@ export function buildCandidateConditionsModel({
       };
     }
 
+    if (engulfingPattern?.overCap && !isWarming) {
+      const expText = engulfingPattern.expansionPct !== null ? `+${engulfingPattern.expansionPct.toFixed(2)}%` : 'Over';
+      meter = {
+        ...meter,
+        dialPct: 150,
+        rawDialPct: Math.max(151, engulfingPattern.capUsedPct || 151),
+        dialZone: 'blocked',
+        dialStatus: 'Over Cap',
+        dialOverText: `${expText} · over cap`,
+        meterState: 'blocked',
+      };
+    }
+
+    if (knifeCatch && !knifeCatch.passed && !isWarming && !isRejected && knifeCatch.rocPassed && !knifeCatch.wickPassed) {
+      const wickVal = knifeCatch.wickPct !== null ? `${knifeCatch.wickPct.toFixed(0)}%` : '0%';
+      meter = {
+        ...meter,
+        dialPct: Math.min(94, Math.max(60, Math.round((knifeCatch.wickPctOfTarget + 100) / 2))),
+        rawDialPct: Math.min(94, Math.max(60, Math.round((knifeCatch.wickPctOfTarget + 100) / 2))),
+        dialZone: 'near',
+        dialStatus: 'Wick Gate',
+        dialOverText: `Wick ${wickVal}/${knifeCatch.wickThreshold}%`,
+        meterState: 'approaching',
+      };
+    }
+
     if (ladder && !isWarming) {
       const absDist = Math.abs(ladder.distFromLevelPct);
       const distFormatted = absDist >= 10 ? absDist.toFixed(1) : absDist.toFixed(2);
@@ -2325,21 +2758,6 @@ export function buildCandidateConditionsModel({
           ? (requiredSignals.includes(sigKey) ? 'REQ' : 'OPT')
           : 'AND');
 
-    const macdFilter = buildMacdFilterModel({
-      sigKey,
-      signalDetail: s,
-      strategyConfig,
-      isLong,
-      isExit: false,
-    });
-    const engulfingPattern = buildEngulfingPatternModel({
-      sigKey,
-      signalDetail: s,
-      strategyConfig,
-      isLong,
-      isExit: false,
-    });
-
     return {
       key: sigKey,
       connector,
@@ -2347,7 +2765,10 @@ export function buildCandidateConditionsModel({
       ladder,
       closeConfirm,
       macdFilter,
+      macdDivConv,
       engulfingPattern,
+      knifeCatch,
+      supertrendMeta,
       label: asText(s.label, formatSignalLabel(sigKey)),
       timeframe: tf,
       paramsText,
@@ -2552,7 +2973,8 @@ export function buildCandidateConditionsModel({
     ? 0
     : Math.min(100, Math.max(0, compositeDialPct >= 100 ? 100 : compositeDialPct));
 
-  const anySignalRejected = signalConditionItems.some(c => c.stateLabel === 'REJECTED' || c.stateLabel === 'BLOCKED');
+  const anySignalRejected = signalConditionItems.some(c => c.stateLabel === 'REJECTED' || c.stateLabel === 'BLOCKED' || c.stateLabel === 'OVER CAP');
+  const blockedByOverCap = signalConditionItems.some(c => Boolean(c.ladder?.isOverCap || c.engulfingPattern?.overCap));
   const blockedBySignals = signalLogic === 'all' && anySignalRejected;
   const blockedByAlreadyCrossed = symbol !== '---' && signalConditionItems.length > 0 && !signalsLogicSatisfied && (
     signalLogic === 'any'
@@ -2605,7 +3027,7 @@ export function buildCandidateConditionsModel({
     overallStatus = 'SL EXCEEDS MAX';
     overallTone = 'danger';
   } else if (blockedBySignals) {
-    overallStatus = 'OVER EXPANSION CAP';
+    overallStatus = blockedByOverCap ? 'OVER EXPANSION CAP' : 'SIGNAL BLOCKED';
     overallTone = 'danger';
   } else if (signalsLogicSatisfied) {
     overallStatus = 'ENTRY READY';

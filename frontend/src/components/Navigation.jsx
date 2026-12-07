@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { SystemMetrics } from './SystemMetrics'
-import { LayoutDashboard, Briefcase, History, Settings as SettingsIcon, ChevronLeft, ChevronRight, Zap, Plus, Keyboard } from 'lucide-react'
+import { LayoutDashboard, Briefcase, History, Settings as SettingsIcon, ChevronLeft, ChevronRight, Zap, Plus, Keyboard, BookOpen, Download } from 'lucide-react'
 import { useTradingStore } from '../store/trading'
 import { cn, Tooltip } from './ui/primitives'
 import { MotionSegmentedPill } from './ui/SmoothMotion'
@@ -193,6 +193,45 @@ export const Sidebar = ({ selected, activeRoute }) => {
             </span>
           </button>
         </Tooltip>
+
+        <div className="flex items-center gap-1">
+          <Tooltip content={!isExpanded ? "Strategy Guide Book [G]" : null} side="right">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
+              aria-label="Strategy Guide Book [G]"
+              data-testid="sidebar-guide-book-btn"
+              className="group flex-1 flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-white/[0.04] relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            >
+              <span className="w-12 h-5 shrink-0 flex items-center justify-center">
+                <BookOpen size={18} className="shrink-0" />
+              </span>
+              <span
+                className={cn(
+                  "flex-1 flex items-center justify-between pr-2 whitespace-nowrap min-w-0 transition-[opacity,transform] duration-200 ease-[var(--ease-out-expo)]",
+                  isExpanded ? "opacity-100 translate-x-0" : "opacity-0 -translate-x-1.5 pointer-events-none"
+                )}
+              >
+                <span>Guide Book</span>
+                <span className="ml-auto text-[9.5px] font-mono text-dim/60 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[G]</span>
+              </span>
+            </button>
+          </Tooltip>
+
+          {isExpanded && (
+            <Tooltip content="Download Guide Book (HTML / Print to PDF)" side="right">
+              <a
+                href="/momentum-trading-guide-book.html"
+                download="Momentum-Trading-Guide-Book.html"
+                aria-label="Download Guide Book (HTML / PDF)"
+                data-testid="sidebar-guide-download-link"
+                className="w-8 h-8 shrink-0 rounded-lg flex items-center justify-center text-dim hover:text-accent hover:bg-accent/10 transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+              >
+                <Download size={15} />
+              </a>
+            </Tooltip>
+          )}
+        </div>
       </nav>
 
         <div className={cn(

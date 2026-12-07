@@ -34,6 +34,7 @@ const SHORTCUT_GROUPS = [
           }, 50);
         }
       },
+      { keys: ['G'], label: 'Open Strategy Guide Book', action: () => { window.dispatchEvent(new CustomEvent('open-guide-book')); } },
       { keys: ['?'], label: 'Toggle Keyboard Cheatsheet', action: () => {} },
       { keys: ['Esc'], label: 'Close Active Dialog / Blur input', action: () => {} },
     ]

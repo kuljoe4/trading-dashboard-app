@@ -19,7 +19,9 @@ import {
   Database,
   XCircle,
   Layers,
-  ArrowUpRight
+  ArrowUpRight,
+  BookOpen,
+  Download
 } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { useTradingStore } from '../store/trading'
@@ -388,13 +390,39 @@ export function SettingsView() {
           hideMetrics
           mobileOneRow
         >
-          <button
-            type="button"
-            onClick={handleToggleExpandAll}
-            className="h-8 px-2.5 sm:px-3 rounded-lg bg-surface border border-border/70 hover:border-border-hover text-[10px] font-bold uppercase tracking-wider text-dim hover:text-text transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-          >
-            {allVisibleExpanded ? 'Collapse All' : 'Expand All'}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Tooltip content="Open Strategy Guide Book [G]">
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
+                aria-label="Open Strategy Guide Book"
+                data-testid="settings-guide-book-btn"
+                className="h-8 px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-text inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+              >
+                <BookOpen size={14} className="text-accent shrink-0" />
+                <span className="hidden sm:inline">Guide</span>
+              </button>
+            </Tooltip>
+            <Tooltip content="Download Guide Book (HTML / Print to PDF)">
+              <a
+                href="/momentum-trading-guide-book.html"
+                download="Momentum-Trading-Guide-Book.html"
+                aria-label="Download Guide Book"
+                data-testid="settings-guide-download-link"
+                className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-accent inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+              >
+                <Download size={14} className="shrink-0" />
+                <span className="hidden md:inline">Download</span>
+              </a>
+            </Tooltip>
+            <button
+              type="button"
+              onClick={handleToggleExpandAll}
+              className="h-8 px-2.5 sm:px-3 rounded-lg bg-surface border border-border/70 hover:border-border-hover text-[10px] font-bold uppercase tracking-wider text-dim hover:text-text transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+            >
+              {allVisibleExpanded ? 'Collapse All' : 'Expand All'}
+            </button>
+          </div>
         </ViewHeader>
 
         {/* System Overview KPI Strip (matches Dashboard & StrategyDetail grid grammar) */}

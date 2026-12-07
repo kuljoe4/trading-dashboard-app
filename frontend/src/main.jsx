@@ -30,6 +30,7 @@ const SettingsView = lazyWithRetry(() => import('./views/SettingsView').then(m =
 const HistoryView = lazyWithRetry(() => import('./views/HistoryView').then(m => ({ default: m.HistoryView })));
 const TradesView = lazyWithRetry(() => import('./views/TradesView'));
 const TradeDetailView = lazyWithRetry(() => import('./views/TradeDetailView'));
+const GuideBookModal = lazyWithRetry(() => import('./components/GuideBookModal').then(m => ({ default: m.GuideBookModal })));
 
 const getViewFromHash = () => {
   if (typeof window === 'undefined') return 'cockpit';
@@ -227,11 +228,25 @@ const App = () => {
   }, [debugToolsEnabled]);
 
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showGuideBook, setShowGuideBook] = useState(false);
+  const [guideBookSection, setGuideBookSection] = useState(null);
 
   useEffect(() => {
     const toggleShortcuts = () => setShowShortcuts(prev => !prev);
+    const openGuideBook = (e) => {
+      const nextSection = e?.detail?.sectionId || null;
+      if (nextSection) setGuideBookSection(nextSection);
+      setShowGuideBook(true);
+    };
+    const toggleGuideBook = () => setShowGuideBook(prev => !prev);
     window.addEventListener('toggle-shortcuts', toggleShortcuts);
-    return () => window.removeEventListener('toggle-shortcuts', toggleShortcuts);
+    window.addEventListener('open-guide-book', openGuideBook);
+    window.addEventListener('toggle-guide-book', toggleGuideBook);
+    return () => {
+      window.removeEventListener('toggle-shortcuts', toggleShortcuts);
+      window.removeEventListener('open-guide-book', openGuideBook);
+      window.removeEventListener('toggle-guide-book', toggleGuideBook);
+    };
   }, []);
 
   useEffect(() => {
@@ -248,6 +263,10 @@ const App = () => {
       if (e.key === '3' || e.key.toLowerCase() === 'h') window.location.hash = '#/history';
       if (e.key === '4') window.location.hash = '#/settings';
       if (e.key.toLowerCase() === 's') window.dispatchEvent(new Event('toggle-scanner'));
+      if (e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        setShowGuideBook(prev => !prev);
+      }
       if (e.key === '?') {
         e.preventDefault();
         setShowShortcuts(prev => !prev);
@@ -360,6 +379,7 @@ const App = () => {
     const handleHashChange = () => {
       setView(getViewFromHash());
       setShowShortcuts(false);
+      setShowGuideBook(false);
       window.scrollTo({ top: 0, behavior: 'instant' });
     };
     window.addEventListener('hashchange', handleHashChange);
@@ -411,6 +431,15 @@ const App = () => {
         <TooltipProvider delayDuration={200} skipDelayDuration={0}>
           <AuthOverlay />
           <ShortcutsModal isOpen={showShortcuts} onClose={() => setShowShortcuts(false)} />
+          {showGuideBook && (
+            <Suspense fallback={null}>
+              <GuideBookModal
+                isOpen={showGuideBook}
+                initialSectionId={guideBookSection}
+                onClose={() => setShowGuideBook(false)}
+              />
+            </Suspense>
+          )}
           <GlobalToaster />
           <div className="min-h-screen bg-background text-text font-sans selection:bg-accent selection:text-white">
             <div

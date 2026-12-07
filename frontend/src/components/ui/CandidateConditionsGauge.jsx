@@ -542,7 +542,9 @@ export const HtfBreakoutLadder = React.memo(function HtfBreakoutLadder({ ladder,
   useEffect(() => {
     const el = svgWrapRef.current;
     if (!el) return undefined;
-    const updateSize = () => {
+    let rafId = 0;
+    const measure = () => {
+      rafId = 0;
       const rect = el.getBoundingClientRect();
       const nextW = Math.round(rect.width);
       const nextH = Math.round(rect.height);
@@ -550,11 +552,17 @@ export const HtfBreakoutLadder = React.memo(function HtfBreakoutLadder({ ladder,
         setBoxSize((prev) => (Math.abs(prev.w - nextW) <= 1 && Math.abs(prev.h - nextH) <= 1 ? prev : { w: nextW, h: nextH }));
       }
     };
-    updateSize();
+    const scheduleMeasure = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(measure);
+    };
+    measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(() => updateSize());
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, [compact, Boolean(ladder)]);
 
   if (!ladder) return null;
@@ -1267,29 +1275,36 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
     macdFilter.pullbackCount > macdFilter.maxPullbacks;
   const statusLabel = searchingCross ? 'WAITING' : macdFilter.aligned ? (isImpulse ? 'ENTRY OPEN' : 'ALIGNED') : (isLate || pullbackExceeded) ? 'LATE' : macdFilter.rejected ? 'BLOCKED' : 'WAITING';
   const stripHeader = isEmaFilter ? 'MACD filter' : isImpulse ? 'MACD impulse' : isPbc ? 'MACD PBC' : isDiv ? 'MACD Div/Conv' : 'MACD histogram';
+  const subGates = Array.isArray(macdFilter.gates)
+    ? macdFilter.gates.filter((g) => g && g.key !== 'pullback_limit' && g.key !== 'macd_hist' && g.key !== 'hist_color')
+    : [];
   const bars = (Array.isArray(macdFilter.recentHist) ? macdFilter.recentHist : []).slice(-6);
   const maxAbs = Math.max(0.00000001, ...bars.map((v) => Math.abs(Number(v) || 0)));
   void changeInfo;
 
   return (
     <div
-      className="rounded-lg border border-border/35 bg-bg/45 px-2 py-1.5 flex flex-col gap-1.5 text-[9.5px] font-mono tabular-nums"
+      className="border-t border-border/30 pt-1.5 flex flex-col gap-1.5 text-[9.5px] font-mono tabular-nums"
       data-testid="macd-filter-strip"
     >
       <div className="flex items-center justify-between gap-2 min-w-0">
         <span className="text-dim truncate">{stripHeader}</span>
-        <span className={cn('font-black tracking-wider transition-colors duration-300', statusColorClass)}>{statusLabel}</span>
+        <span className={cn('font-black tracking-wider transition-colors duration-200 shrink-0', statusColorClass)}>{statusLabel}</span>
       </div>
       <div className="flex items-end gap-1 h-7" aria-label={`${histColorLabel}; ${statusLabel}`}>
         {bars.length > 0 ? bars.map((value, idx) => {
           const n = Number(value) || 0;
-          const height = Math.max(3, Math.round((Math.abs(n) / maxAbs) * 24));
+          const scaleY = Math.max(0.12, Math.min(1, Math.abs(n) / maxAbs));
           const eligible = isImpulse && idx >= bars.length - maxEntryCandle && (n >= 0) === isHistGreen;
           return (
             <span
-              key={`${idx}-${n}`}
-              className={cn('flex-1 min-w-[3px] max-w-3 rounded-t-sm transition-all', n >= 0 ? 'bg-green/75' : 'bg-red/75', eligible && 'ring-1 ring-accent ring-offset-1 ring-offset-bg')}
-              style={{ height: `${height}px` }}
+              key={idx}
+              className={cn(
+                'flex-1 min-w-[3px] max-w-3 h-6 rounded-t-sm origin-bottom transition-transform duration-200 will-change-transform',
+                n >= 0 ? 'bg-green/75' : 'bg-red/75',
+                eligible && 'ring-1 ring-accent ring-offset-1 ring-offset-bg'
+              )}
+              style={{ transform: `scaleY(${scaleY.toFixed(3)})` }}
               title={`${n >= 0 ? 'Green' : 'Red'} histogram ${n}`}
             />
           );
@@ -1305,6 +1320,25 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
           <span className="text-dim">{macdFilter.histogramText || '---'}</span>
         )}
       </div>
+      {subGates.length > 0 && (
+        <div
+          className="grid grid-cols-2 gap-x-2 gap-y-1 border-t border-border/25 pt-1 text-[8.5px]"
+          data-testid="macd-subgates-grid"
+        >
+          {subGates.map((g) => {
+            const gTone = g.rejected ? 'text-purple-400' : g.passed ? 'text-green' : 'text-dim';
+            const gMark = g.rejected ? '✕' : g.passed ? '✓' : '·';
+            return (
+              <div key={g.key} className="flex items-center justify-between gap-1 min-w-0" title={`${g.label}: ${g.value || ''}`}>
+                <span className="text-dim truncate">{g.label}</span>
+                <span className={cn('font-bold shrink-0 whitespace-nowrap', gTone)}>
+                  {gMark}{g.key === 'cont_window' && g.value ? ` ${String(g.value).replace('Bar ', '')}` : ''}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {Number.isFinite(macdFilter.maxPullbacks) && macdFilter.maxPullbacks > 0 && (
         <div
           className="flex items-center justify-between gap-2 border-t border-border/25 pt-1 text-[9px]"
@@ -1352,30 +1386,228 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
 export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({ pattern }) {
   if (!pattern) return null;
   const bullish = pattern.direction === 'bullish';
-  const stateLabel = pattern.state === 'confirmed' ? 'CONFIRMED' : pattern.state === 'late' ? 'LATE' : pattern.state === 'waiting_break' ? 'ARMED' : 'BUILDING';
-  const stateClass = pattern.state === 'confirmed' ? 'text-green' : pattern.state === 'late' ? 'text-purple-400' : pattern.state === 'waiting_break' ? 'text-amber' : 'text-dim';
+  const isOverCap = Boolean(pattern.overCap || pattern.state === 'over_cap');
+  const stateLabel = pattern.state === 'confirmed'
+    ? 'CONFIRMED'
+    : isOverCap
+      ? 'OVER CAP'
+      : pattern.state === 'late'
+        ? 'LATE'
+        : pattern.state === 'waiting_break'
+          ? 'ARMED'
+          : 'BUILDING';
+  const stateClass = pattern.state === 'confirmed'
+    ? 'text-green'
+    : isOverCap || pattern.state === 'late'
+      ? 'text-purple-400'
+      : pattern.state === 'waiting_break'
+        ? 'text-amber'
+        : 'text-dim';
   const shownStreak = Math.min(5, Math.max(pattern.streakRequired, pattern.streakFound, 1));
+  const hasCap = Boolean(pattern.hasMaxCap && Number(pattern.maxExpansionPct) > 0);
+  const expVal = Number.isFinite(Number(pattern.expansionPct)) ? Number(pattern.expansionPct) : 0;
+  const maxCapVal = hasCap ? Number(pattern.maxExpansionPct) : 0;
+  const capFillFrac = hasCap ? Math.max(0, Math.min(1, expVal / maxCapVal)) : 0;
+  const capToneClass = isOverCap
+    ? 'text-purple-400'
+    : capFillFrac >= 0.75
+      ? 'text-amber'
+      : expVal > 0
+        ? 'text-green'
+        : 'text-dim';
+  const capBarClass = isOverCap
+    ? 'bg-purple-400'
+    : capFillFrac >= 0.75
+      ? 'bg-amber'
+      : 'bg-green';
+
   return (
-    <div className="rounded-lg border border-border/35 bg-bg/45 px-2 py-1.5 flex flex-col gap-1.5 text-[9.5px] font-mono tabular-nums" data-testid="engulfing-pattern-strip">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-dim">{bullish ? 'Bullish' : 'Bearish'} · {String(pattern.mode).replace(/_/g, ' ')}</span>
-        <span className={cn('font-black tracking-wider', stateClass)}>{stateLabel}</span>
+    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1.5 text-[9.5px] font-mono tabular-nums" data-testid="engulfing-pattern-strip">
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <span className="text-dim truncate">{bullish ? 'Bullish' : 'Bearish'} · {String(pattern.mode).replace(/_/g, ' ')}</span>
+        <span className={cn('font-black tracking-wider shrink-0', stateClass)}>{stateLabel}</span>
       </div>
-      <div className="flex items-center gap-1 h-8" aria-label={`${pattern.streakFound} of ${pattern.streakRequired} reversal candles found`}>
+      <div className="flex items-center gap-1 h-7" aria-label={`${pattern.streakFound} of ${pattern.streakRequired} reversal candles found`}>
         {Array.from({ length: shownStreak }).map((_, idx) => (
           <span key={idx} className={cn('relative w-3 h-5 rounded-sm border', idx < pattern.streakFound ? (bullish ? 'border-red/70 bg-red/30' : 'border-green/70 bg-green/30') : 'border-border/50 bg-surface/40')}>
             <span className="absolute left-1/2 -translate-x-1/2 -top-1 -bottom-1 w-px bg-current opacity-50" />
           </span>
         ))}
         <span className="text-dim px-0.5">→</span>
-        <span className={cn('relative w-4 h-7 rounded-sm border-2', pattern.fired ? (bullish ? 'border-green bg-green/30' : 'border-red bg-red/30') : 'border-accent/60 bg-accent/10')}>
+        <span className={cn(
+          'relative w-4 h-6 rounded-sm border-2',
+          isOverCap
+            ? 'border-purple-400 bg-purple-400/25'
+            : pattern.fired
+              ? (bullish ? 'border-green bg-green/30' : 'border-red bg-red/30')
+              : 'border-accent/60 bg-accent/10'
+        )}>
           <span className="absolute left-1/2 -translate-x-1/2 -top-1 -bottom-1 w-px bg-current opacity-60" />
         </span>
+        {pattern.volumeConfirm && (
+          <span
+            className={cn(
+              'ml-auto text-[8.5px] font-bold whitespace-nowrap',
+              pattern.volumePassed === true ? 'text-green' : pattern.volumePassed === false ? 'text-red' : 'text-dim'
+            )}
+            title="Engulfing Volume Confirmation"
+          >
+            Vol {pattern.volumePassed === true ? '✓' : pattern.volumePassed === false ? '✕' : '·'}
+          </span>
+        )}
       </div>
-      <div className="flex items-center justify-between gap-2 text-dim">
-        <span>{pattern.streakFound}/{pattern.streakRequired} streak · {pattern.sequential ? 'Adjacent' : `Within ${pattern.lookback}`}</span>
-        <span>{pattern.closeOnly ? 'Closed candle' : 'Live candle'}{pattern.volumeConfirm ? ' · Vol' : ''}</span>
+
+      {/* Max Expansion Cap Visualization */}
+      {hasCap ? (
+        <div
+          className="flex flex-col gap-1 border-t border-border/25 pt-1 text-[8.5px]"
+          data-testid="engulfing-expansion-cap"
+          title={
+            pattern.expansionCapPrice
+              ? `Expansion +${expVal.toFixed(2)}% vs max cap ${maxCapVal}% (Cap price ${fmtPrice(pattern.expansionCapPrice)})`
+              : `Expansion +${expVal.toFixed(2)}% vs max cap ${maxCapVal}%`
+          }
+        >
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <span className="text-dim shrink-0">Max Cap</span>
+            <span className={cn('font-bold truncate', capToneClass)}>
+              +{expVal.toFixed(2)}% / {maxCapVal}%
+              {isOverCap ? ' · BLOCKED' : pattern.capRoomPct !== null ? ` (${pattern.capRoomPct.toFixed(2)}% left)` : ''}
+            </span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-surface/80 overflow-hidden">
+            <div
+              className={cn('h-full w-full origin-left transition-transform duration-200 will-change-transform', capBarClass)}
+              style={{ transform: `scaleX(${(isOverCap ? 1 : capFillFrac).toFixed(3)})` }}
+            />
+          </div>
+        </div>
+      ) : expVal > 0 && (
+        <div className="flex items-center justify-between gap-2 border-t border-border/25 pt-1 text-[8.5px] text-dim" data-testid="engulfing-expansion-cap">
+          <span>Expansion</span>
+          <span className="font-semibold text-text/80">+{expVal.toFixed(2)}% · Cap Off</span>
+        </div>
+      )}
+
+      <div className="flex items-center justify-between gap-2 text-dim text-[9px]">
+        <span className="truncate">{pattern.streakFound}/{pattern.streakRequired} streak · {pattern.sequential ? 'Adjacent' : `W${pattern.lookback}`}</span>
+        <span className="shrink-0">{pattern.closeOnly ? 'Closed bar' : 'Live bar'}</span>
       </div>
+    </div>
+  );
+});
+
+/** Compact pattern & score strip for MACD Divergence / Convergence signals. */
+export const MacdDivConvStrip = React.memo(function MacdDivConvStrip({ divConv }) {
+  if (!divConv) return null;
+  const fillFrac = divConv.minScore > 0 ? Math.max(0, Math.min(1, divConv.score / divConv.minScore)) : 0;
+  const toneClass = divConv.rejected
+    ? 'text-purple-400'
+    : divConv.passed
+      ? 'text-green'
+      : divConv.hasPattern && divConv.sideMatched
+        ? 'text-accent'
+        : 'text-dim';
+  const barClass = divConv.rejected ? 'bg-purple-400' : divConv.passed ? 'bg-green' : 'bg-accent';
+  return (
+    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums" data-testid="macd-divconv-strip">
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <span className="text-dim truncate">
+          {divConv.typeLabel}
+          {divConv.barsAgo !== null ? ` · ${divConv.barsAgo}b ago` : ''}
+        </span>
+        <span className={cn('font-bold shrink-0', toneClass)}>
+          {divConv.score}/{divConv.minScore} pts
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-surface/80 overflow-hidden">
+        <div
+          className={cn('h-full w-full origin-left transition-transform duration-200 will-change-transform', barClass)}
+          style={{ transform: `scaleX(${fillFrac.toFixed(3)})` }}
+        />
+      </div>
+    </div>
+  );
+});
+
+/** Compact dual-gate strip for Knife Catch (ROC % + Wick %). */
+export const KnifeCatchStrip = React.memo(function KnifeCatchStrip({ knifeCatch }) {
+  if (!knifeCatch) return null;
+  const rocFrac = Math.max(0, Math.min(1, (knifeCatch.rocPctOfTarget || 0) / 100));
+  const wickFrac = Math.max(0, Math.min(1, (knifeCatch.wickPctOfTarget || 0) / 100));
+  return (
+    <div className="border-t border-border/30 pt-1.5 grid grid-cols-2 gap-2 text-[8.5px] font-mono tabular-nums" data-testid="knife-catch-strip">
+      <div className="flex flex-col gap-1 min-w-0">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-dim">ROC</span>
+          <span className={cn('font-bold', knifeCatch.rocPassed ? 'text-green' : 'text-dim')}>
+            {knifeCatch.roc !== null ? `${knifeCatch.roc.toFixed(1)}%` : '—'}/{knifeCatch.rocThreshold}% {knifeCatch.rocPassed ? '✓' : '✕'}
+          </span>
+        </div>
+        <div className="h-1.5 w-full rounded-full bg-surface/80 overflow-hidden">
+          <div
+            className={cn('h-full w-full origin-left transition-transform duration-200 will-change-transform', knifeCatch.rocPassed ? 'bg-green' : 'bg-accent')}
+            style={{ transform: `scaleX(${rocFrac.toFixed(3)})` }}
+          />
+        </div>
+      </div>
+      <div className="flex flex-col gap-1 min-w-0">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-dim">Wick</span>
+          <span className={cn('font-bold', knifeCatch.wickPassed ? 'text-green' : 'text-amber')}>
+            {knifeCatch.wickPct !== null ? `${knifeCatch.wickPct.toFixed(0)}%` : '—'}/{knifeCatch.wickThreshold}% {knifeCatch.wickPassed ? '✓' : '✕'}
+          </span>
+        </div>
+        <div className="h-1.5 w-full rounded-full bg-surface/80 overflow-hidden">
+          <div
+            className={cn('h-full w-full origin-left transition-transform duration-200 will-change-transform', knifeCatch.wickPassed ? 'bg-green' : 'bg-amber')}
+            style={{ transform: `scaleX(${wickFrac.toFixed(3)})` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/** Compact completed-candle & mode strip for Supertrend signals. */
+export const SupertrendStatusStrip = React.memo(function SupertrendStatusStrip({ supertrendMeta }) {
+  if (!supertrendMeta) return null;
+  const dirLabel = supertrendMeta.direction === 'up' ? 'BULLISH' : supertrendMeta.direction === 'down' ? 'BEARISH' : 'WARMING';
+  const dirTone = supertrendMeta.direction === 'up' ? 'text-green' : supertrendMeta.direction === 'down' ? 'text-red' : 'text-dim';
+  return (
+    <div className="border-t border-border/30 pt-1.5 flex items-center justify-between gap-2 text-[9px] font-mono tabular-nums" data-testid="supertrend-status-strip">
+      <span className="text-dim truncate">
+        {supertrendMeta.mode === 'crossover' ? 'Crossover' : 'Trend'} · <strong className={dirTone}>{dirLabel}</strong>
+      </span>
+      <span className={cn('font-bold shrink-0 inline-flex items-center gap-1', supertrendMeta.waitClose ? 'text-accent' : supertrendMeta.staleCross ? 'text-amber' : supertrendMeta.fired ? 'text-green' : 'text-dim')}>
+        {supertrendMeta.waitClose ? (
+          <>
+            <span>Wait close</span>
+            <span aria-hidden="true">·</span>
+            <CandleCloseCountdown closeTs={supertrendMeta.candleCloseTs} tfMs={supertrendMeta.tfMs} />
+          </>
+        ) : supertrendMeta.staleCross ? (
+          'Crossed · reset'
+        ) : (
+          'Closed bar'
+        )}
+      </span>
+    </div>
+  );
+});
+
+/** Compact boundary & action strip for Trigger Candle Exit cards. */
+export const TriggerCandleStrip = React.memo(function TriggerCandleStrip({ triggerCandle }) {
+  if (!triggerCandle) return null;
+  return (
+    <div className="border-t border-border/30 pt-1.5 flex items-center justify-between gap-2 text-[9px] font-mono tabular-nums text-dim" data-testid="trigger-candle-strip">
+      <span className="truncate">
+        Trigger {triggerCandle.boundarySide} · {triggerCandle.evalMode} ±{triggerCandle.n}
+        {triggerCandle.bufferPct > 0 ? ` (${triggerCandle.bufferPct}% buf)` : ''}
+      </span>
+      <span className={cn('font-bold uppercase shrink-0', triggerCandle.action === 'lock_sl' ? 'text-amber' : 'text-accent')}>
+        {triggerCandle.action === 'lock_sl' ? 'Lock SL' : 'Close'}
+      </span>
     </div>
   );
 });
@@ -1417,7 +1649,7 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
 
   return (
     <div
-      className="rounded-lg border border-border/35 bg-bg/45 px-2 py-1.5 flex flex-col gap-1 text-[9.5px] font-mono tabular-nums"
+      className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9.5px] font-mono tabular-nums"
       data-testid="close-confirmation-strip"
     >
       <div className="flex items-center justify-between gap-2 min-w-0">
@@ -1580,7 +1812,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
 
   const valueSignature = useMemo(
     () => `${model.markPrice}:${model.compositeDialPct}:` + model.conditions.map(
-      c => `${c.key}:${c.stateLabel}:${c.liveText}:${c.dialPct}:${c.rawDialPct ?? ''}:${c.ladder?.livePrice ?? ''}:${c.closeConfirm?.state ?? ''}:${c.closeConfirm?.liveValText ?? ''}:${c.macdFilter?.histogram ?? ''}:${c.macdFilter?.aligned ? 1 : 0}:${c.macdFilter?.pullbackCount ?? ''}:${c.macdFilter?.maxPullbacks ?? ''}:${c.engulfingPattern?.state ?? ''}:${c.engulfingPattern?.streakFound ?? ''}`
+      c => `${c.key}:${c.stateLabel}:${c.liveText}:${c.dialPct}:${c.rawDialPct ?? ''}:${c.ladder?.livePrice ?? ''}:${c.closeConfirm?.state ?? ''}:${c.closeConfirm?.liveValText ?? ''}:${c.macdFilter?.histogram ?? ''}:${c.macdFilter?.aligned ? 1 : 0}:${c.macdFilter?.pullbackCount ?? ''}:${c.macdFilter?.maxPullbacks ?? ''}:${c.engulfingPattern?.state ?? ''}:${c.engulfingPattern?.streakFound ?? ''}:${c.engulfingPattern?.expansionPct ?? ''}:${c.engulfingPattern?.overCap ? 1 : 0}:${c.knifeCatch?.wickPct ?? ''}:${c.supertrendMeta?.waitClose ? 1 : 0}`
     ).join('|'),
     [model.markPrice, model.compositeDialPct, model.conditions]
   );
@@ -1653,10 +1885,10 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
   return (
     <div
       className={cn(
-        'rounded-xl border border-border/60 bg-surface/40 backdrop-blur-sm overflow-x-clip flex flex-col transition-colors duration-300 [contain:layout_style]',
+        'rounded-xl border border-border/60 bg-surface/50 overflow-x-clip flex flex-col transition-colors duration-200 [contain:layout_style]',
         isInPos && 'border-green/35',
         isOpenTradeSnapshot && !isInPos && 'border-accent/40',
-        compact ? 'p-2.5 gap-2' : 'p-3.5 gap-3',
+        compact ? 'p-2 sm:p-2.5 gap-2' : 'p-2.5 sm:p-3.5 gap-2.5 sm:gap-3',
         className
       )}
     >
@@ -1664,17 +1896,17 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
       <div
         data-sticky-condition-header={stickyHeader ? 'true' : undefined}
         className={cn(
-          'flex flex-col gap-1.5 border-b border-border/40 min-h-[30px]',
+          'flex flex-col gap-1 border-b border-border/40 min-h-[28px]',
           stickyHeader
             ? cn(
-                'sticky top-0 z-30 bg-surface/95 backdrop-blur-md shadow-[0_6px_16px_-12px_rgba(0,0,0,0.65)] rounded-t-xl',
-                compact ? '-mx-2.5 -mt-2.5 px-2.5 pt-2.5 pb-2' : '-mx-3.5 -mt-3.5 px-3.5 pt-3 pb-2.5'
+                'sticky top-0 z-30 bg-surface/98 shadow-[0_6px_14px_-12px_rgba(0,0,0,0.65)] rounded-t-xl',
+                compact ? '-mx-2 sm:-mx-2.5 -mt-2 sm:-mt-2.5 px-2 sm:px-2.5 pt-2 pb-1.5' : '-mx-2.5 sm:-mx-3.5 -mt-2.5 sm:-mt-3.5 px-2.5 sm:px-3.5 pt-2 sm:pt-3 pb-1.5 sm:pb-2'
               )
-            : 'pb-2'
+            : 'pb-1.5 sm:pb-2'
         )}
       >
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        <div className="flex items-center justify-between gap-1.5 sm:gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-wrap">
             <span
               className={cn(
                 'text-[10px] font-black uppercase tracking-wider transition-colors duration-200',
@@ -1717,7 +1949,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
               </span>
             )}
             <span className="text-[10px] font-mono text-dim">
-              · {showingExitView ? 'Exit Gate' : 'Signal Gate'}: <strong className="text-text">{isExitPreviewMode ? 'ARMED' : isClosedExitSnapshotView ? 'CLOSED' : model.logicLabel}</strong>
+              · <span className="hidden sm:inline">{showingExitView ? 'Exit Gate' : 'Signal Gate'}: </span><strong className="text-text">{isExitPreviewMode ? 'ARMED' : isClosedExitSnapshotView ? 'CLOSED' : model.logicLabel}</strong>
             </span>
             {handoffCue && (
               <span className="text-[10px] font-mono font-bold text-green animate-handoff-slide">
@@ -1885,6 +2117,26 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                           className="absolute top-0 bottom-0 w-0.5 bg-green transition-[left] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
                           style={{ left: `${runway.tpPct}%` }}
                           title={`Take Profit (+${Number(runway.targetR ?? 2).toFixed(1)}R)`}
+                        />
+                      )}
+                      {Array.isArray(runway.ratchetRungs) && runway.ratchetRungs.map((rung) => (
+                        <div
+                          key={`rung-${rung.triggerR}`}
+                          className={cn(
+                            'absolute top-0 bottom-0 w-[2px] pointer-events-auto',
+                            rung.reached ? 'bg-green' : 'bg-accent/80'
+                          )}
+                          style={{ left: `${rung.pct}%` }}
+                          title={`Ratchet +${rung.triggerR}R → locks ${rung.lockR >= 0 ? `+${rung.lockR}R` : `${rung.lockR}R`}${rung.reached ? ' (Reached)' : ''}`}
+                          data-testid="runway-ratchet-marker"
+                        />
+                      ))}
+                      {runway.trailingActivationPct !== null && runway.trailingActivationPct !== undefined && (
+                        <div
+                          className="absolute top-0 bottom-0 w-[2px] bg-amber"
+                          style={{ left: `${runway.trailingActivationPct}%` }}
+                          title={`Trailing Stop activates at +${runway.trailingActivationR}R`}
+                          data-testid="runway-trailing-marker"
                         />
                       )}
                       <div
@@ -2194,9 +2446,9 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                   <div
                     key={c.key}
                     className={cn(
-                      'relative overflow-hidden rounded-xl border border-border/55 bg-gradient-to-b from-surface/40 via-bg/45 to-bg/65 p-2.5 flex flex-col justify-between h-full gap-1.5 shadow-xs transition-colors duration-200 hover:border-border/80',
+                      'relative overflow-hidden rounded-xl border border-border/55 bg-bg/55 p-2 sm:p-2.5 flex flex-col justify-between h-full gap-1.5 transition-colors duration-200 hover:border-border/80 [content-visibility:auto] [contain-intrinsic-size:210px]',
                       changeInfo?.stateChanged && 'animate-event-arrive',
-                      isLadder && (compact ? 'sm:col-span-2' : 'sm:col-span-2')
+                      isLadder && 'sm:col-span-2'
                     )}
                   >
                     {/* Subtle Top Status Spine */}
@@ -2312,8 +2564,28 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                           {c.macdFilter && (
                             <MacdFilterStrip macdFilter={c.macdFilter} changeInfo={changeInfo} />
                           )}
+                          {c.macdDivConv && (
+                            <MacdDivConvStrip divConv={c.macdDivConv} />
+                          )}
                           {c.engulfingPattern && (
                             <EngulfingPatternStrip pattern={c.engulfingPattern} />
+                          )}
+                          {c.knifeCatch && (
+                            <KnifeCatchStrip knifeCatch={c.knifeCatch} />
+                          )}
+                          {c.supertrendMeta && (
+                            <SupertrendStatusStrip supertrendMeta={c.supertrendMeta} />
+                          )}
+                          {c.triggerCandle && (
+                            <TriggerCandleStrip triggerCandle={c.triggerCandle} />
+                          )}
+                          {!c.triggerCandle && (c.exitAction === 'lock_sl' || c.remainingDelaySec > 0) && (
+                            <div className="border-t border-border/25 pt-1 flex items-center justify-between gap-2 text-[8.5px] font-mono text-dim">
+                              <span>{c.exitAction === 'lock_sl' ? 'Action: Lock SL' : 'Exit delay'}</span>
+                              <span className="font-bold text-amber">
+                                {c.remainingDelaySec > 0 ? `${c.remainingDelaySec}s wait` : 'SL Lock'}
+                              </span>
+                            </div>
                           )}
                         </div>
                       </>

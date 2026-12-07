@@ -9,6 +9,10 @@ import {
   computeConditionMeter,
   computeConditionValueDelta,
   buildMacdFilterModel,
+  buildMacdDivConvModel,
+  buildKnifeCatchModel,
+  buildSupertrendModel,
+  buildTriggerCandleModel,
   buildEngulfingPatternModel,
   buildCloseConfirmationModel,
   buildHtfLadderModel,
@@ -1838,10 +1842,230 @@ test('CandidateConditionsGauge helper suite', async (t) => {
     assert.ok(ladderModel.actionSummary.includes('1.2–5R ladder'), `Expected Dynamic R:R ladder even with live opp.prospect_rr: ${ladderModel.actionSummary}`);
     assert.ok(!ladderModel.actionSummary.includes('0.45R') && !ladderModel.actionSummary.includes('0.67R'));
   });
+
+  await t.test('Engulfing Max Expansion Cap is modeled in waiting_streak, within-cap, and OVER CAP blocked states', () => {
+    // 1. Waiting streak still surfaces configured max expansion cap from strategyConfig
+    const waitingModel = buildEngulfingPatternModel({
+      sigKey: 'engulfing',
+      signalDetail: {
+        fired: false,
+        engulfing_pattern: {
+          state: 'waiting_streak',
+          streak_found: 1,
+          streak_required: 2,
+          direction: 'bullish',
+        },
+      },
+      strategyConfig: {
+        engulfing_max_expansion_pct: 1.5,
+        engulfing_streak: 2,
+      },
+      isLong: true,
+    });
+    assert.ok(waitingModel);
+    assert.strictEqual(waitingModel.hasMaxCap, true);
+    assert.strictEqual(waitingModel.maxExpansionPct, 1.5);
+    assert.strictEqual(waitingModel.overCap, false);
+
+    // 2. Over cap marks model overCap=true, state='over_cap', and overallStatus='OVER EXPANSION CAP'
+    const overCapCandidate = buildCandidateConditionsModel({
+      opp: {
+        symbol: 'ETHUSDT',
+        dir: 'long',
+        pct: 2.2,
+        close: 3063,
+        signalResult: {
+          allFired: false,
+          signals: {
+            engulfing: {
+              fired: false,
+              rejected: true,
+              status: 'blocked',
+              value: 3063,
+              threshold: 3000,
+              threshold_is_price: true,
+              expansion_pct: 2.1,
+              max_expansion_pct: 1.5,
+              engulfing_pattern: {
+                state: 'over_cap',
+                streak_found: 2,
+                streak_required: 2,
+                direction: 'bullish',
+                expansion_pct: 2.1,
+                max_expansion_pct: 1.5,
+                over_cap: true,
+                volume_passed: true,
+                expansion_cap: 3045,
+              },
+            },
+          },
+        },
+      },
+      strategyConfig: {
+        scan_interval: '15m',
+        scan_pct_threshold: 0.5,
+        entry_side: 'long',
+        enabled_signals: ['engulfing'],
+        engulfing_max_expansion_pct: 1.5,
+      },
+      closedTrades: [],
+    });
+
+    assert.strictEqual(overCapCandidate.overallStatus, 'OVER EXPANSION CAP');
+    const engCond = overCapCandidate.conditions.find((c) => c.key === 'engulfing');
+    assert.ok(engCond);
+    assert.strictEqual(engCond.stateLabel, 'OVER CAP');
+    assert.strictEqual(engCond.dialZone, 'blocked');
+    assert.strictEqual(engCond.engulfingPattern.overCap, true);
+    assert.strictEqual(engCond.engulfingPattern.capUsedPct, 140);
+    assert.strictEqual(engCond.engulfingPattern.volumePassed, true);
+  });
+
+  await t.test('Knife Catch dual gate, MACD Div/Conv, Supertrend wait-close/stale, Trigger Candle exit, and In-Position runway markers are modeled accurately', () => {
+    // Knife Catch: ROC passed, Wick still below threshold -> caps dial below 100%
+    const kcModel = buildCandidateConditionsModel({
+      opp: {
+        symbol: 'DOGEUSDT',
+        dir: 'long',
+        pct: -4.2,
+        close: 0.145,
+        signalResult: {
+          allFired: false,
+          signals: {
+            knife_catch: {
+              fired: false,
+              value: 3.8,
+              threshold: 3.0,
+              wick_pct: 0.18,
+              wick_threshold: 0.35,
+              roc_passed: true,
+              wick_passed: false,
+              lookback: 5,
+            },
+          },
+        },
+      },
+      strategyConfig: {
+        scan_interval: '5m',
+        scan_pct_threshold: 0,
+        entry_side: 'long',
+        enabled_signals: ['knife_catch'],
+      },
+    });
+    const kcCond = kcModel.conditions.find((c) => c.key === 'knife_catch');
+    assert.ok(kcCond && kcCond.knifeCatch);
+    assert.strictEqual(kcCond.knifeCatch.rocPassed, true);
+    assert.strictEqual(kcCond.knifeCatch.wickPassed, false);
+    assert.ok(kcCond.dialPct < 100, `Expected Knife Catch dialPct < 100 when Wick gate fails, got ${kcCond.dialPct}`);
+
+    // MACD Divergence / Convergence standalone model
+    const divModel = buildMacdDivConvModel({
+      sigKey: 'macd_divergence',
+      signalDetail: {
+        fired: false,
+        value: 72,
+        threshold: 85,
+        macd_pattern: {
+          type: 'regular',
+          direction: 'LONG',
+          score: 72,
+          barsAgo: 2,
+        },
+      },
+      isLong: true,
+    });
+    assert.ok(divModel);
+    assert.strictEqual(divModel.type, 'regular');
+    assert.strictEqual(divModel.typeLabel, 'Regular Div');
+    assert.strictEqual(divModel.barsAgo, 2);
+    assert.strictEqual(divModel.sideMatched, true);
+
+    // Supertrend waitClose vs staleCross
+    const stWait = buildSupertrendModel({
+      sigKey: 'supertrend',
+      signalDetail: {
+        fired: false,
+        supertrend_meta: {
+          mode: 'trend',
+          period: 10,
+          multiplier: 3,
+          direction: 'up',
+          closed_aligned: false,
+          live_aligned: true,
+          stale_cross: false,
+        },
+      },
+      timeframe: '15m',
+      isLong: true,
+    });
+    assert.ok(stWait);
+    assert.strictEqual(stWait.waitClose, true);
+    assert.strictEqual(stWait.staleCross, false);
+
+    // Trigger Candle Exit metadata
+    const tcModel = buildTriggerCandleModel({
+      sigKey: 'trigger_candle_exit',
+      signalDetail: {
+        fired: false,
+        value: 101.2,
+        threshold: 99.5,
+        threshold_is_price: true,
+        details: {
+          n: 1,
+          eval_mode: 'close',
+          boundary_price: 99.5,
+        },
+      },
+      strategyConfig: {
+        trigger_candle_exit_buffer_pct: 0.15,
+        exit_signal_actions: { trigger_candle_exit: 'lock_sl' },
+      },
+      isLong: true,
+    });
+    assert.ok(tcModel);
+    assert.strictEqual(tcModel.action, 'lock_sl');
+    assert.strictEqual(tcModel.n, 1);
+    assert.strictEqual(tcModel.boundarySide, 'Low');
+
+    // In-Position runway exposes Dynamic R:R ratchetRungs and trailingActivationPct
+    const inPosModel = buildCandidateConditionsModel({
+      opp: { symbol: 'SOLUSDT', dir: 'long', pct: 3.1, close: 112 },
+      activeTrade: {
+        symbol: 'SOLUSDT',
+        direction: 'LONG',
+        entry_price: 100,
+        current_price: 112,
+        initial_sl: 95,
+        current_sl: 95,
+        tp_price: 125,
+        qty: 2,
+        initial_risk_usdt: 10,
+        pnl: 24,
+      },
+      strategyConfig: {
+        tp_mode: 'exp_rr_seq',
+        live_rr_sequence: [1.5, 3, 5],
+        exit_rr_sequence: [0, 1.5, 3],
+        trailing_stop_enabled: true,
+        trailing_activation_rr: 2.0,
+        exit_signals: ['supertrend'],
+      },
+    });
+    assert.ok(inPosModel.positionMeta?.positionRunway);
+    assert.ok(Array.isArray(inPosModel.positionMeta.positionRunway.ratchetRungs));
+    assert.ok(inPosModel.positionMeta.positionRunway.ratchetRungs.length >= 2);
+    assert.ok(Number.isFinite(inPosModel.positionMeta.positionRunway.trailingActivationPct));
+
+    // Component wiring & performance regression assertions
+    const gaugeSrc = fs.readFileSync(new URL('../components/ui/CandidateConditionsGauge.jsx', import.meta.url), 'utf-8');
+    assert.ok(gaugeSrc.includes('data-testid="engulfing-expansion-cap"'), 'EngulfingPatternStrip must render max expansion cap meter');
+    assert.ok(gaugeSrc.includes('data-testid="macd-subgates-grid"'), 'MacdFilterStrip must render MACD PBC/Impulse sub-gates');
+    assert.ok(gaugeSrc.includes('data-testid="macd-divconv-strip"'), 'CandidateConditionsGauge must render MacdDivConvStrip');
+    assert.ok(gaugeSrc.includes('data-testid="knife-catch-strip"'), 'CandidateConditionsGauge must render KnifeCatchStrip');
+    assert.ok(gaugeSrc.includes('data-testid="supertrend-status-strip"'), 'CandidateConditionsGauge must render SupertrendStatusStrip');
+    assert.ok(gaugeSrc.includes('data-testid="trigger-candle-strip"'), 'CandidateConditionsGauge must render TriggerCandleStrip');
+    assert.ok(gaugeSrc.includes('data-testid="runway-ratchet-marker"'), 'PositionRunwayBar must render ratchet rung markers');
+    assert.ok(!gaugeSrc.includes('key={`${idx}-${n}`}'), 'MacdFilterStrip must use stable key={idx} instead of float-value keys');
+    assert.ok(gaugeSrc.includes('requestAnimationFrame'), 'HtfBreakoutLadder ResizeObserver must throttle with rAF');
+  });
 });
-
-
-
-
-
-

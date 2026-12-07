@@ -916,6 +916,7 @@ export class SignalEngineService {
           description: sequential
             ? `Previous ${streakReq} candles not ${side === 'LONG' ? 'bearish' : 'bullish'}`
             : `No ${streakReq}-candle ${side === 'LONG' ? 'bearish' : 'bullish'} streak found in last ${lookback} candles`,
+          max_expansion_pct: maxExpansion > 0 ? maxExpansion : undefined,
           engulfing_pattern: {
             direction: side === 'SHORT' ? 'bearish' : 'bullish',
             mode,
@@ -926,6 +927,9 @@ export class SignalEngineService {
             volume_confirm: volConfirm,
             close_only: closeOnlyMode,
             soft_mode: softMode,
+            expansion_pct: 0,
+            max_expansion_pct: maxExpansion > 0 ? maxExpansion : null,
+            over_cap: false,
             state: 'waiting_streak',
           },
         };
@@ -1080,9 +1084,19 @@ export class SignalEngineService {
       if (minimal) return fired;
 
       const liveClose = candles[candles.length - 1]?.close ?? curr.close;
+      const safeExpansionPct = currExpansionPct > 0 ? parseFloat(currExpansionPct.toFixed(2)) : 0;
+      const overExpansionCap = maxExpansion > 0 && currExpansionPct > maxExpansion;
+      const volumePassed = signalIdx > 0 ? curr.volume > candles[signalIdx - 1].volume : null;
+      const expansionCapPrice = maxExpansion > 0
+        ? (side === 'SHORT'
+            ? (aggregateLow !== Infinity ? roundTo(aggregateLow * (1 - maxExpansion / 100), 8) : undefined)
+            : (aggregateHigh !== -Infinity ? roundTo(aggregateHigh * (1 + maxExpansion / 100), 8) : undefined))
+        : undefined;
 
       return {
         fired,
+        rejected: overExpansionCap,
+        status: fired ? 'fired' : overExpansionCap ? 'blocked' : alreadyEngulfed ? 'stale' : 'approaching',
         value: curr.close,
         closed_value: roundTo(curr.close, 8),
         live_price: roundTo(liveClose, 8),
@@ -1103,8 +1117,9 @@ export class SignalEngineService {
         streak_end_ts: candles[foundStreakEnd - 1]?.time,
         slPrice: predictedSl !== Infinity && predictedSl !== -Infinity ? predictedSl : undefined,
         mode,
-        expansion_pct: currExpansionPct > 0 ? parseFloat(currExpansionPct.toFixed(2)) : 0,
+        expansion_pct: safeExpansionPct,
         max_expansion_pct: maxExpansion > 0 ? maxExpansion : undefined,
+        expansion_cap: expansionCapPrice,
         engulfing_pattern: {
           direction: side === 'SHORT' ? 'bearish' : 'bullish',
           mode,
@@ -1113,12 +1128,15 @@ export class SignalEngineService {
           streak_found: Math.max(0, foundStreakEnd - foundStreakStart),
           sequential,
           volume_confirm: volConfirm,
+          volume_passed: volumePassed,
           close_only: closeOnlyMode,
           soft_mode: softMode,
           already_engulfed: alreadyEngulfed,
-          expansion_pct: currExpansionPct > 0 ? parseFloat(currExpansionPct.toFixed(2)) : 0,
+          expansion_pct: safeExpansionPct,
           max_expansion_pct: maxExpansion > 0 ? maxExpansion : null,
-          state: fired ? 'confirmed' : (alreadyEngulfed ? 'late' : 'waiting_break'),
+          expansion_cap: expansionCapPrice ?? null,
+          over_cap: overExpansionCap,
+          state: fired ? 'confirmed' : overExpansionCap ? 'over_cap' : alreadyEngulfed ? 'late' : 'waiting_break',
         },
       };
     } catch (error) {
@@ -4243,6 +4261,11 @@ export class SignalEngineService {
       threshold: rocThreshold,
       unit: '%',
       metric: 'ROC %',
+      wick_pct: roundTo(wickPct, 1),
+      wick_threshold: wickPctThreshold,
+      roc_passed: roc >= rocThreshold,
+      wick_passed: wickPct >= wickPctThreshold,
+      lookback,
       description: fired
         ? `Knife Catch triggered: ROC ${roc.toFixed(2)}% >= ${rocThreshold}%, Wick ${wickPct.toFixed(1)}% >= ${wickPctThreshold}%`
         : `ROC ${roc.toFixed(2)}% / Wick ${wickPct.toFixed(1)}%`,
@@ -4352,9 +4375,13 @@ export class SignalEngineService {
       if (minimal) return fired;
 
       const liveClose = candles[candles.length - 1]?.close ?? currClose;
+      const wantUp = isExit ? side === 'SHORT' : side === 'LONG';
+      const closedAligned = wantUp ? currDir === 'up' : currDir === 'down';
+      const staleCross = mode === 'crossover' && !fired && closedAligned;
 
       return {
         fired,
+        status: fired ? 'fired' : staleCross ? 'stale' : 'approaching',
         value: roundTo(currClose, 8),
         closed_value: roundTo(currClose, 8),
         live_price: roundTo(liveClose, 8),
@@ -4365,6 +4392,16 @@ export class SignalEngineService {
         description,
         threshold_is_price: true,
         slPrice: roundTo(currST, 8),
+        supertrend_meta: {
+          mode,
+          period,
+          multiplier,
+          direction: currDir,
+          prev_direction: prevDir,
+          closed_aligned: closedAligned,
+          live_aligned: wantUp ? liveClose > currST : liveClose < currST,
+          stale_cross: staleCross,
+        },
       };
     } catch (error) {
       this.logger.debug(`Supertrend signal error: ${error instanceof Error ? error.message : String(error)}`);

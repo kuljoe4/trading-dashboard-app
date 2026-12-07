@@ -42,6 +42,7 @@ import {
 import { useResourceFocus } from '../hooks/useResourceFocus'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
 import { useNow } from '../hooks/useNow'
+import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { sessionAPI } from '../api/client'
 import { ActiveTradeCard } from '../components/ActiveTradeCard'
 import { TradeSelectivityCard } from '../components/TradeSelectivityCard'
@@ -53,6 +54,7 @@ const LazyStrategyPerformanceOverlayChart = lazyWithRetry(() => import('../compo
 const LazyStrategyCalendarPnL = lazyWithRetry(() => import('../components/Analytics').then(m => ({ default: m.StrategyCalendarPnL })))
 const LazyTradeCandlestickChart = lazyWithRetry(() => import('../components/TradeCandlestickChart'))
 const LazyMacdDivConvRankPanel = lazyWithRetry(() => import('../components/MacdDivConvRankPanel'))
+const LazyTradeActivityConfigChart = lazyWithRetry(() => import('../components/TradeActivityConfigChart').then(m => ({ default: m.TradeActivityConfigChart })))
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
@@ -382,6 +384,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const [showPf, setShowPf] = useState(false)
   const [showSharpe, setShowSharpe] = useState(false)
   const [showSortino, setShowSortino] = useState(false)
+  const [showConfigMarkers, setShowConfigMarkers] = useState(true)
   const [isPausing, setIsPausing] = useState(false)
   const [isCalendarOpen, setIsCalendarOpen] = useState(false)
   const [syncingTfMap, setSyncingTfMap] = useState({})
@@ -540,6 +543,37 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     () => resolveTradingMode(strategyConfig) || resolveTradingMode(config) || 'paper',
     [strategyConfig, config]
   );
+
+  const { promotionEvents: strategyPromotionEvents } = usePromotionEvents({
+    mode: activeTradingMode,
+    enabled: activeTab === 'performance',
+  });
+
+  const strategyConfigOverlayMarkers = useMemo(() => {
+    if (!Array.isArray(strategyPromotionEvents) || !s?.strategy_label) return [];
+    const targetLabel = String(s.strategy_label).trim();
+    const out = [];
+    for (let i = 0; i < strategyPromotionEvents.length; i++) {
+      const ev = strategyPromotionEvents[i];
+      if (!ev || ev.action !== 'config_change') continue;
+      const evLabel = String(ev.strategy_label || ev.strategyLabel || 'Momentum Strategy').trim();
+      if (evLabel !== targetLabel) continue;
+      const evMode = typeof ev.mode === 'string' ? ev.mode.toLowerCase() : null;
+      if (evMode && activeTradingMode && evMode !== activeTradingMode) continue;
+      const ts = Number(ev.timestamp ?? (ev.created_at ? Date.parse(ev.created_at) : NaN));
+      if (!Number.isFinite(ts) || ts <= 0) continue;
+      const changes = Array.isArray(ev.changes) ? ev.changes : [];
+      out.push({
+        ts,
+        label: ev.summary || `${changes.length || 1} Config Update`,
+        diffs:
+          changes.length > 0
+            ? changes.map((c) => `${c.label || c.field}: ${c.before} → ${c.after}`)
+            : [ev.summary || 'Parameters updated'],
+      });
+    }
+    return out;
+  }, [strategyPromotionEvents, s?.strategy_label, activeTradingMode]);
 
   // Live Anti-Whipsaw evaluates strictly against closed trades from the active session & trading mode
   const sessionClosedTrades = useMemo(() => {
@@ -4031,7 +4065,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 </div>
               </div>
 
-              <div className="grid grid-cols-5 sm:inline-flex items-center p-0.5 bg-surface/60 rounded-xl border border-border/40 text-dim gap-0.5 sm:gap-1 w-full sm:w-auto">
+              <div className="grid grid-cols-6 sm:inline-flex items-center p-0.5 bg-surface/60 rounded-xl border border-border/40 text-dim gap-0.5 sm:gap-1 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => setShowPnl(!showPnl)}
@@ -4088,6 +4122,18 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 >
                   So
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowConfigMarkers(!showConfigMarkers)}
+                  aria-pressed={showConfigMarkers}
+                  data-testid="perf-overlay-toggle-cfg"
+                  className={cn(
+                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    showConfigMarkers ? "bg-background border border-amber/50 text-amber" : "text-dim hover:text-text"
+                  )}
+                >
+                  Cfg
+                </button>
               </div>
             </div>
 
@@ -4102,6 +4148,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   showSharpe={showSharpe}
                   showSortino={showSortino}
                   startingBalance={startingBal}
+                  configChanges={showConfigMarkers ? strategyConfigOverlayMarkers : []}
                 />
               </Suspense>
             ) : (
@@ -4142,6 +4189,17 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               hitRateRatio={stratPerformance?.hitRateRatio}
               onApplyPatch={handleApplySelectivityPatch}
             />
+          )}
+
+          {strategyTrades.length > 0 && (
+            <Suspense fallback={<ChartPanelSkeleton height={215} label="Loading trade activity chart" />}>
+              <LazyTradeActivityConfigChart
+                trades={strategyTrades}
+                promotionEvents={strategyPromotionEvents}
+                strategyLabel={s?.strategy_label}
+                mode={activeTradingMode}
+              />
+            </Suspense>
           )}
         </div>
       )}

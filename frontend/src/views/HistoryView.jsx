@@ -39,6 +39,7 @@ import { History as HistoryIcon, ArrowLeftRight, TrendingUp, TrendingDown, Clock
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const SlSensitivityPanel = lazyWithRetry(() => import('../components/SlSensitivityPanel').then(m => ({ default: m.SlSensitivityPanel })))
 const AdaptiveRiskVisualizer = lazyWithRetry(() => import('../components/AdaptiveRiskVisualizer'))
+const TradeActivityConfigChart = lazyWithRetry(() => import('../components/TradeActivityConfigChart').then(m => ({ default: m.TradeActivityConfigChart })))
 
 // Zero-CLS Shimmer Skeleton Loader for analytics charts (no spinner jump)
 export const ChartSkeleton = ({ height = 180 }) => (
@@ -4131,6 +4132,16 @@ export const HistoryView = () => {
                     hitRateRatio={currentAnalytics?.rrOptimization?.hitRateRatio}
                     onApplyPatch={handleApplySelectivityPatch}
                   />
+                )}
+
+                {modeTrades.length > 0 && (
+                  <React.Suspense fallback={<ChartSkeleton height={220} />}>
+                    <TradeActivityConfigChart
+                      trades={modeTrades}
+                      promotionEvents={promotionEvents}
+                      mode={lifetimeMode}
+                    />
+                  </React.Suspense>
                 )}
           </SmoothCollapse>
         </div>

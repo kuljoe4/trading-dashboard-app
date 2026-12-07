@@ -971,7 +971,7 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
         aria-label={`${title} Header (${isScrolled ? 'Collapsed' : 'Expanded'})`}
         tabIndex={0}
         className={cn(
-          "z-40 outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset py-1 sm:py-1.5 px-2.5 sm:px-3 [overflow-anchor:none] transition-[background-color,border-color,box-shadow,border-radius] duration-200",
+          "z-40 max-w-full overflow-x-clip outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset py-1 sm:py-1.5 px-2.5 sm:px-3 [overflow-anchor:none] transition-[background-color,border-color,box-shadow,border-radius] duration-200",
           hasSplitStickyMetrics ? "mb-0" : (mobileOneRow ? "mb-1.5 md:mb-2" : "mb-1.5 lg:mb-2"),
           hasSplitStickyMetrics && !isScrolled ? "rounded-t-2xl" : "rounded-2xl",
           sticky && "sticky top-[3px] backdrop-blur-xl border-b",
@@ -982,7 +982,7 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
       >
         {/* ROW 1: Brand / Title / Navigation & Action Controls */}
         <div className={cn(
-          "flex flex-row items-center justify-between gap-1.5 sm:gap-2 relative w-full min-h-[34px] sm:min-h-[34px] sm:h-[34px] min-w-0",
+          "flex flex-row items-center justify-between gap-1.5 sm:gap-2 relative w-full max-w-full overflow-x-hidden min-h-[34px] sm:min-h-[34px] sm:h-[34px] min-w-0",
           mobileOneRow && "flex-nowrap min-h-[34px]",
           mobileOneRow && "h-[34px] sm:h-[34px]"
         )}>

@@ -6,6 +6,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { getEngineGeneration, useTradingStore } from './store/trading';
 import api, { sessionAPI, setAdminApiKey, initializeAuth } from './api/client';
 import { getSelectedEngine } from './utils/engineMode.js';
+import { syncSeoHead } from './utils/seoManager.js';
 import { useSelectedEngine } from './hooks/useSelectedEngine';
 import { useVisibility, usePageWakeup } from './hooks/useVisibility';
 import { AuthOverlay } from './components/AuthOverlay';
@@ -235,7 +236,7 @@ const App = () => {
     const toggleShortcuts = () => setShowShortcuts(prev => !prev);
     const openGuideBook = (e) => {
       const nextSection = e?.detail?.sectionId || null;
-      if (nextSection) setGuideBookSection(nextSection);
+      setGuideBookSection(nextSection);
       setShowGuideBook(true);
     };
     const toggleGuideBook = () => setShowGuideBook(prev => !prev);
@@ -294,6 +295,10 @@ const App = () => {
   }, []);
 
   const [view, setView] = useState(getViewFromHash);
+
+  useEffect(() => {
+    syncSeoHead(view);
+  }, [view]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -441,7 +446,7 @@ const App = () => {
             </Suspense>
           )}
           <GlobalToaster />
-          <div className="min-h-screen bg-background text-text font-sans selection:bg-accent selection:text-white">
+          <div className="min-h-screen max-w-full overflow-x-clip bg-background text-text font-sans selection:bg-accent selection:text-white">
             <div
               aria-hidden="true"
               className={`fixed top-0 left-0 right-0 h-[3px] z-[100] transition-colors duration-300 ${
@@ -454,7 +459,7 @@ const App = () => {
             />
             <Sidebar selected={selectedStrategy} activeRoute={view} />
             <div
-              className={`min-h-screen transition-[padding] duration-300 ease-[var(--ease-glide)] pt-[3px] ${
+              className={`min-h-screen min-w-0 max-w-full overflow-x-clip transition-[padding] duration-300 ease-[var(--ease-glide)] pt-[3px] ${
                 sidebarCollapsed ? 'lg:pl-[80px]' : 'lg:pl-[260px]'
               }`}
             >

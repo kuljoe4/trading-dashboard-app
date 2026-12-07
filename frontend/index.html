@@ -40,12 +40,168 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <title>Momentum Engine</title>
-    <meta name="description" content="Resource-lean momentum trading dashboard for Binance USDⓈ-M futures with real-time analytics, risk controls, and automated strategy monitoring." />
-    <meta property="og:title" content="Momentum Engine" />
-    <meta property="og:description" content="Resource-lean momentum trading dashboard for Binance USDⓈ-M futures with real-time analytics, risk controls, and automated strategy monitoring." />
+    <title>Momentum Engine – Binance Futures Trading &amp; Analytics</title>
+    <meta name="description" content="Automate Binance USDⓈ-M futures strategies with live conditional gauges, Multi-R analytics, dynamic stop-loss ratchets, and WebSocket risk controls." />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="application-name" content="Momentum Engine" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="LLM &amp; Answer Engine Summary" />
+
+    <!-- OpenGraph Social Card -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Momentum Engine" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content="Momentum Engine – Binance Futures Trading &amp; Analytics" />
+    <meta property="og:description" content="Automate Binance USDⓈ-M futures strategies with live conditional gauges, Multi-R analytics, dynamic stop-loss ratchets, and WebSocket risk controls." />
+    <meta property="og:image" content="/og-card.svg" />
+    <meta property="og:image:type" content="image/svg+xml" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Momentum Engine – Binance USDⓈ-M Futures Trading Terminal, Conditional Gauges &amp; Multi-R Analytics" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Momentum Engine – Binance Futures Trading &amp; Analytics" />
+    <meta name="twitter:description" content="Automate Binance USDⓈ-M futures strategies with live conditional gauges, Multi-R analytics, dynamic stop-loss ratchets, and WebSocket risk controls." />
+    <meta name="twitter:image" content="/og-card.svg" />
+    <meta name="twitter:image:alt" content="Momentum Engine – Binance USDⓈ-M Futures Trading Terminal" />
+
+    <!-- Schema.org Structured Data (SEO + AEO @graph) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "@id": "#momentum-engine-app",
+            "name": "Momentum Engine",
+            "applicationCategory": "FinanceApplication",
+            "operatingSystem": "Web, iOS, Android",
+            "description": "Resource-lean momentum trading terminal for Binance USDⓈ-M futures with live conditional signal gauges, Multi-R MFE optimization, dynamic stop-loss ratchets, and isolated Paper, Testnet, and Live risk controls.",
+            "featureList": [
+              "WebSocket-first Binance USDⓈ-M futures market & account state tracking",
+              "Live conditional signal gauges including Engulfing Max Expansion Cap, HTF Breakout Ladder, MACD PBC/Impulse sub-gates, Knife Catch dual ROC + Wick gates, and Supertrend close confirmation",
+              "Review Analysis MFE curve up to 25R with optional strategy-aware Multi-R Verdicts (Trend Runner, Dynamic R:R Ratchet Ladder, Quick Harvest)",
+              "Gapless cancel-then-replace stop-loss ratcheting with Algo Order primary and STOP_MARKET fallback",
+              "Isolated Paper, Testnet, and Live trading modes with per-mode Anti-Whipsaw lockouts",
+              "Offline printable Strategy & Operations Guide Book with worked tutorials"
+            ],
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "#momentum-engine-faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is Momentum Engine?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Momentum Engine is a WebSocket-first trading dashboard and automation engine for Binance USDⓈ-M futures. It combines real-time conditional signal gauges, risk-first position sizing, gapless stop-loss ratcheting, and MFE-based Multi-R Review Analysis across isolated Paper, Testnet, and Live modes."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How does the Engulfing Max Expansion Cap protect futures entries?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The Engulfing Max Expansion Cap (engulfing_max_expansion_pct) measures how far price has expanded beyond the engulfing trigger level. If expansion exceeds the configured percentage cap, the conditional widget marks the setup OVER CAP and blocks entry so the engine does not chase extended candles with degraded risk-to-reward."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "When should I use Multi-R Trend Runners instead of Dynamic R:R Ratchets?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Use Wide Trail or delayed breakeven locks when Review Analysis shows a fat right-tail MFE distribution (P90/P50 Tail Ratio >= 2.1x and >= 45% of MFE coming from 3R+ trades), typical of HTF Breakout and Engulfing trend strategies. Use stepped Dynamic R:R Ratchets for 1.5R-4R momentum swings and Fixed TP or tight locks for Knife Catch mean-reversion."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Are Paper, Testnet, and Live trading modes isolated?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Momentum Engine isolates sessions, closed trade history, balances, Review Analysis metrics, and Anti-Whipsaw lockouts per trading mode so paper testing never contaminates live execution or statistics."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How does Momentum Engine protect open Binance Futures positions during stop-loss updates?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Stop-losses use Binance Algo Conditional Orders as primary with explicit-quantity STOP_MARKET closePosition fallback. Ratchet updates use cancel-then-replace with rollback to the prior stop-loss if replacement fails, and position closures flatten exposure before canceling protective stops."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Where can I download the Strategy & Operations Guide Book?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The offline print-to-PDF HTML and Markdown Strategy & Operations Guide Book is downloadable directly inside the Momentum Engine Guide Book modal (shortcut G), the Sidebar, Settings, and Review Analysis, or directly at /momentum-trading-guide-book.html."
+                }
+              }
+            ]
+          },
+          {
+            "@type": "HowTo",
+            "@id": "#validate-multi-r-strategy",
+            "name": "How to Validate a Multi-R Binance Futures Strategy in Momentum Engine",
+            "description": "Four-step workflow to test a risk-bounded futures strategy in Paper mode, inspect conditional widgets, and calibrate exits using Review Analysis.",
+            "step": [
+              {
+                "@type": "HowToStep",
+                "position": 1,
+                "name": "Configure Fixed Dollar Risk in Paper Mode",
+                "text": "Select Paper mode, set fixed dollar risk per trade (risk_usdt), and configure structural stop-loss bounds (sl_min_pct and sl_max_pct)."
+              },
+              {
+                "@type": "HowToStep",
+                "position": 2,
+                "name": "Audit Live Conditional Signal Gauges",
+                "text": "Inspect live Engulfing Max Expansion Cap, HTF Breakout Ladder, MACD sub-gates, Knife Catch dual gates, and Supertrend close confirmation to confirm entries arm and block accurately."
+              },
+              {
+                "@type": "HowToStep",
+                "position": 3,
+                "name": "Gather 20–30 Closed Trades for MFE Review Analysis",
+                "text": "Open History Analytics to examine the MFE curve up to 25R, Breakeven Dynamics, Oscillation Rate, and the Optional Multi-R Verdict (Tail Ratio and >=3R Share)."
+              },
+              {
+                "@type": "HowToStep",
+                "position": 4,
+                "name": "Opt-In Exit Calibration and Graduate to Live",
+                "text": "Optionally apply the recommended Trend Runner, Ratchet Ladder, or Quick Harvest exit blueprint to a draft variant, verify results, and deploy conservative live risk."
+              }
+            ]
+          },
+          {
+            "@type": "TechArticle",
+            "@id": "#strategy-guide-book",
+            "headline": "Momentum Trading Terminal — Strategy & Operations Guide Book",
+            "description": "Offline handbook with step-by-step tutorials, worked Multi-R vs Dynamic R:R Ratchet examples, conditional widget reference, and Binance exchange safety checklists.",
+            "url": "/momentum-trading-guide-book.html",
+            "inLanguage": "en"
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
+    <noscript>
+      <main style="max-width:780px;margin:40px auto;padding:24px;font-family:system-ui,sans-serif;line-height:1.6;color:#0f172a;">
+        <h1>Momentum Engine – Binance USDⓈ-M Futures Trading &amp; Analytics</h1>
+        <p>Automate and monitor Binance USDⓈ-M futures strategies with live conditional signal gauges, Multi-R MFE optimization, gapless dynamic stop-loss ratchets, and isolated Paper, Testnet, and Live trading modes.</p>
+        <h2>Documentation &amp; Resources</h2>
+        <ul>
+          <li><a href="/momentum-trading-guide-book.html">Download Strategy &amp; Operations Guide Book (HTML / Print to PDF)</a></li>
+          <li><a href="/llms.txt">View llms.txt (Answer Engine Summary)</a></li>
+          <li><a href="/sitemap.xml">View XML Sitemap</a></li>
+        </ul>
+      </main>
+    </noscript>
     <div id="root">
       <div
         id="boot-shell"

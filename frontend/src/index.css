@@ -80,11 +80,13 @@ html[data-low-glare="true"] .animate-pulse {
 @layer base {
   html {
     scrollbar-gutter: stable;
+    overflow-x: clip;
   }
 
   body {
     @apply bg-background text-text font-sans antialiased selection:bg-accent/30 selection:text-white;
     background-color: var(--color-background);
+    overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
     letter-spacing: -0.01em;
   }

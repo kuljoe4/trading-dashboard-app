@@ -1,0 +1,42 @@
+# Momentum Engine — Search & Answer Engine Crawler Policy
+# Welcomes search indexers and AI answer-engine bots on public app & guide book pages
+# while keeping private trading session, credential, and monitoring endpoints disallowed.
+
+User-agent: *
+Allow: /
+Allow: /llms.txt
+Allow: /sitemap.xml
+Allow: /og-card.svg
+Allow: /momentum-trading-guide-book.html
+Disallow: /api/
+Disallow: /auth/
+Disallow: /session/
+Disallow: /settings/
+Disallow: /monitoring/
+Disallow: /presets/
+Disallow: /internal/
+Disallow: /docs/
+Disallow: /healthz
+
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+Sitemap: /sitemap.xml

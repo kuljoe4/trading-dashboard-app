@@ -8,8 +8,9 @@ import {
   buildGuideBookHtml,
   buildGuideBookMarkdown,
 } from '../utils/guideBookContent.js';
+import { resolveRouteSeoMeta } from '../utils/seoManager.js';
 
-test('Optional Multi-R Verdict & Downloadable Guide Book suite', async (t) => {
+test('Optional Multi-R Verdict, Guide Book, Internal SEO Isolation & Overflow Guards suite', async (t) => {
   await t.test('resolveMultiRVerdict returns backend verdict directly and handles insufficient data', () => {
     assert.strictEqual(resolveMultiRVerdict(null), null);
     assert.strictEqual(resolveMultiRVerdict({ status: 'INSUFFICIENT_DATA', sampleSize: 2, curve: [] }), null);
@@ -69,7 +70,7 @@ test('Optional Multi-R Verdict & Downloadable Guide Book suite', async (t) => {
     assert.strictEqual(harvestFallback.confidence, 'PRELIMINARY');
   });
 
-  await t.test('Guide Book content, HTML/Markdown generators, and static downloadable file stay complete and synced', () => {
+  await t.test('Strategy Guide Book content, HTML/Markdown generators, and static downloadable file stay complete and synced', () => {
     assert.ok(GUIDE_BOOK_CHAPTERS.length >= 6);
     const html = buildGuideBookHtml();
     const md = buildGuideBookMarkdown();
@@ -89,7 +90,7 @@ test('Optional Multi-R Verdict & Downloadable Guide Book suite', async (t) => {
     assert.strictEqual(staticHtml, html, 'Static downloadable guide book must match buildGuideBookHtml() output');
   });
 
-  await t.test('UI components wire MultiRVerdictCard, GuideBookModal, and direct download links cleanly', () => {
+  await t.test('Public UI wires MultiRVerdictCard and Strategy GuideBookModal without exposing internal SEO/AEO playbook', () => {
     const historySrc = fs.readFileSync(new URL('../views/HistoryView.jsx', import.meta.url), 'utf-8');
     assert.ok(historySrc.includes('MultiRVerdictCard'), 'HistoryView must render MultiRVerdictCard');
     assert.ok(historySrc.includes('open-guide-book'), 'HistoryView must dispatch open-guide-book');
@@ -105,10 +106,98 @@ test('Optional Multi-R Verdict & Downloadable Guide Book suite', async (t) => {
     const settingsSrc = fs.readFileSync(new URL('../views/SettingsView.jsx', import.meta.url), 'utf-8');
     assert.ok(settingsSrc.includes('data-testid="settings-guide-book-btn"'));
     assert.ok(settingsSrc.includes('data-testid="settings-guide-download-link"'));
+    assert.ok(!settingsSrc.includes('settings-seo-growth-section'), 'Internal SEO/AEO section must NOT be rendered in public SettingsView');
+    assert.ok(!settingsSrc.includes('momentum-seo-aeo-content-guide-book.html'), 'Internal SEO playbook link must NOT appear in public SettingsView');
 
     const modalSrc = fs.readFileSync(new URL('../components/GuideBookModal.jsx', import.meta.url), 'utf-8');
     assert.ok(modalSrc.includes('Dialog.Title') && modalSrc.includes('Dialog.Description'), 'GuideBookModal must satisfy Radix Dialog a11y');
     assert.ok(modalSrc.includes('data-testid="guide-book-download-html"'));
     assert.ok(modalSrc.includes('data-testid="guide-book-download-md"'));
+    assert.ok(!modalSrc.includes('seoGuideBookContent'), 'GuideBookModal must NOT bundle internal SEO/AEO playbook');
+  });
+
+  await t.test('Public SEO/AEO discovery assets stay valid while internal SEO/AEO playbook stays strictly private in docs/internal', () => {
+    const indexHtml = fs.readFileSync(new URL('../../index.html', import.meta.url), 'utf-8');
+    assert.ok(indexHtml.includes('property="og:type" content="website"'));
+    assert.ok(indexHtml.includes('property="og:image" content="/og-card.svg"'));
+    assert.ok(indexHtml.includes('name="twitter:card" content="summary_large_image"'));
+    assert.ok(indexHtml.includes('application/ld+json'));
+    assert.ok(indexHtml.includes('"@type": "WebApplication"'));
+    assert.ok(indexHtml.includes('"@type": "FAQPage"'));
+    assert.ok(indexHtml.includes('"@type": "HowTo"'));
+    assert.ok(indexHtml.includes('href="/llms.txt"'));
+    assert.ok(!indexHtml.includes('momentum-seo-aeo-content-guide-book.html'), 'index.html must NOT link internal SEO playbook');
+
+    // Validate JSON-LD block parses cleanly as strict JSON
+    const jsonLdMatch = indexHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    assert.ok(jsonLdMatch, 'index.html must contain parseable JSON-LD block');
+    const parsedLd = JSON.parse(jsonLdMatch[1]);
+    assert.ok(Array.isArray(parsedLd['@graph']) && parsedLd['@graph'].length >= 4);
+
+    // Verify public SEO/AEO discovery files have ZERO internal playbook leakage
+    const robotsTxt = fs.readFileSync(new URL('../../public/robots.txt', import.meta.url), 'utf-8');
+    assert.ok(robotsTxt.includes('PerplexityBot') && robotsTxt.includes('OAI-SearchBot') && robotsTxt.includes('Sitemap: /sitemap.xml'));
+    assert.ok(robotsTxt.includes('Disallow: /internal/') && robotsTxt.includes('Disallow: /docs/'));
+    assert.ok(!robotsTxt.includes('momentum-seo-aeo-content-guide-book.html'));
+
+    const sitemapXml = fs.readFileSync(new URL('../../public/sitemap.xml', import.meta.url), 'utf-8');
+    assert.ok(sitemapXml.includes('/momentum-trading-guide-book.html') && sitemapXml.includes('/llms.txt'));
+    assert.ok(!sitemapXml.includes('momentum-seo-aeo-content-guide-book.html'));
+
+    const llmsTxt = fs.readFileSync(new URL('../../public/llms.txt', import.meta.url), 'utf-8');
+    assert.ok(llmsTxt.includes('# Momentum Engine') && llmsTxt.includes('Engulfing Max Expansion Cap'));
+    assert.ok(!llmsTxt.includes('momentum-seo-aeo-content-guide-book.html'));
+
+    const ogCard = fs.readFileSync(new URL('../../public/og-card.svg', import.meta.url), 'utf-8');
+    assert.ok(ogCard.includes('viewBox="0 0 1200 630"'));
+
+    // Verify internal playbook is NOT in frontend/public or frontend/src, and IS stored in docs/internal
+    assert.ok(!fs.existsSync(new URL('../../public/momentum-seo-aeo-content-guide-book.html', import.meta.url)), 'Internal SEO playbook must NOT exist in frontend/public');
+    assert.ok(!fs.existsSync(new URL('../utils/seoGuideBookContent.js', import.meta.url)), 'Internal SEO playbook must NOT be bundled in frontend/src');
+
+    const internalHtmlPath = new URL('../../../docs/internal/momentum-seo-aeo-content-guide-book.html', import.meta.url);
+    const internalMdPath = new URL('../../../docs/internal/SEO_AEO_CONTENT_GUIDE_BOOK.md', import.meta.url);
+    assert.ok(fs.existsSync(internalHtmlPath), 'Internal HTML playbook must exist in docs/internal');
+    assert.ok(fs.existsSync(internalMdPath), 'Internal Markdown playbook must exist in docs/internal');
+    const internalHtml = fs.readFileSync(internalHtmlPath, 'utf-8');
+    assert.ok(internalHtml.startsWith('<!DOCTYPE html>') && internalHtml.includes('@media print') && internalHtml.includes('INTERNAL ONLY'));
+
+    // Verify dynamic route SEO resolver
+    const historyMeta = resolveRouteSeoMeta('history');
+    assert.ok(historyMeta.title.includes('Review Analysis'));
+    const stratMeta = resolveRouteSeoMeta('strategy/Breakout%2015m');
+    assert.ok(stratMeta.title.includes('Breakout 15m'));
+  });
+
+  await t.test('Responsive mobile, tablet, and desktop overflow guards are enforced across shell, headers, modals, and cards', () => {
+    const indexCss = fs.readFileSync(new URL('../index.css', import.meta.url), 'utf-8');
+    assert.ok(indexCss.includes('overflow-x: clip;'), 'Global CSS must enforce overflow-x: clip without breaking sticky headers');
+
+    const mainSrc = fs.readFileSync(new URL('../main.jsx', import.meta.url), 'utf-8');
+    assert.ok(mainSrc.includes('overflow-x-clip') && mainSrc.includes('max-w-full'), 'App root shell must guard against horizontal overflow');
+
+    const primitivesSrc = fs.readFileSync(new URL('../components/ui/primitives.jsx', import.meta.url), 'utf-8');
+    assert.ok(primitivesSrc.includes('z-40 max-w-full overflow-x-clip'), 'ViewHeader must clip horizontal overflow');
+
+    const modalSrc = fs.readFileSync(new URL('../components/GuideBookModal.jsx', import.meta.url), 'utf-8');
+    assert.ok(modalSrc.includes('max-h-[calc(100dvh-16px)]') && modalSrc.includes('overflow-x-hidden break-words'), 'GuideBookModal must fit mobile dvh and wrap long text');
+
+    const verdictSrc = fs.readFileSync(new URL('../components/MultiRVerdictCard.jsx', import.meta.url), 'utf-8');
+    assert.ok(verdictSrc.includes('overflow-hidden max-w-full min-w-0'), 'MultiRVerdictCard must contain overflow on narrow viewports');
+
+    const gaugeSrc = fs.readFileSync(new URL('../components/ui/CandidateConditionsGauge.jsx', import.meta.url), 'utf-8');
+    assert.ok(gaugeSrc.includes('grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2 text-[8.5px] font-mono tabular-nums min-w-0 overflow-hidden'), 'KnifeCatchStrip must stack cleanly on narrow mobile cards');
+
+    for (const relView of [
+      '../views/DashboardView.jsx',
+      '../views/TradesView.jsx',
+      '../views/HistoryView.jsx',
+      '../views/SettingsView.jsx',
+      '../views/StrategyDetailView.jsx',
+      '../views/TradeDetailView.jsx',
+    ]) {
+      const src = fs.readFileSync(new URL(relView, import.meta.url), 'utf-8');
+      assert.ok(src.includes('overflow-x-clip'), `${relView} root container must guard against horizontal overflow`);
+    }
   });
 });

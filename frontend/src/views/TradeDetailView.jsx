@@ -111,7 +111,7 @@ const TradeDetailView = ({ tradeId }) => {
   const isVariant = trade && config && trade.strategy_label !== config.strategy_label;
 
   return (
-    <div className="max-w-[1200px] mx-auto px-4 pt-4 md:px-8 md:pt-8 pb-36 sm:pb-36 md:pb-36 lg:pb-16">
+    <div className="max-w-[1200px] w-full min-w-0 overflow-x-clip mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-8 md:pt-8 pb-36 sm:pb-36 md:pb-36 lg:pb-16">
       <ViewHeader
         title={trade.symbol}
         subTitle={`${trade.strategy_label} · ${duration}`}

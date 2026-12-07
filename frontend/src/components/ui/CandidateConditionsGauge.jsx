@@ -1422,20 +1422,20 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
       : 'bg-green';
 
   return (
-    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1.5 text-[9.5px] font-mono tabular-nums" data-testid="engulfing-pattern-strip">
+    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1.5 text-[9.5px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="engulfing-pattern-strip">
       <div className="flex items-center justify-between gap-2 min-w-0">
         <span className="text-dim truncate">{bullish ? 'Bullish' : 'Bearish'} · {String(pattern.mode).replace(/_/g, ' ')}</span>
         <span className={cn('font-black tracking-wider shrink-0', stateClass)}>{stateLabel}</span>
       </div>
-      <div className="flex items-center gap-1 h-7" aria-label={`${pattern.streakFound} of ${pattern.streakRequired} reversal candles found`}>
+      <div className="flex items-center gap-1 h-7 min-w-0 overflow-hidden" aria-label={`${pattern.streakFound} of ${pattern.streakRequired} reversal candles found`}>
         {Array.from({ length: shownStreak }).map((_, idx) => (
-          <span key={idx} className={cn('relative w-3 h-5 rounded-sm border', idx < pattern.streakFound ? (bullish ? 'border-red/70 bg-red/30' : 'border-green/70 bg-green/30') : 'border-border/50 bg-surface/40')}>
+          <span key={idx} className={cn('relative w-3 h-5 rounded-sm border shrink-0', idx < pattern.streakFound ? (bullish ? 'border-red/70 bg-red/30' : 'border-green/70 bg-green/30') : 'border-border/50 bg-surface/40')}>
             <span className="absolute left-1/2 -translate-x-1/2 -top-1 -bottom-1 w-px bg-current opacity-50" />
           </span>
         ))}
-        <span className="text-dim px-0.5">→</span>
+        <span className="text-dim px-0.5 shrink-0">→</span>
         <span className={cn(
-          'relative w-4 h-6 rounded-sm border-2',
+          'relative w-4 h-6 rounded-sm border-2 shrink-0',
           isOverCap
             ? 'border-purple-400 bg-purple-400/25'
             : pattern.fired
@@ -1447,7 +1447,7 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
         {pattern.volumeConfirm && (
           <span
             className={cn(
-              'ml-auto text-[8.5px] font-bold whitespace-nowrap',
+              'ml-auto text-[8.5px] font-bold whitespace-nowrap shrink-0',
               pattern.volumePassed === true ? 'text-green' : pattern.volumePassed === false ? 'text-red' : 'text-dim'
             )}
             title="Engulfing Volume Confirmation"
@@ -1460,7 +1460,7 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
       {/* Max Expansion Cap Visualization */}
       {hasCap ? (
         <div
-          className="flex flex-col gap-1 border-t border-border/25 pt-1 text-[8.5px]"
+          className="flex flex-col gap-1 border-t border-border/25 pt-1 text-[8.5px] min-w-0"
           data-testid="engulfing-expansion-cap"
           title={
             pattern.expansionCapPrice
@@ -1483,13 +1483,13 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
           </div>
         </div>
       ) : expVal > 0 && (
-        <div className="flex items-center justify-between gap-2 border-t border-border/25 pt-1 text-[8.5px] text-dim" data-testid="engulfing-expansion-cap">
-          <span>Expansion</span>
-          <span className="font-semibold text-text/80">+{expVal.toFixed(2)}% · Cap Off</span>
+        <div className="flex items-center justify-between gap-2 border-t border-border/25 pt-1 text-[8.5px] text-dim min-w-0" data-testid="engulfing-expansion-cap">
+          <span className="shrink-0">Expansion</span>
+          <span className="font-semibold text-text/80 truncate">+{expVal.toFixed(2)}% · Cap Off</span>
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2 text-dim text-[9px]">
+      <div className="flex items-center justify-between gap-2 text-dim text-[9px] min-w-0">
         <span className="truncate">{pattern.streakFound}/{pattern.streakRequired} streak · {pattern.sequential ? 'Adjacent' : `W${pattern.lookback}`}</span>
         <span className="shrink-0">{pattern.closeOnly ? 'Closed bar' : 'Live bar'}</span>
       </div>
@@ -1510,7 +1510,7 @@ export const MacdDivConvStrip = React.memo(function MacdDivConvStrip({ divConv }
         : 'text-dim';
   const barClass = divConv.rejected ? 'bg-purple-400' : divConv.passed ? 'bg-green' : 'bg-accent';
   return (
-    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums" data-testid="macd-divconv-strip">
+    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="macd-divconv-strip">
       <div className="flex items-center justify-between gap-2 min-w-0">
         <span className="text-dim truncate">
           {divConv.typeLabel}
@@ -1536,11 +1536,11 @@ export const KnifeCatchStrip = React.memo(function KnifeCatchStrip({ knifeCatch 
   const rocFrac = Math.max(0, Math.min(1, (knifeCatch.rocPctOfTarget || 0) / 100));
   const wickFrac = Math.max(0, Math.min(1, (knifeCatch.wickPctOfTarget || 0) / 100));
   return (
-    <div className="border-t border-border/30 pt-1.5 grid grid-cols-2 gap-2 text-[8.5px] font-mono tabular-nums" data-testid="knife-catch-strip">
+    <div className="border-t border-border/30 pt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2 text-[8.5px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="knife-catch-strip">
       <div className="flex flex-col gap-1 min-w-0">
-        <div className="flex items-center justify-between gap-1">
-          <span className="text-dim">ROC</span>
-          <span className={cn('font-bold', knifeCatch.rocPassed ? 'text-green' : 'text-dim')}>
+        <div className="flex items-center justify-between gap-1 min-w-0">
+          <span className="text-dim shrink-0">ROC</span>
+          <span className={cn('font-bold truncate', knifeCatch.rocPassed ? 'text-green' : 'text-dim')}>
             {knifeCatch.roc !== null ? `${knifeCatch.roc.toFixed(1)}%` : '—'}/{knifeCatch.rocThreshold}% {knifeCatch.rocPassed ? '✓' : '✕'}
           </span>
         </div>
@@ -1552,9 +1552,9 @@ export const KnifeCatchStrip = React.memo(function KnifeCatchStrip({ knifeCatch 
         </div>
       </div>
       <div className="flex flex-col gap-1 min-w-0">
-        <div className="flex items-center justify-between gap-1">
-          <span className="text-dim">Wick</span>
-          <span className={cn('font-bold', knifeCatch.wickPassed ? 'text-green' : 'text-amber')}>
+        <div className="flex items-center justify-between gap-1 min-w-0">
+          <span className="text-dim shrink-0">Wick</span>
+          <span className={cn('font-bold truncate', knifeCatch.wickPassed ? 'text-green' : 'text-amber')}>
             {knifeCatch.wickPct !== null ? `${knifeCatch.wickPct.toFixed(0)}%` : '—'}/{knifeCatch.wickThreshold}% {knifeCatch.wickPassed ? '✓' : '✕'}
           </span>
         </div>
@@ -1575,8 +1575,8 @@ export const SupertrendStatusStrip = React.memo(function SupertrendStatusStrip({
   const dirLabel = supertrendMeta.direction === 'up' ? 'BULLISH' : supertrendMeta.direction === 'down' ? 'BEARISH' : 'WARMING';
   const dirTone = supertrendMeta.direction === 'up' ? 'text-green' : supertrendMeta.direction === 'down' ? 'text-red' : 'text-dim';
   return (
-    <div className="border-t border-border/30 pt-1.5 flex items-center justify-between gap-2 text-[9px] font-mono tabular-nums" data-testid="supertrend-status-strip">
-      <span className="text-dim truncate">
+    <div className="border-t border-border/30 pt-1.5 flex items-center justify-between gap-2 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="supertrend-status-strip">
+      <span className="text-dim truncate min-w-0">
         {supertrendMeta.mode === 'crossover' ? 'Crossover' : 'Trend'} · <strong className={dirTone}>{dirLabel}</strong>
       </span>
       <span className={cn('font-bold shrink-0 inline-flex items-center gap-1', supertrendMeta.waitClose ? 'text-accent' : supertrendMeta.staleCross ? 'text-amber' : supertrendMeta.fired ? 'text-green' : 'text-dim')}>
@@ -1600,8 +1600,8 @@ export const SupertrendStatusStrip = React.memo(function SupertrendStatusStrip({
 export const TriggerCandleStrip = React.memo(function TriggerCandleStrip({ triggerCandle }) {
   if (!triggerCandle) return null;
   return (
-    <div className="border-t border-border/30 pt-1.5 flex items-center justify-between gap-2 text-[9px] font-mono tabular-nums text-dim" data-testid="trigger-candle-strip">
-      <span className="truncate">
+    <div className="border-t border-border/30 pt-1.5 flex items-center justify-between gap-2 text-[9px] font-mono tabular-nums text-dim min-w-0 overflow-hidden" data-testid="trigger-candle-strip">
+      <span className="truncate min-w-0">
         Trigger {triggerCandle.boundarySide} · {triggerCandle.evalMode} ±{triggerCandle.n}
         {triggerCandle.bufferPct > 0 ? ` (${triggerCandle.bufferPct}% buf)` : ''}
       </span>

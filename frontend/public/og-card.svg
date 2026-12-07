@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Momentum Engine – Binance USDⓈ-M Futures Trading & Analytics">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#080b12" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#5b6fff" />
+      <stop offset="100%" stop-color="#22c55e" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)" />
+  <rect x="0" y="0" width="1200" height="6" fill="url(#accentBar)" />
+
+  <!-- Subtle architectural grid lines -->
+  <g stroke="#1e293b" stroke-width="1" opacity="0.5">
+    <line x1="80" y1="140" x2="1120" y2="140" />
+    <line x1="80" y1="510" x2="1120" y2="510" />
+    <line x1="760" y1="140" x2="760" y2="510" />
+  </g>
+
+  <!-- Brand Mark -->
+  <rect x="80" y="64" width="44" height="44" rx="10" fill="#5b6fff" />
+  <path d="M93 93 L100 81 L106 88 L113 76" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+  <text x="140" y="95" fill="#f8fafc" font-family="Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="24" font-weight="800" letter-spacing="0.04em">MOMENTUM ENGINE</text>
+
+  <!-- Main Editorial Headline -->
+  <text x="80" y="232" fill="#f8fafc" font-family="Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="52" font-weight="800" letter-spacing="-0.02em">Binance Futures</text>
+  <text x="80" y="294" fill="#f8fafc" font-family="Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="52" font-weight="800" letter-spacing="-0.02em">Strategy &amp; Multi-R</text>
+  <text x="80" y="356" fill="#5b6fff" font-family="Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="52" font-weight="800" letter-spacing="-0.02em">Analytics Terminal</text>
+
+  <!-- Concise Subheadline -->
+  <text x="80" y="418" fill="#94a3b8" font-family="Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="22" font-weight="500">Live Conditional Gauges · Dynamic R:R Ratchets · WebSocket Risk Controls</text>
+
+  <!-- Right Panel: Clean Minimal MFE Curve Graphic -->
+  <g transform="translate(800, 185)">
+    <text x="0" y="18" fill="#94a3b8" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14" font-weight="600">MFE MULTI-R SWEEP (UP TO 25R)</text>
+    <rect x="0" y="38" width="320" height="220" rx="14" fill="#0d121f" stroke="#1e293b" stroke-width="1.5" />
+    <!-- Curve path -->
+    <path d="M24 220 C85 205, 115 110, 170 118 C215 124, 245 78, 296 66" fill="none" stroke="#5b6fff" stroke-width="3.5" stroke-linecap="round" />
+    <path d="M24 220 C85 205, 115 110, 170 118 C215 124, 245 78, 296 66 L296 232 L24 232 Z" fill="#5b6fff" opacity="0.12" />
+    <!-- Milestone dots -->
+    <circle cx="115" cy="148" r="5" fill="#f59e0b" />
+    <circle cx="170" cy="118" r="6" fill="#5b6fff" />
+    <circle cx="296" cy="66" r="6" fill="#22c55e" />
+    <text x="24" y="246" fill="#64748b" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12">1R</text>
+    <text x="155" y="246" fill="#94a3b8" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12">3R</text>
+    <text x="276" y="246" fill="#22c55e" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12">10R+</text>
+    <text x="0" y="294" fill="#22c55e" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14" font-weight="700">PAPER · TESTNET · LIVE ISOLATED</text>
+  </g>
+
+  <!-- Footer Metadata -->
+  <text x="80" y="562" fill="#64748b" font-family="JetBrains Mono, ui-monospace, monospace" font-size="16" font-weight="500">USDⓈ-M Futures  ·  Engulfing Max Cap  ·  Optional Multi-R Verdict  ·  Offline Guide Books</text>
+</svg>

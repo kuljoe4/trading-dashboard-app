@@ -1,0 +1,28 @@
+# Momentum Engine
+
+> Resource-lean, WebSocket-first trading dashboard and strategy automation engine for Binance USDⓈ-M futures featuring live conditional signal gauges, Multi-R MFE review analytics, dynamic stop-loss ratcheting, and isolated Paper, Testnet, and Live modes.
+
+## Core Capabilities
+
+- **WebSocket-First Execution & State**: Establishes account baseline once at startup and tracks live positions and fills via Binance User Data Streams with zero REST polling fallbacks to protect IP reputation.
+- **Live Conditional Signal Gauges**: Visualizes real-time signal proximity and sub-gates including:
+  - **Engulfing Max Expansion Cap (`engulfing_max_expansion_pct`)**: Tracks candle expansion beyond the engulfing trigger level, volume confirmation (`Vol ✓ / ✕`), and blocks overextended setups with an explicit `OVER CAP` status.
+  - **HTF Breakout Ladder**: 1:1 proportional price ladder displaying Entry/Live price, Breakout Level, Structural Stop-Loss, and Max Cap (or `Cap Off`).
+  - **MACD PBC / Impulse & Divergence/Convergence**: Renders live histogram bars, 2-column PBC/Impulse sub-gates (`Trend EMA`, `Pullback`, `Slope`, `Window`, `Strict Expansion`), and pattern freshness (`barsAgo`).
+  - **Knife Catch Dual Gate**: Tracks independent `ROC %` and `Wick %` thresholds so entries never appear 100% ready while the wick rejection gate is pending.
+  - **Supertrend & Trigger Candle Exit**: Distinguishes `WAIT CLOSE` intra-bar flips from confirmed closed candles, flags `STALE` crossovers, and exposes `Lock SL` vs `Close` exit actions with confirmation delays.
+- **Review Analysis & Optional Multi-R Verdict**: Sweeps historical MFE (`max_rr_achieved`) up to 25R and computes strategy-specific opt-in recommendations (**Trend Runner · Wide Trail**, **Dynamic R:R Ratchet Ladder**, or **Quick Harvest · Fixed TP**) from `Tail Ratio (P90 / P50)`, `>=3R Runner Share`, `Oscillation Rate`, and strategy archetype.
+- **Capital Protection & Exchange Safety**: Uses Binance Algo Conditional Orders as primary stop-loss protection with explicit-quantity `STOP_MARKET` fallback, cancel-then-replace ratcheting with rollback, close-before-cancel protection, 3× risk ceiling on `auto_scale_min_notional`, and isolated per-mode Anti-Whipsaw lockouts.
+
+## Offline Documentation
+
+- [Strategy & Operations Guide Book](/momentum-trading-guide-book.html): Complete 6-chapter offline reference with worked numeric tutorials comparing Multi-R Trend Runners vs. Dynamic R:R Ratchets vs. Knife Catch Quick Harvest, conditional widget guide, and live exchange safety checklists.
+
+## Canonical Q&A (Answer Engine Reference)
+
+- **Q: What is the Engulfing Max Expansion Cap?**
+  A: It limits how far price can expand past an engulfing trigger before entry. Exceeding `engulfing_max_expansion_pct` flips the widget to `OVER CAP` and rejects the trade to prevent chasing extended candles.
+- **Q: When do Multi-R Trend Runners outperform Dynamic R:R Ratchets?**
+  A: When closed-trade MFE exhibits a fat right tail (P90/P50 Tail Ratio >= 2.1x and >= 45% of MFE from >= 3R trades). Delaying breakeven past initial pullback noise avoids clipping 5R–15R+ trend extensions.
+- **Q: Are Paper and Live modes isolated?**
+  A: Yes. Balances, trade histories, Review Analysis metrics, and Anti-Whipsaw lockouts are strictly isolated per mode.

@@ -378,7 +378,7 @@ export function SettingsView() {
 
   return (
     <div className={cn(
-      "max-w-[1160px] mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6 transition-[padding] duration-300 ease-[var(--ease-glide)]",
+      "max-w-[1160px] w-full min-w-0 overflow-x-clip mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6 transition-[padding] duration-300 ease-[var(--ease-glide)]",
       healthEnabled ? "pb-48 sm:pb-48 md:pb-48 lg:pb-16" : "pb-36 sm:pb-36 md:pb-36 lg:pb-16"
     )}>
         <ViewHeader
@@ -390,14 +390,14 @@ export function SettingsView() {
           hideMetrics
           mobileOneRow
         >
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <Tooltip content="Open Strategy Guide Book [G]">
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
                 aria-label="Open Strategy Guide Book"
                 data-testid="settings-guide-book-btn"
-                className="h-8 px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-text inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-text inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
               >
                 <BookOpen size={14} className="text-accent shrink-0" />
                 <span className="hidden sm:inline">Guide</span>
@@ -409,7 +409,7 @@ export function SettingsView() {
                 download="Momentum-Trading-Guide-Book.html"
                 aria-label="Download Guide Book"
                 data-testid="settings-guide-download-link"
-                className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-accent inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                className="hidden sm:inline-flex h-8 w-8 md:w-auto md:px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-accent items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
               >
                 <Download size={14} className="shrink-0" />
                 <span className="hidden md:inline">Download</span>
@@ -418,19 +418,20 @@ export function SettingsView() {
             <button
               type="button"
               onClick={handleToggleExpandAll}
-              className="h-8 px-2.5 sm:px-3 rounded-lg bg-surface border border-border/70 hover:border-border-hover text-[10px] font-bold uppercase tracking-wider text-dim hover:text-text transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+              className="h-8 px-2 sm:px-3 rounded-lg bg-surface border border-border/70 hover:border-border-hover text-[10px] font-bold uppercase tracking-wider text-dim hover:text-text transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
             >
-              {allVisibleExpanded ? 'Collapse All' : 'Expand All'}
+              <span className="sm:hidden">{allVisibleExpanded ? 'Collapse' : 'Expand'}</span>
+              <span className="hidden sm:inline">{allVisibleExpanded ? 'Collapse All' : 'Expand All'}</span>
             </button>
           </div>
         </ViewHeader>
 
         {/* System Overview KPI Strip (matches Dashboard & StrategyDetail grid grammar) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-2.5 mb-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-2.5 mb-3 min-w-0">
           <button
             type="button"
             onClick={() => jumpToSection('startup_checklist')}
-            className="text-left h-full rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           >
             <StatCard
               compact
@@ -446,7 +447,7 @@ export function SettingsView() {
           <button
             type="button"
             onClick={() => jumpToSection('exchange_live')}
-            className="text-left h-full rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           >
             <StatCard
               compact
@@ -461,7 +462,7 @@ export function SettingsView() {
           <button
             type="button"
             onClick={() => jumpToSection('performance')}
-            className="text-left h-full rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           >
             <StatCard
               compact
@@ -475,7 +476,7 @@ export function SettingsView() {
           <button
             type="button"
             onClick={() => jumpToSection('theme')}
-            className="text-left h-full rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           >
             <StatCard
               compact

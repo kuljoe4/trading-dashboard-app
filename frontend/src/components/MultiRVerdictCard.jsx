@@ -78,15 +78,15 @@ export const MultiRVerdictCard = React.memo(function MultiRVerdictCard({
     <section
       data-testid="multi-r-verdict-card"
       aria-label="Optional strategy-aware Multi-R recommendation"
-      className="bg-surface border border-border rounded-2xl p-4 sm:p-5 shadow-sm"
+      className="bg-surface border border-border rounded-2xl p-3.5 sm:p-5 shadow-sm overflow-hidden max-w-full min-w-0"
     >
       {/* Header Row: clean single-elevation layout, unboxed metadata with typographic separators */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0">
+      <div className="flex items-start justify-between gap-2.5 sm:gap-3 min-w-0">
+        <div className="flex items-start gap-2.5 sm:gap-3 min-w-0 flex-1">
           <div className={cn('w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 mt-0.5', meta.iconBg)}>
             <ProfileIcon size={17} />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-dim font-medium">
               <span className="font-semibold text-text/80">Optional Recommendation</span>
               <span aria-hidden="true">·</span>
@@ -96,7 +96,7 @@ export const MultiRVerdictCard = React.memo(function MultiRVerdictCard({
                 {confidenceText}
               </span>
             </div>
-            <h4 className="text-sm sm:text-base font-bold text-text tracking-tight mt-0.5">
+            <h4 className="text-sm sm:text-base font-bold text-text tracking-tight mt-0.5 break-words">
               {verdict.label}
             </h4>
           </div>
@@ -115,55 +115,55 @@ export const MultiRVerdictCard = React.memo(function MultiRVerdictCard({
       </div>
 
       {/* Data-backed explanation */}
-      <p className="mt-2.5 text-xs sm:text-[13px] text-text/90 leading-relaxed">
+      <p className="mt-2.5 text-xs sm:text-[13px] text-text/90 leading-relaxed break-words">
         {verdict.summary}{' '}
         <span className="text-dim">{verdict.rationale}</span>
       </p>
 
       {/* Hairline-separated tabular metrics + proposed optional draft patch */}
-      <div className="mt-3.5 pt-3.5 border-t border-border/50 grid grid-cols-1 md:grid-cols-12 gap-3.5 items-center">
-        <div className="md:col-span-5 grid grid-cols-3 gap-2 font-mono tabular-nums">
+      <div className="mt-3.5 pt-3.5 border-t border-border/50 grid grid-cols-1 md:grid-cols-12 gap-3.5 items-center min-w-0">
+        <div className="md:col-span-5 grid grid-cols-3 gap-2 font-mono tabular-nums min-w-0">
           <Tooltip content="Ratio of P90 MFE to Median (P50) MFE. Values >= 2.1x indicate a fat right tail where big trend runners drive expectancy.">
-            <div className="cursor-help">
-              <span className="block font-sans text-[10.5px] text-dim font-medium">Tail Ratio</span>
-              <span className={cn('text-sm font-bold', Number(metrics.tailRatio) >= 2.1 ? 'text-green' : 'text-text')}>
+            <div className="cursor-help min-w-0">
+              <span className="block font-sans text-[10px] sm:text-[10.5px] text-dim font-medium truncate">Tail Ratio</span>
+              <span className={cn('block text-xs sm:text-sm font-bold truncate', Number(metrics.tailRatio) >= 2.1 ? 'text-green' : 'text-text')}>
                 {Number(metrics.tailRatio || 0).toFixed(1)}x
               </span>
             </div>
           </Tooltip>
           <Tooltip content="90th percentile vs 50th percentile (median) Maximum Favorable Excursion across closed trades.">
-            <div className="cursor-help">
-              <span className="block font-sans text-[10.5px] text-dim font-medium">P90 / P50</span>
-              <span className="text-sm font-bold text-text">
+            <div className="cursor-help min-w-0">
+              <span className="block font-sans text-[10px] sm:text-[10.5px] text-dim font-medium truncate">P90 / P50</span>
+              <span className="block text-xs sm:text-sm font-bold text-text truncate">
                 {Number(metrics.p90Mfe || 0).toFixed(1)}R / {Number(metrics.medianMfe || 0).toFixed(1)}R
               </span>
             </div>
           </Tooltip>
           <Tooltip content="Percentage of total positive MFE contributed by trades reaching 3R or higher.">
-            <div className="cursor-help">
-              <span className="block font-sans text-[10.5px] text-dim font-medium">≥3R Share</span>
-              <span className={cn('text-sm font-bold', Number(metrics.outlierSharePct) >= 45 ? 'text-green' : 'text-accent')}>
+            <div className="cursor-help min-w-0">
+              <span className="block font-sans text-[10px] sm:text-[10.5px] text-dim font-medium truncate">≥3R Share</span>
+              <span className={cn('block text-xs sm:text-sm font-bold truncate', Number(metrics.outlierSharePct) >= 45 ? 'text-green' : 'text-accent')}>
                 {Number(metrics.outlierSharePct || 0).toFixed(0)}%
               </span>
             </div>
           </Tooltip>
         </div>
 
-        <div className="md:col-span-7 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 md:pl-3 md:border-l md:border-border/40">
-          <div className="min-w-0">
+        <div className="md:col-span-7 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 md:pl-3 md:border-l md:border-border/40 min-w-0">
+          <div className="min-w-0 flex-1">
             <span className="block text-[10.5px] text-dim font-medium">Optional draft config suggestion</span>
-            <span className="block text-xs font-mono tabular-nums text-text font-semibold truncate" title={verdict.patchSummary}>
+            <span className="block text-xs font-mono tabular-nums text-text font-semibold break-words sm:truncate" title={verdict.patchSummary}>
               {verdict.patchSummary}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
             <button
               type="button"
               onClick={handleApply}
               data-testid="apply-multi-r-verdict-btn"
               className={cn(
-                'inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer',
+                'w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer',
                 applied
                   ? 'bg-green text-white'
                   : 'bg-accent text-white hover:bg-accent/90'
@@ -177,9 +177,9 @@ export const MultiRVerdictCard = React.memo(function MultiRVerdictCard({
       </div>
 
       {/* Footer note & quick Guide Book tutorial / download links */}
-      <div className="mt-3 pt-2.5 border-t border-border/35 flex flex-wrap items-center justify-between gap-2 text-[11px] text-dim">
-        <span>Opt-in only — apply if it matches this strategy&apos;s goal; never auto-saved to live sessions.</span>
-        <div className="flex items-center gap-3 shrink-0">
+      <div className="mt-3 pt-2.5 border-t border-border/35 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-[11px] text-dim min-w-0">
+        <span className="min-w-0 break-words">Opt-in only — apply if it matches this strategy&apos;s goal; never auto-saved to live sessions.</span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 shrink-0">
           {typeof onOpenGuide === 'function' && (
             <button
               type="button"

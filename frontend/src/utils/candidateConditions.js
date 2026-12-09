@@ -2594,7 +2594,13 @@ export function buildCandidateConditionsModel({
     });
 
     const isWarming = Boolean(s.insufficientData);
-    const isRejected = Boolean(s.rejected || s.status === 'blocked' || ladder?.isOverCap || engulfingPattern?.overCap);
+    const isLateImpulse = Boolean(
+      macdFilter?.mode === 'macd_impulse' &&
+      Number.isFinite(macdFilter.barCount) &&
+      Number.isFinite(macdFilter.maxEntryCandle) &&
+      macdFilter.barCount > macdFilter.maxEntryCandle
+    );
+    const isRejected = Boolean(s.rejected || s.status === 'blocked' || ladder?.isOverCap || engulfingPattern?.overCap || isLateImpulse);
     const isPassed = Boolean(
       !isRejected && (
         s.fired ||
@@ -2655,7 +2661,7 @@ export function buildCandidateConditionsModel({
       stateLabel = 'WARMING';
       tone = 'warning';
     } else if (isRejected) {
-      stateLabel = engulfingPattern?.overCap ? 'OVER CAP' : 'REJECTED';
+      stateLabel = engulfingPattern?.overCap ? 'OVER CAP' : isLateImpulse ? 'LATE' : 'REJECTED';
       tone = 'danger';
     } else if (isPassed) {
       stateLabel = 'PASS';
@@ -2690,6 +2696,20 @@ export function buildCandidateConditionsModel({
         ? Number(opp.sl_dist_pct)
         : (Number(strategyConfig.sl_distance_pct) || 1.5),
     });
+
+    if (macdFilter?.mode === 'macd_impulse' && !isWarming && !isPassed && !isRejected && prox > 0) {
+      const clampedProx = Math.max(0, Math.min(97, Math.round(prox)));
+      const zone = resolveDialZone(clampedProx);
+      meter = {
+        ...meter,
+        dialPct: clampedProx,
+        rawDialPct: clampedProx,
+        dialZone: zone.dialZone,
+        dialStatus: clampedProx >= 80 ? 'Near Flip' : zone.dialStatus,
+        dialOverText: clampedProx >= 80 ? 'Near zero flip' : `${100 - clampedProx}% to flip`,
+        meterState: clampedProx >= 48 ? 'approaching' : 'watching',
+      };
+    }
 
     if (isCloseWaitPending) {
       const clampedPre = Math.min(98, Math.max(88, Math.round(meter.dialPct >= 100 ? 98 : meter.dialPct)));

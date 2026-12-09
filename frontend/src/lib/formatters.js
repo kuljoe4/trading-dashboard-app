@@ -82,6 +82,116 @@ export const calculateProximity = (signal, mark, entryPrice, isLong = true, isEx
   }
 
   const maxVal = isFired ? 100 : 99;
+  const sigKey = String(signal.key || '');
+  const baseType = sigKey.replace(/_\d+$/, '');
+  const mf = signal.macd_filter && typeof signal.macd_filter === 'object' ? signal.macd_filter : null;
+  const eng = signal.engulfing_pattern && typeof signal.engulfing_pattern === 'object' ? signal.engulfing_pattern : null;
+
+  // Global rejected / blocked / stale / late guard so dead/late signals never read 99%
+  const isLateImpulse =
+    (baseType === 'macd_impulse' || mf?.mode === 'macd_impulse') &&
+    mf &&
+    Number.isFinite(Number(mf.bar_count)) &&
+    Number.isFinite(Number(mf.max_entry_candle)) &&
+    Number(mf.bar_count) > Number(mf.max_entry_candle);
+  if (
+    signal.rejected ||
+    signal.status === 'blocked' ||
+    signal.status === 'stale' ||
+    mf?.rejected ||
+    isLateImpulse ||
+    eng?.over_cap ||
+    eng?.state === 'over_cap' ||
+    eng?.state === 'late'
+  ) {
+    return 0;
+  }
+
+  // Wait-close / wicked-only candle confirmation is right at the trigger threshold
+  if (signal.candle_confirm_state === 'wait_close' || signal.candle_confirm_state === 'wicked_only') {
+    return 92;
+  }
+
+  // Dedicated nearness scoring for MACD Impulse (histogram contraction toward zero flip & bar window)
+  if ((baseType === 'macd_impulse' || mf?.mode === 'macd_impulse') && mf && Number.isFinite(Number(mf.histogram))) {
+    const currHist = Number(mf.histogram);
+    const prevHist = Number(mf.prev_histogram);
+    const expectPos = mf.expected_sign ? mf.expected_sign !== 'negative' : isLong;
+    const isAlignedSide = expectPos ? currHist > 0 : currHist < 0;
+
+    if (isAlignedSide) {
+      const barCount = Number(mf.bar_count ?? value);
+      const maxCandle = Math.max(1, Number(mf.max_entry_candle ?? threshold) || 2);
+      if (Number.isFinite(barCount) && barCount > maxCandle) return 0;
+      if (Number.isFinite(prevHist)) {
+        const refAbs = Math.max(1e-12, Math.abs(prevHist));
+        const ratio = Math.min(0.99, Math.abs(currHist) / refAbs);
+        return Math.max(70, Math.min(97, Math.round(65 + ratio * 32)));
+      }
+      return 86;
+    }
+
+    const recent = Array.isArray(mf.recent_hist)
+      ? mf.recent_hist.map(Number).filter((n) => Number.isFinite(n))
+      : [];
+    const peakAbs = Math.max(
+      1e-12,
+      Math.abs(currHist),
+      Number.isFinite(prevHist) ? Math.abs(prevHist) : 0,
+      ...recent.map((n) => Math.abs(n))
+    );
+    const absCurr = Math.abs(currHist);
+    const zeroCloseness = Math.max(0, Math.min(1, 1 - absCurr / peakAbs));
+    const isContracting = Number.isFinite(prevHist) ? absCurr < Math.abs(prevHist) : false;
+    return isContracting
+      ? Math.max(48, Math.min(97, Math.round(48 + zeroCloseness * 49)))
+      : Math.max(8, Math.min(34, Math.round(8 + zeroCloseness * 26)));
+  }
+
+  // Dedicated nearness scoring for MACD PBC / Fade
+  if ((baseType === 'macd_pbc' || baseType === 'macd_fade' || mf?.mode === 'macd_pbc' || mf?.mode === 'macd_fade') && mf) {
+    const gates = Array.isArray(mf.gates) ? mf.gates : [];
+    const currHist = Number(mf.histogram);
+    const prevHist = Number(mf.prev_histogram);
+    const gateScore = gates.length > 0 ? (gates.filter((g) => g?.passed).length / gates.length) * 85 : 0;
+
+    if (thresholdIsPrice && Number.isFinite(value) && Number.isFinite(threshold) && threshold > 0) {
+      const distRatio = Math.abs(value - threshold) / threshold;
+      const priceProx = 96 / (1 + 35 * distRatio);
+      return Math.max(5, Math.min(96, Math.round(gates.length > 0 ? gateScore * 0.55 + priceProx * 0.45 : priceProx)));
+    }
+    if (Number.isFinite(currHist) && Number.isFinite(prevHist)) {
+      const recent = Array.isArray(mf.recent_hist) ? mf.recent_hist.map(Number).filter((n) => Number.isFinite(n)) : [];
+      const peakAbs = Math.max(1e-12, Math.abs(currHist), Math.abs(prevHist), ...recent.map((n) => Math.abs(n)));
+      const slopeToward = isExit
+        ? (isLong ? currHist < prevHist : currHist > prevHist)
+        : (isLong ? currHist > prevHist : currHist < prevHist);
+      const histProx = slopeToward
+        ? 55 + (1 - Math.min(1, Math.abs(currHist) / peakAbs)) * 40
+        : Math.max(10, (1 - Math.min(1, Math.abs(currHist) / peakAbs)) * 35);
+      return Math.max(5, Math.min(96, Math.round(gates.length > 0 ? Math.max(gateScore, histProx * 0.85) : histProx)));
+    }
+    if (gates.length > 0) {
+      return Math.round(Math.min(95, gateScore));
+    }
+  }
+
+  // Dedicated nearness scoring for Engulfing patterns
+  if ((baseType === 'engulfing' || eng) && !isExit) {
+    const streakReq = Math.max(1, Number(eng?.streak_required || 1));
+    const streakFound = Math.max(0, Number(eng?.streak_found || 0));
+    const streakRatio = Math.min(1, streakFound / streakReq);
+    const livePx = Number(signal.live_price ?? currentMark ?? value);
+    const boundary = Number(isLong ? (signal.pattern_high ?? threshold) : (signal.pattern_low ?? threshold));
+    if (Number.isFinite(livePx) && Number.isFinite(boundary) && boundary > 0) {
+      const alignedPast = isLong ? livePx >= boundary : livePx <= boundary;
+      const distRatio = alignedPast ? 0 : Math.abs(livePx - boundary) / boundary;
+      const priceProx = alignedPast ? 94 : 94 / (1 + 45 * distRatio);
+      const blended = streakFound > 0 ? priceProx * 0.75 + streakRatio * 25 : priceProx * 0.55;
+      return Math.max(5, Math.min(96, Math.round(blended)));
+    }
+    if (eng) return Math.round(streakRatio * 75);
+  }
 
   // Handle price-based signals (including dual EMA cross/close where value is fast EMA/price and threshold is slow EMA/price)
   if (thresholdIsPrice) {
@@ -251,15 +361,19 @@ export const calculateOpportunityProximity = (opp, strategyConfig = {}) => {
 
   const enabledSigs = strategyConfig.enabled_signals || [];
   const scanThresh = strategyConfig.scan_pct_threshold || 2.0;
+  const useScannerGate = strategyConfig.global_scanner_enabled !== false;
   const signalLogic = strategyConfig.signal_logic || 'all';
   const requiredSigs = strategyConfig.required_signals || [];
-  const isLong = opp.dir === 'long' || (opp.pct ?? 0) >= 0;
+  const isLong = opp.dir === 'long' || opp.direction === 'long' || (!opp.dir && !opp.direction && (opp.pct ?? 0) >= 0);
 
-  const velocityProgress = Math.min(100, (Math.abs(opp.pct || 0) / scanThresh) * 100);
+  const velocityProgress = useScannerGate
+    ? Math.min(100, (Math.abs(opp.pct || 0) / scanThresh) * 100)
+    : 100;
 
   let compositeProximity = velocityProgress;
+  const sigMap = opp.signalResult?.signals || opp.signalResult?.details;
 
-  if (opp.signalResult?.signals && enabledSigs.length > 0) {
+  if (sigMap && enabledSigs.length > 0) {
     let minSigProx = Infinity;
     let maxSigProx = -Infinity;
     let minReqProx = Infinity;
@@ -271,11 +385,13 @@ export const calculateOpportunityProximity = (opp, strategyConfig = {}) => {
 
     for (let i = 0; i < enabledSigs.length; i++) {
       const sigKey = enabledSigs[i];
-      const s = opp.signalResult.signals[sigKey];
+      const s = sigMap[sigKey];
       if (s) {
         sigCount++;
-        const mark = s.value !== undefined && s.value !== null ? s.value : (opp.close || 0);
-        const prox = calculateProximity(s, mark, 0, isLong, false);
+        const mark = s.live_price !== undefined && s.live_price !== null
+          ? s.live_price
+          : (s.value !== undefined && s.value !== null ? s.value : (opp.close || opp.price || 0));
+        const prox = calculateProximity(s.key ? s : { ...s, key: sigKey }, mark, 0, isLong, false);
 
         if (prox < minSigProx) minSigProx = prox;
         if (prox > maxSigProx) maxSigProx = prox;
@@ -313,7 +429,7 @@ export const calculateOpportunityProximity = (opp, strategyConfig = {}) => {
     }
   }
 
-  const isFired = !!(opp.signalResult?.allFired && opp.signalResult?.signals);
+  const isFired = !!(opp.signalResult?.allFired && sigMap);
   return isFired ? 100 : Math.min(99, Math.round(compositeProximity));
 };
 

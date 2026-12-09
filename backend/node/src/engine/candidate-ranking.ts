@@ -11,6 +11,8 @@ export type PullbackCrossRankStatus =
   | 'exceeded'
   | 'disabled';
 
+export type EntrySignalReadinessState = 'fired' | 'approaching' | 'blocked_or_late' | 'neutral';
+
 export interface CandidateRankSummary {
   tier: number;
   sl_status: SlCapRankStatus;
@@ -24,10 +26,16 @@ export interface CandidateRankSummary {
   max_pullbacks?: number;
   exact_cross_found?: boolean;
   trough_headroom?: number;
+  entry_readiness_pct?: number;
+  entry_signal_state?: EntrySignalReadinessState;
 }
 
 export interface RankableCandidate {
   symbol: string;
+  direction?: string;
+  dir?: string;
+  pct?: number;
+  momentum?: number;
   price?: number;
   score: number;
   sl_dist_pct?: number;
@@ -45,6 +53,7 @@ export interface RankableCandidate {
   signalResult?: {
     allFired?: boolean;
     details?: Record<string, any>;
+    signals?: Record<string, any>;
   };
   candidate_rank?: CandidateRankSummary;
 }
@@ -90,11 +99,12 @@ function evaluateSlRank(candidate: RankableCandidate, config: SessionConfig): {
       : undefined;
 
   // For dynamic signal-provided SLs (supertrend / macd_pbc), refine distance using live signal slPrice when available
-  if ((slType === 'supertrend' || slType === 'macd_pbc') && price > 0 && candidate.signalResult?.details) {
-    const matchingKey = Object.keys(candidate.signalResult.details).find(
+  const sigDetails = candidate.signalResult?.details || candidate.signalResult?.signals;
+  if ((slType === 'supertrend' || slType === 'macd_pbc') && price > 0 && sigDetails) {
+    const matchingKey = Object.keys(sigDetails).find(
       (k) => k === slType || k.startsWith(`${slType}_`),
     );
-    const dynamicSlPrice = matchingKey ? Number(candidate.signalResult.details[matchingKey]?.slPrice) : NaN;
+    const dynamicSlPrice = matchingKey ? Number(sigDetails[matchingKey]?.slPrice) : NaN;
     if (Number.isFinite(dynamicSlPrice) && dynamicSlPrice > 0) {
       rawSlDistPct = (Math.abs(price - dynamicSlPrice) / price) * 100;
     }
@@ -136,7 +146,7 @@ function evaluatePullbackRank(candidate: RankableCandidate): {
   exactCrossFound?: boolean;
   troughHeadroom?: number;
 } {
-  const details = candidate.signalResult?.details;
+  const details = candidate.signalResult?.details || candidate.signalResult?.signals;
   if (!details || typeof details !== 'object') {
     return { status: 'disabled' };
   }
@@ -179,7 +189,7 @@ function evaluatePullbackRank(candidate: RankableCandidate): {
   }
 
   // Pick the most constraining pullback status across active signals:
-  // exceeded > unlocated_cross > awaiting_ema > searching > verified
+  // exceeded > searching > awaiting_ema > unlocated_cross > verified
   const exceededOne = activePullbacks.find((p) => p.exceeded);
   if (exceededOne) {
     return {
@@ -240,11 +250,349 @@ function evaluatePullbackRank(candidate: RankableCandidate): {
   };
 }
 
+function getBaseSignalName(sigKey: string): string {
+  return String(sigKey || '').replace(/_\d+$/, '');
+}
+
+/**
+ * Computes true 0-100 nearness for a single entry condition signal detail using its live telemetry.
+ * Returns `hasSignalData: false` when the payload has no numeric/histogram telemetry (e.g., sparse mocks)
+ * so legacy tie-break ordering remains untouched.
+ */
+function scoreSingleEntrySignal(
+  sigKey: string,
+  detail: any,
+  isLong: boolean,
+  candidate: RankableCandidate,
+): { pct: number; blockedOrLate: boolean; hasSignalData: boolean } {
+  if (!detail || typeof detail !== 'object' || detail.insufficientData) {
+    return { pct: 0, blockedOrLate: false, hasSignalData: false };
+  }
+
+  if (detail.fired === true && detail.active !== false && !detail.rejected) {
+    return { pct: 100, blockedOrLate: false, hasSignalData: true };
+  }
+
+  const baseType = getBaseSignalName(sigKey);
+  const mf = detail.macd_filter && typeof detail.macd_filter === 'object' ? detail.macd_filter : null;
+  const eng = detail.engulfing_pattern && typeof detail.engulfing_pattern === 'object' ? detail.engulfing_pattern : null;
+
+  // Explicit rejected / blocked / stale states are NOT near actionable entry
+  const isLateImpulse =
+    baseType === 'macd_impulse' &&
+    mf &&
+    Number.isFinite(Number(mf.bar_count)) &&
+    Number.isFinite(Number(mf.max_entry_candle)) &&
+    Number(mf.bar_count) > Number(mf.max_entry_candle);
+  const isOverCapEngulfing = Boolean(eng && (eng.over_cap || eng.state === 'over_cap' || eng.state === 'late'));
+  const isBlockedOrStale = Boolean(
+    detail.rejected ||
+    detail.status === 'blocked' ||
+    detail.status === 'stale' ||
+    mf?.rejected ||
+    isLateImpulse ||
+    isOverCapEngulfing,
+  );
+  if (isBlockedOrStale) {
+    return { pct: 0, blockedOrLate: true, hasSignalData: true };
+  }
+
+  // 1. MACD Impulse: score real histogram contraction toward the zero-line flip (or window readiness)
+  if (baseType === 'macd_impulse' || mf?.mode === 'macd_impulse') {
+    const currHist = Number(mf?.histogram);
+    const prevHist = Number(mf?.prev_histogram);
+    if (!Number.isFinite(currHist)) {
+      return { pct: 0, blockedOrLate: false, hasSignalData: false };
+    }
+    const expectPos = mf?.expected_sign ? mf.expected_sign !== 'negative' : isLong;
+    const isAlignedSide = expectPos ? currHist > 0 : currHist < 0;
+
+    if (isAlignedSide) {
+      const barCount = Number(mf?.bar_count ?? detail.value ?? 1);
+      const maxCandle = Math.max(1, Number(mf?.max_entry_candle ?? detail.threshold ?? 2));
+      if (barCount > maxCandle) {
+        return { pct: 0, blockedOrLate: true, hasSignalData: true };
+      }
+      // Inside entry window (candle 1 or 2) but waiting on strict expansion or cross verification
+      if (Number.isFinite(prevHist)) {
+        const refAbs = Math.max(1e-12, Math.abs(prevHist));
+        const ratio = Math.min(0.99, Math.abs(currHist) / refAbs);
+        return { pct: Math.max(70, Math.min(97, Math.round(65 + ratio * 32))), blockedOrLate: false, hasSignalData: true };
+      }
+      return { pct: 86, blockedOrLate: false, hasSignalData: true };
+    }
+
+    // Opposite-side histogram approaching zero-line flip!
+    const recent = Array.isArray(mf?.recent_hist)
+      ? mf.recent_hist.map(Number).filter((n: number) => Number.isFinite(n))
+      : [];
+    const peakAbs = Math.max(
+      1e-12,
+      Math.abs(currHist),
+      Number.isFinite(prevHist) ? Math.abs(prevHist) : 0,
+      ...recent.map((n: number) => Math.abs(n)),
+    );
+    const absCurr = Math.abs(currHist);
+    const zeroCloseness = Math.max(0, Math.min(1, 1 - absCurr / peakAbs));
+    const isContracting = Number.isFinite(prevHist) ? absCurr < Math.abs(prevHist) : false;
+
+    if (isContracting) {
+      // Actively shrinking toward zero flip: 48% -> 97% as histogram approaches 0
+      return {
+        pct: Math.max(48, Math.min(97, Math.round(48 + zeroCloseness * 49))),
+        blockedOrLate: false,
+        hasSignalData: true,
+      };
+    }
+    // Still expanding away from zero: low readiness (8%..34%)
+    return {
+      pct: Math.max(8, Math.min(34, Math.round(8 + zeroCloseness * 26))),
+      blockedOrLate: false,
+      hasSignalData: true,
+    };
+  }
+
+  // 2. MACD PBC / Fade: blend passed sub-gates + histogram contraction/expansion proximity
+  if (baseType === 'macd_pbc' || baseType === 'macd_fade' || mf?.mode === 'macd_pbc' || mf?.mode === 'macd_fade') {
+    const gates = Array.isArray(mf?.gates) ? mf.gates : [];
+    const currHist = Number(mf?.histogram);
+    const prevHist = Number(mf?.prev_histogram);
+    const hasHist = Number.isFinite(currHist);
+    if (!hasHist && gates.length === 0) {
+      return { pct: 0, blockedOrLate: false, hasSignalData: false };
+    }
+    let gateScore = 0;
+    if (gates.length > 0) {
+      const passed = gates.filter((g: any) => g?.passed).length;
+      gateScore = (passed / gates.length) * 85;
+    }
+    if (detail.threshold_is_price && Number.isFinite(Number(detail.value)) && Number.isFinite(Number(detail.threshold)) && Number(detail.threshold) > 0) {
+      const distRatio = Math.abs(Number(detail.value) - Number(detail.threshold)) / Number(detail.threshold);
+      const priceProx = 96 / (1 + 35 * distRatio);
+      return {
+        pct: Math.max(5, Math.min(96, Math.round(gates.length > 0 ? gateScore * 0.55 + priceProx * 0.45 : priceProx))),
+        blockedOrLate: false,
+        hasSignalData: true,
+      };
+    }
+    if (hasHist && Number.isFinite(prevHist)) {
+      const recent = Array.isArray(mf?.recent_hist) ? mf.recent_hist.map(Number).filter(Number.isFinite) : [];
+      const peakAbs = Math.max(1e-12, Math.abs(currHist), Math.abs(prevHist), ...recent.map((n: number) => Math.abs(n)));
+      const slopeToward = isLong ? currHist > prevHist : currHist < prevHist;
+      const histProx = slopeToward
+        ? 55 + (1 - Math.min(1, Math.abs(currHist) / peakAbs)) * 40
+        : Math.max(10, (1 - Math.min(1, Math.abs(currHist) / peakAbs)) * 35);
+      return {
+        pct: Math.max(5, Math.min(96, Math.round(gates.length > 0 ? Math.max(gateScore, histProx * 0.85) : histProx))),
+        blockedOrLate: false,
+        hasSignalData: true,
+      };
+    }
+    return { pct: Math.round(Math.min(95, gateScore)), blockedOrLate: false, hasSignalData: true };
+  }
+
+  // 3. Engulfing: combine streak progress & distance to breakout boundary
+  if (baseType === 'engulfing' || eng) {
+    const streakReq = Math.max(1, Number(eng?.streak_required || 1));
+    const streakFound = Math.max(0, Number(eng?.streak_found || 0));
+    const streakRatio = Math.min(1, streakFound / streakReq);
+    const livePx = Number(detail.live_price ?? detail.value ?? candidate.price);
+    const boundary = Number(
+      isLong
+        ? (detail.pattern_high ?? detail.threshold)
+        : (detail.pattern_low ?? detail.threshold),
+    );
+    if (Number.isFinite(livePx) && Number.isFinite(boundary) && boundary > 0) {
+      const alignedPast = isLong ? livePx >= boundary : livePx <= boundary;
+      const distRatio = alignedPast ? 0 : Math.abs(livePx - boundary) / boundary;
+      const priceProx = alignedPast ? 94 : 94 / (1 + 45 * distRatio);
+      const blended = streakFound > 0 ? priceProx * 0.75 + streakRatio * 25 : priceProx * 0.55;
+      return { pct: Math.max(5, Math.min(96, Math.round(blended))), blockedOrLate: false, hasSignalData: true };
+    }
+    if (eng) {
+      return { pct: Math.round(streakRatio * 75), blockedOrLate: false, hasSignalData: true };
+    }
+    return { pct: 0, blockedOrLate: false, hasSignalData: false };
+  }
+
+  // 4. HTF / Prev-Day Breakout: use breakout_rank distance_to_target_pct when available
+  if (baseType === 'htf_breakout' || baseType === 'prev_day_breakout') {
+    if (candidate.breakout_rank) {
+      if (candidate.breakout_rank.status === 'past_cap') {
+        return { pct: 0, blockedOrLate: true, hasSignalData: true };
+      }
+      const distPct = Math.max(0, Number(candidate.breakout_rank.distance_to_target_pct || 0));
+      const prox = Math.round(98 / (1 + 0.35 * distPct));
+      return { pct: Math.max(5, Math.min(98, prox)), blockedOrLate: false, hasSignalData: true };
+    }
+  }
+
+  // 5. Wait-close confirmation (EMA close / dual close / Supertrend close)
+  if (detail.candle_confirm_state === 'wait_close' || detail.candle_confirm_state === 'wicked_only') {
+    return { pct: 92, blockedOrLate: false, hasSignalData: true };
+  }
+
+  // 6. Indicator pairs & price-based signals (EMA Dual, EMA Close, Supertrend, etc.)
+  const rawVal = detail.live_price !== undefined && detail.live_price !== null ? Number(detail.live_price) : Number(detail.value);
+  const rawThr = Number(detail.threshold);
+  const hasNumericPair = Number.isFinite(rawVal) && Number.isFinite(rawThr) && (rawVal !== 0 || rawThr !== 0);
+  if (!hasNumericPair) {
+    return { pct: 0, blockedOrLate: false, hasSignalData: false };
+  }
+
+  const isPair = Boolean(
+    detail.is_indicator_pair ||
+    sigKey.includes('dual') ||
+    sigKey.includes('_cross'),
+  );
+  const isEventCross = Boolean(sigKey.includes('_cross'));
+
+  if (detail.threshold_is_price || detail.thresholdIsPrice || isPair) {
+    if (rawThr === 0) return { pct: 0, blockedOrLate: false, hasSignalData: false };
+    const isSatisfied = isLong ? rawVal >= rawThr : rawVal <= rawThr;
+    if (isSatisfied) {
+      if (isEventCross) {
+        return { pct: 0, blockedOrLate: true, hasSignalData: true };
+      }
+      return { pct: 94, blockedOrLate: false, hasSignalData: true };
+    }
+    const relSpread = Math.abs(rawThr - rawVal) / Math.max(Math.abs(rawVal), Math.abs(rawThr), 1e-8);
+    const factor = isPair ? 118.75 : 35;
+    const prox = Math.round(98 / (1 + factor * relSpread));
+    return { pct: Math.max(1, Math.min(98, prox)), blockedOrLate: false, hasSignalData: true };
+  }
+
+  // 7. Generic scalar indicator (RSI, ADX, Volume, ROC, MACD Div/Conv score, etc.)
+  if (rawThr === 0) {
+    const prox = Math.round(98 / (1 + 10 * Math.abs(rawVal)));
+    return { pct: Math.max(1, Math.min(98, prox)), blockedOrLate: false, hasSignalData: true };
+  }
+  if (isLong) {
+    if (rawThr > 0) {
+      if (rawVal <= 0) return { pct: 0, blockedOrLate: false, hasSignalData: true };
+      return { pct: Math.min(98, Math.round((rawVal / rawThr) * 100)), blockedOrLate: false, hasSignalData: true };
+    }
+    const prox = rawVal <= rawThr ? 98 : Math.round((rawThr / Math.min(rawVal, -1e-8)) * 100);
+    return { pct: Math.max(0, Math.min(98, prox)), blockedOrLate: false, hasSignalData: true };
+  } else {
+    if (rawThr < 0) {
+      if (rawVal >= 0) return { pct: 0, blockedOrLate: false, hasSignalData: true };
+      return { pct: Math.min(98, Math.round((rawVal / rawThr) * 100)), blockedOrLate: false, hasSignalData: true };
+    }
+    if (rawVal >= 0) return { pct: 0, blockedOrLate: false, hasSignalData: true };
+    return { pct: Math.min(98, Math.round((Math.abs(rawVal) / rawThr) * 100)), blockedOrLate: false, hasSignalData: true };
+  }
+}
+
+function evaluateEntrySignalReadiness(
+  candidate: RankableCandidate,
+  config: SessionConfig,
+): {
+  readinessPct?: number;
+  state: EntrySignalReadinessState;
+  hasSignalData: boolean;
+} {
+  if (candidate.signalResult?.allFired) {
+    return { readinessPct: 100, state: 'fired', hasSignalData: true };
+  }
+
+  const details = candidate.signalResult?.details || candidate.signalResult?.signals;
+  if (!details || typeof details !== 'object') {
+    return { state: 'neutral', hasSignalData: false };
+  }
+
+  const enabled = Array.isArray(config?.enabled_signals) && config.enabled_signals.length > 0
+    ? config.enabled_signals
+    : Object.keys(details);
+  if (enabled.length === 0) {
+    return { state: 'neutral', hasSignalData: false };
+  }
+
+  const dirRaw = String(candidate.direction || candidate.dir || '').toLowerCase();
+  const isLong = dirRaw ? dirRaw !== 'short' : (Number(candidate.momentum ?? candidate.pct ?? 0) >= 0);
+  const logic = String(config?.signal_logic || 'all').toLowerCase();
+  const requiredSigs = Array.isArray(config?.required_signals) ? config.required_signals : [];
+
+  let anyData = false;
+  let minAll = Infinity;
+  let maxAll = -Infinity;
+  let sumAll = 0;
+  let countAll = 0;
+  let anyBlockedAll = false;
+  let allBlockedAny = true;
+
+  let minReq = Infinity;
+  let maxOpt = -Infinity;
+  let hasReq = false;
+  let hasOpt = false;
+  let reqBlocked = false;
+  let allOptBlocked = true;
+
+  for (let i = 0; i < enabled.length; i++) {
+    const key = enabled[i];
+    const detail = details[key];
+    if (!detail) continue;
+    const res = scoreSingleEntrySignal(key, detail, isLong, candidate);
+    if (!res.hasSignalData) continue;
+
+    anyData = true;
+    countAll++;
+    sumAll += res.pct;
+    if (res.pct < minAll) minAll = res.pct;
+    if (res.pct > maxAll) maxAll = res.pct;
+    if (res.blockedOrLate) anyBlockedAll = true;
+    else allBlockedAny = false;
+
+    if (logic === 'combo') {
+      const isReq = requiredSigs.length > 0 ? requiredSigs.includes(key) : countAll === 1;
+      if (isReq) {
+        hasReq = true;
+        if (res.pct < minReq) minReq = res.pct;
+        if (res.blockedOrLate) reqBlocked = true;
+      } else {
+        hasOpt = true;
+        if (res.pct > maxOpt) maxOpt = res.pct;
+        if (!res.blockedOrLate) allOptBlocked = false;
+      }
+    }
+  }
+
+  if (!anyData || countAll === 0) {
+    return { state: 'neutral', hasSignalData: false };
+  }
+
+  let readiness = 0;
+  let blockedOrLate = false;
+  if (logic === 'any') {
+    readiness = maxAll;
+    blockedOrLate = allBlockedAny;
+  } else if (logic === 'combo') {
+    const r = hasReq ? minReq : 100;
+    const o = hasOpt ? maxOpt : 100;
+    readiness = Math.min(r, o);
+    blockedOrLate = reqBlocked || (hasOpt && allOptBlocked);
+  } else {
+    // 'all': bottlenecked by weakest signal, with slight tie-break boost from mean readiness
+    // so a candidate at [100%, 88%] outranks [88%, 88%] when both share the same bottleneck
+    const mean = sumAll / countAll;
+    readiness = minAll + (mean - minAll) * 0.12;
+    blockedOrLate = anyBlockedAll;
+  }
+
+  const clampedPct = Math.max(0, Math.min(99, Math.round(readiness)));
+  return {
+    readinessPct: clampedPct,
+    state: blockedOrLate ? 'blocked_or_late' : 'approaching',
+    hasSignalData: true,
+  };
+}
+
 function computeTier(
   allFired: boolean,
   slStatus: SlCapRankStatus,
   pullbackStatus: PullbackCrossRankStatus,
   breakoutRank?: BreakoutRank,
+  entrySignalState?: EntrySignalReadinessState,
 ): number {
   if (
     slStatus === 'rejected' ||
@@ -265,6 +613,11 @@ function computeTier(
 
   if (slValid) {
     if (pullbackStatus === 'verified' || pullbackStatus === 'disabled' || pullbackStatus === 'searching') {
+      // Late / rejected / stale entry signal (e.g., MACD Impulse bar #7/2 or Engulfing over cap)
+      // stays below actively approaching Tier 4 candidates while remaining above clamped SL (Tier 1).
+      if (entrySignalState === 'blocked_or_late') {
+        return 2;
+      }
       return 4;
     }
     if (pullbackStatus === 'awaiting_ema') {
@@ -310,7 +663,9 @@ function breakoutGroupScore(rank?: BreakoutRank): number {
  * 2. Fired readiness (`allFired` prioritized above scanning candidates)
  * 3. Lookback SL cap compliance (`within_cap` strictly above `clamped` and `rejected`)
  * 4. Post-EMA Dual cross verification (`verified` > `awaiting_ema` > `unlocated_cross` deranked)
- * 5. Lookback SL cap headroom (`sl_cap_room_pct` toward `sl_max_pct`), breakout proximity, trough headroom, and composite score.
+ * 5. True entry-condition proximity (`entry_readiness_pct` across MACD Impulse, PBC, Fade, Engulfing, EMA, Supertrend, Breakout)
+ *    so genuinely approaching candidates bubble to the top while late/blocked signals are deranked.
+ * 6. Lookback SL cap headroom (`sl_cap_room_pct` toward `sl_max_pct`), breakout proximity, trough headroom, and composite score.
  */
 export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandidate>(
   opportunities: T[],
@@ -319,8 +674,9 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
   const enriched = opportunities.map((opp) => {
     const slEval = evaluateSlRank(opp, config);
     const pbEval = evaluatePullbackRank(opp);
+    const sigEval = evaluateEntrySignalReadiness(opp, config);
     const allFired = Boolean(opp.signalResult?.allFired);
-    const tier = computeTier(allFired, slEval.status, pbEval.status, opp.breakout_rank);
+    const tier = computeTier(allFired, slEval.status, pbEval.status, opp.breakout_rank, sigEval.state);
 
     const candidateRank: CandidateRankSummary = {
       tier,
@@ -335,6 +691,12 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
       ...(pbEval.maxPullbacks !== undefined ? { max_pullbacks: pbEval.maxPullbacks } : {}),
       ...(pbEval.exactCrossFound !== undefined ? { exact_cross_found: pbEval.exactCrossFound } : {}),
       ...(pbEval.troughHeadroom !== undefined ? { trough_headroom: pbEval.troughHeadroom } : {}),
+      ...(sigEval.hasSignalData && sigEval.readinessPct !== undefined
+        ? {
+            entry_readiness_pct: sigEval.readinessPct,
+            entry_signal_state: sigEval.state,
+          }
+        : {}),
     };
 
     return {
@@ -368,26 +730,34 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
     const boDiff = breakoutGroupScore(b.breakout_rank) - breakoutGroupScore(a.breakout_rank);
     if (boDiff !== 0) return boDiff;
 
-    // 5. Lookback SL cap ranking: higher remaining room below sl_max_pct (or tighter clamped excess) first
+    // 5. True entry-condition proximity when live signal telemetry is present
+    // (When both candidates have real signal readiness telemetry, truly nearest candidates bubble up first
+    // so late/far symbols never starve the Top 15 broadcast or stick in the Entry Conditions widget.)
+    if (ar.entry_readiness_pct !== undefined && br.entry_readiness_pct !== undefined) {
+      const readinessDiff = br.entry_readiness_pct - ar.entry_readiness_pct;
+      if (Math.abs(readinessDiff) >= 1) return readinessDiff;
+    }
+
+    // 6. Lookback SL cap ranking: higher remaining room below sl_max_pct (or tighter clamped excess) first
     if (ar.sl_cap_room_pct !== undefined && br.sl_cap_room_pct !== undefined) {
       const roomDiff = br.sl_cap_room_pct - ar.sl_cap_room_pct;
       if (Math.abs(roomDiff) > 1e-6) return roomDiff;
     }
 
-    // 6. Breakout distance to target if both have breakout_rank
+    // 7. Breakout distance to target if both have breakout_rank
     if (a.breakout_rank && b.breakout_rank) {
       const distDiff = a.breakout_rank.distance_to_target_pct - b.breakout_rank.distance_to_target_pct;
       if (Math.abs(distDiff) > 1e-9) return distDiff;
     }
 
-    // 7. More trough headroom remaining (when both verified)
+    // 8. More trough headroom remaining (when both verified)
     if (ar.trough_headroom !== undefined && br.trough_headroom !== undefined) {
       if (br.trough_headroom !== ar.trough_headroom) {
         return br.trough_headroom - ar.trough_headroom;
       }
     }
 
-    // 8. Composite scanner score tie-breaker
+    // 9. Composite scanner score tie-breaker
     return (b.score || 0) - (a.score || 0);
   });
 

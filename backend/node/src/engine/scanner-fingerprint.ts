@@ -52,6 +52,8 @@ export function scannerResultsFingerprint(results: any[]): string {
       result.candidate_rank.sl_status,
       result.candidate_rank.pullback_status,
       result.candidate_rank.sl_cap_room_pct ?? null,
+      result.candidate_rank.entry_readiness_pct ?? null,
+      result.candidate_rank.entry_signal_state ?? null,
     ] : null,
   ]));
 }

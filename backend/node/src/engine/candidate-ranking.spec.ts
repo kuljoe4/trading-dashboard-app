@@ -160,4 +160,117 @@ describe('candidate-ranking (lookback SL caps + post-EMA pullback cross verifica
     expect(ranked[1].candidate_rank.sl_status).toBe('clamped');
     expect(ranked[2].candidate_rank.tier).toBe(0);
   });
+
+  it('bubbles truly nearest actionable MACD Impulse candidates above expanding and late/rejected ones', () => {
+    const macdConfig: any = {
+      sl_type: 'lookback_low/high',
+      sl_min_pct: 0.3,
+      sl_max_pct: 2.5,
+      sl_out_of_bounds_action: 'clamp',
+      enabled_signals: ['macd_impulse'],
+      signal_logic: 'all',
+    };
+
+    const candidates = [
+      {
+        symbol: 'LATE_BAR7',
+        direction: 'long',
+        price: 100,
+        score: 99,
+        raw_sl_dist_pct: 0.6,
+        sl_dist_pct: 0.6,
+        sl_max_pct: 2.5,
+        signalResult: {
+          allFired: false,
+          details: {
+            macd_impulse: {
+              fired: false,
+              rejected: true,
+              status: 'blocked',
+              value: 7,
+              threshold: 2,
+              macd_filter: {
+                mode: 'macd_impulse',
+                histogram: 0.004,
+                prev_histogram: 0.003,
+                bar_count: 7,
+                max_entry_candle: 2,
+                expected_sign: 'positive',
+                rejected: true,
+              },
+            },
+          },
+        },
+      },
+      {
+        symbol: 'EXPANDING_FAR',
+        direction: 'long',
+        price: 100,
+        score: 92,
+        raw_sl_dist_pct: 0.7,
+        sl_dist_pct: 0.7,
+        sl_max_pct: 2.5,
+        signalResult: {
+          allFired: false,
+          details: {
+            macd_impulse: {
+              fired: false,
+              rejected: false,
+              status: 'approaching',
+              value: 0,
+              threshold: 1,
+              macd_filter: {
+                mode: 'macd_impulse',
+                histogram: -0.008,
+                prev_histogram: -0.005,
+                recent_hist: [-0.002, -0.003, -0.005, -0.008],
+                expected_sign: 'positive',
+              },
+            },
+          },
+        },
+      },
+      {
+        symbol: 'NEAR_ZERO_FLIP',
+        direction: 'long',
+        price: 100,
+        score: 75,
+        raw_sl_dist_pct: 1.5,
+        sl_dist_pct: 1.5,
+        sl_max_pct: 2.5,
+        signalResult: {
+          allFired: false,
+          details: {
+            macd_impulse: {
+              fired: false,
+              rejected: false,
+              status: 'approaching',
+              value: 0,
+              threshold: 1,
+              macd_filter: {
+                mode: 'macd_impulse',
+                histogram: -0.0005,
+                prev_histogram: -0.0025,
+                recent_hist: [-0.008, -0.005, -0.0025, -0.0005],
+                expected_sign: 'positive',
+              },
+            },
+          },
+        },
+      },
+    ];
+
+    const ranked = rankCandidatesWithLookbackAndPullbacks(candidates, macdConfig);
+    expect(ranked.map((c) => c.symbol)).toEqual([
+      'NEAR_ZERO_FLIP',
+      'EXPANDING_FAR',
+      'LATE_BAR7',
+    ]);
+    expect(ranked[0].candidate_rank.entry_signal_state).toBe('approaching');
+    expect(ranked[0].candidate_rank.entry_readiness_pct).toBeGreaterThanOrEqual(85);
+    expect(ranked[1].candidate_rank.entry_readiness_pct).toBeLessThan(40);
+    expect(ranked[2].candidate_rank.entry_signal_state).toBe('blocked_or_late');
+    expect(ranked[2].candidate_rank.tier).toBe(2);
+  });
 });
+

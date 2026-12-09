@@ -1,3 +1,5 @@
+import { calculateProximity, calculateOpportunityProximity } from '../lib/formatters.js';
+
 /**
  * Pure, O(1) helpers for ordering and formatting backend `candidate_rank` metadata
  * without duplicating computation, creating polling, or allocating heavy UI structures.
@@ -84,6 +86,11 @@ export function compareCandidatesByRank(a, b, tieBreaker = 'score') {
     const boDiff = breakoutGroupWeight(b?.breakout_rank) - breakoutGroupWeight(a?.breakout_rank);
     if (boDiff !== 0) return boDiff;
 
+    if (ar?.entry_readiness_pct !== undefined && br?.entry_readiness_pct !== undefined) {
+      const readinessDiff = Number(br.entry_readiness_pct) - Number(ar.entry_readiness_pct);
+      if (Math.abs(readinessDiff) >= 1) return readinessDiff;
+    }
+
     if (ar?.sl_cap_room_pct !== undefined && br?.sl_cap_room_pct !== undefined) {
       const roomDiff = Number(br.sl_cap_room_pct) - Number(ar.sl_cap_room_pct);
       if (Math.abs(roomDiff) > 1e-6) return roomDiff;
@@ -108,6 +115,205 @@ export function compareCandidatesByRank(a, b, tieBreaker = 'score') {
   }
 
   return Number(b?.score || 0) - Number(a?.score || 0);
+}
+
+/**
+ * Checks whether a single signal detail is explicitly blocked, rejected, stale, or past entry window.
+ */
+function isSignalBlockedOrLate(sigKey, detail) {
+  if (!detail || typeof detail !== 'object') return false;
+  if (detail.fired === true && detail.active !== false && !detail.rejected) return false;
+  const baseType = String(sigKey || '').replace(/_\d+$/, '');
+  const mf = detail.macd_filter && typeof detail.macd_filter === 'object' ? detail.macd_filter : null;
+  const eng = detail.engulfing_pattern && typeof detail.engulfing_pattern === 'object' ? detail.engulfing_pattern : null;
+  const isLateImpulse =
+    (baseType === 'macd_impulse' || mf?.mode === 'macd_impulse') &&
+    mf &&
+    Number.isFinite(Number(mf.bar_count)) &&
+    Number.isFinite(Number(mf.max_entry_candle)) &&
+    Number(mf.bar_count) > Number(mf.max_entry_candle);
+  return Boolean(
+    detail.rejected ||
+    detail.status === 'blocked' ||
+    detail.status === 'stale' ||
+    mf?.rejected ||
+    isLateImpulse ||
+    eng?.over_cap ||
+    eng?.state === 'over_cap' ||
+    eng?.state === 'late'
+  );
+}
+
+/**
+ * Builds an entry-nearness index over live scanner opportunities:
+ * - `ordered`: opportunities ordered by truly nearest actionable entry readiness first (never stuck on late/rejected signals)
+ * - `topNearest`: compact summary list of top candidates for the Entry Conditions widget quick-jump strip
+ * - `nearestBySignal`: per-signal-key closest actionable candidate (e.g. `macd_impulse` -> SOL 93%)
+ */
+export function buildNearestCandidatesIndex(opportunities = [], strategyConfig = {}, activeSymbols = null) {
+  const list = Array.isArray(opportunities) ? opportunities : [];
+  const enabledSignals = Array.isArray(strategyConfig?.enabled_signals) ? strategyConfig.enabled_signals : [];
+  const signalLogic = String(strategyConfig?.signal_logic || 'all').toLowerCase();
+  const requiredSignals = Array.isArray(strategyConfig?.required_signals) ? strategyConfig.required_signals : [];
+  const activeSet = activeSymbols instanceof Set
+    ? activeSymbols
+    : new Set(Array.isArray(activeSymbols) ? activeSymbols : []);
+
+  const nearestBySignal = {};
+  const scored = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const opp = list[i];
+    if (!opp?.symbol) continue;
+    const dirRaw = String(opp.dir || opp.direction || '').toLowerCase();
+    const isLong = dirRaw ? dirRaw !== 'short' : (Number(opp.pct ?? opp.momentum ?? 0) >= 0);
+    const dir = isLong ? 'LONG' : 'SHORT';
+    const sigMap = opp.signalResult?.signals || opp.signalResult?.details || {};
+    const keys = enabledSignals.length > 0 ? enabledSignals : Object.keys(sigMap);
+
+    const compositeProx = Number.isFinite(Number(opp.proximity))
+      ? Number(opp.proximity)
+      : calculateOpportunityProximity(opp, strategyConfig);
+
+    let sumProx = 0;
+    let sigCount = 0;
+    let anyBlocked = false;
+    let allBlocked = keys.length > 0;
+    let reqBlocked = false;
+    let hasOpt = false;
+    let allOptBlocked = true;
+
+    const perSignal = {};
+    for (let k = 0; k < keys.length; k++) {
+      const sigKey = keys[k];
+      const detail = sigMap[sigKey];
+      if (!detail || detail.insufficientData) continue;
+
+      const mark = detail.live_price !== undefined && detail.live_price !== null
+        ? detail.live_price
+        : (detail.value !== undefined && detail.value !== null ? detail.value : (opp.close || opp.price || 0));
+      const sigProx = Math.round(
+        calculateProximity(detail.key ? detail : { ...detail, key: sigKey }, mark, 0, isLong, false)
+      );
+      const blocked = isSignalBlockedOrLate(sigKey, detail);
+      perSignal[sigKey] = { prox: sigProx, blocked, fired: Boolean(detail.fired && !detail.rejected) };
+
+      sigCount++;
+      sumProx += sigProx;
+      if (blocked) anyBlocked = true;
+      else allBlocked = false;
+
+      if (signalLogic === 'combo') {
+        const isReq = requiredSignals.length > 0 ? requiredSignals.includes(sigKey) : k === 0;
+        if (isReq) {
+          if (blocked) reqBlocked = true;
+        } else {
+          hasOpt = true;
+          if (!blocked) allOptBlocked = false;
+        }
+      }
+
+      // Track truly nearest actionable candidate for this specific condition widget
+      if (!blocked && sigProx > 0) {
+        const prev = nearestBySignal[sigKey];
+        const candSlOk = opp.candidate_rank?.sl_status !== 'rejected';
+        const prevSlOk = prev ? prev._slOk : false;
+        const candIsBetter =
+          !prev ||
+          (candSlOk !== prevSlOk ? candSlOk : false) ||
+          (candSlOk === prevSlOk && (
+            sigProx > prev.signalPct ||
+            (sigProx === prev.signalPct && compositeProx > prev.proximity) ||
+            (sigProx === prev.signalPct && compositeProx === prev.proximity && Number(opp.score || 0) > prev._score)
+          ));
+        if (candIsBetter) {
+          nearestBySignal[sigKey] = {
+            symbol: opp.symbol,
+            dir,
+            signalPct: sigProx,
+            proximity: compositeProx,
+            fired: Boolean(detail.fired && !detail.rejected),
+            _slOk: candSlOk,
+            _score: Number(opp.score || 0),
+          };
+        }
+      }
+    }
+
+    const slRejected = opp.candidate_rank?.sl_status === 'rejected' || opp.sl_rejected === true;
+    const pullbackExceeded = opp.candidate_rank?.pullback_status === 'exceeded';
+    const breakoutPastCap = opp.breakout_rank?.status === 'past_cap';
+    const entryBlockedOrLate = Boolean(
+      slRejected ||
+      pullbackExceeded ||
+      breakoutPastCap ||
+      opp.candidate_rank?.entry_signal_state === 'blocked_or_late' ||
+      (sigCount > 0 && (
+        signalLogic === 'any'
+          ? allBlocked
+          : signalLogic === 'combo'
+            ? (reqBlocked || (hasOpt && allOptBlocked))
+            : anyBlocked
+      ))
+    );
+
+    const meanSignalProx = sigCount > 0 ? Math.round(sumProx / sigCount) : compositeProx;
+    const fired = Boolean(opp.signalResult?.allFired && !slRejected && !pullbackExceeded && !breakoutPastCap);
+
+    scored.push({
+      opp: { ...opp, proximity: compositeProx },
+      symbol: opp.symbol,
+      dir,
+      proximity: compositeProx,
+      meanSignalProx,
+      fired,
+      blockedOrLate: entryBlockedOrLate,
+      inPos: activeSet.has(opp.symbol),
+      slWeight: SL_STATUS_WEIGHT[opp.candidate_rank?.sl_status || 'fixed'] ?? 2,
+      pbWeight: PULLBACK_STATUS_WEIGHT[opp.candidate_rank?.pullback_status || 'disabled'] ?? 4,
+      slRoom: Number(opp.candidate_rank?.sl_cap_room_pct ?? -999),
+      score: Number(opp.score || 0),
+    });
+  }
+
+  scored.sort((a, b) => {
+    // 1. Fired actionable candidates first
+    if (a.fired !== b.fired) return a.fired ? -1 : 1;
+    // 2. Actionable approaching candidates strictly ahead of blocked / late / stale candidates
+    if (a.blockedOrLate !== b.blockedOrLate) return a.blockedOrLate ? 1 : -1;
+    // 3. Valid SL status ahead of clamped/rejected
+    if (a.slWeight !== b.slWeight) return b.slWeight - a.slWeight;
+    // 4. Highest true composite entry proximity first
+    if (a.proximity !== b.proximity) return b.proximity - a.proximity;
+    // 5. Higher mean across individual entry conditions (breaks ties when weakest signal matches)
+    if (a.meanSignalProx !== b.meanSignalProx) return b.meanSignalProx - a.meanSignalProx;
+    // 6. Better pullback cross verification
+    if (a.pbWeight !== b.pbWeight) return b.pbWeight - a.pbWeight;
+    // 7. More SL cap room
+    if (Math.abs(a.slRoom - b.slRoom) > 1e-6) return b.slRoom - a.slRoom;
+    // 8. Generic score tie-breaker
+    return b.score - a.score;
+  });
+
+  // Strip internal scoring fields from nearestBySignal
+  for (const key of Object.keys(nearestBySignal)) {
+    const { _slOk, _score, ...clean } = nearestBySignal[key];
+    nearestBySignal[key] = clean;
+  }
+
+  return {
+    ordered: scored.map((s) => s.opp),
+    topNearest: scored.slice(0, 6).map((s) => ({
+      symbol: s.symbol,
+      dir: s.dir,
+      proximity: s.proximity,
+      meanSignalProx: s.meanSignalProx,
+      fired: s.fired,
+      blockedOrLate: s.blockedOrLate,
+      inPos: s.inPos,
+    })),
+    nearestBySignal,
+  };
 }
 
 /**

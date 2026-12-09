@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compareCandidatesByRank, formatCandidateRankMeta } from '../utils/candidateRankFormat.js';
+import { compareCandidatesByRank, formatCandidateRankMeta, buildNearestCandidatesIndex } from '../utils/candidateRankFormat.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -155,4 +155,108 @@ describe('Candidate rank formatting and visualization', () => {
       'StrategyDetailView must align proximityLeaderboard and rotation reasons with candidate_rank'
     );
   });
+
+  test('buildNearestCandidatesIndex surfaces truly nearest actionable candidates and per-signal closest symbols', () => {
+    const cfg = {
+      enabled_signals: ['ema_dual_close', 'macd_impulse'],
+      signal_logic: 'all',
+      global_scanner_enabled: false,
+    };
+    const opps = [
+      {
+        symbol: 'BTCUSDT',
+        dir: 'long',
+        score: 95,
+        candidate_rank: { tier: 2, sl_status: 'within_cap', sl_cap_room_pct: 2.0, pullback_status: 'verified' },
+        signalResult: {
+          allFired: false,
+          signals: {
+            ema_dual_close: { fired: true, value: 65100, threshold: 65000, threshold_is_price: true },
+            macd_impulse: {
+              fired: false,
+              rejected: true,
+              status: 'blocked',
+              value: 8,
+              threshold: 2,
+              macd_filter: {
+                mode: 'macd_impulse',
+                histogram: 0.004,
+                prev_histogram: 0.003,
+                bar_count: 8,
+                max_entry_candle: 2,
+                rejected: true,
+              },
+            },
+          },
+        },
+      },
+      {
+        symbol: 'SOLUSDT',
+        dir: 'long',
+        score: 78,
+        candidate_rank: { tier: 4, sl_status: 'within_cap', sl_cap_room_pct: 1.1, pullback_status: 'verified' },
+        signalResult: {
+          allFired: false,
+          signals: {
+            ema_dual_close: { fired: false, value: 149.7, threshold: 150.0, threshold_is_price: true },
+            macd_impulse: {
+              fired: false,
+              rejected: false,
+              status: 'approaching',
+              value: 0,
+              threshold: 1,
+              macd_filter: {
+                mode: 'macd_impulse',
+                histogram: -0.0004,
+                prev_histogram: -0.0022,
+                recent_hist: [-0.006, -0.004, -0.0022, -0.0004],
+                expected_sign: 'positive',
+              },
+            },
+          },
+        },
+      },
+      {
+        symbol: 'AVAXUSDT',
+        dir: 'long',
+        score: 82,
+        candidate_rank: { tier: 4, sl_status: 'within_cap', sl_cap_room_pct: 1.5, pullback_status: 'verified' },
+        signalResult: {
+          allFired: false,
+          signals: {
+            ema_dual_close: { fired: false, value: 39.98, threshold: 40.0, threshold_is_price: true },
+            macd_impulse: {
+              fired: false,
+              rejected: false,
+              status: 'approaching',
+              value: 0,
+              threshold: 1,
+              macd_filter: {
+                mode: 'macd_impulse',
+                histogram: -0.006,
+                prev_histogram: -0.003,
+                recent_hist: [-0.001, -0.003, -0.006],
+                expected_sign: 'positive',
+              },
+            },
+          },
+        },
+      },
+    ];
+
+    const idx = buildNearestCandidatesIndex(opps, cfg);
+    assert.deepStrictEqual(
+      idx.ordered.map((o) => o.symbol),
+      ['SOLUSDT', 'AVAXUSDT', 'BTCUSDT'],
+      'Actionable near-zero SOLUSDT must rank #1 ahead of far AVAXUSDT and late-bar8 BTCUSDT'
+    );
+    assert.strictEqual(idx.nearestBySignal.macd_impulse?.symbol, 'SOLUSDT');
+    assert.ok(idx.nearestBySignal.macd_impulse.signalPct >= 85);
+    assert.strictEqual(idx.nearestBySignal.ema_dual_close?.symbol, 'BTCUSDT');
+
+    const gaugeSrc = fs.readFileSync(path.join(__dirname, '../components/ui/CandidateConditionsGauge.jsx'), 'utf8');
+    assert.ok(gaugeSrc.includes('data-testid="nearest-candidates-strip"'), 'CandidateConditionsGauge must render nearest-candidates-strip');
+    assert.ok(gaugeSrc.includes('condition-nearest-jump-'), 'CandidateConditionsGauge must render per-condition nearest jump cue');
+  });
 });
+

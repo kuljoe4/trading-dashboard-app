@@ -1745,6 +1745,9 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
   rotationControl = null,
   tradingMode = null,
   counterpartAntiWhipsaw = null,
+  nearestCandidates = [],
+  nearestBySignal = null,
+  onSelectCandidate = null,
 }) {
   const mountTsRef = useRef(Date.now());
   const modelNowMs = nowMs ?? (Number(lastScanTs) > 0 ? Number(lastScanTs) : mountTsRef.current);
@@ -2010,6 +2013,54 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
           </div>
         </div>
         {rotationControl}
+        {!showingExitView && !effectiveOpp?.isEntrySnapshot && Array.isArray(nearestCandidates) && nearestCandidates.length > 1 && (
+          <div
+            data-testid="nearest-candidates-strip"
+            className="flex items-center gap-1.5 pt-1 border-t border-border/25 overflow-x-auto no-scrollbar text-[9.5px] font-mono tabular-nums"
+          >
+            <span className="text-[9px] uppercase tracking-wider font-bold text-dim shrink-0">
+              Nearest:
+            </span>
+            {nearestCandidates.slice(0, 5).map((cand, idx) => {
+              const isCurrent = cand.symbol === model.symbol;
+              const shortSym = String(cand.symbol || '').replace(/USDT$/i, '');
+              const isShort = cand.dir === 'SHORT';
+              const toneClass = cand.fired
+                ? 'text-green'
+                : cand.blockedOrLate
+                  ? 'text-red/80'
+                  : cand.proximity >= 75
+                    ? 'text-accent'
+                    : 'text-text/85';
+              return (
+                <button
+                  key={cand.symbol}
+                  type="button"
+                  onClick={() => onSelectCandidate?.(cand.symbol, cand.fired ? 'Signal fired' : cand.blockedOrLate ? 'Late/blocked' : `Nearest #${idx + 1} (${cand.proximity}%)`)}
+                  title={`${cand.symbol} (${cand.dir}) · ${cand.fired ? 'Entry Ready' : cand.blockedOrLate ? 'Late / Blocked on a required condition' : `${cand.proximity}% entry readiness`}`}
+                  className={cn(
+                    'inline-flex items-center gap-1 px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                    isCurrent
+                      ? 'bg-accent/15 border-accent/55 text-text font-bold'
+                      : 'bg-background/50 border-border/40 text-dim hover:text-text hover:border-border/80'
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'w-1.5 h-1.5 rounded-full shrink-0',
+                      isShort ? 'bg-red/85' : 'bg-green/85'
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="font-semibold text-text">{shortSym}</span>
+                  <span className={cn('font-bold', toneClass)}>
+                    {cand.fired ? '100%' : cand.blockedOrLate ? 'LATE' : `${cand.proximity}%`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* In-Place Height-Interpolated Body (zero unmount/blanking & reserved min-height prevents CLS across mode switches) */}
@@ -2587,6 +2638,31 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                               </span>
                             </div>
                           )}
+                          {!showingExitView && !effectiveOpp?.isEntrySnapshot && !c.isScannerGate && !c.isSlGate && nearestBySignal?.[c.key] && (() => {
+                            const bestForSig = nearestBySignal[c.key];
+                            const isDifferent = bestForSig.symbol && bestForSig.symbol !== model.symbol;
+                            const currProx = Number(c.proximity || 0);
+                            const currBlockedOrStale = c.dialZone === 'blocked' || c.alreadyCrossed || c.stateLabel === 'LATE' || c.stateLabel === 'REJECTED';
+                            const significantlyCloser = currBlockedOrStale
+                              ? bestForSig.signalPct >= 45
+                              : (bestForSig.signalPct >= 60 && bestForSig.signalPct >= currProx + 10);
+                            if (!isDifferent || !significantlyCloser) return null;
+                            const shortSym = String(bestForSig.symbol).replace(/USDT$/i, '');
+                            return (
+                              <button
+                                type="button"
+                                data-testid={`condition-nearest-jump-${c.key}`}
+                                onClick={() => onSelectCandidate?.(bestForSig.symbol, `Nearest to ${c.label} (${bestForSig.signalPct}%)`)}
+                                title={`Switch to ${bestForSig.symbol} (${bestForSig.dir}) — closest live candidate for ${c.label} at ${bestForSig.signalPct}%`}
+                                className="mt-0.5 border-t border-border/25 pt-1 w-full flex items-center justify-between gap-1.5 text-[9px] font-mono text-accent hover:text-text transition-colors cursor-pointer text-left focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
+                              >
+                                <span className="text-dim truncate">Nearest {c.label}:</span>
+                                <span className="font-bold whitespace-nowrap shrink-0 tabular-nums">
+                                  {shortSym} {bestForSig.fired ? 'READY' : `${bestForSig.signalPct}%`} →
+                                </span>
+                              </button>
+                            );
+                          })()}
                         </div>
                       </>
                     )}

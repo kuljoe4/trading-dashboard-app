@@ -17,7 +17,7 @@ import {
 } from '../utils/strategyDiagnostics'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating.js'
-import { compareCandidatesByRank, formatCandidateRankMeta } from '../utils/candidateRankFormat'
+import { compareCandidatesByRank, formatCandidateRankMeta, buildNearestCandidatesIndex } from '../utils/candidateRankFormat'
 import {
   evaluateStrategyAntiWhipsawLocks,
   evaluateCounterpartModeAntiWhipsaw,
@@ -662,11 +662,21 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     .sort((a, b) => compareCandidatesByRank(a, b, 'proximity'));
   }, [strategyScannerResults, strategyConfig]);
 
-  // Deterministic ordered pool of live candidates for transparent rotation
+  // True entry-nearness index: puts genuinely approaching (non-late, non-blocked) candidates
+  // at the front and maps each enabled entry condition widget (e.g. macd_impulse) to its closest candidate.
+  const nearestCandidatesIndex = useMemo(() => {
+    const activeSymSet = new Set(strategyActiveTrades.map(t => t.symbol).filter(Boolean));
+    return buildNearestCandidatesIndex(proximityLeaderboard, strategyConfig, activeSymSet);
+  }, [proximityLeaderboard, strategyConfig, strategyActiveTrades]);
+
+  // Deterministic ordered pool of live candidates for transparent rotation (ordered by true entry nearness)
   const rotatableLivePool = useMemo(() => {
     const seen = new Set();
     const pool = [];
-    for (const opp of proximityLeaderboard) {
+    const orderedSource = nearestCandidatesIndex.ordered.length > 0
+      ? nearestCandidatesIndex.ordered
+      : proximityLeaderboard;
+    for (const opp of orderedSource) {
       if (opp?.symbol && !seen.has(opp.symbol)) {
         seen.add(opp.symbol);
         const rankMeta = formatCandidateRankMeta(opp);
@@ -696,7 +706,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       }
     }
     return pool;
-  }, [proximityLeaderboard, strategyActiveTrades]);
+  }, [nearestCandidatesIndex.ordered, proximityLeaderboard, strategyActiveTrades]);
 
   const rotatableLivePoolRef = useRef(rotatableLivePool);
   rotatableLivePoolRef.current = rotatableLivePool;
@@ -2274,6 +2284,20 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     }
   }, [bestOpp?.symbol, rotationMode]);
 
+  const handleSelectNearestCandidate = useCallback((symbol, reasonLabel = '') => {
+    if (!symbol) return;
+    if (inspectScope === 'snapshots') {
+      setInspectScope('live');
+    }
+    setSelectedFocusSymbol(symbol);
+    setRotationMode('pinned');
+    setLastRotationReason(
+      reasonLabel
+        ? `${symbol.replace('USDT', '')} · ${reasonLabel}`
+        : `Pinned on ${symbol.replace('USDT', '')}`
+    );
+  }, [inspectScope]);
+
   const rotationMeta = useMemo(() => {
     const pool = rotatableLivePool;
     const currSym = bestOpp?.symbol;
@@ -3391,6 +3415,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 configuredExitRules={rulesDiagnostics.exitRules}
                 isSyncing={isBatchSyncing}
                 stickyHeader={true}
+                nearestCandidates={isInspectingSnapshot ? [] : nearestCandidatesIndex.topNearest}
+                nearestBySignal={isInspectingSnapshot ? {} : nearestCandidatesIndex.nearestBySignal}
+                onSelectCandidate={handleSelectNearestCandidate}
                 rotationControl={
                   <RotationStatusControl
                     mode={rotationMode}

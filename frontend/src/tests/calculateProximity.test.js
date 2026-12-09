@@ -242,4 +242,94 @@ test('calculateProximity unit tests', async (t) => {
     assert.ok(p1 > p5, `p1 (${p1}) should be > p5 (${p5})`);
     assert.ok(p02 > p1, `p02 (${p02}) should be > p1 (${p1})`);
   });
+
+  await t.test('scores MACD Impulse histogram contraction high, expanding low, and late/rejected bar > maxEntryCandle as 0%', () => {
+    const nearFlip = {
+      key: 'macd_impulse',
+      fired: false,
+      rejected: false,
+      value: 0,
+      threshold: 1,
+      macd_filter: {
+        mode: 'macd_impulse',
+        histogram: -0.0004,
+        prev_histogram: -0.0022,
+        recent_hist: [-0.006, -0.004, -0.0022, -0.0004],
+        expected_sign: 'positive',
+      },
+    };
+    const expandingAway = {
+      key: 'macd_impulse',
+      fired: false,
+      rejected: false,
+      value: 0,
+      threshold: 1,
+      macd_filter: {
+        mode: 'macd_impulse',
+        histogram: -0.007,
+        prev_histogram: -0.004,
+        recent_hist: [-0.002, -0.004, -0.007],
+        expected_sign: 'positive',
+      },
+    };
+    const lateBar7 = {
+      key: 'macd_impulse',
+      fired: false,
+      rejected: true,
+      status: 'blocked',
+      value: 7,
+      threshold: 2,
+      macd_filter: {
+        mode: 'macd_impulse',
+        histogram: 0.005,
+        prev_histogram: 0.004,
+        bar_count: 7,
+        max_entry_candle: 2,
+        expected_sign: 'positive',
+        rejected: true,
+      },
+    };
+
+    const pNear = calculateProximity(nearFlip, 100, 0, true, false);
+    const pFar = calculateProximity(expandingAway, 100, 0, true, false);
+    const pLate = calculateProximity(lateBar7, 100, 0, true, false);
+
+    assert.ok(pNear >= 85, `Contracting near-zero MACD impulse should score >= 85%, got ${pNear}%`);
+    assert.ok(pFar <= 35, `Expanding-away MACD impulse should score <= 35%, got ${pFar}%`);
+    assert.strictEqual(pLate, 0, 'Late/rejected MACD impulse must score strictly 0% instead of 99%');
+  });
+
+  await t.test('does not bottleneck calculateOpportunityProximity by scan_pct_threshold when global_scanner_enabled is false', () => {
+    const opp = {
+      symbol: 'SOLUSDT',
+      pct: 0.1,
+      dir: 'long',
+      price: 150,
+      signalResult: {
+        allFired: false,
+        signals: {
+          macd_impulse: {
+            fired: false,
+            rejected: false,
+            value: 0,
+            threshold: 1,
+            macd_filter: {
+              mode: 'macd_impulse',
+              histogram: -0.0003,
+              prev_histogram: -0.002,
+              recent_hist: [-0.006, -0.003, -0.002, -0.0003],
+              expected_sign: 'positive',
+            },
+          },
+        },
+      },
+    };
+    const proxNoScanner = calculateOpportunityProximity(opp, {
+      enabled_signals: ['macd_impulse'],
+      global_scanner_enabled: false,
+      scan_pct_threshold: 3.0,
+    });
+    assert.ok(proxNoScanner >= 85, `Watchlist-mode strategy should reflect true signal nearness (>= 85%), got ${proxNoScanner}%`);
+  });
 });
+

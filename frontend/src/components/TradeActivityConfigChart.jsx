@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Maximize2, Minimize2, X, SlidersHorizontal, ArrowRight } from 'lucide-react';
+import { Maximize2, Minimize2, X, SlidersHorizontal, ArrowRight, ZoomIn, ZoomOut, RotateCcw, Flame } from 'lucide-react';
 import { cn } from './ui/primitives';
 import {
   ACTIVITY_RANGE_PRESETS,
@@ -18,8 +18,22 @@ function fmtCompactUsd(v) {
   const n = Number(v) || 0;
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : n > 0 ? '+' : '';
+  if (abs >= 10000) return `${sign}$${(abs / 1000).toFixed(0)}k`;
   if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(1)}k`;
   return `${sign}$${abs.toFixed(0)}`;
+}
+
+function fmtCompactCount(v) {
+  const n = Math.round(Number(v) || 0);
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
+function fmtSignedStreak(s) {
+  const n = Math.round(Number(s) || 0);
+  if (n > 0) return `+${n}W`;
+  if (n < 0) return `${n}L`;
+  return '0';
 }
 
 function getMarkerColor(marker) {
@@ -34,8 +48,26 @@ function getEventBadgeLabel(action) {
   return 'Risk Demoted';
 }
 
+function clampWindow(start, end, minSpan) {
+  const safeMin = Math.max(0.05, Math.min(1, minSpan));
+  let span = Math.max(safeMin, Math.min(1, end - start));
+  let s = start;
+  let e = start + span;
+  if (s < 0) {
+    s = 0;
+    e = span;
+  }
+  if (e > 1) {
+    e = 1;
+    s = Math.max(0, 1 - span);
+  }
+  return [s, e];
+}
+
 const COMPARE_COLOR = '#a855f7';
 const WINRATE_COLOR = '#22d3ee';
+const STREAK_WIN_COLOR = 'var(--color-green)';
+const STREAK_LOSS_COLOR = 'var(--color-red)';
 
 export const TradeActivityConfigChart = React.memo(function TradeActivityConfigChart({
   trades = [],
@@ -43,7 +75,9 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
   strategyLabel = null,
   mode = null,
 }) {
-  const gradId = `ta-area-${useId().replace(/:/g, '')}`;
+  const uid = useId().replace(/:/g, '');
+  const gradId = `ta-area-${uid}`;
+  const clipId = `ta-clip-${uid}`;
   const isScopedSingle = typeof strategyLabel === 'string' && strategyLabel.trim().length > 0;
   const scopedLabel = isScopedSingle ? strategyLabel.trim() : null;
 
@@ -52,18 +86,41 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
   const [viewMode, setViewMode] = useState('period'); // 'period' | 'cumulative'
   const [rangePreset, setRangePreset] = useState('ALL'); // '1W' | '1M' | '3M' | 'ALL'
 
-  // Selectable ON/OFF Overlays (default keeps chart clean & focused: Trades + Config ON, PnL/WR OFF)
+  // Selectable ON/OFF Overlays (clean default: Trades + Config ON; PnL / WR% / Streaks toggleable)
   const [showTrades, setShowTrades] = useState(true);
   const [showPnl, setShowPnl] = useState(false);
   const [showWinRate, setShowWinRate] = useState(false);
+  const [showStreaks, setShowStreaks] = useState(false);
   const [showConfigMarkers, setShowConfigMarkers] = useState(true);
 
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const [selectedMarkerId, setSelectedMarkerId] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  // Smooth Zoom & Pan window over [0, 1] domain
+  const [viewWindow, setViewWindow] = useState([0, 1]);
+  const viewWindowRef = useRef(viewWindow);
+  viewWindowRef.current = viewWindow;
+
   const chartBoxRef = useRef(null);
-  const [chartWidth, setChartWidth] = useState(640);
+  const [chartSize, setChartSize] = useState({ width: 640, height: 220 });
+  const [isPanning, setIsPanning] = useState(false);
+
+  const rafPendingRef = useRef(null);
+  const queuedWindowRef = useRef(null);
+  const panStateRef = useRef({
+    active: false,
+    moved: false,
+    startX: 0,
+    startWindow: [0, 1],
+    pointerId: null,
+  });
+  const pinchStateRef = useRef({
+    active: false,
+    startDist: 0,
+    startWindow: [0, 1],
+    anchorFrac: 0.5,
+  });
 
   // Strategy list (only needed in multi-strategy History mode)
   const strategyList = useMemo(
@@ -109,16 +166,50 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
     });
   }, [trades, effectiveCompareLabel, series]);
 
-  // Measure plot container width smoothly via RAF-throttled ResizeObserver
+  const bucketCount = series?.buckets?.length || 1;
+  const minWindowSpan = useMemo(
+    () => Math.min(1, Math.max(0.06, 4 / Math.max(4, bucketCount))),
+    [bucketCount]
+  );
+
+  const scheduleWindowUpdate = useCallback(
+    (nextStart, nextEnd) => {
+      const clamped = clampWindow(nextStart, nextEnd, minWindowSpan);
+      queuedWindowRef.current = clamped;
+      if (rafPendingRef.current !== null) return;
+      rafPendingRef.current = requestAnimationFrame(() => {
+        rafPendingRef.current = null;
+        if (queuedWindowRef.current) {
+          setViewWindow(queuedWindowRef.current);
+          queuedWindowRef.current = null;
+        }
+      });
+    },
+    [minWindowSpan]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (rafPendingRef.current !== null) cancelAnimationFrame(rafPendingRef.current);
+    };
+  }, []);
+
+  // Measure plot container width & height smoothly via RAF-throttled ResizeObserver
   useEffect(() => {
     const el = chartBoxRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return undefined;
 
     let rafId = null;
     const measure = () => {
-      const w = Math.floor(el.getBoundingClientRect().width);
+      const rect = el.getBoundingClientRect();
+      const w = Math.floor(rect.width);
+      const h = Math.floor(rect.height);
       if (w >= 180) {
-        setChartWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
+        setChartSize((prev) =>
+          Math.abs(prev.width - w) >= 2 || (isFullscreen && Math.abs(prev.height - h) >= 2)
+            ? { width: w, height: h > 120 ? h : prev.height }
+            : prev
+        );
       }
     };
 
@@ -153,12 +244,14 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
   const handleSelectStrategy = useCallback((nextLabel) => {
     setSelectedStrategy(nextLabel);
     setCompareStrategy((prev) => (prev === nextLabel ? '' : prev));
+    setViewWindow([0, 1]);
     setHoveredIdx(null);
     setSelectedMarkerId(null);
   }, []);
 
   const handleRangeChange = useCallback((nextRange) => {
     setRangePreset(nextRange);
+    setViewWindow([0, 1]);
     setHoveredIdx(null);
     setSelectedMarkerId(null);
   }, []);
@@ -170,65 +263,173 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
     });
   }, []);
 
-  const hasRightAxis = showPnl || showWinRate;
+  const handleZoomByFactor = useCallback(
+    (factor, anchorFrac = 0.5) => {
+      const [s, e] = viewWindowRef.current;
+      const curSpan = e - s;
+      const nextSpan = Math.max(minWindowSpan, Math.min(1, curSpan * factor));
+      const anchorVal = s + anchorFrac * curSpan;
+      const nextStart = anchorVal - anchorFrac * nextSpan;
+      scheduleWindowUpdate(nextStart, nextStart + nextSpan);
+    },
+    [minWindowSpan, scheduleWindowUpdate]
+  );
+
+  const handleResetZoom = useCallback(() => {
+    setViewWindow([0, 1]);
+  }, []);
+
+  const chartWidth = chartSize.width;
+  const isCompact = chartWidth < 460;
+  const hasRightAxis = showPnl || showWinRate || (!showTrades && showStreaks);
+  const hasLeftAxis = showTrades;
+  const axisGap = isCompact ? 6 : 8; // Explicit breathing room between thin axis & chart plot
+  const leftAxisW = hasLeftAxis ? (isCompact ? 24 : 28) : 2;
+  const rightAxisW = hasRightAxis ? (isCompact ? 34 : 40) : 2;
+
   const padding = useMemo(
     () => ({
-      top: 24,
-      right: hasRightAxis ? (chartWidth < 420 ? 38 : 48) : 12,
-      bottom: 26,
-      left: 34,
+      top: showConfigMarkers ? 20 : 10,
+      right: rightAxisW + (hasRightAxis ? axisGap : 4),
+      bottom: 22,
+      left: leftAxisW + (hasLeftAxis ? axisGap : 4),
     }),
-    [hasRightAxis, chartWidth]
+    [showConfigMarkers, rightAxisW, hasRightAxis, leftAxisW, hasLeftAxis, axisGap]
   );
 
   const svgHeight = isFullscreen
-    ? Math.max(320, Math.min(540, typeof window !== 'undefined' ? Math.round(window.innerHeight * 0.52) : 420))
-    : chartWidth < 460
-      ? 195
-      : 220;
+    ? Math.max(220, chartSize.height > 160 ? chartSize.height : (typeof window !== 'undefined' ? Math.round(window.innerHeight * 0.56) : 420))
+    : isCompact
+      ? (showStreaks ? 215 : 190)
+      : (showStreaks ? 250 : 220);
 
-  const plotW = Math.max(120, chartWidth - padding.left - padding.right);
-  const plotH = Math.max(90, svgHeight - padding.top - padding.bottom);
+  const plotW = Math.max(110, chartWidth - padding.left - padding.right);
+  const fullPlotH = Math.max(84, svgHeight - padding.top - padding.bottom);
+
+  // When Streaks is overlaid alongside Trades/PnL/WR%, give Streaks a crisp separated bottom sub-lane
+  const hasMainSeries = showTrades || showPnl || showWinRate;
+  const streakLaneGap = showStreaks && hasMainSeries ? 8 : 0;
+  const streakLaneH = showStreaks
+    ? (hasMainSeries ? Math.max(36, Math.min(62, Math.round(fullPlotH * 0.24))) : fullPlotH)
+    : 0;
+  const mainPlotH = Math.max(52, fullPlotH - streakLaneH - streakLaneGap);
+  const streakTop = padding.top + (hasMainSeries ? mainPlotH + streakLaneGap : 0);
+  const streakMidY = streakTop + streakLaneH / 2;
+
+  const isZoomed = viewWindow[1] - viewWindow[0] < 0.995;
+
+  // Non-passive wheel listener for smooth cursor-anchored zoom & horizontal trackpad pan
+  useEffect(() => {
+    const el = chartBoxRef.current;
+    if (!el) return undefined;
+
+    const onWheel = (e) => {
+      if (!series || series.buckets.length < 3) return;
+      const rect = el.getBoundingClientRect();
+      const relX = (e.clientX - rect.left - padding.left) / Math.max(1, plotW);
+      if (relX < -0.05 || relX > 1.05) return;
+
+      const absX = Math.abs(e.deltaX);
+      const absY = Math.abs(e.deltaY);
+      const [s, en] = viewWindowRef.current;
+      const span = en - s;
+
+      // Horizontal wheel/trackpad scroll pans when zoomed
+      if (absX > absY && span < 0.999) {
+        e.preventDefault();
+        const shift = (e.deltaX / Math.max(120, plotW)) * span;
+        scheduleWindowUpdate(s + shift, en + shift);
+        return;
+      }
+
+      // Vertical wheel zooms smoothly when fullscreen, ctrl/pinch wheel, or already zoomed
+      if (isFullscreen || e.ctrlKey || e.metaKey || span < 0.999) {
+        e.preventDefault();
+        const zoomFactor = Math.exp(Math.max(-180, Math.min(180, e.deltaY)) * 0.0022);
+        const anchor = Math.max(0, Math.min(1, relX));
+        handleZoomByFactor(zoomFactor, anchor);
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [series, padding.left, plotW, isFullscreen, scheduleWindowUpdate, handleZoomByFactor]);
 
   const geometry = useMemo(() => {
     if (!series || series.buckets.length === 0) return null;
-    const { buckets, maxBucketCount, maxCumulative, minCumPnl, maxCumPnl } = series;
+    const { buckets } = series;
     const n = buckets.length;
+    const [winStart, winEnd] = viewWindow;
+    const winSpan = Math.max(0.01, winEnd - winStart);
 
-    const compMaxTrades = comparisonSeries
-      ? viewMode === 'cumulative'
-        ? comparisonSeries.maxCumulative
-        : comparisonSeries.maxBucketCount
-      : 0;
-    const primaryMaxTrades = viewMode === 'cumulative' ? maxCumulative : maxBucketCount;
-    const safeYMax = Math.max(1, primaryMaxTrades, compMaxTrades);
+    // Compute visible index range for dynamic Y auto-scaling while zoomed
+    const visStartIdx = Math.max(0, Math.floor(winStart * n) - 1);
+    const visEndIdx = Math.min(n - 1, Math.ceil(winEnd * n));
 
-    const slotW = plotW / n;
+    let visMaxTrades = 1;
+    let visMinPnl = 0;
+    let visMaxPnl = 0;
+    let visMaxStreak = 1;
+
+    for (let i = visStartIdx; i <= visEndIdx; i++) {
+      const b = buckets[i];
+      const trVal = viewMode === 'cumulative' ? b.cumulative : b.count;
+      if (trVal > visMaxTrades) visMaxTrades = trVal;
+      if (b.cumPnl < visMinPnl) visMinPnl = b.cumPnl;
+      if (b.cumPnl > visMaxPnl) visMaxPnl = b.cumPnl;
+      const stAbs = Math.abs(b.peakSignedStreak || b.endStreak || 0);
+      if (stAbs > visMaxStreak) visMaxStreak = stAbs;
+
+      if (comparisonSeries && comparisonSeries.buckets[i]) {
+        const cb = comparisonSeries.buckets[i];
+        const cTr = viewMode === 'cumulative' ? cb.cumulative : cb.count;
+        if (cTr > visMaxTrades) visMaxTrades = cTr;
+        if (showPnl) {
+          if (cb.cumPnl < visMinPnl) visMinPnl = cb.cumPnl;
+          if (cb.cumPnl > visMaxPnl) visMaxPnl = cb.cumPnl;
+        }
+        if (showStreaks) {
+          const cStAbs = Math.abs(cb.peakSignedStreak || cb.endStreak || 0);
+          if (cStAbs > visMaxStreak) visMaxStreak = cStAbs;
+        }
+      }
+    }
+
+    const safeYMax = Math.max(1, visMaxTrades);
+    const pnlSpan = Math.max(1, visMaxPnl - visMinPnl);
+    const safeMaxStreak = Math.max(1, visMaxStreak);
+
+    // Map full-domain ratio [0..1] into clipped viewport X [padding.left .. padding.left + plotW]
+    const mapRatioToX = (ratio) => padding.left + ((ratio - winStart) / winSpan) * plotW;
+    const slotW = plotW / Math.max(1, n * winSpan);
     const barW = Math.max(2, Math.min(28, slotW * 0.62));
 
-    // Shared PnL domain (includes comparison strategy PnL if both active)
-    const pnlMinVal = Math.min(0, minCumPnl, comparisonSeries && showPnl ? comparisonSeries.minCumPnl : 0);
-    const pnlMaxVal = Math.max(0, maxCumPnl, comparisonSeries && showPnl ? comparisonSeries.maxCumPnl : 0);
-    const pnlSpan = Math.max(1, pnlMaxVal - pnlMinVal);
+    const mapPnlY = (val) => padding.top + mainPlotH - ((val - visMinPnl) / pnlSpan) * mainPlotH;
+    const mapWrY = (pct) => padding.top + mainPlotH - (Math.max(0, Math.min(100, pct)) / 100) * mainPlotH;
+    const mapStreakY = (signedVal) =>
+      streakMidY - (signedVal / safeMaxStreak) * Math.max(8, streakLaneH / 2 - 3);
 
-    const mapPnlY = (val) => padding.top + plotH - ((val - pnlMinVal) / pnlSpan) * plotH;
-    const mapWrY = (pct) => padding.top + plotH - (Math.max(0, Math.min(100, pct)) / 100) * plotH;
-
-    const points = buckets.map((b, i) => {
+    const points = [];
+    for (let i = visStartIdx; i <= visEndIdx; i++) {
+      const b = buckets[i];
       const val = viewMode === 'cumulative' ? b.cumulative : b.count;
-      const cx = padding.left + (i + 0.5) * slotW;
-      const y = padding.top + plotH - (val / safeYMax) * plotH;
-      return {
+      const cx = mapRatioToX((i + 0.5) / n);
+      const y = padding.top + mainPlotH - (val / safeYMax) * mainPlotH;
+      const streakVal = b.peakSignedStreak || b.endStreak || 0;
+      const yStreak = mapStreakY(streakVal);
+      points.push({
         ...b,
         val,
         cx,
         y,
         yPnl: mapPnlY(b.cumPnl),
         yWr: mapWrY(b.cumWinRate),
+        streakVal,
+        yStreak,
         barX: cx - barW / 2,
-        barH: Math.max(val > 0 ? 2 : 0, (val / safeYMax) * plotH),
-      };
-    });
+        barH: Math.max(val > 0 ? 2 : 0, (val / safeYMax) * mainPlotH),
+      });
+    }
 
     const buildLine = (pts, yKey) => {
       if (pts.length === 0) return '';
@@ -239,94 +440,106 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
       return pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.cx.toFixed(1)} ${p[yKey].toFixed(1)}`).join(' ');
     };
 
-    // Cumulative Trades line + wash
     let linePath = '';
     let areaPath = '';
-    if (viewMode === 'cumulative') {
+    if (viewMode === 'cumulative' && showTrades && points.length > 0) {
       linePath = buildLine(points, 'y');
       if (points.length === 1) {
         const py = points[0].y;
-        areaPath = `M ${padding.left} ${padding.top + plotH} L ${padding.left} ${py} L ${padding.left + plotW} ${py} L ${padding.left + plotW} ${padding.top + plotH} Z`;
+        areaPath = `M ${padding.left} ${padding.top + mainPlotH} L ${padding.left} ${py} L ${padding.left + plotW} ${py} L ${padding.left + plotW} ${padding.top + mainPlotH} Z`;
       } else {
         const first = points[0];
         const last = points[points.length - 1];
-        areaPath = `${linePath} L ${last.cx.toFixed(1)} ${(padding.top + plotH).toFixed(1)} L ${first.cx.toFixed(1)} ${(padding.top + plotH).toFixed(1)} Z`;
+        areaPath = `${linePath} L ${last.cx.toFixed(1)} ${(padding.top + mainPlotH).toFixed(1)} L ${first.cx.toFixed(1)} ${(padding.top + mainPlotH).toFixed(1)} Z`;
       }
     }
 
-    // Optional overlay paths
     const pnlPath = showPnl ? buildLine(points, 'yPnl') : '';
     const wrPath = showWinRate ? buildLine(points, 'yWr') : '';
-    const pnlZeroY = showPnl && pnlMinVal < 0 && pnlMaxVal > 0 ? mapPnlY(0) : null;
+    const pnlZeroY = showPnl && visMinPnl < 0 && visMaxPnl > 0 ? mapPnlY(0) : null;
 
-    // Optional comparison strategy overlay path
     let comparePoints = null;
     let compareTradesPath = '';
     let comparePnlPath = '';
+    let compareStreakPath = '';
     if (comparisonSeries && comparisonSeries.buckets.length === n) {
-      comparePoints = comparisonSeries.buckets.map((cb, i) => {
+      comparePoints = points.map((pt) => {
+        const cb = comparisonSeries.buckets[pt.index];
         const val = viewMode === 'cumulative' ? cb.cumulative : cb.count;
+        const cStreakVal = cb.peakSignedStreak || cb.endStreak || 0;
         return {
           ...cb,
           val,
-          cx: points[i].cx,
-          y: padding.top + plotH - (val / safeYMax) * plotH,
+          cx: pt.cx,
+          y: padding.top + mainPlotH - (val / safeYMax) * mainPlotH,
           yPnl: mapPnlY(cb.cumPnl),
+          streakVal: cStreakVal,
+          yStreak: mapStreakY(cStreakVal),
         };
       });
       if (showTrades) compareTradesPath = buildLine(comparePoints, 'y');
       if (showPnl) comparePnlPath = buildLine(comparePoints, 'yPnl');
+      if (showStreaks) compareStreakPath = buildLine(comparePoints, 'yStreak');
     }
 
-    // Minimal 3 Left Y ticks (Trades)
+    // Minimal Left Y ticks (Trades)
     const midTickVal = safeYMax >= 2 ? Math.round(safeYMax / 2) : null;
     const yTicks = [
-      { val: 0, y: padding.top + plotH },
+      { val: 0, label: '0', y: padding.top + mainPlotH },
       ...(midTickVal && midTickVal !== safeYMax
-        ? [{ val: midTickVal, y: padding.top + plotH - (midTickVal / safeYMax) * plotH }]
+        ? [{ val: midTickVal, label: fmtCompactCount(midTickVal), y: padding.top + mainPlotH - (midTickVal / safeYMax) * mainPlotH }]
         : []),
-      { val: safeYMax, y: padding.top },
+      { val: safeYMax, label: fmtCompactCount(safeYMax), y: padding.top },
     ];
 
-    // Minimal Right Y ticks (PnL $ if PnL ON, else WR% if WR ON)
+    // Minimal Right Y ticks (PnL $ > WR% > Streaks)
     const rightYTicks = showPnl
       ? [
-          { label: fmtCompactUsd(pnlMinVal), y: padding.top + plotH },
-          ...(pnlMinVal < 0 && pnlMaxVal > 0 ? [{ label: '$0', y: mapPnlY(0) }] : []),
-          { label: fmtCompactUsd(pnlMaxVal), y: padding.top },
+          { label: fmtCompactUsd(visMinPnl), y: padding.top + mainPlotH },
+          ...(visMinPnl < 0 && visMaxPnl > 0 ? [{ label: '$0', y: mapPnlY(0) }] : []),
+          { label: fmtCompactUsd(visMaxPnl), y: padding.top },
         ]
       : showWinRate
         ? [
-            { label: '0%', y: padding.top + plotH },
-            { label: '50%', y: padding.top + plotH / 2 },
+            { label: '0%', y: padding.top + mainPlotH },
+            { label: '50%', y: padding.top + mainPlotH / 2 },
             { label: '100%', y: padding.top },
           ]
-        : [];
+        : !showTrades && showStreaks
+          ? [
+              { label: `-${safeMaxStreak}L`, y: streakTop + streakLaneH - 2 },
+              { label: '0', y: streakMidY },
+              { label: `+${safeMaxStreak}W`, y: streakTop + 4 },
+            ]
+          : [];
 
-    // Minimal 3-5 X ticks depending on width
-    const desiredXTicks = chartWidth < 420 ? 3 : chartWidth < 720 ? 4 : 5;
+    // Minimal non-overlapping X ticks over visible points
+    const desiredXTicks = chartWidth < 380 ? 3 : chartWidth < 680 ? 4 : 6;
     const xTicks = [];
-    if (n === 1) {
-      xTicks.push({ label: points[0].label, x: points[0].cx, anchor: 'middle' });
-    } else {
-      const steps = Math.min(desiredXTicks, n);
+    if (points.length === 1) {
+      xTicks.push({ label: points[0].label, x: Math.max(padding.left, Math.min(padding.left + plotW, points[0].cx)), anchor: 'middle' });
+    } else if (points.length > 1) {
+      const steps = Math.min(desiredXTicks, points.length);
       const seen = new Set();
       for (let s = 0; s < steps; s++) {
-        const idx = Math.round((s * (n - 1)) / Math.max(1, steps - 1));
+        const idx = Math.round((s * (points.length - 1)) / Math.max(1, steps - 1));
         if (seen.has(idx)) continue;
         seen.add(idx);
+        const clampedX = Math.max(padding.left, Math.min(padding.left + plotW, points[idx].cx));
         xTicks.push({
           label: points[idx].label,
-          x: points[idx].cx,
+          x: clampedX,
           anchor: s === 0 ? 'start' : s === steps - 1 ? 'end' : 'middle',
         });
       }
     }
 
-    const projectedMarkers = series.markers.map((m) => ({
-      ...m,
-      x: padding.left + m.ratio * plotW,
-    }));
+    const projectedMarkers = series.markers
+      .map((m) => ({
+        ...m,
+        x: mapRatioToX(m.ratio),
+      }))
+      .filter((m) => m.x >= padding.left - 8 && m.x <= padding.left + plotW + 8);
 
     return {
       points,
@@ -340,44 +553,209 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
       pnlZeroY,
       compareTradesPath,
       comparePnlPath,
+      compareStreakPath,
+      safeMaxStreak,
       yTicks,
       rightYTicks,
       xTicks,
       projectedMarkers,
     };
-  }, [series, comparisonSeries, viewMode, showTrades, showPnl, showWinRate, plotW, plotH, padding, chartWidth]);
+  }, [
+    series,
+    comparisonSeries,
+    viewWindow,
+    viewMode,
+    showTrades,
+    showPnl,
+    showWinRate,
+    showStreaks,
+    plotW,
+    mainPlotH,
+    streakTop,
+    streakLaneH,
+    streakMidY,
+    padding,
+    chartWidth,
+  ]);
 
   const handlePointerScrub = useCallback(
     (clientX, targetEl) => {
-      if (!series || series.buckets.length === 0 || !targetEl) return;
+      if (!geometry || geometry.points.length === 0 || !targetEl) return;
       const rect = targetEl.getBoundingClientRect();
-      const relX = clientX - rect.left - padding.left;
-      if (relX < 0 || relX > plotW) {
+      const relX = clientX - rect.left;
+      if (relX < padding.left || relX > padding.left + plotW) {
         setHoveredIdx(null);
         return;
       }
-      const idx = Math.max(
-        0,
-        Math.min(series.buckets.length - 1, Math.floor((relX / plotW) * series.buckets.length))
-      );
-      setHoveredIdx(idx);
+      // Binary-like nearest visible point lookup
+      let best = geometry.points[0];
+      let bestDist = Math.abs(best.cx - relX);
+      for (let i = 1; i < geometry.points.length; i++) {
+        const d = Math.abs(geometry.points[i].cx - relX);
+        if (d < bestDist) {
+          bestDist = d;
+          best = geometry.points[i];
+        }
+      }
+      setHoveredIdx(best.index);
     },
-    [series, padding.left, plotW]
+    [geometry, padding.left, plotW]
+  );
+
+  // Pointer drag-pan when zoomed (desktop mouse)
+  const handleCanvasPointerDown = useCallback(
+    (e) => {
+      if (e.pointerType === 'touch') return; // Handled by dedicated multi-touch pinch/pan
+      if (!isZoomed || e.button !== 0) return;
+      panStateRef.current = {
+        active: true,
+        moved: false,
+        startX: e.clientX,
+        startWindow: [...viewWindowRef.current],
+        pointerId: e.pointerId,
+      };
+      setIsPanning(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    },
+    [isZoomed]
+  );
+
+  const handleCanvasPointerMove = useCallback(
+    (e) => {
+      if (e.pointerType === 'touch') return;
+      if (panStateRef.current.active) {
+        const dx = e.clientX - panStateRef.current.startX;
+        if (Math.abs(dx) > 3) panStateRef.current.moved = true;
+        const [s0, e0] = panStateRef.current.startWindow;
+        const span = e0 - s0;
+        const deltaFrac = -(dx / Math.max(100, plotW)) * span;
+        scheduleWindowUpdate(s0 + deltaFrac, e0 + deltaFrac);
+        return;
+      }
+      handlePointerScrub(e.clientX, e.currentTarget);
+    },
+    [plotW, scheduleWindowUpdate, handlePointerScrub]
+  );
+
+  const handleCanvasPointerUp = useCallback((e) => {
+    if (panStateRef.current.active) {
+      panStateRef.current.active = false;
+      setIsPanning(false);
+      try {
+        if (e.pointerId !== undefined) e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    }
+  }, []);
+
+  // Touch handlers: 2-finger pinch-zoom + 1-finger pan when zoomed (or scrub when unzoomed)
+  const handleTouchStart = useCallback(
+    (e) => {
+      if (e.touches.length === 2) {
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const rect = e.currentTarget.getBoundingClientRect();
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const anchorFrac = Math.max(0, Math.min(1, (midX - rect.left - padding.left) / Math.max(1, plotW)));
+        pinchStateRef.current = {
+          active: true,
+          startDist: Math.max(12, dist),
+          startWindow: [...viewWindowRef.current],
+          anchorFrac,
+        };
+        panStateRef.current.active = false;
+        return;
+      }
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        if (isZoomed) {
+          panStateRef.current = {
+            active: true,
+            moved: false,
+            startX: t.clientX,
+            startWindow: [...viewWindowRef.current],
+            pointerId: null,
+          };
+          setIsPanning(true);
+        } else {
+          handlePointerScrub(t.clientX, e.currentTarget);
+        }
+      }
+    },
+    [isZoomed, padding.left, plotW, handlePointerScrub]
+  );
+
+  const handleTouchMove = useCallback(
+    (e) => {
+      if (e.touches.length === 2 && pinchStateRef.current.active) {
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const scaleRatio = pinchStateRef.current.startDist / Math.max(12, dist);
+        const [s0, e0] = pinchStateRef.current.startWindow;
+        const baseSpan = e0 - s0;
+        const nextSpan = Math.max(minWindowSpan, Math.min(1, baseSpan * scaleRatio));
+        const anchorVal = s0 + pinchStateRef.current.anchorFrac * baseSpan;
+        const nextStart = anchorVal - pinchStateRef.current.anchorFrac * nextSpan;
+        scheduleWindowUpdate(nextStart, nextStart + nextSpan);
+        return;
+      }
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        if (panStateRef.current.active && isZoomed) {
+          const dx = t.clientX - panStateRef.current.startX;
+          const [s0, e0] = panStateRef.current.startWindow;
+          const span = e0 - s0;
+          const deltaFrac = -(dx / Math.max(100, plotW)) * span;
+          scheduleWindowUpdate(s0 + deltaFrac, e0 + deltaFrac);
+        } else {
+          handlePointerScrub(t.clientX, e.currentTarget);
+        }
+      }
+    },
+    [isZoomed, minWindowSpan, plotW, scheduleWindowUpdate, handlePointerScrub]
+  );
+
+  const handleTouchEnd = useCallback(() => {
+    pinchStateRef.current.active = false;
+    if (panStateRef.current.active) {
+      panStateRef.current.active = false;
+      setIsPanning(false);
+    }
+  }, []);
+
+  // Jump viewport smoothly to center a selected config marker (useful in fullscreen config strip!)
+  const handleSelectConfigMarker = useCallback(
+    (marker) => {
+      setSelectedMarkerId((prev) => (prev === marker.id ? null : marker.id));
+      const [s, e] = viewWindowRef.current;
+      const span = e - s;
+      if (span < 0.995 && (marker.ratio < s + span * 0.08 || marker.ratio > e - span * 0.08)) {
+        const nextStart = marker.ratio - span / 2;
+        scheduleWindowUpdate(nextStart, nextStart + span);
+      }
+    },
+    [scheduleWindowUpdate]
   );
 
   if (!series || !geometry) return null;
 
-  const activeBucket = hoveredIdx !== null ? geometry.points[hoveredIdx] : null;
+  const activeBucket = hoveredIdx !== null ? geometry.points.find((p) => p.index === hoveredIdx) || null : null;
   const activeCompareBucket =
-    hoveredIdx !== null && geometry.comparePoints ? geometry.comparePoints[hoveredIdx] : null;
+    hoveredIdx !== null && geometry.comparePoints
+      ? geometry.comparePoints.find((p) => p.index === hoveredIdx) || null
+      : null;
   const selectedMarker =
     showConfigMarkers && selectedMarkerId !== null
-      ? geometry.projectedMarkers.find((m) => m.id === selectedMarkerId) || null
+      ? series.markers.find((m) => m.id === selectedMarkerId) || null
       : null;
 
   const pnlLineColor = series.netPnl >= 0 ? 'var(--color-green)' : 'var(--color-red)';
-  const hasAnyDataLayer = showTrades || showPnl || showWinRate;
+  const hasAnyDataLayer = showTrades || showPnl || showWinRate || showStreaks;
   const compareCandidates = strategyList.filter((st) => st.strategyLabel !== activeStrategyLabel);
+  const zoomPct = Math.round(100 / Math.max(0.05, viewWindow[1] - viewWindow[0]));
 
   const chartBody = (
     <section
@@ -386,34 +764,37 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
       className={cn(
         'bg-surface border border-border shadow-sm overflow-hidden max-w-full min-w-0 [contain:layout_style]',
         isFullscreen
-          ? 'w-full max-w-6xl mx-auto rounded-2xl p-4 sm:p-6 flex flex-col gap-3'
-          : 'rounded-2xl p-3.5 sm:p-5 flex flex-col gap-3'
+          ? 'w-full h-full max-w-none flex-1 min-h-0 rounded-xl p-2 sm:p-3.5 flex flex-col gap-2'
+          : 'rounded-2xl p-3 sm:p-5 flex flex-col gap-2.5'
       )}
     >
-      {/* Clean Header: Title + Range + Mode + Fullscreen */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+      {/* Compact Header: Title + Mode + Range + Zoom + Fullscreen */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0 shrink-0">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <h4 className="text-sm sm:text-base font-bold text-text tracking-tight truncate">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h4 className="text-xs sm:text-sm font-bold text-text tracking-tight truncate">
               Trade Activity
             </h4>
-            <span className="text-xs text-dim font-medium truncate">
+            <span className="text-[11px] sm:text-xs text-dim font-medium truncate">
               · {series.strategyLabel}
             </span>
           </div>
-          <p className="mt-0.5 text-[11px] font-mono tabular-nums text-dim truncate">
-            {series.totalTrades} {series.totalTrades === 1 ? 'trade' : 'trades'} · {series.avgPerDay}/day avg
+          <p className="mt-0.5 text-[10.5px] font-mono tabular-nums text-dim truncate">
+            {series.totalTrades} {series.totalTrades === 1 ? 'trade' : 'trades'} · {series.avgPerDay}/d
+            {series.streaks
+              ? ` · Max ${series.streaks.maxWinStreak}W/${series.streaks.maxLossStreak}L`
+              : ''}
             {series.configChangeCount > 0
-              ? ` · ${series.configChangeCount} config ${series.configChangeCount === 1 ? 'change' : 'changes'}`
-              : ' · No config changes in range'}
+              ? ` · ${series.configChangeCount} cfg`
+              : ''}
           </p>
         </div>
 
-        {/* Minimal Time/Scale Controls */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Mobile-friendly horizontally scrollable controls strip */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0 shrink-0">
           {/* Mode: Per Period vs Cumulative */}
           <div
-            className="inline-flex items-center rounded-lg border border-border/70 bg-background/50 p-0.5 text-[11px]"
+            className="inline-flex items-center rounded-lg border border-border/70 bg-background/50 p-0.5 text-[10.5px] shrink-0"
             role="group"
             aria-label="Chart display mode"
           >
@@ -427,7 +808,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                 viewMode === 'period' ? 'bg-surface text-text shadow-xs' : 'text-dim hover:text-text'
               )}
             >
-              Per {series.bucketUnitLabel}
+              /{series.bucketUnitLabel}
             </button>
             <button
               type="button"
@@ -439,13 +820,13 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                 viewMode === 'cumulative' ? 'bg-surface text-text shadow-xs' : 'text-dim hover:text-text'
               )}
             >
-              Cumulative
+              Cum
             </button>
           </div>
 
           {/* Range: 7D / 30D / 90D / All */}
           <div
-            className="inline-flex items-center rounded-lg border border-border/70 bg-background/50 p-0.5 text-[11px] font-mono tabular-nums"
+            className="inline-flex items-center rounded-lg border border-border/70 bg-background/50 p-0.5 text-[10.5px] font-mono tabular-nums shrink-0"
             role="group"
             aria-label="Time range"
           >
@@ -456,13 +837,56 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                 onClick={() => handleRangeChange(p.id)}
                 aria-pressed={rangePreset === p.id}
                 className={cn(
-                  'px-2 py-1 min-h-[28px] rounded-md font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                  'px-1.5 sm:px-2 py-1 min-h-[28px] rounded-md font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                   rangePreset === p.id ? 'bg-surface text-text shadow-xs' : 'text-dim hover:text-text'
                 )}
               >
                 {p.label}
               </button>
             ))}
+          </div>
+
+          {/* Smooth Zoom Controls */}
+          <div
+            className="inline-flex items-center rounded-lg border border-border/70 bg-background/50 p-0.5 shrink-0"
+            role="group"
+            aria-label="Zoom controls"
+          >
+            <button
+              type="button"
+              onClick={() => handleZoomByFactor(1.4)}
+              disabled={!isZoomed}
+              data-testid="activity-zoom-out"
+              aria-label="Zoom out"
+              title="Zoom out"
+              className="w-7 h-7 rounded-md inline-flex items-center justify-center text-dim hover:text-text disabled:opacity-35 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <ZoomOut size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleZoomByFactor(0.68)}
+              disabled={viewWindow[1] - viewWindow[0] <= minWindowSpan + 0.005}
+              data-testid="activity-zoom-in"
+              aria-label="Zoom in"
+              title="Zoom in"
+              className="w-7 h-7 rounded-md inline-flex items-center justify-center text-dim hover:text-text disabled:opacity-35 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <ZoomIn size={12} />
+            </button>
+            {isZoomed && (
+              <button
+                type="button"
+                onClick={handleResetZoom}
+                data-testid="activity-zoom-reset"
+                aria-label="Reset zoom"
+                title={`Reset zoom (${zoomPct}%)`}
+                className="px-1.5 h-7 rounded-md inline-flex items-center gap-0.5 text-[10px] font-mono font-bold text-accent hover:bg-surface cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <RotateCcw size={10} />
+                <span>{zoomPct}%</span>
+              </button>
+            )}
           </div>
 
           {/* Fullscreen Toggle */}
@@ -472,17 +896,17 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             data-testid="activity-fullscreen-btn"
             aria-label={isFullscreen ? 'Exit fullscreen chart' : 'Expand chart fullscreen'}
             title={isFullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
-            className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg border border-border/70 bg-background/40 hover:bg-white/[0.04] text-dim hover:text-text inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="w-8 h-8 rounded-lg border border-border/70 bg-background/40 hover:bg-white/[0.04] text-dim hover:text-text inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
         </div>
       </div>
 
-      {/* Per-Strategy Switcher (only shown in multi-strategy History mode when 2+ strategies exist) */}
+      {/* Per-Strategy Switcher (multi-strategy History mode when 2+ strategies exist) */}
       {!isScopedSingle && strategyList.length > 1 && (
-        <div className="min-w-0" data-testid="activity-strategy-switcher">
-          {/* Mobile (< 640px): native dropdown */}
+        <div className="min-w-0 shrink-0" data-testid="activity-strategy-switcher">
+          {/* Mobile (< 640px): compact native dropdown */}
           <div className="sm:hidden">
             <label htmlFor="activity-strategy-select" className="sr-only">
               Select strategy
@@ -492,7 +916,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
               data-testid="activity-strategy-mobile-select"
               value={activeStrategyLabel || ''}
               onChange={(e) => handleSelectStrategy(e.target.value)}
-              className="w-full min-h-[40px] rounded-xl bg-background border border-border px-3 py-2 text-xs font-semibold text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-full min-h-[36px] rounded-xl bg-background border border-border px-2.5 py-1.5 text-xs font-semibold text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {strategyList.map((st) => (
                 <option key={st.strategyLabel} value={st.strategyLabel}>
@@ -502,8 +926,15 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             </select>
           </div>
 
-          {/* Desktop (>= 640px): clean minimal tabs */}
-          <div className="hidden sm:flex flex-wrap items-center gap-1.5 min-w-0" role="tablist" aria-label="Strategies">
+          {/* Desktop (>= 640px): single-row scrollable tabs in fullscreen, wrap inline */}
+          <div
+            className={cn(
+              'hidden sm:flex items-center gap-1.5 min-w-0',
+              isFullscreen ? 'overflow-x-auto no-scrollbar' : 'flex-wrap'
+            )}
+            role="tablist"
+            aria-label="Strategies"
+          >
             {strategyList.map((st) => {
               const isActive = st.strategyLabel === activeStrategyLabel;
               return (
@@ -514,7 +945,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                   aria-selected={isActive}
                   onClick={() => handleSelectStrategy(st.strategyLabel)}
                   className={cn(
-                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors cursor-pointer max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors cursor-pointer shrink-0 max-w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                     isActive
                       ? 'bg-accent/10 border-accent/50 text-text font-semibold'
                       : 'bg-background/30 border-border/60 text-dim hover:text-text hover:border-border'
@@ -538,17 +969,21 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
 
       {/* Selectable ON/OFF Overlay Layer Toggles + Optional Strategy Compare */}
       <div
-        className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/35 min-w-0"
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 pt-1.5 border-t border-border/35 min-w-0 shrink-0"
         data-testid="activity-overlay-toggles"
       >
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0" role="group" aria-label="Chart overlays">
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0"
+          role="group"
+          aria-label="Chart overlays"
+        >
           <button
             type="button"
             onClick={() => setShowTrades((prev) => !prev)}
             data-testid="overlay-toggle-trades"
             aria-pressed={showTrades}
             className={cn(
-              'inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[30px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              'inline-flex items-center gap-1 px-2 py-1 min-h-[28px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
               showTrades
                 ? 'bg-background border-accent/50 text-text'
                 : 'bg-transparent border-border/50 text-dim/75 hover:text-text'
@@ -564,7 +999,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             data-testid="overlay-toggle-pnl"
             aria-pressed={showPnl}
             className={cn(
-              'inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[30px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              'inline-flex items-center gap-1 px-2 py-1 min-h-[28px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
               showPnl
                 ? 'bg-background border-green/50 text-text'
                 : 'bg-transparent border-border/50 text-dim/75 hover:text-text'
@@ -583,7 +1018,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             data-testid="overlay-toggle-winrate"
             aria-pressed={showWinRate}
             className={cn(
-              'inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[30px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              'inline-flex items-center gap-1 px-2 py-1 min-h-[28px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
               showWinRate
                 ? 'bg-background border-cyan-400/50 text-text'
                 : 'bg-transparent border-border/50 text-dim/75 hover:text-text'
@@ -598,11 +1033,27 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
 
           <button
             type="button"
+            onClick={() => setShowStreaks((prev) => !prev)}
+            data-testid="overlay-toggle-streaks"
+            aria-pressed={showStreaks}
+            className={cn(
+              'inline-flex items-center gap-1 px-2 py-1 min-h-[28px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              showStreaks
+                ? 'bg-background border-green/50 text-text'
+                : 'bg-transparent border-border/50 text-dim/75 hover:text-text'
+            )}
+          >
+            <Flame size={11} className={showStreaks ? 'text-amber' : 'text-dim/55'} aria-hidden="true" />
+            Streaks
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleConfigMarkers}
             data-testid="overlay-toggle-config"
             aria-pressed={showConfigMarkers}
             className={cn(
-              'inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[30px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              'inline-flex items-center gap-1 px-2 py-1 min-h-[28px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
               showConfigMarkers
                 ? 'bg-background border-amber/50 text-text'
                 : 'bg-transparent border-border/50 text-dim/75 hover:text-text'
@@ -616,10 +1067,10 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
           </button>
         </div>
 
-        {/* Optional Second-Strategy Compare Selector (only in multi-strategy mode with 2+ strategies) */}
+        {/* Optional Second-Strategy Compare Selector */}
         {!isScopedSingle && compareCandidates.length > 0 && (
-          <div className="flex items-center gap-1.5 min-w-0 w-full sm:w-auto">
-            <label htmlFor="activity-compare-select" className="text-[11px] text-dim font-medium shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 w-full sm:w-auto shrink-0">
+            <label htmlFor="activity-compare-select" className="text-[10.5px] text-dim font-medium shrink-0">
               Compare:
             </label>
             <select
@@ -628,7 +1079,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
               value={effectiveCompareLabel}
               onChange={(e) => setCompareStrategy(e.target.value)}
               className={cn(
-                'flex-1 sm:flex-initial min-h-[32px] max-w-full sm:max-w-[190px] rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                'flex-1 sm:flex-initial min-h-[30px] max-w-full sm:max-w-[180px] rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                 effectiveCompareLabel
                   ? 'bg-background border-purple/50 text-text'
                   : 'bg-background/40 border-border/60 text-dim'
@@ -645,19 +1096,48 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
         )}
       </div>
 
-      {/* Single-Line Inline Scrub Readout (zero floating tooltip clutter) */}
-      <div className="flex items-center justify-between gap-2 min-h-[20px] text-[11px] font-mono tabular-nums text-dim min-w-0">
+      {/* Compact Streak Analysis Comparison Strip (when Streaks overlay is ON) */}
+      {showStreaks && series.streaks && (
+        <div
+          data-testid="activity-streak-summary"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-border/50 bg-background/40 px-2.5 py-1.5 text-[10.5px] font-mono tabular-nums shrink-0"
+        >
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+            <span className="font-sans font-semibold text-text truncate max-w-[130px]">{series.strategyLabel}:</span>
+            <span className="text-green font-semibold">Max {series.streaks.maxWinStreak}W</span>
+            <span className="text-red font-semibold">Max {series.streaks.maxLossStreak}L</span>
+            <span className="text-dim">Avg {series.streaks.avgWinStreak}W/{series.streaks.avgLossStreak}L</span>
+            <span className={cn('font-semibold', series.streaks.currentStreak > 0 ? 'text-green' : series.streaks.currentStreak < 0 ? 'text-red' : 'text-dim')}>
+              Now {fmtSignedStreak(series.streaks.currentStreak)}
+            </span>
+            {series.streaks.lossRuns3Plus > 0 && (
+              <span className="text-amber">{series.streaks.lossRuns3Plus}× (3+L)</span>
+            )}
+          </div>
+          {comparisonSeries?.streaks && (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-purple min-w-0">
+              <span className="font-sans font-semibold truncate max-w-[120px]">vs {comparisonSeries.strategyLabel}:</span>
+              <span>Max {comparisonSeries.streaks.maxWinStreak}W/{comparisonSeries.streaks.maxLossStreak}L</span>
+              <span className="opacity-85">Avg {comparisonSeries.streaks.avgWinStreak}W/{comparisonSeries.streaks.avgLossStreak}L</span>
+              <span>Now {fmtSignedStreak(comparisonSeries.streaks.currentStreak)}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Single-Line Inline Scrub Readout */}
+      <div className="flex items-center justify-between gap-2 min-h-[18px] text-[10.5px] font-mono tabular-nums text-dim min-w-0 shrink-0">
         {activeBucket ? (
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-text min-w-0">
             <span className="font-sans font-semibold">{activeBucket.label}</span>
             {showTrades && (
               <span className="text-accent font-bold">
-                {activeBucket.count} {activeBucket.count === 1 ? 'trade' : 'trades'} (Cum {activeBucket.cumulative})
+                {activeBucket.count} tr (Cum {activeBucket.cumulative})
               </span>
             )}
             {showPnl && (
               <span className={activeBucket.cumPnl >= 0 ? 'text-green font-semibold' : 'text-red font-semibold'}>
-                PnL {fmtSignedUsd(activeBucket.cumPnl)}
+                {fmtSignedUsd(activeBucket.cumPnl)}
               </span>
             )}
             {showWinRate && (
@@ -665,64 +1145,86 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                 WR {activeBucket.cumWinRate.toFixed(1)}%
               </span>
             )}
+            {showStreaks && (
+              <span className={activeBucket.streakVal > 0 ? 'text-green font-semibold' : activeBucket.streakVal < 0 ? 'text-red font-semibold' : 'text-dim'}>
+                Streak {fmtSignedStreak(activeBucket.streakVal)}
+              </span>
+            )}
             {activeCompareBucket && comparisonSeries && (
               <span className="text-purple font-semibold">
                 vs {comparisonSeries.strategyLabel}:{' '}
-                {showTrades ? `${activeCompareBucket.count} tr` : ''}
+                {showTrades ? `${activeCompareBucket.count}tr` : ''}
                 {showTrades && showPnl ? ' · ' : ''}
                 {showPnl ? fmtSignedUsd(activeCompareBucket.cumPnl) : ''}
+                {showStreaks ? `${showTrades || showPnl ? ' · ' : ''}${fmtSignedStreak(activeCompareBucket.streakVal)}` : ''}
               </span>
             )}
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-sans text-[11px] text-dim min-w-0">
+          <div className="flex items-center gap-x-3 font-sans text-[10.5px] text-dim overflow-x-auto no-scrollbar min-w-0">
             {showTrades && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-1.5 rounded-xs bg-accent/70 inline-block" aria-hidden="true" />
-                {viewMode === 'cumulative' ? 'Cumulative trades' : `Trades / ${series.bucketUnitLabel}`}
+              <span className="inline-flex items-center gap-1 shrink-0">
+                <span className="w-2 h-1.5 rounded-xs bg-accent/70 inline-block" aria-hidden="true" />
+                {viewMode === 'cumulative' ? 'Cum trades' : `Trades/${series.bucketUnitLabel}`}
               </span>
             )}
             {showPnl && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className={cn('w-3 h-0.5 rounded-full inline-block', series.netPnl >= 0 ? 'bg-green' : 'bg-red')} aria-hidden="true" />
-                Cum PnL
+              <span className="inline-flex items-center gap-1 shrink-0">
+                <span className={cn('w-2.5 h-0.5 rounded-full inline-block', series.netPnl >= 0 ? 'bg-green' : 'bg-red')} aria-hidden="true" />
+                PnL
               </span>
             )}
             {showWinRate && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-0.5 rounded-full bg-cyan-400 inline-block" aria-hidden="true" />
-                Cum WR%
+              <span className="inline-flex items-center gap-1 shrink-0">
+                <span className="w-2.5 h-0.5 rounded-full bg-cyan-400 inline-block" aria-hidden="true" />
+                WR%
+              </span>
+            )}
+            {showStreaks && (
+              <span className="inline-flex items-center gap-1 shrink-0">
+                <span className="w-1.5 h-2 rounded-xs bg-green/80 inline-block" aria-hidden="true" />
+                <span className="w-1.5 h-2 rounded-xs bg-red/80 inline-block" aria-hidden="true" />
+                Win/Loss Streaks
               </span>
             )}
             {comparisonSeries && (
-              <span className="inline-flex items-center gap-1.5 text-purple">
-                <span className="w-3 border-t border-dashed border-purple inline-block" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1 text-purple shrink-0">
+                <span className="w-2.5 border-t border-dashed border-purple inline-block" aria-hidden="true" />
                 {comparisonSeries.strategyLabel}
               </span>
             )}
-            {showConfigMarkers && geometry.projectedMarkers.length > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 border-t border-dashed border-amber inline-block" aria-hidden="true" />
-                Config change (tap marker)
+            {showConfigMarkers && series.markers.length > 0 && (
+              <span className="inline-flex items-center gap-1 shrink-0">
+                <span className="w-2.5 border-t border-dashed border-amber inline-block" aria-hidden="true" />
+                Config ({series.markers.length})
               </span>
             )}
+            <span className="text-[10px] text-dim/70 hidden sm:inline shrink-0 ml-auto">
+              {isZoomed ? 'Drag to pan · Wheel/Pinch to zoom' : 'Pinch or scroll to zoom'}
+            </span>
           </div>
         )}
       </div>
 
-      {/* Minimal Pixel-Accurate SVG Canvas */}
+      {/* Minimal Pixel-Accurate SVG Canvas with Thin Separated Axes & Smooth Pan/Zoom */}
       {!hasAnyDataLayer ? (
         <div
           data-testid="activity-all-layers-hidden"
           className="rounded-xl border border-dashed border-border/60 bg-background/25 py-10 px-4 text-center text-xs text-dim"
         >
           All chart overlays are toggled off. Select <strong className="text-text">Trades</strong>,{' '}
-          <strong className="text-text">PnL</strong>, or <strong className="text-text">WR%</strong> above to compare.
+          <strong className="text-text">PnL</strong>, <strong className="text-text">WR%</strong>, or{' '}
+          <strong className="text-text">Streaks</strong> above to compare.
         </div>
       ) : (
         <div
           ref={chartBoxRef}
-          className="w-full max-w-full min-w-0 select-none touch-pan-y"
+          data-testid="activity-svg-container"
+          className={cn(
+            'w-full max-w-full min-w-0 select-none',
+            isFullscreen ? 'flex-1 min-h-[200px]' : '',
+            isZoomed ? (isPanning ? 'cursor-grabbing touch-none' : 'cursor-grab touch-none') : 'touch-pan-y'
+          )}
           onMouseLeave={() => setHoveredIdx(null)}
         >
           <svg
@@ -731,228 +1233,354 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             viewBox={`0 0 ${chartWidth} ${svgHeight}`}
             role="img"
             aria-label={`Trade count over time for ${series.strategyLabel}`}
-            className="block w-full overflow-visible"
-            onMouseMove={(e) => handlePointerScrub(e.clientX, e.currentTarget)}
-            onTouchMove={(e) => {
-              if (e.touches?.[0]) handlePointerScrub(e.touches[0].clientX, e.currentTarget);
-            }}
-            onTouchStart={(e) => {
-              if (e.touches?.[0]) handlePointerScrub(e.touches[0].clientX, e.currentTarget);
-            }}
+            className="block w-full h-full overflow-visible"
+            onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={handleCanvasPointerUp}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchEnd}
           >
-            {showTrades && viewMode === 'cumulative' && (
-              <defs>
+            <defs>
+              <clipPath id={clipId}>
+                <rect
+                  x={padding.left}
+                  y={padding.top - 2}
+                  width={plotW}
+                  height={fullPlotH + 4}
+                />
+              </clipPath>
+              {showTrades && viewMode === 'cumulative' && (
                 <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.16" />
                   <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
                 </linearGradient>
-              </defs>
+              )}
+            </defs>
+
+            {/* Razor-thin separated axis spines (strictly outside plot with breathing gap) */}
+            {hasLeftAxis && (
+              <line
+                x1={padding.left - axisGap}
+                y1={padding.top}
+                x2={padding.left - axisGap}
+                y2={padding.top + mainPlotH}
+                stroke="currentColor"
+                strokeOpacity={0.18}
+                strokeWidth={0.75}
+              />
             )}
+            {hasRightAxis && (
+              <line
+                x1={padding.left + plotW + axisGap}
+                y1={padding.top}
+                x2={padding.left + plotW + axisGap}
+                y2={padding.top + (hasMainSeries ? mainPlotH : fullPlotH)}
+                stroke="currentColor"
+                strokeOpacity={0.18}
+                strokeWidth={0.75}
+              />
+            )}
+            <line
+              x1={padding.left}
+              y1={padding.top + fullPlotH + 4}
+              x2={padding.left + plotW}
+              y2={padding.top + fullPlotH + 4}
+              stroke="currentColor"
+              strokeOpacity={0.16}
+              strokeWidth={0.75}
+            />
 
-            {/* 3 Faint Horizontal Gridlines & Left Y Ticks (Trades) */}
-            {geometry.yTicks.map((tick) => (
-              <g key={`y-${tick.val}`}>
-                <line
-                  x1={padding.left}
-                  y1={tick.y}
-                  x2={padding.left + plotW}
-                  y2={tick.y}
-                  stroke="currentColor"
-                  strokeOpacity={tick.val === 0 ? 0.16 : 0.08}
-                  strokeWidth={1}
-                />
-                {showTrades && (
-                  <text
-                    x={padding.left - 8}
-                    y={tick.y + 3.5}
-                    textAnchor="end"
-                    className="fill-dim text-[10px] font-mono tabular-nums"
-                  >
-                    {tick.val}
-                  </text>
-                )}
-              </g>
-            ))}
+            {/* Faint Horizontal Gridlines & Ultra-Thin Left Y Ticks (Trades) */}
+            {hasMainSeries &&
+              geometry.yTicks.map((tick) => (
+                <g key={`y-${tick.val}`}>
+                  <line
+                    x1={padding.left}
+                    y1={tick.y}
+                    x2={padding.left + plotW}
+                    y2={tick.y}
+                    stroke="currentColor"
+                    strokeOpacity={tick.val === 0 ? 0.14 : 0.07}
+                    strokeWidth={0.75}
+                  />
+                  {showTrades && (
+                    <text
+                      x={padding.left - axisGap - 4}
+                      y={tick.y + 3}
+                      textAnchor="end"
+                      className="fill-dim text-[9px] font-mono tabular-nums"
+                    >
+                      {tick.label}
+                    </text>
+                  )}
+                </g>
+              ))}
 
-            {/* Right Y-Axis Ticks (PnL $ or WR% when toggled ON) */}
+            {/* Ultra-Thin Right Y-Axis Ticks (PnL $ / WR% / Streaks) */}
             {geometry.rightYTicks.map((tick, idx) => (
               <text
                 key={`ry-${idx}`}
-                x={padding.left + plotW + 6}
-                y={tick.y + 3.5}
+                x={padding.left + plotW + axisGap + 4}
+                y={tick.y + 3}
                 textAnchor="start"
-                className="fill-dim text-[9.5px] font-mono tabular-nums"
+                className="fill-dim text-[8.5px] font-mono tabular-nums"
               >
                 {tick.label}
               </text>
             ))}
 
-            {/* Subtle $0 baseline when PnL spans negative & positive */}
-            {geometry.pnlZeroY !== null && (
-              <line
-                x1={padding.left}
-                y1={geometry.pnlZeroY}
-                x2={padding.left + plotW}
-                y2={geometry.pnlZeroY}
-                stroke="currentColor"
-                strokeOpacity={0.2}
-                strokeDasharray="2 3"
-                strokeWidth={1}
-              />
-            )}
+            {/* Clipped Plot Interior (guarantees zero bleed onto axes while panning/zooming) */}
+            <g clipPath={`url(#${clipId})`}>
+              {/* Subtle $0 baseline when PnL spans negative & positive */}
+              {geometry.pnlZeroY !== null && (
+                <line
+                  x1={padding.left}
+                  y1={geometry.pnlZeroY}
+                  x2={padding.left + plotW}
+                  y2={geometry.pnlZeroY}
+                  stroke="currentColor"
+                  strokeOpacity={0.2}
+                  strokeDasharray="2 3"
+                  strokeWidth={0.85}
+                />
+              )}
 
-            {/* Layer 1: Primary Trades Series */}
-            {showTrades && (
-              viewMode === 'period' ? (
-                <g>
-                  {geometry.points.map((pt) => {
-                    const isActive = hoveredIdx === pt.index;
-                    if (pt.barH <= 0) return null;
-                    return (
-                      <rect
-                        key={pt.index}
-                        x={pt.barX}
-                        y={padding.top + plotH - pt.barH}
-                        width={geometry.barW}
-                        height={pt.barH}
-                        rx={Math.min(3, geometry.barW / 2)}
+              {/* Layer 1: Primary Trades Series */}
+              {showTrades && (
+                viewMode === 'period' ? (
+                  <g>
+                    {geometry.points.map((pt) => {
+                      const isActive = hoveredIdx === pt.index;
+                      if (pt.barH <= 0) return null;
+                      return (
+                        <rect
+                          key={pt.index}
+                          x={pt.barX}
+                          y={padding.top + mainPlotH - pt.barH}
+                          width={geometry.barW}
+                          height={pt.barH}
+                          rx={Math.min(3, geometry.barW / 2)}
+                          fill="var(--color-accent)"
+                          fillOpacity={isActive ? 0.95 : showPnl || showWinRate ? 0.34 : 0.54}
+                        />
+                      );
+                    })}
+                  </g>
+                ) : (
+                  <g>
+                    <path d={geometry.areaPath} fill={`url(#${gradId})`} />
+                    <path
+                      d={geometry.linePath}
+                      fill="none"
+                      stroke="var(--color-accent)"
+                      strokeWidth={1.6}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    {activeBucket && (
+                      <circle
+                        cx={activeBucket.cx}
+                        cy={activeBucket.y}
+                        r={3.2}
                         fill="var(--color-accent)"
-                        fillOpacity={isActive ? 0.95 : showPnl || showWinRate ? 0.34 : 0.52}
+                        stroke="var(--color-surface)"
+                        strokeWidth={1.4}
                       />
-                    );
-                  })}
-                </g>
-              ) : (
-                <g>
-                  <path d={geometry.areaPath} fill={`url(#${gradId})`} />
+                    )}
+                  </g>
+                )
+              )}
+
+              {/* Layer 2: Comparison Strategy Trades Overlay */}
+              {showTrades && geometry.compareTradesPath && (
+                <g data-testid="overlay-compare-trades-series">
                   <path
-                    d={geometry.linePath}
+                    d={geometry.compareTradesPath}
                     fill="none"
-                    stroke="var(--color-accent)"
-                    strokeWidth={1.75}
+                    stroke={COMPARE_COLOR}
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {activeCompareBucket && (
+                    <circle
+                      cx={activeCompareBucket.cx}
+                      cy={activeCompareBucket.y}
+                      r={2.8}
+                      fill={COMPARE_COLOR}
+                      stroke="var(--color-surface)"
+                      strokeWidth={1.2}
+                    />
+                  )}
+                </g>
+              )}
+
+              {/* Layer 3: Cumulative Net PnL Overlay */}
+              {showPnl && geometry.pnlPath && (
+                <g data-testid="overlay-pnl-series">
+                  <path
+                    d={geometry.pnlPath}
+                    fill="none"
+                    stroke={pnlLineColor}
+                    strokeWidth={1.65}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
                   {activeBucket && (
                     <circle
                       cx={activeBucket.cx}
-                      cy={activeBucket.y}
-                      r={3.5}
-                      fill="var(--color-accent)"
+                      cy={activeBucket.yPnl}
+                      r={3.2}
+                      fill={pnlLineColor}
                       stroke="var(--color-surface)"
-                      strokeWidth={1.5}
+                      strokeWidth={1.4}
+                    />
+                  )}
+                  {geometry.comparePnlPath && (
+                    <path
+                      d={geometry.comparePnlPath}
+                      fill="none"
+                      stroke={COMPARE_COLOR}
+                      strokeWidth={1.3}
+                      strokeDasharray="3 3"
+                      strokeOpacity={0.85}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
                     />
                   )}
                 </g>
-              )
-            )}
+              )}
 
-            {/* Layer 2: Comparison Strategy Trades Overlay (dashed purple curve) */}
-            {showTrades && geometry.compareTradesPath && (
-              <g data-testid="overlay-compare-trades-series">
-                <path
-                  d={geometry.compareTradesPath}
-                  fill="none"
-                  stroke={COMPARE_COLOR}
-                  strokeWidth={1.6}
-                  strokeDasharray="4 3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {activeCompareBucket && (
-                  <circle
-                    cx={activeCompareBucket.cx}
-                    cy={activeCompareBucket.y}
-                    r={3}
-                    fill={COMPARE_COLOR}
-                    stroke="var(--color-surface)"
-                    strokeWidth={1.3}
-                  />
-                )}
-              </g>
-            )}
-
-            {/* Layer 3: Cumulative Net PnL Overlay */}
-            {showPnl && geometry.pnlPath && (
-              <g data-testid="overlay-pnl-series">
-                <path
-                  d={geometry.pnlPath}
-                  fill="none"
-                  stroke={pnlLineColor}
-                  strokeWidth={1.75}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {activeBucket && (
-                  <circle
-                    cx={activeBucket.cx}
-                    cy={activeBucket.yPnl}
-                    r={3.5}
-                    fill={pnlLineColor}
-                    stroke="var(--color-surface)"
-                    strokeWidth={1.5}
-                  />
-                )}
-                {geometry.comparePnlPath && (
+              {/* Layer 4: Cumulative Win Rate % Overlay */}
+              {showWinRate && geometry.wrPath && (
+                <g data-testid="overlay-winrate-series">
                   <path
-                    d={geometry.comparePnlPath}
+                    d={geometry.wrPath}
                     fill="none"
-                    stroke={COMPARE_COLOR}
-                    strokeWidth={1.35}
-                    strokeDasharray="3 3"
-                    strokeOpacity={0.85}
+                    stroke={WINRATE_COLOR}
+                    strokeWidth={1.45}
+                    strokeOpacity={0.9}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
-                )}
-              </g>
-            )}
+                  {activeBucket && (
+                    <circle
+                      cx={activeBucket.cx}
+                      cy={activeBucket.yWr}
+                      r={2.8}
+                      fill={WINRATE_COLOR}
+                      stroke="var(--color-surface)"
+                      strokeWidth={1.3}
+                    />
+                  )}
+                </g>
+              )}
 
-            {/* Layer 4: Cumulative Win Rate % Overlay */}
-            {showWinRate && geometry.wrPath && (
-              <g data-testid="overlay-winrate-series">
-                <path
-                  d={geometry.wrPath}
-                  fill="none"
-                  stroke={WINRATE_COLOR}
-                  strokeWidth={1.5}
-                  strokeOpacity={0.9}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                {activeBucket && (
-                  <circle
-                    cx={activeBucket.cx}
-                    cy={activeBucket.yWr}
-                    r={3}
-                    fill={WINRATE_COLOR}
-                    stroke="var(--color-surface)"
-                    strokeWidth={1.4}
+              {/* Layer 5: Signed Win/Loss Streak Analysis Ribbon (Dedicated Non-Overlapping Sub-Lane) */}
+              {showStreaks && (
+                <g data-testid="overlay-streaks-series">
+                  {hasMainSeries && (
+                    <line
+                      x1={padding.left}
+                      y1={streakTop - streakLaneGap / 2}
+                      x2={padding.left + plotW}
+                      y2={streakTop - streakLaneGap / 2}
+                      stroke="currentColor"
+                      strokeOpacity={0.14}
+                      strokeWidth={0.75}
+                    />
+                  )}
+                  {/* Zero streak centerline */}
+                  <line
+                    x1={padding.left}
+                    y1={streakMidY}
+                    x2={padding.left + plotW}
+                    y2={streakMidY}
+                    stroke="currentColor"
+                    strokeOpacity={0.2}
+                    strokeDasharray="2 2"
+                    strokeWidth={0.75}
                   />
-                )}
+                  {geometry.points.map((pt) => {
+                    if (!pt.streakVal) return null;
+                    const isWin = pt.streakVal > 0;
+                    const topY = isWin ? pt.yStreak : streakMidY;
+                    const h = Math.max(2, Math.abs(pt.yStreak - streakMidY));
+                    const isActive = hoveredIdx === pt.index;
+                    return (
+                      <rect
+                        key={`st-${pt.index}`}
+                        x={pt.barX}
+                        y={topY}
+                        width={geometry.barW}
+                        height={h}
+                        rx={Math.min(2, geometry.barW / 2)}
+                        fill={isWin ? STREAK_WIN_COLOR : STREAK_LOSS_COLOR}
+                        fillOpacity={isActive ? 0.98 : 0.72}
+                      />
+                    );
+                  })}
+                  {geometry.compareStreakPath && (
+                    <path
+                      d={geometry.compareStreakPath}
+                      fill="none"
+                      stroke={COMPARE_COLOR}
+                      strokeWidth={1.35}
+                      strokeDasharray="3 2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                </g>
+              )}
+
+              {/* Subtle Vertical Scrub Hairline */}
+              {activeBucket && (
+                <line
+                  x1={activeBucket.cx}
+                  y1={padding.top}
+                  x2={activeBucket.cx}
+                  y2={padding.top + fullPlotH}
+                  stroke="currentColor"
+                  strokeOpacity={0.24}
+                  strokeWidth={0.9}
+                  pointerEvents="none"
+                />
+              )}
+            </g>
+
+            {/* Left mini streak scale label when Streaks sub-lane is visible alongside main series */}
+            {showStreaks && hasMainSeries && hasLeftAxis && (
+              <g pointerEvents="none">
+                <text
+                  x={padding.left - axisGap - 4}
+                  y={streakTop + 7}
+                  textAnchor="end"
+                  className="fill-green text-[8px] font-mono tabular-nums opacity-85"
+                >
+                  +{geometry.safeMaxStreak}W
+                </text>
+                <text
+                  x={padding.left - axisGap - 4}
+                  y={streakTop + streakLaneH - 1}
+                  textAnchor="end"
+                  className="fill-red text-[8px] font-mono tabular-nums opacity-85"
+                >
+                  -{geometry.safeMaxStreak}L
+                </text>
               </g>
             )}
 
-            {/* Subtle Vertical Scrub Hairline */}
-            {activeBucket && (
-              <line
-                x1={activeBucket.cx}
-                y1={padding.top}
-                x2={activeBucket.cx}
-                y2={padding.top + plotH}
-                stroke="currentColor"
-                strokeOpacity={0.22}
-                strokeWidth={1}
-                pointerEvents="none"
-              />
-            )}
-
-            {/* Layer 5: Config-Change Vertical Dashed Lines & Top-Rail Markers */}
+            {/* Layer 6: Config-Change Vertical Dashed Lines & Top-Rail Markers */}
             {showConfigMarkers &&
               geometry.projectedMarkers.map((marker) => {
                 const color = getMarkerColor(marker);
                 const isSelected = selectedMarkerId === marker.id;
-                const markerY = padding.top - 10;
+                const markerY = padding.top - 9;
 
                 return (
                   <g
@@ -965,12 +1593,12 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                     className="cursor-pointer focus:outline-none"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSelectedMarkerId((prev) => (prev === marker.id ? null : marker.id));
+                      handleSelectConfigMarker(marker);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        setSelectedMarkerId((prev) => (prev === marker.id ? null : marker.id));
+                        handleSelectConfigMarker(marker);
                       }
                     }}
                   >
@@ -978,18 +1606,18 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                       x={marker.x - 14}
                       y={0}
                       width={28}
-                      height={padding.top + plotH}
+                      height={padding.top + fullPlotH}
                       fill="transparent"
                     />
                     <line
                       x1={marker.x}
-                      y1={padding.top - 4}
+                      y1={padding.top - 3}
                       x2={marker.x}
-                      y2={padding.top + plotH}
+                      y2={padding.top + fullPlotH}
                       stroke={color}
                       strokeWidth={isSelected ? 1.8 : 1.15}
                       strokeDasharray="3 3"
-                      strokeOpacity={isSelected ? 1 : 0.78}
+                      strokeOpacity={isSelected ? 1 : 0.8}
                     />
                     {marker.hasConfigChange ? (
                       <polygon
@@ -1010,9 +1638,9 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                     )}
                     {marker.count > 1 && (
                       <text
-                        x={marker.x + 8}
+                        x={marker.x + 7}
                         y={markerY + 3}
-                        className="fill-amber text-[9.5px] font-mono font-bold tabular-nums"
+                        className="fill-amber text-[9px] font-mono font-bold tabular-nums"
                       >
                         {marker.count}
                       </text>
@@ -1021,14 +1649,14 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                 );
               })}
 
-            {/* Minimal X-Axis Date Labels */}
+            {/* Ultra-Thin Separated X-Axis Date Labels */}
             {geometry.xTicks.map((tick, idx) => (
               <text
                 key={`x-${idx}`}
                 x={tick.x}
-                y={svgHeight - 6}
+                y={svgHeight - 4}
                 textAnchor={tick.anchor}
-                className="fill-dim text-[10px] font-mono tabular-nums"
+                className="fill-dim text-[9px] font-mono tabular-nums"
               >
                 {tick.label}
               </text>
@@ -1037,15 +1665,73 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
         </div>
       )}
 
-      {/* Pinned Minimal Config-Change Diff Inspector (only appears when user taps a marker) */}
+      {/* Slim Pan Position Indicator Bar when zoomed in */}
+      {isZoomed && (
+        <div
+          data-testid="activity-pan-bar"
+          className="relative h-1.5 w-full rounded-full bg-background/70 border border-border/40 overflow-hidden shrink-0"
+          aria-hidden="true"
+        >
+          <div
+            className="absolute top-0 bottom-0 rounded-full bg-accent/65"
+            style={{
+              left: `${viewWindow[0] * 100}%`,
+              width: `${Math.max(4, (viewWindow[1] - viewWindow[0]) * 100)}%`,
+            }}
+          />
+        </div>
+      )}
+
+      {/* Fullscreen Always-Visible Config Changes Strip (tap any chip to inspect diff & pan to marker) */}
+      {isFullscreen && showConfigMarkers && series.markers.length > 0 && (
+        <div
+          data-testid="activity-fullscreen-config-bar"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-border/35 shrink-0"
+        >
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber shrink-0 pr-1">
+            <SlidersHorizontal size={11} />
+            Config Changes ({series.totalMarkerEvents})
+          </span>
+          {series.markers.map((marker) => {
+            const isSelected = selectedMarkerId === marker.id;
+            const label =
+              marker.count > 1
+                ? `${marker.count} updates`
+                : marker.events[0]?.summary || getEventBadgeLabel(marker.action);
+            return (
+              <button
+                key={`fs-cfg-${marker.id}`}
+                type="button"
+                onClick={() => handleSelectConfigMarker(marker)}
+                aria-pressed={isSelected}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-2 py-1 min-h-[28px] rounded-lg border text-[10.5px] font-mono tabular-nums transition-colors cursor-pointer shrink-0 max-w-[240px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                  isSelected
+                    ? 'bg-amber/15 border-amber text-text font-semibold'
+                    : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-amber/50'
+                )}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: getMarkerColor(marker) }}
+                />
+                <span className="shrink-0 text-amber/90">{marker.dateLabel}</span>
+                <span className="font-sans truncate">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Pinned Minimal Config-Change Diff Inspector (appears when user taps a marker or fullscreen config chip) */}
       {selectedMarker && (
         <div
           data-testid="activity-marker-inspector"
-          className="rounded-xl border border-amber/30 bg-background/60 p-3 flex flex-col gap-2.5 min-w-0"
+          className="rounded-xl border border-amber/30 bg-background/75 p-2.5 sm:p-3 flex flex-col gap-2 min-w-0 shrink-0"
         >
           <div className="flex items-start justify-between gap-2 min-w-0">
             <div className="flex items-center gap-2 min-w-0">
-              <SlidersHorizontal size={14} className="text-amber shrink-0" />
+              <SlidersHorizontal size={13} className="text-amber shrink-0" />
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-text truncate">
                   {selectedMarker.count > 1
@@ -1064,7 +1750,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             </button>
           </div>
 
-          <div className="flex flex-col gap-2.5 max-h-[220px] overflow-y-auto pr-0.5 min-w-0">
+          <div className={cn('flex flex-col gap-2 overflow-y-auto pr-0.5 min-w-0', isFullscreen ? 'max-h-[150px]' : 'max-h-[220px]')}>
             {selectedMarker.events.map((ev) => (
               <div key={ev.id} className="flex flex-col gap-1.5 border-t first:border-t-0 border-border/40 pt-2 first:pt-0 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
@@ -1083,11 +1769,11 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                 </div>
 
                 {ev.changes.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] min-w-0">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 text-[11px] min-w-0">
                     {ev.changes.slice(0, 8).map((c, idx) => (
                       <div
                         key={`${ev.id}-${c.field}-${idx}`}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-surface/70 border border-border/40 px-2.5 py-1.5 min-w-0"
+                        className="flex items-center justify-between gap-2 rounded-lg bg-surface/70 border border-border/40 px-2 py-1 min-w-0"
                       >
                         <span className="text-dim truncate">{c.label}</span>
                         <span className="font-mono tabular-nums text-text inline-flex items-center gap-1 shrink-0">
@@ -1120,7 +1806,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
         role="dialog"
         aria-modal="true"
         aria-label={`Fullscreen Trade Activity chart for ${series.strategyLabel}`}
-        className="fixed inset-0 z-[90] bg-background/95 backdrop-blur-sm p-3 sm:p-6 flex items-center justify-center overflow-y-auto"
+        className="fixed inset-0 z-[10125] w-screen h-[100dvh] bg-background/98 backdrop-blur-md p-1.5 sm:p-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex flex-col overflow-hidden"
         onClick={(e) => {
           if (e.target === e.currentTarget) setIsFullscreen(false);
         }}

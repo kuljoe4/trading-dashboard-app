@@ -51,4 +51,23 @@ describe('Chart Smart Hierarchical Time Axis, Exact Crosshairs, Touch Zoom & Ful
     assert.ok(analyticsSource.includes('aria-label="Zoom range right boundary handle"'), 'Must provide explicit ARIA label for right handle');
     assert.ok(analyticsSource.includes('aria-label="Toggle full screen chart view"'), 'Must provide explicit ARIA label for fullscreen toggle');
   });
+
+  test('StrategyPerformanceOverlayChart analyses streaks, separates thin axes, supports direct pan/zoom, and exposes fullscreen config changes', () => {
+    assert.ok(analyticsSource.includes('data-testid="perf-overlay-toggle-streaks"'), 'Must include Streaks overlay toggle');
+    assert.ok(analyticsSource.includes('data-testid="perf-streak-summary"'), 'Must display streak summary metrics');
+    assert.ok(analyticsSource.includes('data-testid="perf-streak-bars"'), 'Must render streak polarity bars');
+    assert.ok(analyticsSource.includes('data-testid="perf-y-axis-left"'), 'Must render dedicated separated left Y-axis gutter');
+    assert.ok(analyticsSource.includes('data-testid="perf-y-axis-right"'), 'Must render dedicated separated right Y-axis gutter');
+    assert.ok(!analyticsSource.includes('absolute inset-y-2 left-1.5'), 'Must not overlay Y-axis on top of chart plot');
+    assert.ok(analyticsSource.includes('data-testid="perf-fullscreen-config-bar"'), 'Must expose config changes strip in fullscreen');
+    assert.ok(analyticsSource.includes('data-testid="perf-fullscreen-toggle-cfg"'), 'Must expose Cfg toggle in fullscreen');
+    assert.ok(analyticsSource.includes('data-testid="perf-zoom-in"'), 'Must include direct zoom-in control');
+    assert.ok(analyticsSource.includes('data-testid="perf-zoom-out"'), 'Must include direct zoom-out control');
+    assert.ok(analyticsSource.includes('w-screen h-[100dvh]'), 'Fullscreen must occupy full horizontal and dynamic vertical viewport');
+
+    const detailSrc = fs.readFileSync(path.join(__dirname, '../views/StrategyDetailView.jsx'), 'utf-8');
+    assert.ok(detailSrc.includes('data-testid="perf-overlay-header-streaks"'), 'StrategyDetailView must expose Streaks toggle');
+    assert.ok(detailSrc.includes('showStreaks={showStreaks}'), 'StrategyDetailView must pass showStreaks to StrategyPerformanceOverlayChart');
+  });
 });
+

@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState, useRef, useEffect, Suspense } from 'react';
+import React, { useId, useMemo, useState, useRef, useEffect, useCallback, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -6,7 +6,7 @@ import { fmtUSD, solveSmoothing, pnlClass } from '../lib/theme';
 import { formatDuration } from '../lib/formatters';
 import { cn, Tooltip } from '../components/ui/primitives';
 import { MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion';
-import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, TrendingUp, TrendingDown, History, SlidersHorizontal, CandlestickChart, Loader2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, ZoomOut, RotateCcw, Flame, TrendingUp, TrendingDown, History, SlidersHorizontal, CandlestickChart, Loader2 } from 'lucide-react';
 import { mapPromotionEventsToEquityCurve, clusterEquityCurveMarkers } from '../utils/promotionTimeline';
 import { lazyWithRetry } from '../lib/lazy';
 
@@ -1516,7 +1516,37 @@ export const RrOptimizationChart = ({ data = [], recommendedRr = 0 }) => {
   );
 };
 
-export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, showPnl = true, showHitRate = true, showPf = false, showSharpe = false, showSortino = false, startingBalance, configChanges = [], onToggleSeries }) => {
+function fmtThinAxisUsd(val) {
+  const n = Number(val) || 0;
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (abs >= 10000) return `${sign}$${(abs / 1000).toFixed(0)}k`;
+  if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(1)}k`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
+
+function fmtSignedStreakLabel(s) {
+  const n = Math.round(Number(s) || 0);
+  if (n > 0) return `+${n}W`;
+  if (n < 0) return `${n}L`;
+  return '0';
+}
+
+export const StrategyPerformanceOverlayChart = ({
+  trades = [],
+  height = 280,
+  showPnl = true,
+  showHitRate = true,
+  showPf = false,
+  showSharpe = false,
+  showSortino = false,
+  showStreaks = false,
+  showConfigMarkers = true,
+  totalConfigChangesCount = null,
+  startingBalance,
+  configChanges = [],
+  onToggleSeries,
+}) => {
   const containerRef = useRef(null);
   const plotRef = useRef(null);
   const brushRef = useRef(null);
@@ -1526,6 +1556,7 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
   const [hoverData, setHoverData] = useState(null);
   const [focusedIndex, setFocusedIndex] = useState(null);
   const [activeConfigDiff, setActiveConfigDiff] = useState(null);
+  const [localShowStreaks, setLocalShowStreaks] = useState(false);
 
   // Expanded UX & Controls
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -1533,9 +1564,14 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
   const [axisMode, setAxisMode] = useState('trade'); // Default to 'trade' as requested to prevent time-axis distortion
   const [activePreset, setActivePreset] = useState('ALL'); // '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL' | 'Custom'
   const [rangeSpan, setRangeSpan] = useState([0, 100]); // percentage [minX, maxX]
+  const rangeSpanRef = useRef(rangeSpan);
+  rangeSpanRef.current = rangeSpan;
   const [isDraggingBrush, setIsDraggingBrush] = useState(false);
+  const [isPanningPlot, setIsPanningPlot] = useState(false);
 
-  // Drag state for touch/pointer Events
+  const effectiveShowStreaks = onToggleSeries ? Boolean(showStreaks) : (Boolean(showStreaks) || localShowStreaks);
+
+  // Drag state for brush slider
   const dragStateRef = useRef({
     isDragging: false,
     type: null,
@@ -1543,14 +1579,64 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
     startSpan: [0, 100]
   });
 
-  // Handle ESC key to dismiss fullscreen
+  // Smooth RAF-throttled pan & pinch state for direct chart interaction
+  const rafZoomRef = useRef(null);
+  const queuedSpanRef = useRef(null);
+  const plotPanRef = useRef({ active: false, startX: 0, startSpan: [0, 100], pointerId: null });
+  const plotPinchRef = useRef({ active: false, startDist: 0, startSpan: [0, 100], anchorFrac: 0.5 });
+
+  const scheduleRangeSpan = useCallback((nextStart, nextEnd, preset = 'Custom') => {
+    const MIN_SPAN = 2.5;
+    let span = Math.max(MIN_SPAN, Math.min(100, nextEnd - nextStart));
+    let s = nextStart;
+    let e = nextStart + span;
+    if (s < 0) { s = 0; e = span; }
+    if (e > 100) { e = 100; s = Math.max(0, 100 - span); }
+    queuedSpanRef.current = { span: [s, e], preset };
+    if (rafZoomRef.current !== null) return;
+    rafZoomRef.current = requestAnimationFrame(() => {
+      rafZoomRef.current = null;
+      if (queuedSpanRef.current) {
+        setRangeSpan(queuedSpanRef.current.span);
+        setActivePreset(queuedSpanRef.current.preset);
+        queuedSpanRef.current = null;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafZoomRef.current !== null) cancelAnimationFrame(rafZoomRef.current);
+    };
+  }, []);
+
+  const handleZoomByFactor = useCallback((factor, anchorFrac = 0.5) => {
+    const [s, e] = rangeSpanRef.current;
+    const curSpan = e - s;
+    const nextSpan = Math.max(2.5, Math.min(100, curSpan * factor));
+    const anchorVal = s + anchorFrac * curSpan;
+    const nextStart = anchorVal - anchorFrac * nextSpan;
+    scheduleRangeSpan(nextStart, nextStart + nextSpan, nextSpan >= 99.8 ? 'ALL' : 'Custom');
+  }, [scheduleRangeSpan]);
+
+  const handleResetZoom = useCallback(() => {
+    setRangeSpan([0, 100]);
+    setActivePreset('ALL');
+  }, []);
+
+  // Handle ESC key + body scroll lock in fullscreen
   useEffect(() => {
     if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') setIsFullscreen(false);
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isFullscreen]);
 
   // Pre-process and sort all raw trades chronologically
@@ -1629,16 +1715,53 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
     return filteredTradeItems.length > 35; // Auto group if > 35 trades
   }, [groupingMode, filteredTradeItems.length]);
 
-  // Compute performance points, grouped buckets, and curves over filtered trades
-  const { points, pnlMin, pnlMax, pnlRange, hrMin, hrMax, hrRange, maxRatio, adaptiveTicks } = useMemo(() => {
+  // Compute performance points, grouped buckets, streaks, and curves over filtered trades
+  const { points, pnlMin, pnlMax, pnlRange, hrMin, hrMax, hrRange, maxRatio, adaptiveTicks, streakSummary } = useMemo(() => {
     const rawItems = filteredTradeItems;
     if (rawItems.length < 2) {
       return {
-        points: [], pnlMin: 0, pnlMax: 10, pnlRange: 10, hrMin: 0, hrMax: 100, hrRange: 100, maxRatio: 3.0, adaptiveTicks: []
+        points: [], pnlMin: 0, pnlMax: 10, pnlRange: 10, hrMin: 0, hrMax: 100, hrRange: 100, maxRatio: 3.0, adaptiveTicks: [],
+        streakSummary: { currentStreak: 0, maxWinStreak: 0, maxLossStreak: 0, avgWinStreak: 0, avgLossStreak: 0, maxAbsStreak: 1 }
       };
     }
 
     const count = rawItems.length;
+
+    // Single-pass streak calculation across all raw filtered trades (exact even when grouped!)
+    const rawStreaks = new Int16Array(count);
+    let runningStreak = 0;
+    let maxWinStreak = 0;
+    let maxLossStreak = 0;
+    let winRunCount = 0;
+    let winRunSum = 0;
+    let lossRunCount = 0;
+    let lossRunSum = 0;
+    const closeRun = (s) => {
+      if (s > 0) { winRunCount++; winRunSum += s; }
+      else if (s < 0) { lossRunCount++; lossRunSum += -s; }
+    };
+    for (let i = 0; i < count; i++) {
+      const p = Number(rawItems[i].trade?.pnl || 0);
+      if (p > 0) {
+        if (runningStreak < 0) closeRun(runningStreak);
+        runningStreak = runningStreak > 0 ? runningStreak + 1 : 1;
+        if (runningStreak > maxWinStreak) maxWinStreak = runningStreak;
+      } else if (p < 0) {
+        if (runningStreak > 0) closeRun(runningStreak);
+        runningStreak = runningStreak < 0 ? runningStreak - 1 : -1;
+        if (-runningStreak > maxLossStreak) maxLossStreak = -runningStreak;
+      }
+      rawStreaks[i] = runningStreak;
+    }
+    closeRun(runningStreak);
+    const computedStreakSummary = {
+      currentStreak: runningStreak,
+      maxWinStreak,
+      maxLossStreak,
+      avgWinStreak: winRunCount > 0 ? Math.round((winRunSum / winRunCount) * 10) / 10 : 0,
+      avgLossStreak: lossRunCount > 0 ? Math.round((lossRunSum / lossRunCount) * 10) / 10 : 0,
+      maxAbsStreak: Math.max(1, maxWinStreak, maxLossStreak),
+    };
 
     // Apply Smart Grouping / Bucketing when enabled
     let displayItems = rawItems;
@@ -1650,9 +1773,6 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
       for (let g = 0; g < bucketCount; g++) {
         const startIdx = Math.floor(g * groupSize);
         const endIdx = g === bucketCount - 1 ? count : Math.floor((g + 1) * groupSize);
-        // BOLT OPTIMIZATION: Replacing rawItems.slice() and chunk.forEach() with a single-pass for loop.
-        // This avoids creating transient array chunks and eliminates closure execution overhead,
-        // resulting in a ~1.7x calculation speedup for large datasets during re-renders.
         const chunkLength = endIdx - startIdx;
         if (chunkLength === 0) continue;
 
@@ -1660,6 +1780,7 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
         let chunkPnl = 0;
         let chunkWins = 0;
         let chunkLosses = 0;
+        let peakSignedStreak = 0;
         const symbolSet = new Set();
 
         for (let idx = startIdx; idx < endIdx; idx++) {
@@ -1669,6 +1790,8 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
           if (p > 0) chunkWins++;
           else if (p < 0) chunkLosses++;
           if (ci.trade?.symbol) symbolSet.add(ci.trade.symbol);
+          const st = rawStreaks[idx];
+          if (Math.abs(st) >= Math.abs(peakSignedStreak)) peakSignedStreak = st;
         }
 
         grouped.push({
@@ -1684,7 +1807,9 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
           bucketTradeCount: chunkLength,
           bucketWins: chunkWins,
           bucketLosses: chunkLosses,
-          bucketPnl: chunkPnl
+          bucketPnl: chunkPnl,
+          streakSigned: peakSignedStreak,
+          endStreak: rawStreaks[endIdx - 1],
         });
       }
       displayItems = grouped;
@@ -1756,6 +1881,7 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
       }
 
       const durMs = Math.max(0, item.exitTs - item.entryTs);
+      const streakSigned = item.isBucket ? (item.streakSigned || 0) : rawStreaks[idx];
 
       series[idx] = {
         tradeIndex: tradeNum,
@@ -1772,6 +1898,7 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
         pf,
         sharpe,
         sortino,
+        streakSigned,
         ts: item.exitTs,
         isBucket: item.isBucket || false,
         bucketTradeCount: item.bucketTradeCount || 1,
@@ -1811,7 +1938,6 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
         x = (i / (series.length - 1)) * 100;
       }
 
-      // Enforce strictly monotonic x-coordinates for 'time' mode when multiple trades occur at identical timestamps
       if (i > 0 && axisMode === 'time') {
         const prevX = series[i - 1]?.x ?? 0;
         if (x <= prevX) {
@@ -1837,6 +1963,7 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
         pf: d.pf,
         sharpe: d.sharpe,
         sortino: d.sortino,
+        streakSigned: d.streakSigned,
         pnl: d.pnl,
         symbol: d.symbol,
         direction: d.direction,
@@ -1854,7 +1981,7 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
     });
 
     // Compute Smart Hierarchical Non-Overlapping X-Axis Ticks
-    const tickCount = Math.min(10, Math.max(4, Math.floor(dCount / 8) + 4));
+    const tickCount = Math.min(8, Math.max(4, Math.floor(dCount / 10) + 4));
     const ticks = [];
 
     if (axisMode === 'time') {
@@ -1935,7 +2062,8 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
       hrMax: rawHrMax,
       hrRange: rangeHr,
       maxRatio: ratioScaleMax,
-      adaptiveTicks: ticks
+      adaptiveTicks: ticks,
+      streakSummary: computedStreakSummary,
     };
   }, [filteredTradeItems, startingBalance, axisMode, isGrouped]);
 
@@ -2118,6 +2246,172 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
     setActivePreset('Custom');
   };
 
+  // Project configChanges accurately onto BOTH 'time' and 'trade' axis coordinates
+  const projectedConfigChanges = useMemo(() => {
+    if (!Array.isArray(configChanges) || configChanges.length === 0 || points.length < 2) return [];
+    const minTs = points[0].ts || 0;
+    const maxTs = points[points.length - 1].ts || Date.now();
+    const tsRange = Math.max(1, maxTs - minTs);
+
+    return configChanges
+      .filter((cc) => cc && Number.isFinite(cc.ts) && cc.ts >= minTs && cc.ts <= maxTs)
+      .map((cc, idx) => {
+        let x;
+        if (axisMode === 'time') {
+          x = ((cc.ts - minTs) / tsRange) * 100;
+        } else {
+          // Interpolate between surrounding trade points in By Trade mode
+          let insertIdx = points.findIndex((pt) => pt.ts >= cc.ts);
+          if (insertIdx <= 0) {
+            x = points[0].x;
+          } else {
+            const prevPt = points[insertIdx - 1];
+            const nextPt = points[insertIdx];
+            const seg = Math.max(1, nextPt.ts - prevPt.ts);
+            const t = Math.max(0, Math.min(1, (cc.ts - prevPt.ts) / seg));
+            x = prevPt.x + t * (nextPt.x - prevPt.x);
+          }
+        }
+        return { ...cc, _id: cc.id || `cc-${cc.ts}-${idx}`, x: Math.max(0.5, Math.min(99.5, x)) };
+      });
+  }, [configChanges, points, axisMode]);
+
+  const isZoomed = rangeSpan[1] - rangeSpan[0] < 99.5;
+  const zoomPct = Math.round(10000 / Math.max(2.5, rangeSpan[1] - rangeSpan[0]));
+  const hasRightAxis = showHitRate || showPf || showSharpe || showSortino;
+
+  // Non-passive wheel listener for smooth cursor-anchored zoom & horizontal pan on chart
+  useEffect(() => {
+    const el = plotRef.current;
+    if (!el || sortedRawTrades.length < 3) return undefined;
+    const onWheel = (e) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const relX = (e.clientX - rect.left) / rect.width;
+      const [s, en] = rangeSpanRef.current;
+      const span = en - s;
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && span < 99.8) {
+        e.preventDefault();
+        const shift = (e.deltaX / Math.max(120, rect.width)) * span;
+        scheduleRangeSpan(s + shift, en + shift, 'Custom');
+        return;
+      }
+      if (isFullscreen || e.ctrlKey || e.metaKey || span < 99.8) {
+        e.preventDefault();
+        const factor = Math.exp(Math.max(-180, Math.min(180, e.deltaY)) * 0.0022);
+        handleZoomByFactor(factor, Math.max(0, Math.min(1, relX)));
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [sortedRawTrades.length, isFullscreen, scheduleRangeSpan, handleZoomByFactor]);
+
+  // Direct pointer drag-to-pan on plot when zoomed in (desktop)
+  const handlePlotPointerDown = (e) => {
+    if (e.pointerType === 'touch' || !isZoomed || e.button !== 0) return;
+    plotPanRef.current = {
+      active: true,
+      startX: e.clientX,
+      startSpan: [...rangeSpanRef.current],
+      pointerId: e.pointerId,
+    };
+    setIsPanningPlot(true);
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
+  };
+
+  const handlePlotPointerMove = (e) => {
+    if (e.pointerType === 'touch') return;
+    if (plotPanRef.current.active && plotRef.current) {
+      const rect = plotRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const dx = e.clientX - plotPanRef.current.startX;
+      const [s0, e0] = plotPanRef.current.startSpan;
+      const span = e0 - s0;
+      const deltaPct = -(dx / rect.width) * span;
+      scheduleRangeSpan(s0 + deltaPct, e0 + deltaPct, 'Custom');
+      return;
+    }
+    handleInteraction(e.clientX);
+  };
+
+  const handlePlotPointerUp = (e) => {
+    if (plotPanRef.current.active) {
+      plotPanRef.current.active = false;
+      setIsPanningPlot(false);
+      try {
+        if (e.pointerId !== undefined) e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    }
+  };
+
+  // Mobile 2-finger pinch-to-zoom + 1-finger pan when zoomed (or crosshair scrub when at 100%)
+  const handlePlotTouchStart = (e) => {
+    if (e.touches.length === 2 && plotRef.current) {
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const rect = plotRef.current.getBoundingClientRect();
+      const midX = (t0.clientX + t1.clientX) / 2;
+      plotPinchRef.current = {
+        active: true,
+        startDist: Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)),
+        startSpan: [...rangeSpanRef.current],
+        anchorFrac: Math.max(0, Math.min(1, (midX - rect.left) / Math.max(1, rect.width))),
+      };
+      plotPanRef.current.active = false;
+      return;
+    }
+    if (e.touches.length === 1) {
+      if (isZoomed) {
+        plotPanRef.current = {
+          active: true,
+          startX: e.touches[0].clientX,
+          startSpan: [...rangeSpanRef.current],
+          pointerId: null,
+        };
+        setIsPanningPlot(true);
+      } else {
+        handleInteraction(e.touches[0].clientX);
+      }
+    }
+  };
+
+  const handlePlotTouchMove = (e) => {
+    if (e.touches.length === 2 && plotPinchRef.current.active) {
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      const scaleRatio = plotPinchRef.current.startDist / dist;
+      const [s0, e0] = plotPinchRef.current.startSpan;
+      const baseSpan = e0 - s0;
+      const nextSpan = Math.max(2.5, Math.min(100, baseSpan * scaleRatio));
+      const anchorVal = s0 + plotPinchRef.current.anchorFrac * baseSpan;
+      const nextStart = anchorVal - plotPinchRef.current.anchorFrac * nextSpan;
+      scheduleRangeSpan(nextStart, nextStart + nextSpan, nextSpan >= 99.8 ? 'ALL' : 'Custom');
+      return;
+    }
+    if (e.touches.length === 1) {
+      if (plotPanRef.current.active && isZoomed && plotRef.current) {
+        const rect = plotRef.current.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const dx = e.touches[0].clientX - plotPanRef.current.startX;
+        const [s0, e0] = plotPanRef.current.startSpan;
+        const span = e0 - s0;
+        const deltaPct = -(dx / rect.width) * span;
+        scheduleRangeSpan(s0 + deltaPct, e0 + deltaPct, 'Custom');
+      } else {
+        handleInteraction(e.touches[0].clientX);
+      }
+    }
+  };
+
+  const handlePlotTouchEnd = () => {
+    plotPinchRef.current.active = false;
+    if (plotPanRef.current.active) {
+      plotPanRef.current.active = false;
+      setIsPanningPlot(false);
+    }
+  };
+
   if (!trades || trades.length < 2) {
     return (
       <div style={{ height: `${height}px` }} className="flex flex-col items-center justify-center bg-surface/20 border border-border/40 rounded-2xl border-dashed">
@@ -2127,19 +2421,20 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
   }
 
   const activePoint = hoverData || (focusedIndex !== null ? points[focusedIndex] : points[points.length - 1]);
+  const cfgCount = totalConfigChangesCount ?? configChanges.length;
 
   const mainChartContent = (
-    <div className={cn("flex flex-col gap-2.5 w-full select-none", isFullscreen && "h-full justify-between")}>
-      {/* Top Controls Bar: Axis Mode, Zoom Presets, Grouping, Fullscreen & Series Toggles */}
-      <div className="flex items-center justify-between gap-3 px-1 flex-wrap text-xs font-mono">
-        <div className="flex items-center gap-2 flex-wrap">
+    <div className={cn("flex flex-col gap-1.5 sm:gap-2 w-full select-none min-w-0", isFullscreen && "h-full min-h-0")}>
+      {/* Top Controls Bar: Mobile-friendly single-row scrollable controls */}
+      <div className="flex items-center justify-between gap-2 px-0.5 overflow-x-auto no-scrollbar text-xs font-mono shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* Axis Mode Switcher */}
-          <div className="flex items-center bg-surface/60 border border-border/40 rounded-lg p-0.5">
+          <div className="flex items-center bg-surface/60 border border-border/40 rounded-lg p-0.5 shrink-0">
             <button
               type="button"
               onClick={() => setAxisMode('time')}
               className={cn(
-                "px-2 py-0.5 rounded text-[10px] font-bold uppercase transition-all cursor-pointer",
+                "px-2 py-0.5 min-h-[26px] rounded text-[10px] font-bold uppercase transition-all cursor-pointer whitespace-nowrap",
                 axisMode === 'time' ? "bg-accent/20 text-accent font-black" : "text-dim hover:text-text"
               )}
             >
@@ -2149,7 +2444,7 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
               type="button"
               onClick={() => setAxisMode('trade')}
               className={cn(
-                "px-2 py-0.5 rounded text-[10px] font-bold uppercase transition-all cursor-pointer",
+                "px-2 py-0.5 min-h-[26px] rounded text-[10px] font-bold uppercase transition-all cursor-pointer whitespace-nowrap",
                 axisMode === 'trade' ? "bg-accent/20 text-accent font-black" : "text-dim hover:text-text"
               )}
             >
@@ -2158,13 +2453,13 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
           </div>
 
           {/* Grouping Mode Switcher */}
-          <div className="flex items-center bg-surface/40 border border-border/30 rounded-lg p-0.5">
+          <div className="flex items-center bg-surface/40 border border-border/30 rounded-lg p-0.5 shrink-0">
             <button
               type="button"
               onClick={() => setGroupingMode(groupingMode === 'grouped' ? 'raw' : 'grouped')}
               title={isGrouped ? "Grouped Points Active (Click for All Raw Points)" : "Show Grouped Points"}
               className={cn(
-                "flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer",
+                "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded text-[9.5px] font-bold transition-all cursor-pointer whitespace-nowrap",
                 isGrouped ? "bg-accent/20 text-accent font-black border border-accent/30" : "text-dim/60 hover:text-text"
               )}
             >
@@ -2173,14 +2468,14 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
           </div>
 
           {/* Time Zoom Range Presets */}
-          <div className="flex items-center bg-surface/40 border border-border/30 rounded-lg p-0.5">
+          <div className="flex items-center bg-surface/40 border border-border/30 rounded-lg p-0.5 shrink-0">
             {['1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL'].map(p => (
               <button
                 key={p}
                 type="button"
                 onClick={() => handlePresetSelect(p)}
                 className={cn(
-                  "px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all cursor-pointer",
+                  "px-1.5 py-0.5 min-h-[26px] rounded text-[9.5px] font-bold transition-all cursor-pointer",
                   activePreset === p ? "bg-surface border border-border/40 text-text font-black" : "text-dim/60 hover:text-text"
                 )}
               >
@@ -2188,44 +2483,46 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
               </button>
             ))}
           </div>
+
+          {/* Smooth Zoom Controls */}
+          <div className="flex items-center bg-surface/40 border border-border/30 rounded-lg p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleZoomByFactor(1.4)}
+              disabled={!isZoomed}
+              data-testid="perf-zoom-out"
+              aria-label="Zoom out chart"
+              className="w-6 h-6 rounded inline-flex items-center justify-center text-dim hover:text-text disabled:opacity-35 cursor-pointer disabled:cursor-default"
+            >
+              <ZoomOut size={11} />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleZoomByFactor(0.68)}
+              disabled={rangeSpan[1] - rangeSpan[0] <= 2.6}
+              data-testid="perf-zoom-in"
+              aria-label="Zoom in chart"
+              className="w-6 h-6 rounded inline-flex items-center justify-center text-dim hover:text-text disabled:opacity-35 cursor-pointer disabled:cursor-default"
+            >
+              <ZoomIn size={11} />
+            </button>
+            {isZoomed && (
+              <button
+                type="button"
+                onClick={handleResetZoom}
+                data-testid="perf-zoom-reset"
+                aria-label="Reset chart zoom"
+                className="px-1 h-6 rounded inline-flex items-center gap-0.5 text-[9.5px] font-bold text-accent hover:bg-surface cursor-pointer"
+              >
+                <RotateCcw size={10} />
+                <span>{zoomPct}%</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Dynamic Active Point Indicator Banner */}
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <span className="text-[10px] text-dim/80 uppercase tracking-wider font-sans font-bold bg-surface/50 border border-border/30 px-2 py-0.5 rounded-lg">
-            {hoverData || focusedIndex !== null
-              ? (activePoint?.isBucket ? `Bucket (${activePoint?.bucketTradeCount} Trades)` : `Trade #${activePoint?.tradeIndex} (${activePoint?.symbol})`)
-              : 'Strategy Totals'}
-          </span>
-          {showPnl && (
-            <span className={cn("font-bold text-xs font-mono", (activePoint?.cumPnl || 0) >= 0 ? "text-green" : "text-red")}>
-              PnL: {fmtUSD(activePoint?.cumPnl)}
-            </span>
-          )}
-          {showHitRate && (
-            <span className="font-bold text-xs font-mono text-accent">
-              Hit Rate: {Number(activePoint?.hitRate || 0).toFixed(1)}%
-            </span>
-          )}
-          {showPf && (
-            <span className="font-bold text-xs font-mono text-purple-400">
-              PF: {Number(activePoint?.pf || 0).toFixed(2)}
-            </span>
-          )}
-          {showSharpe && (
-            <span className="font-bold text-xs font-mono text-amber">
-              Sh: {Number(activePoint?.sharpe || 0).toFixed(2)}
-            </span>
-          )}
-          {showSortino && (
-            <span className="font-bold text-xs font-mono text-cyan-400">
-              So: {Number(activePoint?.sortino || 0).toFixed(2)}
-            </span>
-          )}
-        </div>
-
-        {/* Action controls & Series Toggles */}
-        <div className="flex items-center gap-2 flex-wrap text-[10px]">
+        {/* Action controls & Interactive Series Toggles (works inline AND inside Fullscreen) */}
+        <div className="flex items-center gap-1.5 shrink-0 text-[10px]">
           {onToggleSeries ? (
             <>
               <button
@@ -2233,31 +2530,106 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
                 onClick={() => onToggleSeries('showPnl')}
                 aria-label="Toggle PnL series"
                 className={cn(
-                  "flex items-center gap-1.5 px-2 py-0.5 rounded border transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                  showPnl ? "bg-green/10 border-green/30 text-green font-bold" : "bg-surface/30 border-border/20 text-dim/50 hover:text-text"
+                  "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                  showPnl ? "bg-green/10 border-green/30 text-green font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
                 )}
               >
-                <span className="w-2 h-0.5 bg-green rounded-full inline-block" /> PnL ($)
+                <span className="w-2 h-0.5 bg-green rounded-full inline-block" /> PnL
               </button>
               <button
                 type="button"
                 onClick={() => onToggleSeries('showHitRate')}
                 aria-label="Toggle Hit Rate series"
                 className={cn(
-                  "flex items-center gap-1.5 px-2 py-0.5 rounded border transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                  showHitRate ? "bg-accent/10 border-accent/30 text-accent font-bold" : "bg-surface/30 border-border/20 text-dim/50 hover:text-text"
+                  "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                  showHitRate ? "bg-accent/10 border-accent/30 text-accent font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
                 )}
               >
-                <span className="w-2 h-0.5 bg-accent rounded-full inline-block" /> Hit Rate (%)
+                <span className="w-2 h-0.5 bg-accent rounded-full inline-block" /> WR%
+              </button>
+              {isFullscreen && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onToggleSeries('showPf')}
+                    aria-label="Toggle Profit Factor series"
+                    className={cn(
+                      "px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
+                      showPf ? "bg-purple/10 border-purple/40 text-purple font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                    )}
+                  >
+                    PF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleSeries('showSharpe')}
+                    aria-label="Toggle Sharpe series"
+                    className={cn(
+                      "px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
+                      showSharpe ? "bg-amber/10 border-amber/40 text-amber font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                    )}
+                  >
+                    Sh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleSeries('showSortino')}
+                    aria-label="Toggle Sortino series"
+                    className={cn(
+                      "px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
+                      showSortino ? "bg-cyan-400/10 border-cyan-400/40 text-cyan-400 font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                    )}
+                  >
+                    So
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => onToggleSeries('showStreaks')}
+                data-testid="perf-overlay-toggle-streaks"
+                aria-label="Toggle Streaks overlay"
+                aria-pressed={effectiveShowStreaks}
+                className={cn(
+                  "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
+                  effectiveShowStreaks ? "bg-green/10 border-green/40 text-text font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                )}
+              >
+                <Flame size={10} className={effectiveShowStreaks ? "text-amber" : "text-dim/60"} /> Streaks
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSeries('showConfigMarkers')}
+                data-testid="perf-fullscreen-toggle-cfg"
+                aria-label="Toggle Config Changes overlay"
+                aria-pressed={showConfigMarkers}
+                className={cn(
+                  "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
+                  showConfigMarkers ? "bg-amber/10 border-amber/45 text-amber font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                )}
+              >
+                Cfg{cfgCount > 0 ? ` (${cfgCount})` : ''}
               </button>
             </>
           ) : (
             <>
-              {showPnl && <span className="flex items-center gap-1.5"><span className="w-2 h-0.5 bg-green rounded-full inline-block" /> PnL ($)</span>}
-              {showHitRate && <span className="flex items-center gap-1.5"><span className="w-2 h-0.5 bg-accent rounded-full inline-block" /> Hit Rate (%)</span>}
-              {showPf && <span className="flex items-center gap-1.5"><span className="w-2 h-0.5 bg-purple rounded-full inline-block" /> Profit Factor</span>}
-              {showSharpe && <span className="flex items-center gap-1.5"><span className="w-2 h-0.5 bg-amber rounded-full inline-block" /> Sharpe</span>}
-              {showSortino && <span className="flex items-center gap-1.5"><span className="w-2 h-0.5 bg-cyan-400 rounded-full inline-block" /> Sortino</span>}
+              {showPnl && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-green rounded-full inline-block" /> PnL</span>}
+              {showHitRate && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-accent rounded-full inline-block" /> WR%</span>}
+              {showPf && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-purple rounded-full inline-block" /> PF</span>}
+              {showSharpe && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-amber rounded-full inline-block" /> Sh</span>}
+              {showSortino && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-cyan-400 rounded-full inline-block" /> So</span>}
+              <button
+                type="button"
+                onClick={() => setLocalShowStreaks((v) => !v)}
+                data-testid="perf-overlay-toggle-streaks"
+                aria-pressed={effectiveShowStreaks}
+                className={cn(
+                  "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
+                  effectiveShowStreaks ? "bg-green/10 border-green/40 text-text font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                )}
+              >
+                <Flame size={10} className={effectiveShowStreaks ? "text-amber" : "text-dim/60"} /> Streaks
+              </button>
             </>
           )}
 
@@ -2267,43 +2639,104 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
             onClick={() => setIsFullscreen(!isFullscreen)}
             aria-label="Toggle full screen chart view"
             title="Toggle Fullscreen Chart View"
-            className="p-1 rounded bg-surface/60 border border-border/40 text-dim hover:text-text hover:bg-surface transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none ml-1"
+            className="w-7 h-7 rounded-lg bg-surface/60 border border-border/40 text-dim hover:text-text hover:bg-surface inline-flex items-center justify-center transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none shrink-0"
           >
             {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           </button>
         </div>
       </div>
 
-      {/* Chart Frame with Exact Crosshairs & Dual Axes */}
+      {/* Compact Active Point + Streak Readout Strip */}
+      <div className="flex items-center justify-between gap-2 px-0.5 overflow-x-auto no-scrollbar text-[10.5px] font-mono tabular-nums shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[9.5px] text-dim/85 uppercase tracking-wider font-sans font-bold bg-surface/50 border border-border/30 px-1.5 py-0.5 rounded-md whitespace-nowrap">
+            {hoverData || focusedIndex !== null
+              ? (activePoint?.isBucket ? `Bucket (${activePoint?.bucketTradeCount})` : `Trade #${activePoint?.tradeIndex} (${activePoint?.symbol})`)
+              : 'Totals'}
+          </span>
+          {showPnl && (
+            <span className={cn("font-bold whitespace-nowrap", (activePoint?.cumPnl || 0) >= 0 ? "text-green" : "text-red")}>
+              PnL: {fmtUSD(activePoint?.cumPnl)}
+            </span>
+          )}
+          {showHitRate && (
+            <span className="font-bold text-accent whitespace-nowrap">
+              WR: {Number(activePoint?.hitRate || 0).toFixed(1)}%
+            </span>
+          )}
+          {showPf && (
+            <span className="font-bold text-purple-400 whitespace-nowrap">
+              PF: {Number(activePoint?.pf || 0).toFixed(2)}
+            </span>
+          )}
+          {showSharpe && (
+            <span className="font-bold text-amber whitespace-nowrap">
+              Sh: {Number(activePoint?.sharpe || 0).toFixed(2)}
+            </span>
+          )}
+          {showSortino && (
+            <span className="font-bold text-cyan-400 whitespace-nowrap">
+              So: {Number(activePoint?.sortino || 0).toFixed(2)}
+            </span>
+          )}
+          {effectiveShowStreaks && (
+            <span className={cn("font-bold whitespace-nowrap", (activePoint?.streakSigned || 0) > 0 ? "text-green" : (activePoint?.streakSigned || 0) < 0 ? "text-red" : "text-dim")}>
+              Streak: {fmtSignedStreakLabel(activePoint?.streakSigned)}
+            </span>
+          )}
+        </div>
+        {effectiveShowStreaks && streakSummary && (
+          <div data-testid="perf-streak-summary" className="flex items-center gap-2 text-[10px] shrink-0">
+            <span className="text-green font-semibold whitespace-nowrap">Max {streakSummary.maxWinStreak}W</span>
+            <span className="text-red font-semibold whitespace-nowrap">Max {streakSummary.maxLossStreak}L</span>
+            <span className="text-dim whitespace-nowrap hidden sm:inline">Avg {streakSummary.avgWinStreak}W/{streakSummary.avgLossStreak}L</span>
+            <span className={cn("font-semibold whitespace-nowrap", streakSummary.currentStreak > 0 ? "text-green" : streakSummary.currentStreak < 0 ? "text-red" : "text-dim")}>
+              Now {fmtSignedStreakLabel(streakSummary.currentStreak)}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Chart Frame: Thin Separated Y-Axis Gutters + Unobstructed Center Plot (ZERO overlay!) */}
       <div
         ref={containerRef}
         className={cn(
-          "relative w-full overflow-hidden rounded-xl border border-border/30 bg-surface/20 p-2 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none tab-focus-ring",
-          isFullscreen && "flex-1 min-h-[400px]"
+          "relative w-full overflow-hidden rounded-xl border border-border/30 bg-surface/20 px-1.5 py-2 sm:px-2 flex items-stretch gap-2 sm:gap-2.5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none tab-focus-ring",
+          isFullscreen && "flex-1 min-h-[200px]"
         )}
-        style={{ height: isFullscreen ? '100%' : `${height}px`, touchAction: 'pan-y' }}
-        onMouseMove={(e) => handleInteraction(e.clientX)}
-        onTouchMove={(e) => e.touches[0] && handleInteraction(e.touches[0].clientX)}
+        style={{ height: isFullscreen ? undefined : `${height}px` }}
         onMouseLeave={() => { setHoverData(null); }}
         onKeyDown={handleKeyDown}
         tabIndex={0}
         role="region"
         aria-label={`Strategy Performance Overlay chart with ${points.length} points. Active Trade #${activePoint?.tradeIndex}: Cumulative PnL ${fmtUSD(activePoint?.cumPnl)}, Hit Rate ${Number(activePoint?.hitRate || 0).toFixed(1)}%. Use Left and Right arrow keys to step through trade points.`}
       >
-        {/* Dual Axis Labels Overlay */}
-        <div className="absolute inset-y-2 left-1.5 flex flex-col justify-between text-[8px] font-mono font-bold text-dim/90 pointer-events-none z-10 bg-background/70 backdrop-blur-[2px] px-1 py-0.5 rounded border border-border/20 shadow-xs">
-          <span>{fmtUSD(pnlMax)}</span>
-          <span>{fmtUSD((pnlMax + pnlMin) / 2)}</span>
-          <span>{fmtUSD(pnlMin)}</span>
-        </div>
-        <div className="absolute inset-y-2 right-1.5 flex flex-col justify-between text-[8px] font-mono font-bold text-accent text-right pointer-events-none z-10 bg-background/70 backdrop-blur-[2px] px-1 py-0.5 rounded border border-border/20 shadow-xs">
-          <span>{showHitRate ? `${Math.round(hrMax)}%` : `${maxRatio.toFixed(1)}R`}</span>
-          <span>{showHitRate ? `${Math.round((hrMax + hrMin) / 2)}%` : `${(maxRatio / 2).toFixed(1)}R`}</span>
-          <span>{showHitRate ? `${Math.round(hrMin)}%` : '0.0R'}</span>
+        {/* Ultra-Thin Left Y-Axis Gutter (Outside plot, separated by gap) */}
+        <div
+          data-testid="perf-y-axis-left"
+          className="shrink-0 w-[38px] sm:w-[44px] pr-1.5 border-r border-border/25 flex flex-col justify-between text-right text-[8.5px] font-mono tabular-nums text-dim/85 leading-none pointer-events-none select-none py-0.5"
+        >
+          <span>{fmtThinAxisUsd(pnlMax)}</span>
+          <span>{fmtThinAxisUsd((pnlMax + pnlMin) / 2)}</span>
+          <span>{fmtThinAxisUsd(pnlMin)}</span>
         </div>
 
-        {/* Inner SVG plot wrapper ref for exact coordinate math */}
-        <div ref={plotRef} className="relative w-full h-full">
+        {/* Center Plot Area (100% Unobstructed — smooth pan/zoom/pinch/crosshair) */}
+        <div
+          ref={plotRef}
+          className={cn(
+            "relative flex-1 min-w-0 h-full",
+            isZoomed ? (isPanningPlot ? "cursor-grabbing touch-none" : "cursor-grab touch-none") : "touch-pan-y"
+          )}
+          onPointerDown={handlePlotPointerDown}
+          onPointerMove={handlePlotPointerMove}
+          onPointerUp={handlePlotPointerUp}
+          onPointerCancel={handlePlotPointerUp}
+          onTouchStart={handlePlotTouchStart}
+          onTouchMove={handlePlotTouchMove}
+          onTouchEnd={handlePlotTouchEnd}
+          onTouchCancel={handlePlotTouchEnd}
+        >
           <svg className="w-full h-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none">
             <defs>
               <linearGradient id={`${pnlGradientId}-pos`} x1="0" y1="0" x2="0" y2="1">
@@ -2328,7 +2761,7 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
                   stroke="var(--color-border)"
                   strokeWidth="0.25"
                   strokeDasharray="1,3"
-                  opacity="0.4"
+                  opacity="0.35"
                 />
               </g>
             ))}
@@ -2411,8 +2844,34 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
               />
             )}
 
+            {/* Dedicated Bottom Streak Analysis Polarity Ribbon (when Streaks ON) */}
+            {effectiveShowStreaks && (
+              <g data-testid="perf-streak-bars">
+                <line x1="0" y1="88" x2="100" y2="88" stroke="var(--color-border)" strokeWidth="0.25" strokeDasharray="1,2" opacity="0.5" />
+                {points.map((pt, i) => {
+                  const st = pt.streakSigned || 0;
+                  if (st === 0) return null;
+                  const maxAbs = streakSummary?.maxAbsStreak || 1;
+                  const mag = Math.max(1.8, (Math.abs(st) / maxAbs) * 9.5);
+                  const w = Math.max(0.45, Math.min(2.2, 72 / Math.max(10, points.length)));
+                  const yTop = st > 0 ? 88 - mag : 88;
+                  return (
+                    <rect
+                      key={`streak-bar-${i}`}
+                      x={Math.max(0, pt.x - w / 2)}
+                      y={yTop}
+                      width={w}
+                      height={mag}
+                      fill={st > 0 ? "var(--color-green)" : "var(--color-red)"}
+                      opacity={activePoint?.tradeIndex === pt.tradeIndex ? "1" : "0.68"}
+                    />
+                  );
+                })}
+              </g>
+            )}
+
             {/* Bottom Baseline Win/Loss Markers */}
-            {points.map((pt, i) => {
+            {!effectiveShowStreaks && points.map((pt, i) => {
               const isWin = pt.pnl > 0;
               const isLoss = pt.pnl < 0;
               if (!isWin && !isLoss) return null;
@@ -2429,18 +2888,13 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
               );
             })}
 
-            {/* Config Change Event Markers */}
-            {configChanges && configChanges.length > 0 && configChanges.map((cc, i) => {
-              const minTs = points[0]?.ts || 0;
-              const maxTs = points[points.length - 1]?.ts || Date.now();
-              const tsRange = Math.max(1, maxTs - minTs);
-              const clampedTs = Math.max(minTs, Math.min(maxTs, cc.ts || minTs));
-              const x = ((clampedTs - minTs) / tsRange) * 100;
+            {/* Config Change Event Markers (accurately projected in both By Time & By Trade) */}
+            {projectedConfigChanges.map((cc) => {
               const isSelected = activeConfigDiff?.ts === cc.ts;
-
               return (
                 <g
-                  key={`cfg-ev-${i}`}
+                  key={cc._id}
+                  data-testid={`perf-config-marker-${cc._id}`}
                   className="cursor-pointer group/marker"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -2451,11 +2905,11 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
                   aria-label={`Config change at ${new Date(cc.ts).toLocaleTimeString()}: ${cc.label || 'Parameters updated'}. Click to view diff.`}
                 >
                   <line
-                    x1={x} y1="0" x2={x} y2="100"
+                    x1={cc.x} y1="0" x2={cc.x} y2="100"
                     stroke="var(--color-amber)"
-                    strokeWidth={isSelected ? "0.8" : "0.4"}
+                    strokeWidth={isSelected ? "0.8" : "0.45"}
                     strokeDasharray="2,2"
-                    className="opacity-80 group-hover/marker:opacity-100"
+                    className="opacity-85 group-hover/marker:opacity-100"
                   />
                 </g>
               );
@@ -2471,6 +2925,34 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
               </g>
             )}
           </svg>
+
+          {/* Crisp Non-Distorted Config Change Pins on Top Rail */}
+          {projectedConfigChanges.length > 0 && (
+            <div className="absolute inset-x-0 top-0 h-5 pointer-events-none z-20">
+              {projectedConfigChanges.map((cc) => {
+                const isSelected = activeConfigDiff?.ts === cc.ts;
+                return (
+                  <button
+                    key={`pin-${cc._id}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveConfigDiff(isSelected ? null : cc);
+                    }}
+                    title={`${cc.label || 'Config change'} (${new Date(cc.ts).toLocaleDateString()})`}
+                    aria-label={`Inspect config change ${cc.label || ''}`}
+                    className={cn(
+                      "pointer-events-auto absolute top-0 -translate-x-1/2 w-3.5 h-3.5 rotate-45 rounded-[2px] border transition-transform cursor-pointer focus-visible:ring-2 focus-visible:ring-accent",
+                      isSelected
+                        ? "bg-amber border-amber scale-110 shadow-md"
+                        : "bg-background/95 border-amber/85 hover:bg-amber/30 hover:scale-110"
+                    )}
+                    style={{ left: `${cc.x}%` }}
+                  />
+                );
+              })}
+            </div>
+          )}
 
           {/* Perfectly Circular Crosshair Target Markers */}
           {activePoint && (
@@ -2503,71 +2985,129 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
           )}
 
           {/* Rich Floating Tooltip */}
-          {hoverData && (
+          {hoverData && !isPanningPlot && (
             <div
-              className="absolute top-2 z-30 bg-surface/95 border border-border/80 backdrop-blur-md p-2.5 rounded-xl shadow-2xl flex flex-col gap-1 text-[10.5px] font-mono pointer-events-none transition-all duration-75"
+              className="absolute top-2 z-30 bg-surface/95 border border-border/80 backdrop-blur-md p-2 rounded-xl shadow-2xl flex flex-col gap-1 text-[10px] font-mono pointer-events-none transition-all duration-75 max-w-[230px]"
               style={{
-                left: hoverData.x > 60 ? 'auto' : `${Math.max(2, hoverData.x + 2)}%`,
-                right: hoverData.x > 60 ? `${Math.max(2, 100 - hoverData.x + 2)}%` : 'auto'
+                left: hoverData.x > 58 ? 'auto' : `${Math.max(2, hoverData.x + 2)}%`,
+                right: hoverData.x > 58 ? `${Math.max(2, 100 - hoverData.x + 2)}%` : 'auto'
               }}
             >
-              <div className="flex items-center justify-between gap-3 border-b border-border/30 pb-1 font-bold">
-                <span className="text-text">
+              <div className="flex items-center justify-between gap-2 border-b border-border/30 pb-1 font-bold">
+                <span className="text-text truncate">
                   {hoverData.isBucket ? `Bucket (${hoverData.bucketTradeCount} Trades)` : <>Trade #{hoverData.tradeIndex}</>}
                 </span>
-                <span className="text-accent">{hoverData.symbol} ({hoverData.direction})</span>
+                <span className="text-accent shrink-0">{hoverData.symbol} ({hoverData.direction})</span>
               </div>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1 pt-0.5">
+              <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 pt-0.5">
                 {hoverData.isBucket ? (
                   <>
                     <div>
-                      <span className="text-dim text-[9px]">Wins/Losses: </span>
-                      <span className="text-text font-bold">{hoverData.bucketWins}W / {hoverData.bucketLosses}L</span>
+                      <span className="text-dim text-[8.5px]">W/L: </span>
+                      <span className="text-text font-bold">{hoverData.bucketWins}W/{hoverData.bucketLosses}L</span>
                     </div>
                     <div>
-                      <span className="text-dim text-[9px]">Bucket P&L: </span>
+                      <span className="text-dim text-[8.5px]">P&L: </span>
                       <span className={cn("font-bold", pnlClass(hoverData.pnl))}>{fmtUSD(hoverData.pnl)}</span>
                     </div>
                   </>
                 ) : (
                   <>
                     <div>
-                      <span className="text-dim text-[9px]">Entry: </span>
+                      <span className="text-dim text-[8.5px]">Entry: </span>
                       <span className="text-text font-bold">${hoverData.entryPrice ? hoverData.entryPrice.toLocaleString() : '---'}</span>
                     </div>
                     <div>
-                      <span className="text-dim text-[9px]">Exit: </span>
+                      <span className="text-dim text-[8.5px]">Exit: </span>
                       <span className="text-text font-bold">${hoverData.exitPrice ? hoverData.exitPrice.toLocaleString() : '---'}</span>
                     </div>
                     <div>
-                      <span className="text-dim text-[9px]">P&L: </span>
+                      <span className="text-dim text-[8.5px]">P&L: </span>
                       <span className={cn("font-bold", pnlClass(hoverData.pnl))}>{fmtUSD(hoverData.pnl)}</span>
                     </div>
                     <div>
-                      <span className="text-dim text-[9px]">Duration: </span>
+                      <span className="text-dim text-[8.5px]">Dur: </span>
                       <span className="text-text font-bold">{hoverData.durationMs ? formatDuration(hoverData.durationMs) : '---'}</span>
                     </div>
                   </>
                 )}
               </div>
-              <div className="border-t border-border/20 pt-1 text-[9px] text-dim flex items-center justify-between">
-                <span>Strategy: <span className="text-text font-semibold">{hoverData.strategy}</span></span>
-                <span>Cum PnL: <span className={cn("font-bold", pnlClass(hoverData.cumPnl))}>{fmtUSD(hoverData.cumPnl)}</span></span>
+              <div className="border-t border-border/20 pt-1 text-[8.5px] text-dim flex items-center justify-between gap-2">
+                <span>
+                  Streak:{' '}
+                  <span className={cn("font-bold", hoverData.streakSigned > 0 ? "text-green" : hoverData.streakSigned < 0 ? "text-red" : "text-text")}>
+                    {fmtSignedStreakLabel(hoverData.streakSigned)}
+                  </span>
+                </span>
+                <span>Cum: <span className={cn("font-bold", pnlClass(hoverData.cumPnl))}>{fmtUSD(hoverData.cumPnl)}</span></span>
               </div>
             </div>
           )}
         </div>
+
+        {/* Ultra-Thin Right Y-Axis Gutter (Outside plot, separated by gap) */}
+        {hasRightAxis && (
+          <div
+            data-testid="perf-y-axis-right"
+            className="shrink-0 w-[28px] sm:w-[32px] pl-1.5 border-l border-border/25 flex flex-col justify-between text-left text-[8.5px] font-mono tabular-nums text-accent/90 leading-none pointer-events-none select-none py-0.5"
+          >
+            <span>{showHitRate ? `${Math.round(hrMax)}%` : `${maxRatio.toFixed(1)}R`}</span>
+            <span>{showHitRate ? `${Math.round((hrMax + hrMin) / 2)}%` : `${(maxRatio / 2).toFixed(1)}R`}</span>
+            <span>{showHitRate ? `${Math.round(hrMin)}%` : '0.0R'}</span>
+          </div>
+        )}
       </div>
+
+      {/* Ultra-Thin Separated X-Axis Labels (aligned strictly to center plot width) */}
+      {adaptiveTicks.length > 0 && (
+        <div className="flex items-start gap-2 sm:gap-2.5 px-1.5 sm:px-2 shrink-0">
+          <div className="shrink-0 w-[38px] sm:w-[44px]" aria-hidden="true" />
+          <div className="relative flex-1 min-w-0 min-h-[22px] pt-1 border-t border-border/20 font-mono text-[8px] text-dim/85 select-none overflow-visible">
+            {adaptiveTicks.map((tick, idx) => {
+              const hasTime = !!tick.secondaryLabel;
+              const hasDate = !!tick.primaryLabel;
+
+              return (
+                <div
+                  key={idx}
+                  className="absolute flex flex-col items-center justify-start text-center pointer-events-none"
+                  style={{
+                    left: `${tick.x}%`,
+                    transform: tick.align === 'start' ? 'translateX(0%)' : (tick.align === 'end' ? 'translateX(-100%)' : 'translateX(-50%)')
+                  }}
+                >
+                  {hasTime ? (
+                    <span className="font-semibold text-[8px] text-dim/90 leading-tight whitespace-nowrap">
+                      {tick.secondaryLabel}
+                    </span>
+                  ) : (
+                    hasDate && (
+                      <span className="font-bold text-[8px] text-text/90 leading-none whitespace-nowrap">
+                        {tick.primaryLabel}
+                      </span>
+                    )
+                  )}
+                  {hasTime && hasDate && (
+                    <span className="font-bold text-[7.5px] text-accent leading-none whitespace-nowrap mt-0.5">
+                      {tick.primaryLabel}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {hasRightAxis && <div className="shrink-0 w-[28px] sm:w-[32px]" aria-hidden="true" />}
+        </div>
+      )}
 
       {/* Touch-Friendly Draggable Range Brush Slider */}
       {sortedRawTrades.length >= 2 && (
-        <div className="flex flex-col gap-1 px-1">
+        <div className="flex flex-col gap-1 px-0.5 shrink-0">
           <div
             ref={brushRef}
-            className="relative h-4 bg-surface/40 border border-border/30 rounded-md overflow-hidden cursor-pointer select-none touch-none"
+            className="relative h-3.5 bg-surface/40 border border-border/30 rounded-md overflow-hidden cursor-pointer select-none touch-none"
             onClick={handleTrackClick}
           >
-            {/* Background Mini Path */}
             <div className="absolute inset-0 opacity-20 bg-accent/20 pointer-events-none" />
 
             {/* Selected Zoom Window */}
@@ -2577,15 +3117,15 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
                 left: `${rangeSpan[0]}%`,
                 width: `${rangeSpan[1] - rangeSpan[0]}%`
               }}
-              onPointerDown={(e) => handlePointerDown(e, 'move')}
+              onPointerDown={(e) => handleBrushMouseDown(e, 'move')}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
             >
               {/* Left Handle */}
               <div
-                className="absolute left-0 top-0 bottom-0 w-3 bg-accent/80 hover:bg-accent cursor-ew-resize flex items-center justify-center -ml-1.5 z-10 touch-none"
-                onPointerDown={(e) => handlePointerDown(e, 'left')}
+                className="absolute left-0 top-0 bottom-0 w-3.5 bg-accent/80 hover:bg-accent cursor-ew-resize flex items-center justify-center -ml-1.5 z-10 touch-none"
+                onPointerDown={(e) => handleBrushMouseDown(e, 'left')}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
                 onPointerCancel={handlePointerUp}
@@ -2599,8 +3139,8 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
 
               {/* Right Handle */}
               <div
-                className="absolute right-0 top-0 bottom-0 w-3 bg-accent/80 hover:bg-accent cursor-ew-resize flex items-center justify-center -mr-1.5 z-10 touch-none"
-                onPointerDown={(e) => handlePointerDown(e, 'right')}
+                className="absolute right-0 top-0 bottom-0 w-3.5 bg-accent/80 hover:bg-accent cursor-ew-resize flex items-center justify-center -mr-1.5 z-10 touch-none"
+                onPointerDown={(e) => handleBrushMouseDown(e, 'right')}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
                 onPointerCancel={handlePointerUp}
@@ -2616,74 +3156,71 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
         </div>
       )}
 
-      {/* Smart Hierarchical X-Axis Labels (Non-overlapping) */}
-      {adaptiveTicks.length > 0 && (
-        <div className="relative w-full min-h-[28px] pt-1 font-mono text-[8.5px] text-dim/80 select-none overflow-visible">
-          {adaptiveTicks.map((tick, idx) => {
-            const hasTime = !!tick.secondaryLabel;
-            const hasDate = !!tick.primaryLabel;
-
+      {/* Fullscreen Always-Visible Config Changes Strip */}
+      {isFullscreen && projectedConfigChanges.length > 0 && (
+        <div
+          data-testid="perf-fullscreen-config-bar"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-border/35 shrink-0"
+        >
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber shrink-0 pr-1">
+            <SlidersHorizontal size={11} />
+            Config Changes ({projectedConfigChanges.length})
+          </span>
+          {projectedConfigChanges.map((cc) => {
+            const isSelected = activeConfigDiff?.ts === cc.ts;
+            const dateStr = new Date(cc.ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
             return (
-              <div
-                key={idx}
-                className="absolute flex flex-col items-center justify-start text-center pointer-events-none transition-all duration-150"
-                style={{
-                  left: `${tick.x}%`,
-                  transform: tick.align === 'start' ? 'translateX(0%)' : (tick.align === 'end' ? 'translateX(-100%)' : 'translateX(-50%)')
-                }}
+              <button
+                key={`fs-cc-${cc._id}`}
+                type="button"
+                onClick={() => setActiveConfigDiff(isSelected ? null : cc)}
+                aria-pressed={isSelected}
+                className={cn(
+                  "inline-flex items-center gap-1.5 px-2 py-1 min-h-[26px] rounded-lg border text-[10px] font-mono tabular-nums transition-colors cursor-pointer shrink-0 max-w-[240px]",
+                  isSelected
+                    ? "bg-amber/15 border-amber text-text font-semibold"
+                    : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-amber/50"
+                )}
               >
-                {/* Top line: Time (if present) or Date (if time absent) to guarantee uniform top baseline */}
-                {hasTime ? (
-                  <span className="font-semibold text-[8px] text-dim/90 leading-tight whitespace-nowrap">
-                    {tick.secondaryLabel}
-                  </span>
-                ) : (
-                  hasDate && (
-                    <span className="font-bold text-[8.5px] text-text/90 bg-surface/80 px-1 rounded border border-border/20 leading-none py-0.5 whitespace-nowrap">
-                      {tick.primaryLabel}
-                    </span>
-                  )
-                )}
-
-                {/* Bottom line: Date badge when both time and date are present */}
-                {hasTime && hasDate && (
-                  <span className="font-bold text-[7.5px] text-accent bg-accent/10 px-1 rounded border border-accent/20 leading-none py-0.5 whitespace-nowrap mt-0.5">
-                    {tick.primaryLabel}
-                  </span>
-                )}
-              </div>
+                <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
+                <span className="text-amber/90 shrink-0">{dateStr}</span>
+                <span className="font-sans truncate">{cc.label || 'Config Updated'}</span>
+              </button>
             );
           })}
         </div>
       )}
 
-      {/* Config Diff Details Popover */}
+      {/* Config Diff Details Popover (never clipped in fullscreen) */}
       {activeConfigDiff && (
-        <div className="bg-surface/95 border border-amber/40 p-3 rounded-xl shadow-xl flex flex-col gap-2 text-xs font-mono text-left animate-in fade-in duration-200">
-          <div className="flex items-center justify-between border-b border-amber/20 pb-1.5">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-amber animate-pulse" />
-              <span className="font-black uppercase tracking-wider text-amber">
-                ⚙️ {activeConfigDiff.label || 'Strategy Config Updated'}
+        <div
+          data-testid="perf-config-diff-inspector"
+          className="bg-surface/95 border border-amber/40 p-2.5 rounded-xl shadow-xl flex flex-col gap-1.5 text-xs font-mono text-left shrink-0 max-h-[160px] overflow-y-auto"
+        >
+          <div className="flex items-center justify-between border-b border-amber/20 pb-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-amber shrink-0" />
+              <span className="font-bold uppercase tracking-wider text-amber truncate text-[11px]">
+                {activeConfigDiff.label || 'Strategy Config Updated'}
+              </span>
+              <span className="text-[10px] text-dim/80 shrink-0">
+                {activeConfigDiff.ts ? new Date(activeConfigDiff.ts).toLocaleString() : 'Recent Update'}
               </span>
             </div>
             <button
               type="button"
               onClick={() => setActiveConfigDiff(null)}
-              className="text-dim hover:text-text p-0.5 rounded transition-colors"
+              className="text-dim hover:text-text p-1 rounded transition-colors cursor-pointer shrink-0"
               aria-label="Close diff details"
             >
-              <X size={12} />
+              <X size={13} />
             </button>
           </div>
-          <div className="text-[10px] text-dim/80 font-bold uppercase">
-            {activeConfigDiff.ts ? new Date(activeConfigDiff.ts).toLocaleString() : 'Recent Update'}
-          </div>
-          <div className="flex flex-col gap-1 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1">
             {(Array.isArray(activeConfigDiff.diffs) ? activeConfigDiff.diffs : [activeConfigDiff.message || 'Parameters synchronized']).map((d, idx) => (
-              <div key={idx} className="flex items-center gap-2 text-[11px] font-bold text-text bg-background/50 px-2 py-1 rounded border border-border/30">
-                <span className="text-amber">•</span>
-                <span>{d}</span>
+              <div key={idx} className="flex items-center gap-1.5 text-[10.5px] font-semibold text-text bg-background/50 px-2 py-1 rounded border border-border/30 truncate">
+                <span className="text-amber shrink-0">•</span>
+                <span className="truncate">{d}</span>
               </div>
             ))}
           </div>
@@ -2698,25 +3235,26 @@ export const StrategyPerformanceOverlayChart = ({ trades = [], height = 280, sho
         role="dialog"
         aria-modal="true"
         aria-label="Strategy Performance Overlay Fullscreen"
-        className="fixed inset-0 z-[10120] bg-background/95 backdrop-blur-2xl p-4 md:p-6 flex flex-col gap-4 overflow-hidden select-none"
+        data-testid="perf-fullscreen-overlay"
+        className="fixed inset-0 z-[10120] w-screen h-[100dvh] bg-background/98 backdrop-blur-2xl p-2 sm:p-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex flex-col gap-2 overflow-hidden select-none"
       >
-        <div className="flex items-center justify-between border-b border-border/40 pb-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-accent animate-pulse" />
-            <span className="font-bold text-sm uppercase tracking-wider text-text font-mono">
-              Strategy Performance Overlay — Fullscreen Mode
+        <div className="flex items-center justify-between border-b border-border/40 pb-1.5 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-accent shrink-0" />
+            <span className="font-bold text-xs sm:text-sm uppercase tracking-wider text-text font-mono truncate">
+              Performance Overlay
             </span>
           </div>
           <button
             type="button"
             onClick={() => setIsFullscreen(false)}
-            className="p-1.5 rounded-lg bg-surface border border-border/50 text-dim hover:text-text hover:bg-surface/80 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+            className="w-8 h-8 rounded-lg bg-surface border border-border/50 text-dim hover:text-text hover:bg-surface/80 inline-flex items-center justify-center transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none shrink-0"
             aria-label="Close fullscreen chart view"
           >
-            <X size={16} />
+            <X size={15} />
           </button>
         </div>
-        <div className="flex-1 w-full overflow-hidden">
+        <div className="flex-1 w-full min-h-0 flex flex-col overflow-hidden">
           {mainChartContent}
         </div>
       </div>

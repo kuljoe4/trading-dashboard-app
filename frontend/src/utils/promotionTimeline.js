@@ -299,7 +299,13 @@ export function buildPromotionEventPayload({
   }
   if (slAdjustment?.hasChange && slAdjustment?.summary) {
     const cleanSlNote = String(slAdjustment.summary).replace(/[<>]/g, '').trim().slice(0, 96);
-    if (cleanSlNote) noteParts.push(`SL ${slAdjustment.scale}× (${cleanSlNote})`);
+    if (cleanSlNote) {
+      noteParts.push(
+        slAdjustment.kind === 'lookback'
+          ? `SL Lookback (${cleanSlNote})`
+          : `SL ${slAdjustment.scale}× (${cleanSlNote})`
+      );
+    }
   }
   if (tunePlan?.hasChange && tunePlan?.summary) {
     const cleanTuneNote = String(tunePlan.summary).replace(/[<>]/g, '').trim().slice(0, 96);

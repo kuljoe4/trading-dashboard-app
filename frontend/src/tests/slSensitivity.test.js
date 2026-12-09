@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 import {
   analyzeSlSensitivityAndDuration,
   computeSlAdjustmentPlan,
+  computeSlLookbackAdjustmentPlan,
   applySlAdjustmentToConfig,
+  extractSlSampleVector,
+  simulateSlWhatIfFromVector,
   filterSlSensitivityScope,
   resolveSessionStrategyConfig,
 } from '../utils/slSensitivity.js';
@@ -16,6 +19,7 @@ import {
   aggregatePastWeekStrategies,
   buildActiveConfigPromotionUpdate,
   buildPromotedPresetPayload,
+  summarizePromotionChanges,
 } from '../utils/strategyPromotion.js';
 import { buildPromotionEventPayload } from '../utils/promotionTimeline.js';
 
@@ -436,5 +440,305 @@ test('filterSlSensitivityScope filters per session, per session+strategy, and en
   assert.ok(panelSrc.includes('data-testid="sl-sensitivity-session-limit-input"'));
   assert.ok(panelSrc.includes('filterSlSensitivityScope'));
 });
+
+test('analyzeSlSensitivityAndDuration recommends favorable SL lookback adjustments and rejects unfavorable ones', () => {
+  const favorableTrades = [];
+  // 6 trades that reach +1.3R early before pulling back to -1.0R -> tighter lookback captures early profit
+  for (let i = 0; i < 6; i++) {
+    favorableTrades.push(
+      makeTrade({
+        status: 'CLOSED_SL',
+        pnl: -10,
+        exit_rr: -1.0,
+        max_rr_achieved: 1.3,
+        min_rr_achieved: -1.0,
+        time_to_mfe_ms: 80_000,
+        time_to_mae_ms: 900_000,
+        durationMs: 20 * 60_000,
+      })
+    );
+  }
+  // 4 clean winners with tiny early MAE (-0.15R)
+  for (let i = 0; i < 4; i++) {
+    favorableTrades.push(
+      makeTrade({
+        status: 'CLOSED_TP',
+        pnl: 20,
+        exit_rr: 2.0,
+        max_rr_achieved: 2.2,
+        min_rr_achieved: -0.15,
+        time_to_mae_ms: 50_000,
+        time_to_mfe_ms: 240_000,
+        durationMs: 5 * 60_000,
+      })
+    );
+  }
+
+  const lbCfg = {
+    sl_type: 'lookback_low/high',
+    sl_lookback_period: 10,
+    sl_lookback_timeframe: '5m',
+    timeframe: '5m',
+    tp_ratio: 2.0,
+  };
+  const res = analyzeSlSensitivityAndDuration(favorableTrades, lbCfg, { mode: 'scaled_tp' });
+  assert.ok(res.lookbackAnalysis);
+  assert.equal(res.lookbackAnalysis.baseLookback.period, 10);
+  assert.equal(res.lookbackAnalysis.baseLookback.timeframe, '5m');
+  assert.ok(res.lookbackAnalysis.candidates.length >= 4 && res.lookbackAnalysis.candidates.length <= 8);
+  assert.equal(res.lookbackAnalysis.recommendation.favorable, true);
+  assert.ok(res.lookbackAnalysis.recommendation.recommendedPeriod < 10 || res.lookbackAnalysis.recommendation.recommendedTimeframe !== '5m');
+  assert.equal(res.recommendation.lookbackRecommendation.favorable, true);
+  assert.equal(res.lookbackAnalysis.recommendation.slPlan.kind, 'lookback');
+  assert.equal(res.lookbackAnalysis.recommendation.slPlan.supported, true);
+
+  // Also works when current strategy is fixed pct (recommends switching to lookback_low/high)
+  const pctRes = analyzeSlSensitivityAndDuration(
+    favorableTrades,
+    { sl_type: 'pct', sl_distance_pct: 1.0, timeframe: '5m', tp_ratio: 2.0 },
+    { mode: 'scaled_tp' }
+  );
+  assert.equal(pctRes.lookbackAnalysis.recommendation.favorable, true);
+  assert.equal(pctRes.lookbackAnalysis.recommendation.slPlan.updates.sl_type, 'lookback_low/high');
+
+  // Deep early MAE on all winners rejects tighter lookbacks
+  const deepMaeTrades = [];
+  for (let i = 0; i < 10; i++) {
+    deepMaeTrades.push(
+      makeTrade({
+        status: 'CLOSED_TP',
+        pnl: 20,
+        exit_rr: 2.0,
+        max_rr_achieved: 2.1,
+        min_rr_achieved: -0.75,
+        time_to_mae_ms: 60_000,
+        time_to_mfe_ms: 480_000,
+        realized_fee: 1.2,
+      })
+    );
+  }
+  const rejected = analyzeSlSensitivityAndDuration(deepMaeTrades, lbCfg, { mode: 'scaled_tp' });
+  assert.equal(rejected.lookbackAnalysis.recommendation.favorable, false);
+
+  // Small sample (< 5 trades) rejects lookback recommendation
+  const smallSample = analyzeSlSensitivityAndDuration(favorableTrades.slice(0, 3), lbCfg, { mode: 'scaled_tp' });
+  assert.equal(smallSample.lookbackAnalysis.recommendation.favorable, false);
+});
+
+test('computeSlLookbackAdjustmentPlan validates bounds (including 0), timeframe allowlist, and security sanitization', () => {
+  // Period 0 (current forming candle) is valid
+  const zeroPlan = computeSlLookbackAdjustmentPlan(
+    { sl_type: 'lookback_low/high', sl_lookback_period: 5, sl_lookback_timeframe: '5m' },
+    { period: 0, timeframe: '5m' }
+  );
+  assert.equal(zeroPlan.supported, true);
+  assert.equal(zeroPlan.kind, 'lookback');
+  assert.equal(zeroPlan.updates.sl_lookback_period, 0);
+  assert.equal(zeroPlan.timeframe, '5m');
+  assert.equal(zeroPlan.updates.sl_lookback_timeframe, undefined); // unchanged TF omitted from minimal patch
+
+  // Out-of-bounds period clamps to [0, 200]
+  const clampedHigh = computeSlLookbackAdjustmentPlan(
+    { sl_type: 'lookback_low/high', sl_lookback_period: 5, sl_lookback_timeframe: '5m' },
+    { period: 500, timeframe: '15m' }
+  );
+  assert.equal(clampedHigh.supported, true);
+  assert.equal(clampedHigh.clamped, true);
+  assert.equal(clampedHigh.updates.sl_lookback_period, 200);
+  assert.equal(clampedHigh.updates.sl_lookback_timeframe, '15m');
+
+  // Switching from pct includes sl_type: 'lookback_low/high'
+  const switchPlan = computeSlLookbackAdjustmentPlan(
+    { sl_type: 'pct', sl_distance_pct: 1.0, timeframe: '5m' },
+    { period: 3, timeframe: '5m' }
+  );
+  assert.equal(switchPlan.supported, true);
+  assert.equal(switchPlan.updates.sl_type, 'lookback_low/high');
+  assert.equal(switchPlan.updates.sl_lookback_period, 3);
+
+  // Invalid timeframe is rejected
+  const invalidTf = computeSlLookbackAdjustmentPlan(
+    { sl_type: 'lookback_low/high', sl_lookback_period: 5, sl_lookback_timeframe: '5m' },
+    { period: 3, timeframe: '99m' }
+  );
+  assert.equal(invalidTf.supported, false);
+
+  // applySlAdjustmentToConfig enforces allowlist and rejects invalid values
+  const applied = applySlAdjustmentToConfig(
+    { sl_type: 'pct', sl_distance_pct: 1.0, api_key: 'secret' },
+    {
+      updates: {
+        sl_type: 'lookback_low/high',
+        sl_lookback_period: 0,
+        sl_lookback_timeframe: '15m',
+        leverage: 100,
+        api_key: 'hacked',
+      },
+    }
+  );
+  assert.equal(applied.sl_type, 'lookback_low/high');
+  assert.equal(applied.sl_lookback_period, 0);
+  assert.equal(applied.sl_lookback_timeframe, '15m');
+  assert.equal(applied.leverage, undefined);
+  assert.equal(applied.api_key, 'secret');
+
+  // Invalid sl_lookback_timeframe in raw updates is ignored
+  const badTfApplied = applySlAdjustmentToConfig(
+    { sl_type: 'lookback_low/high', sl_lookback_timeframe: '5m' },
+    { updates: { sl_lookback_timeframe: '7m', sl_type: 'invalid_type' } }
+  );
+  assert.equal(badTfApplied.sl_lookback_timeframe, '5m');
+  assert.equal(badTfApplied.sl_type, 'lookback_low/high');
+});
+
+test('extractSlSampleVector and simulateSlWhatIfFromVector deliver fast, bounded-curve side-by-side comparison', () => {
+  const baseTs = Date.UTC(2026, 11, 1, 0, 0, 0);
+  const trades = [];
+  // Generate 2,000 trades intentionally out of chronological order
+  for (let i = 0; i < 2000; i++) {
+    const isSavedLoss = i % 3 === 0;
+    const exitTs = baseTs + ((2000 - i) * 60_000);
+    trades.push(
+      makeTrade({
+        id: `perf-${i}`,
+        status: isSavedLoss ? 'CLOSED_SL' : 'CLOSED_TP',
+        pnl: isSavedLoss ? -10 : 20,
+        exit_rr: isSavedLoss ? -1.0 : 2.0,
+        max_rr_achieved: isSavedLoss ? 1.25 : 2.15,
+        min_rr_achieved: isSavedLoss ? -1.0 : -0.18,
+        time_to_mfe_ms: isSavedLoss ? 60_000 : 240_000,
+        time_to_mae_ms: isSavedLoss ? 600_000 : 40_000,
+        entry_ts: new Date(exitTs - 10 * 60_000).toISOString(),
+        exit_ts: new Date(exitTs).toISOString(),
+      })
+    );
+  }
+
+  const t0 = performance.now();
+  const vector = extractSlSampleVector(trades, 2.0);
+  assert.equal(vector.count, 2000);
+  assert.ok(vector.exitR instanceof Float64Array);
+  assert.ok(vector.flags instanceof Uint8Array);
+  assert.ok(vector.chronoOrder instanceof Uint32Array);
+
+  const strategyCfg = {
+    sl_type: 'lookback_low/high',
+    sl_lookback_period: 10,
+    sl_lookback_timeframe: '5m',
+    timeframe: '5m',
+    tp_ratio: 2.0,
+  };
+
+  // Lookback What-If simulation
+  const lookbackWhatIf = simulateSlWhatIfFromVector(vector, strategyCfg, {
+    kind: 'lookback',
+    period: 3,
+    timeframe: '5m',
+    mode: 'scaled_tp',
+    includeCurve: true,
+    maxCurvePoints: 80,
+  });
+  // Scale What-If simulation
+  const scaleWhatIf = simulateSlWhatIfFromVector(vector, strategyCfg, {
+    kind: 'scale',
+    scale: 0.6,
+    mode: 'scaled_tp',
+    includeCurve: true,
+    maxCurvePoints: 80,
+  });
+  const elapsedMs = performance.now() - t0;
+
+  assert.ok(elapsedMs < 500, `Expected 2,000-trade extraction + 2 What-If runs under 500ms, took ${elapsedMs.toFixed(1)}ms`);
+  assert.equal(lookbackWhatIf.tradesCount, 2000);
+  assert.ok(lookbackWhatIf.deltas.totalR > 0);
+  assert.equal(lookbackWhatIf.verdict.tone, 'green');
+  assert.equal(lookbackWhatIf.plan.kind, 'lookback');
+  assert.equal(lookbackWhatIf.plan.updates.sl_lookback_period, 3);
+  assert.ok(lookbackWhatIf.curves.actual.length <= 80 && lookbackWhatIf.curves.actual.length >= 2);
+  assert.equal(lookbackWhatIf.curves.actual.length, lookbackWhatIf.curves.simulated.length);
+
+  assert.equal(scaleWhatIf.kind, 'scale');
+  assert.equal(scaleWhatIf.effectiveScale, 0.6);
+  assert.ok(scaleWhatIf.deltas.totalR > 0);
+  assert.ok(scaleWhatIf.curves.simulated.length <= 80);
+});
+
+test('promotion builders, summary, and timeline payload handle lookback SL adjustment cleanly', () => {
+  const lbPlan = computeSlLookbackAdjustmentPlan(
+    { sl_type: 'lookback_low/high', sl_lookback_period: 10, sl_lookback_timeframe: '5m' },
+    { period: 3, timeframe: '5m' }
+  );
+
+  const activeRes = buildActiveConfigPromotionUpdate({
+    activeConfig: {
+      strategy_label: 'Alpha',
+      risk_pct_per_trade: 1,
+      max_total_risk_pct: 4,
+      sl_type: 'lookback_low/high',
+      sl_lookback_period: 10,
+      sl_lookback_timeframe: '5m',
+    },
+    strategyLabel: 'Alpha',
+    action: 'promote',
+    slAdjustment: lbPlan,
+  });
+  assert.equal(activeRes.appliedAs, 'base');
+  assert.equal(activeRes.patch.sl_lookback_period, 3);
+  assert.equal(activeRes.patch.sl_lookback_timeframe, undefined);
+
+  const presetRes = buildPromotedPresetPayload({
+    fallbackConfig: {
+      strategy_label: 'Alpha',
+      risk_pct_per_trade: 1,
+      max_total_risk_pct: 4,
+      sl_type: 'pct',
+      sl_distance_pct: 1.0,
+    },
+    strategyLabel: 'Alpha',
+    action: 'promote',
+    slAdjustment: computeSlLookbackAdjustmentPlan(
+      { sl_type: 'pct', sl_distance_pct: 1.0, timeframe: '5m' },
+      { period: 4, timeframe: '15m' }
+    ),
+  });
+  assert.equal(presetRes.payload.sl_type, 'lookback_low/high');
+  assert.equal(presetRes.payload.sl_lookback_period, 4);
+  assert.equal(presetRes.payload.sl_lookback_timeframe, '15m');
+
+  const summary = summarizePromotionChanges({
+    action: 'promote',
+    slAdjustment: lbPlan,
+  });
+  assert.equal(summary.slChanged, true);
+  assert.ok(summary.summaryLabel.includes('SL Lookback'));
+
+  const eventPayload = buildPromotionEventPayload({
+    item: { strategyLabel: 'Alpha', qualifiesForPromotion: true, netPnl: 120, winRate: 60, profitFactor: 2.1, tradesCount: 15 },
+    action: 'promote',
+    slAdjustment: lbPlan,
+    windowDays: 7,
+    mode: 'paper',
+  });
+  assert.ok(eventPayload.note.includes('SL Lookback'));
+  assert.ok(eventPayload.note.includes('10 → 3 bars (5m)'));
+});
+
+test('SL review UI exposes lookback recommendations, What-If sandbox, and side-by-side comparison controls', () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const panelSrc = fs.readFileSync(path.join(__dirname, '../components/SlSensitivityPanel.jsx'), 'utf-8');
+  assert.ok(panelSrc.includes('data-testid="sl-lookback-recommendations"'));
+  assert.ok(panelSrc.includes('data-testid="sl-whatif-compare-section"'));
+  assert.ok(panelSrc.includes('data-testid="sl-whatif-comparison-table"'));
+  assert.ok(panelSrc.includes('data-testid="sl-whatif-sparkline"'));
+  assert.ok(panelSrc.includes('data-testid="sl-whatif-bars-slider"'));
+  assert.ok(panelSrc.includes('extractSlSampleVector'));
+
+  const promoSrc = fs.readFileSync(path.join(__dirname, '../components/PastWeekPromotionPanel.jsx'), 'utf-8');
+  assert.ok(promoSrc.includes('data-testid="promo-sl-mode-lookback"'));
+  assert.ok(promoSrc.includes('data-testid="promo-sl-lookback-bars-input"'));
+  assert.ok(promoSrc.includes('data-testid="promo-sl-lookback-tf-select"'));
+  assert.ok(promoSrc.includes('data-testid="promo-sl-whatif-comparison"'));
+});
+
 
 

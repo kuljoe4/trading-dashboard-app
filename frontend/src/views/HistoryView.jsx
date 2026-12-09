@@ -3046,6 +3046,31 @@ export const HistoryView = () => {
     });
   }, [updateStats]);
 
+  const handleApplySlPatch = useCallback((patch, slPlan, targetStrategyLabel) => {
+    const store = useTradingStore.getState();
+    const resolvedTarget = targetStrategyLabel && targetStrategyLabel !== 'ALL' ? targetStrategyLabel : null;
+    const { patchPayload, targetKind, targetLabel } = buildStrategyConfigPatch(
+      store.config,
+      resolvedTarget,
+      patch
+    );
+    store.updateConfig(patchPayload);
+    const scopeNote =
+      targetKind === 'variant'
+        ? `Staged on "${targetLabel}" variant draft`
+        : targetKind === 'primary'
+          ? `Staged on "${targetLabel}" primary draft`
+          : `Staged on draft config`;
+    updateStats({
+      alerts: [{
+        id: Math.random().toString(36).substring(2, 9),
+        level: 'success',
+        title: `${slPlan?.shortBadge || 'SL Adjustment'} Ready`,
+        message: `${scopeNote}: ${slPlan?.summary || 'Updated SL parameters'}. Review and save in Config when ready.`
+      }]
+    });
+  }, [updateStats]);
+
   const lastHistoryFetchRef = React.useRef({ key: null, limit: 0 });
   const lastSessionFetchRef = React.useRef({ key: null, limit: 0 });
 
@@ -3854,6 +3879,7 @@ export const HistoryView = () => {
                       onSelectedStrategyChange={setSlStrategyLabel}
                       sessionLimit={sessionLimit}
                       onSessionLimitChange={handleSessionLimitChange}
+                      onApplySlPatch={handleApplySlPatch}
                     />
                   </React.Suspense>
                 </div>

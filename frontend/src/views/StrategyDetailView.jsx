@@ -384,6 +384,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const [showPf, setShowPf] = useState(false)
   const [showSharpe, setShowSharpe] = useState(false)
   const [showSortino, setShowSortino] = useState(false)
+  const [showStreaks, setShowStreaks] = useState(false)
   const [showConfigMarkers, setShowConfigMarkers] = useState(true)
   const [isPausing, setIsPausing] = useState(false)
   const [isCalendarOpen, setIsCalendarOpen] = useState(false)
@@ -4124,6 +4125,18 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShowStreaks(!showStreaks)}
+                  aria-pressed={showStreaks}
+                  data-testid="perf-overlay-header-streaks"
+                  className={cn(
+                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    showStreaks ? "bg-background border border-green/50 text-green" : "text-dim hover:text-text"
+                  )}
+                >
+                  Streaks
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowConfigMarkers(!showConfigMarkers)}
                   aria-pressed={showConfigMarkers}
                   data-testid="perf-overlay-toggle-cfg"
@@ -4137,7 +4150,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               </div>
             </div>
 
-            {(showPnl || showHitRate || showPf || showSharpe || showSortino) ? (
+            {(showPnl || showHitRate || showPf || showSharpe || showSortino || showStreaks) ? (
               <Suspense fallback={<ChartPanelSkeleton height={220} label="Loading strategy performance chart" />}>
                 <LazyStrategyPerformanceOverlayChart
                   trades={strategyTrades}
@@ -4147,8 +4160,20 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   showPf={showPf}
                   showSharpe={showSharpe}
                   showSortino={showSortino}
+                  showStreaks={showStreaks}
+                  showConfigMarkers={showConfigMarkers}
+                  totalConfigChangesCount={strategyConfigOverlayMarkers.length}
                   startingBalance={startingBal}
                   configChanges={showConfigMarkers ? strategyConfigOverlayMarkers : []}
+                  onToggleSeries={(key) => {
+                    if (key === 'showPnl') setShowPnl((v) => !v);
+                    else if (key === 'showHitRate') setShowHitRate((v) => !v);
+                    else if (key === 'showPf') setShowPf((v) => !v);
+                    else if (key === 'showSharpe') setShowSharpe((v) => !v);
+                    else if (key === 'showSortino') setShowSortino((v) => !v);
+                    else if (key === 'showStreaks') setShowStreaks((v) => !v);
+                    else if (key === 'showConfigMarkers') setShowConfigMarkers((v) => !v);
+                  }}
                 />
               </Suspense>
             ) : (

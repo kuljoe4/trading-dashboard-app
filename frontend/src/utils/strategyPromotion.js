@@ -2,7 +2,7 @@ import { CONFIG_LIMITS } from '../constants/configLimits.js';
 import { resolveStrategyConfig } from './strategyConfig.js';
 import { isClosedValidTrade, getTradeExitMs } from './periodicPerformance.js';
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from './strategySummary.js';
-import { applySlAdjustmentToConfig } from './slSensitivity.js';
+import { ALLOWED_SL_ADJUSTMENT_FIELDS, applySlAdjustmentToConfig } from './slSensitivity.js';
 import {
   applySlotAndTuneAdjustmentsToConfig,
   sanitizeSlotAndTunePatch,
@@ -210,7 +210,11 @@ export function summarizePromotionChanges({
     parts.push(slotPlan.nextAutoAdjust?.enabled ? 'Auto-Adjust On' : 'Auto-Adjust Off');
   }
   if (slChanged) {
-    parts.push(`${slAdjustment.scale}× SL`);
+    parts.push(
+      slAdjustment.kind === 'lookback' && slAdjustment.shortBadge
+        ? slAdjustment.shortBadge
+        : `${slAdjustment.scale}× SL`
+    );
   }
   if (tunesChanged) {
     const count = tunePlan.count || Object.keys(tunePlan.updates).length;
@@ -1567,7 +1571,7 @@ export function buildActiveConfigPromotionUpdate({
     ? (() => {
         const applied = applySlAdjustmentToConfig({}, slAdjustment);
         const out = {};
-        for (const k of ['sl_distance_pct', 'sl_min_pct', 'sl_max_pct', 'trailing_stop_distance_pct']) {
+        for (const k of ALLOWED_SL_ADJUSTMENT_FIELDS) {
           if (Object.prototype.hasOwnProperty.call(applied, k)) out[k] = applied[k];
         }
         return Object.keys(out).length > 0 ? out : null;

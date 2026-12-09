@@ -244,8 +244,16 @@ test('HistoryView and StrategyDetailView wire ON/OFF overlays, Compare selector,
   assert.match(chartSrc, /data-testid="overlay-toggle-trades"/);
   assert.match(chartSrc, /data-testid="overlay-toggle-pnl"/);
   assert.match(chartSrc, /data-testid="overlay-toggle-winrate"/);
+  assert.match(chartSrc, /data-testid="overlay-toggle-streaks"/);
   assert.match(chartSrc, /data-testid="overlay-toggle-config"/);
   assert.match(chartSrc, /data-testid="overlay-compare-strategy-select"/);
+  assert.match(chartSrc, /data-testid="activity-streak-summary"/);
+  assert.match(chartSrc, /data-testid="overlay-streaks-series"/);
+  assert.match(chartSrc, /data-testid="activity-zoom-in"/);
+  assert.match(chartSrc, /data-testid="activity-zoom-out"/);
+  assert.match(chartSrc, /data-testid="activity-fullscreen-config-bar"/);
+  assert.match(chartSrc, /<clipPath id=\{clipId\}>/);
+  assert.match(chartSrc, /w-screen h-\[100dvh\]/);
   assert.match(chartSrc, /createPortal/);
   assert.match(chartSrc, /data-testid="activity-fullscreen-overlay"/);
   assert.match(chartSrc, /data-testid="activity-fullscreen-btn"/);
@@ -254,3 +262,55 @@ test('HistoryView and StrategyDetailView wire ON/OFF overlays, Compare selector,
   assert.match(chartSrc, /\[contain:layout_style\]/);
   assert.match(chartSrc, /tabular-nums/);
 });
+
+test('buildStrategyTradeActivitySeries & alignComparisonStrategySeries compute exact win/loss streaks and per-bucket peak signed streaks', () => {
+  // Alpha sequence: W, W, W, L, L, L, L, W (maxWin=3, maxLoss=4, current=+1, avgWin=2, avgLoss=4, winRuns3Plus=1, lossRuns3Plus=1)
+  const alphaPnls = [10, 12, 15, -5, -8, -4, -9, 20];
+  // Beta sequence: L, L, W, W (maxWin=2, maxLoss=2, current=+2)
+  const betaPnls = [-6, -7, 14, 18];
+
+  const trades = [
+    ...alphaPnls.map((pnl, i) => makeTrade({ dayOffset: Math.floor(i / 2), hourOffset: (i % 2) * 3, strategy: 'Alpha', pnl })),
+    ...betaPnls.map((pnl, i) => makeTrade({ dayOffset: i, hourOffset: 1, strategy: 'Beta', pnl })),
+  ];
+
+  const primary = buildStrategyTradeActivitySeries({
+    trades,
+    strategyLabel: 'Alpha',
+    rangePreset: 'ALL',
+    granularity: 'day',
+  });
+
+  assert.ok(primary?.streaks);
+  assert.equal(primary.streaks.maxWinStreak, 3);
+  assert.equal(primary.streaks.maxLossStreak, 4);
+  assert.equal(primary.streaks.currentStreak, 1);
+  assert.equal(primary.streaks.winRuns3Plus, 1);
+  assert.equal(primary.streaks.lossRuns3Plus, 1);
+  assert.equal(primary.streaks.maxAbsStreak, 4);
+  // Day 0 has 2 wins -> endStreak +2, peakSignedStreak +2
+  assert.equal(primary.buckets[0].endStreak, 2);
+  assert.equal(primary.buckets[0].peakSignedStreak, 2);
+  // Day 1 has W then L -> maxWinStreak=3, endStreak=-1, peakSignedStreak=+3
+  assert.equal(primary.buckets[1].peakSignedStreak, 3);
+  assert.equal(primary.buckets[1].endStreak, -1);
+  // Day 2 has L, L -> endStreak=-3, peakSignedStreak=-3
+  assert.equal(primary.buckets[2].peakSignedStreak, -3);
+  // Day 3 has L (-4), then W (+1) -> peakSignedStreak=-4, endStreak=+1
+  assert.equal(primary.buckets[3].peakSignedStreak, -4);
+  assert.equal(primary.buckets[3].endStreak, 1);
+
+  const compared = alignComparisonStrategySeries({
+    trades,
+    strategyLabel: 'Beta',
+    primarySeries: primary,
+  });
+
+  assert.ok(compared?.streaks);
+  assert.equal(compared.streaks.maxWinStreak, 2);
+  assert.equal(compared.streaks.maxLossStreak, 2);
+  assert.equal(compared.streaks.currentStreak, 2);
+  assert.equal(compared.buckets[1].endStreak, -2);
+  assert.equal(compared.buckets[3].endStreak, 2);
+});
+

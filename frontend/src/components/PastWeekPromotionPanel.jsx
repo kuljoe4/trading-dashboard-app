@@ -44,7 +44,17 @@ import {
 } from '../utils/promotionTimeline';
 import { evaluateCompulsoryCycleLock } from '../utils/timelineRollback';
 import { isClosedValidTrade } from '../utils/periodicPerformance';
-import { analyzeSlSensitivityAndDuration, computeSlAdjustmentPlan } from '../utils/slSensitivity';
+import {
+  analyzeSlSensitivityAndDuration,
+  computeSlAdjustmentPlan,
+  computeSlLookbackAdjustmentPlan,
+  formatLookbackLabel,
+  resolveBaselineLookback,
+  simulateSlWhatIfFromVector,
+  SL_LOOKBACK_UI_TIMEFRAMES,
+  SL_LOOKBACK_PERIOD_MIN,
+  SL_LOOKBACK_PERIOD_MAX,
+} from '../utils/slSensitivity';
 import {
   analyzeStrategySlotsAndTunes,
   computeMaxOpenTradesPlan,
@@ -95,10 +105,13 @@ const getRoleDescriptor = (item) => {
 };
 
 const getUpcomingForecast = (cycleStatus, slRec = null, sustainability = null) => {
+  const lbRec = slRec?.lookbackRecommendation || null;
   const slSuffix =
     slRec?.favorable && slRec?.canApplyToConfig
       ? ` + ${slRec.recommendedScale}× SL`
-      : '';
+      : lbRec?.favorable && lbRec?.canApplyToConfig
+        ? ` + SL ${lbRec.recommendedPeriod}b·${lbRec.recommendedTimeframe}`
+        : '';
   const proj = cycleStatus?.projectedAction || 'hold';
   if (proj === 'collecting') {
     return {
@@ -195,7 +208,10 @@ export const PastWeekPromotionPanel = React.memo(({
   const [activationMode, setActivationMode] = useState('variant');
   const [savePresetOpt, setSavePresetOpt] = useState(true);
   const [includeSlChangeOpt, setIncludeSlChangeOpt] = useState(false);
+  const [slAdjustModeOpt, setSlAdjustModeOpt] = useState('scale'); // 'scale' | 'lookback'
   const [slScaleOpt, setSlScaleOpt] = useState(0.75);
+  const [slLookbackPeriodOpt, setSlLookbackPeriodOpt] = useState(5);
+  const [slLookbackTfOpt, setSlLookbackTfOpt] = useState('5m');
   const [includeMaxTradesOpt, setIncludeMaxTradesOpt] = useState(false);
   const [targetMaxTradesOpt, setTargetMaxTradesOpt] = useState(MAX_OPEN_TRADES_LIMITS.DEFAULT);
   const [includeAutoAdjustOpt, setIncludeAutoAdjustOpt] = useState(false);
@@ -285,12 +301,14 @@ export const PastWeekPromotionPanel = React.memo(({
     [trades, sessions, activeConfig, presets, promotionEvents, normalizedMode, safeWindowDays]
   );
 
-  // Precompute whether each strategy supports percentage SL adjustment once per aggregation (avoids re-running inside render loops)
+  // Precompute whether each strategy supports percentage SL scaling or SL lookback adjustment
   const slScalableByLabel = useMemo(() => {
     const map = new Map();
     for (let i = 0; i < strategies.length; i++) {
       const s = strategies[i];
-      map.set(s.strategyLabel, Boolean(computeSlAdjustmentPlan(s.effectiveConfig, 0.75)?.supported));
+      const supportsScale = Boolean(computeSlAdjustmentPlan(s.effectiveConfig, 0.75)?.supported);
+      const isLookback = String(s.effectiveConfig?.sl_type || 'pct') === 'lookback_low/high';
+      map.set(s.strategyLabel, supportsScale || isLookback);
     }
     return map;
   }, [strategies]);
@@ -368,7 +386,16 @@ export const PastWeekPromotionPanel = React.memo(({
     const riskAtBound = isDemote ? defaultPlan?.isAtMinCap : defaultPlan?.isAtMaxCap;
     const slAnalysis = slSensitivityByStrategy.get(item.strategyLabel);
     const rec = slAnalysis?.recommendation || null;
+    const lbRec = rec?.lookbackRecommendation || null;
+    const baseLb = resolveBaselineLookback(item.effectiveConfig, slAnalysis?.baseline?.medianDurationMs);
+    const canScalePct = Boolean(computeSlAdjustmentPlan(item.effectiveConfig, 0.75)?.supported);
     const hasRecSl = Boolean(rec?.favorable && rec?.canApplyToConfig && rec?.recommendedScale);
+    const hasRecLookback = Boolean(lbRec?.favorable && lbRec?.canApplyToConfig && lbRec?.recommendedPeriod !== null);
+    const preferLookbackMode = Boolean(
+      (baseLb.isLookbackSl && (hasRecLookback || !hasRecSl)) ||
+      (!canScalePct && hasRecLookback) ||
+      !canScalePct
+    );
     const tuning = tuningByStrategy.get(item.strategyLabel) || null;
     const curSlot = tuning?.currentSlot || resolveCurrentSlotConfig(item.effectiveConfig);
     const slotRec = tuning?.slotRecommendation || null;
@@ -382,8 +409,11 @@ export const PastWeekPromotionPanel = React.memo(({
     setActivateInactiveOpt(false);
     setActivationMode('variant');
     setSavePresetOpt(true);
+    setSlAdjustModeOpt(preferLookbackMode ? 'lookback' : 'scale');
     setSlScaleOpt(hasRecSl ? rec.recommendedScale : 0.75);
-    setIncludeSlChangeOpt(Boolean((isTune || riskAtBound) && hasRecSl));
+    setSlLookbackPeriodOpt(hasRecLookback ? lbRec.recommendedPeriod : baseLb.period);
+    setSlLookbackTfOpt(hasRecLookback ? (lbRec.recommendedTimeframe || baseLb.timeframe) : baseLb.timeframe);
+    setIncludeSlChangeOpt(Boolean((isTune || riskAtBound) && (hasRecSl || hasRecLookback)));
 
     const defaultTargetSlots = slotRec?.favorable
       ? slotRec.recommendedMaxOpenTrades
@@ -441,9 +471,31 @@ export const PastWeekPromotionPanel = React.memo(({
       scaleCapacity: effectiveScaleCap,
     });
     const isActive = Boolean(confirmItem.locationFlags?.isActive);
-    const liveSlPlan = computeSlAdjustmentPlan(confirmItem.effectiveConfig, slScaleOpt);
+    const confirmSlAnalysis = slSensitivityByStrategy.get(confirmItem.strategyLabel) || null;
+    const pctSlPlan = computeSlAdjustmentPlan(confirmItem.effectiveConfig, slScaleOpt);
+    const canScaleSlPct = Boolean(pctSlPlan?.supported);
+    const effectiveSlMode = slAdjustModeOpt === 'lookback' || !canScaleSlPct ? 'lookback' : 'scale';
+    const liveSlPlan = effectiveSlMode === 'lookback'
+      ? computeSlLookbackAdjustmentPlan(confirmItem.effectiveConfig, {
+          period: slLookbackPeriodOpt,
+          timeframe: slLookbackTfOpt,
+        })
+      : pctSlPlan;
     const canAdjustSl = Boolean(liveSlPlan?.supported);
     const selectedSlPlan = includeSlChangeOpt && liveSlPlan?.supported && liveSlPlan?.hasChange ? liveSlPlan : null;
+
+    // Lazy TypedArray What-If comparison: computed ONLY when modal SL toggle is active (<0.05ms)
+    const liveSlWhatIf = includeSlChangeOpt && confirmSlAnalysis?.vector?.count > 0
+      ? simulateSlWhatIfFromVector(confirmSlAnalysis.vector, confirmItem.effectiveConfig, {
+          kind: effectiveSlMode,
+          period: slLookbackPeriodOpt,
+          timeframe: slLookbackTfOpt,
+          scale: slScaleOpt,
+          mode: 'scaled_tp',
+          medianDurationMs: confirmSlAnalysis.baseline?.medianDurationMs ?? null,
+          maxCurvePoints: 36,
+        })
+      : null;
 
     const tuningAnalysis = tuningByStrategy.get(confirmItem.strategyLabel) || null;
     const liveSlotPlan = computeMaxOpenTradesPlan(confirmItem.effectiveConfig, {
@@ -496,6 +548,9 @@ export const PastWeekPromotionPanel = React.memo(({
       activePlan,
       liveSlPlan,
       canAdjustSl,
+      canScaleSlPct,
+      effectiveSlMode,
+      liveSlWhatIf,
       selectedSlPlan,
       tuningAnalysis,
       liveSlotPlan,
@@ -511,7 +566,10 @@ export const PastWeekPromotionPanel = React.memo(({
     scaleRiskOpt,
     scaleCapacityOpt,
     includeSlChangeOpt,
+    slAdjustModeOpt,
     slScaleOpt,
+    slLookbackPeriodOpt,
+    slLookbackTfOpt,
     includeMaxTradesOpt,
     targetMaxTradesOpt,
     includeAutoAdjustOpt,
@@ -520,6 +578,7 @@ export const PastWeekPromotionPanel = React.memo(({
     autoAdjustMaxOpt,
     autoAdjustStepOpt,
     selectedTuneIds,
+    slSensitivityByStrategy,
     tuningByStrategy,
     updateActiveOpt,
     pauseStrategyOpt,
@@ -610,6 +669,9 @@ export const PastWeekPromotionPanel = React.memo(({
       activePlan,
       liveSlPlan,
       canAdjustSl,
+      canScaleSlPct,
+      effectiveSlMode,
+      liveSlWhatIf,
       selectedSlPlan,
       tuningAnalysis,
       liveSlotPlan,
@@ -627,7 +689,10 @@ export const PastWeekPromotionPanel = React.memo(({
     const isLiveTarget = locationFlags?.targetMode === 'live' || locationFlags?.activeConfigMode === 'live';
     const confirmSlAnalysis = slSensitivityByStrategy.get(confirmItem.strategyLabel);
     const confirmSlRec = confirmSlAnalysis?.recommendation || null;
+    const confirmLbAnalysis = confirmSlAnalysis?.lookbackAnalysis || null;
+    const confirmLbRec = confirmSlRec?.lookbackRecommendation || null;
     const hasFavorableSl = Boolean(confirmSlRec?.favorable && confirmSlRec?.canApplyToConfig && confirmSlRec?.slPlan);
+    const hasFavorableLookback = Boolean(confirmLbRec?.favorable && confirmLbRec?.canApplyToConfig && confirmLbRec?.slPlan);
     const slotRec = tuningAnalysis?.slotRecommendation || null;
     const autoRec = tuningAnalysis?.autoAdjustRecommendation || null;
     const conc = tuningAnalysis?.concurrency || null;
@@ -678,7 +743,13 @@ export const PastWeekPromotionPanel = React.memo(({
         setAutoAdjustStepOpt(autoRec.recommended.step);
         setIncludeAutoAdjustOpt(true);
       }
-      if (hasFavorableSl) {
+      if (hasFavorableLookback && (effectiveSlMode === 'lookback' || !hasFavorableSl)) {
+        setSlAdjustModeOpt('lookback');
+        setSlLookbackPeriodOpt(confirmLbRec.recommendedPeriod);
+        setSlLookbackTfOpt(confirmLbRec.recommendedTimeframe || '5m');
+        setIncludeSlChangeOpt(true);
+      } else if (hasFavorableSl) {
+        setSlAdjustModeOpt('scale');
         setSlScaleOpt(confirmSlRec.recommendedScale);
         setIncludeSlChangeOpt(true);
       }
@@ -1300,7 +1371,7 @@ export const PastWeekPromotionPanel = React.memo(({
                       </div>
                     </div>
 
-                    {/* Independent Stop Loss Adjustment Control (available whenever SL is % scalable) */}
+                    {/* Independent Stop Loss Adjustment Control (% Scale OR SL Lookback + Live What-If Comparison) */}
                     {canAdjustSl && (
                       <div
                         data-testid="promote-include-sl-change-toggle"
@@ -1321,7 +1392,9 @@ export const PastWeekPromotionPanel = React.memo(({
                           <div className="flex flex-col min-w-0 gap-1 flex-1">
                             <div className="flex items-center justify-between gap-2 flex-wrap">
                               <span className="text-xs font-semibold text-text">
-                                Adjust Stop Loss ({slScaleOpt}×)
+                                {effectiveSlMode === 'lookback'
+                                  ? `Adjust SL Lookback (${formatLookbackLabel(slLookbackPeriodOpt, slLookbackTfOpt)})`
+                                  : `Adjust Stop Loss (${slScaleOpt}×)`}
                               </span>
                               <span className={cn(
                                 'text-[11px] font-mono tabular-nums font-semibold',
@@ -1330,7 +1403,25 @@ export const PastWeekPromotionPanel = React.memo(({
                                 {liveSlPlan.summary}
                               </span>
                             </div>
-                            {hasFavorableSl && (
+                            {effectiveSlMode === 'lookback' && hasFavorableLookback && confirmLbRec?.bestCandidate && (
+                              <div className="text-[11px] font-mono tabular-nums text-dim flex items-center gap-1.5 flex-wrap">
+                                <span className="text-green font-semibold">
+                                  Rec {confirmLbRec.recommendedPeriod}b·{confirmLbRec.recommendedTimeframe}:
+                                </span>
+                                <span>
+                                  PF {confirmSlAnalysis.baseline.profitFactor.toFixed(2)} →{' '}
+                                  <strong className="text-green">{confirmLbRec.bestCandidate.profitFactor.toFixed(2)}</strong>
+                                </span>
+                                <span aria-hidden="true" className="opacity-40">·</span>
+                                <span>
+                                  WR {confirmSlAnalysis.baseline.winRate.toFixed(0)}% →{' '}
+                                  <strong className="text-text">{confirmLbRec.bestCandidate.winRate.toFixed(0)}%</strong>
+                                </span>
+                                <span aria-hidden="true" className="opacity-40">·</span>
+                                <span>Fee {confirmLbRec.bestCandidate.feeDragR.toFixed(2)}R</span>
+                              </div>
+                            )}
+                            {effectiveSlMode === 'scale' && hasFavorableSl && (
                               <div className="text-[11px] font-mono tabular-nums text-dim flex items-center gap-1.5 flex-wrap">
                                 <span className="text-green font-semibold">Rec {confirmSlRec.recommendedScale}×:</span>
                                 <span>
@@ -1346,32 +1437,229 @@ export const PastWeekPromotionPanel = React.memo(({
                                 <span>Fee {confirmSlRec.bestScenario.feeDragR.toFixed(2)}R</span>
                               </div>
                             )}
+                            {!hasFavorableSl && hasFavorableLookback && effectiveSlMode === 'scale' && (
+                              <div className="text-[10.5px] font-mono tabular-nums text-green/90">
+                                Lookback rec available: {confirmLbRec.recommendedPeriod}b·{confirmLbRec.recommendedTimeframe} ({confirmLbRec.bestCandidate?.deltaPfPct >= 0 ? '+' : ''}{confirmLbRec.bestCandidate?.deltaPfPct.toFixed(0)}% PF)
+                              </div>
+                            )}
                           </div>
                         </label>
+
                         {includeSlChangeOpt && (
-                          <div className="flex items-center gap-1.5 sm:gap-1 pl-0 sm:pl-6 flex-wrap" role="group" aria-label="Stop loss scale factor">
-                            {SL_SCALE_OPTIONS.map((scaleVal) => {
-                              const isRec = hasFavorableSl && Math.abs(confirmSlRec.recommendedScale - scaleVal) < 0.01;
-                              const isPicked = Math.abs(slScaleOpt - scaleVal) < 0.01;
-                              return (
+                          <div className="flex flex-col gap-2 pl-0 sm:pl-6">
+                            {/* SL Mode Switcher: % Scale vs SL Lookback */}
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div
+                                role="group"
+                                aria-label="Stop loss adjustment mode"
+                                className="inline-flex items-center p-0.5 rounded-lg bg-background/70 border border-border/60"
+                              >
                                 <button
-                                  key={scaleVal}
                                   type="button"
-                                  data-testid={`promo-sl-scale-${scaleVal}`}
-                                  onClick={() => setSlScaleOpt(scaleVal)}
+                                  data-testid="promo-sl-mode-scale"
+                                  disabled={!canScaleSlPct}
+                                  aria-pressed={effectiveSlMode === 'scale'}
+                                  onClick={() => setSlAdjustModeOpt('scale')}
                                   className={cn(
-                                    'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-mono tabular-nums font-semibold border transition-colors cursor-pointer',
-                                    isPicked
-                                      ? 'bg-green/20 border-green/50 text-green'
-                                      : isRec
-                                        ? 'bg-green/[0.06] border-green/30 text-green/85 hover:bg-green/15'
-                                        : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                                    'min-h-[28px] sm:min-h-[24px] px-2 rounded-md text-[10.5px] font-semibold transition-colors',
+                                    !canScaleSlPct
+                                      ? 'text-dim/40 cursor-not-allowed'
+                                      : effectiveSlMode === 'scale'
+                                        ? 'bg-green/18 text-green cursor-pointer'
+                                        : 'text-dim hover:text-text cursor-pointer'
                                   )}
                                 >
-                                  {scaleVal}×{isRec ? ' ★' : ''}
+                                  % Scale{hasFavorableSl ? ' ★' : ''}
                                 </button>
-                              );
-                            })}
+                                <button
+                                  type="button"
+                                  data-testid="promo-sl-mode-lookback"
+                                  aria-pressed={effectiveSlMode === 'lookback'}
+                                  onClick={() => setSlAdjustModeOpt('lookback')}
+                                  className={cn(
+                                    'min-h-[28px] sm:min-h-[24px] px-2 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer',
+                                    effectiveSlMode === 'lookback'
+                                      ? 'bg-green/18 text-green'
+                                      : 'text-dim hover:text-text'
+                                  )}
+                                >
+                                  SL Lookback{hasFavorableLookback ? ' ★' : ''}
+                                </button>
+                              </div>
+                              {liveSlWhatIf && (
+                                <span className="text-[10px] font-mono tabular-nums text-dim">
+                                  Est. width {liveSlWhatIf.effectiveScale.toFixed(2)}×
+                                  {liveSlWhatIf.candidate.estSlDistPct !== null
+                                    ? ` (~${liveSlWhatIf.candidate.estSlDistPct.toFixed(2)}%)`
+                                    : ''}
+                                </span>
+                              )}
+                            </div>
+
+                            {effectiveSlMode === 'scale' ? (
+                              <div className="flex items-center gap-1.5 sm:gap-1 flex-wrap" role="group" aria-label="Stop loss scale factor">
+                                {SL_SCALE_OPTIONS.map((scaleVal) => {
+                                  const isRec = hasFavorableSl && Math.abs(confirmSlRec.recommendedScale - scaleVal) < 0.01;
+                                  const isPicked = Math.abs(slScaleOpt - scaleVal) < 0.01;
+                                  return (
+                                    <button
+                                      key={scaleVal}
+                                      type="button"
+                                      data-testid={`promo-sl-scale-${scaleVal}`}
+                                      onClick={() => setSlScaleOpt(scaleVal)}
+                                      className={cn(
+                                        'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-mono tabular-nums font-semibold border transition-colors cursor-pointer',
+                                        isPicked
+                                          ? 'bg-green/20 border-green/50 text-green'
+                                          : isRec
+                                            ? 'bg-green/[0.06] border-green/30 text-green/85 hover:bg-green/15'
+                                            : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                                      )}
+                                    >
+                                      {scaleVal}×{isRec ? ' ★' : ''}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="flex flex-col gap-2">
+                                {/* Quick Recommended / Evaluated Lookback Chips */}
+                                {Array.isArray(confirmLbAnalysis?.candidates) && confirmLbAnalysis.candidates.length > 0 && (
+                                  <div className="flex items-center gap-1.5 sm:gap-1 flex-wrap" role="group" aria-label="Recommended SL lookback presets">
+                                    {confirmLbAnalysis.candidates.slice(0, 6).map((cand) => {
+                                      const isRec =
+                                        hasFavorableLookback &&
+                                        confirmLbRec.recommendedPeriod === cand.period &&
+                                        confirmLbRec.recommendedTimeframe === cand.timeframe;
+                                      const isPicked =
+                                        slLookbackPeriodOpt === cand.period &&
+                                        slLookbackTfOpt === cand.timeframe;
+                                      return (
+                                        <button
+                                          key={cand.id}
+                                          type="button"
+                                          data-testid={`promo-sl-lookback-${cand.period}-${cand.timeframe}`}
+                                          onClick={() => {
+                                            setSlLookbackPeriodOpt(cand.period);
+                                            setSlLookbackTfOpt(cand.timeframe);
+                                          }}
+                                          className={cn(
+                                            'min-h-[32px] sm:min-h-[26px] px-2 py-0.5 rounded-lg sm:rounded-md text-[10.5px] font-mono tabular-nums font-semibold border transition-colors cursor-pointer',
+                                            isPicked
+                                              ? 'bg-green/20 border-green/50 text-green'
+                                              : isRec
+                                                ? 'bg-green/[0.06] border-green/30 text-green/85 hover:bg-green/15'
+                                                : 'bg-background/60 border-border/60 text-dim hover:text-text'
+                                          )}
+                                        >
+                                          {cand.period}b·{cand.timeframe}{isRec ? ' ★' : cand.isCurrent ? ' (Cur)' : ''}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {/* Custom Lookback Bars + Timeframe Controls */}
+                                <div className="grid grid-cols-2 gap-2">
+                                  <label className="flex flex-col gap-0.5 text-[10px] text-dim">
+                                    <span>Lookback Bars</span>
+                                    <input
+                                      type="number"
+                                      min={SL_LOOKBACK_PERIOD_MIN}
+                                      max={SL_LOOKBACK_PERIOD_MAX}
+                                      data-testid="promo-sl-lookback-bars-input"
+                                      value={slLookbackPeriodOpt}
+                                      onChange={(e) => {
+                                        const n = Math.round(Number(e.target.value));
+                                        if (Number.isFinite(n)) {
+                                          setSlLookbackPeriodOpt(Math.min(SL_LOOKBACK_PERIOD_MAX, Math.max(SL_LOOKBACK_PERIOD_MIN, n)));
+                                        }
+                                      }}
+                                      className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-green"
+                                    />
+                                  </label>
+                                  <label className="flex flex-col gap-0.5 text-[10px] text-dim">
+                                    <span>Lookback TF</span>
+                                    <select
+                                      data-testid="promo-sl-lookback-tf-select"
+                                      value={slLookbackTfOpt}
+                                      onChange={(e) => setSlLookbackTfOpt(e.target.value)}
+                                      className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-green cursor-pointer"
+                                    >
+                                      {SL_LOOKBACK_UI_TIMEFRAMES.map((tf) => (
+                                        <option key={tf} value={tf}>{tf}</option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Live What-If Comparison Strip (Current vs Selected SL) */}
+                            {liveSlWhatIf && (
+                              <div
+                                data-testid="promo-sl-whatif-comparison"
+                                className="rounded-lg border border-border/60 bg-background/65 p-2 flex flex-col gap-1.5 font-mono tabular-nums"
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[10px] flex-wrap">
+                                  <span className={cn(
+                                    'font-sans font-semibold',
+                                    liveSlWhatIf.verdict.tone === 'green'
+                                      ? 'text-green'
+                                      : liveSlWhatIf.verdict.tone === 'amber'
+                                        ? 'text-amber'
+                                        : 'text-text'
+                                  )}>
+                                    What-If: {liveSlWhatIf.verdict.label}
+                                  </span>
+                                  <span className="text-dim">
+                                    {liveSlWhatIf.candidate.convertedWinnersCount > 0 && (
+                                      <span className="text-green">+{liveSlWhatIf.candidate.convertedWinnersCount}W</span>
+                                    )}
+                                    {liveSlWhatIf.candidate.convertedWinnersCount > 0 && liveSlWhatIf.candidate.clippedWinnersCount > 0 && ' · '}
+                                    {liveSlWhatIf.candidate.clippedWinnersCount > 0 && (
+                                      <span className="text-amber">-{liveSlWhatIf.candidate.clippedWinnersCount} clip</span>
+                                    )}
+                                    {liveSlWhatIf.candidate.convertedWinnersCount === 0 && liveSlWhatIf.candidate.clippedWinnersCount === 0 && `${liveSlWhatIf.tradesCount}t`}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10.5px]">
+                                  <div className="rounded-md bg-surface/65 px-2 py-1 flex flex-col">
+                                    <span className="font-sans text-[9.5px] text-dim">Profit Factor</span>
+                                    <span className="text-text font-semibold">
+                                      {liveSlWhatIf.baseline.profitFactor.toFixed(2)} →{' '}
+                                      <span className={cn(liveSlWhatIf.deltas.pfPct > 5 ? 'text-green' : liveSlWhatIf.deltas.pfPct < -5 ? 'text-red' : 'text-text')}>
+                                        {liveSlWhatIf.candidate.profitFactor.toFixed(2)}
+                                      </span>
+                                    </span>
+                                  </div>
+                                  <div className="rounded-md bg-surface/65 px-2 py-1 flex flex-col">
+                                    <span className="font-sans text-[9.5px] text-dim">Win Rate</span>
+                                    <span className="text-text font-semibold">
+                                      {liveSlWhatIf.baseline.winRate.toFixed(0)}% →{' '}
+                                      <span className={cn(liveSlWhatIf.deltas.winRate > 0.5 ? 'text-green' : liveSlWhatIf.deltas.winRate < -0.5 ? 'text-red' : 'text-text')}>
+                                        {liveSlWhatIf.candidate.winRate.toFixed(0)}%
+                                      </span>
+                                    </span>
+                                  </div>
+                                  <div className="rounded-md bg-surface/65 px-2 py-1 flex flex-col">
+                                    <span className="font-sans text-[9.5px] text-dim">Net Avg R</span>
+                                    <span className="text-text font-semibold">
+                                      {liveSlWhatIf.baseline.avgR >= 0 ? '+' : ''}{liveSlWhatIf.baseline.avgR.toFixed(2)} →{' '}
+                                      <span className={cn(liveSlWhatIf.deltas.avgR > 0.02 ? 'text-green' : liveSlWhatIf.deltas.avgR < -0.02 ? 'text-red' : 'text-text')}>
+                                        {liveSlWhatIf.candidate.avgR >= 0 ? '+' : ''}{liveSlWhatIf.candidate.avgR.toFixed(2)}R
+                                      </span>
+                                    </span>
+                                  </div>
+                                  <div className="rounded-md bg-surface/65 px-2 py-1 flex flex-col">
+                                    <span className="font-sans text-[9.5px] text-dim">Max DD · Fee</span>
+                                    <span className="text-text font-semibold">
+                                      -{liveSlWhatIf.candidate.maxDrawdownR.toFixed(1)}R · {liveSlWhatIf.candidate.feeDragR.toFixed(2)}R
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -2527,12 +2815,17 @@ export const PastWeekPromotionPanel = React.memo(({
                 secondaryRiskAtBound && !canScaleSlForItem && !(!primaryIsDemote && item.locationFlags?.isActive)
               );
               const slRec = slSensitivityByStrategy.get(item.strategyLabel)?.recommendation || null;
+              const lbRec = slRec?.lookbackRecommendation || null;
+              const hasAnyFavorableSl = Boolean(
+                (slRec?.favorable && slRec?.canApplyToConfig) ||
+                (lbRec?.favorable && lbRec?.canApplyToConfig)
+              );
               const tuning = tuningByStrategy.get(item.strategyLabel) || null;
               const curSlot = tuning?.currentSlot || resolveCurrentSlotConfig(item.effectiveConfig);
               const slotRec = tuning?.slotRecommendation || null;
               const autoRec = tuning?.autoAdjustRecommendation || null;
               const recTunes = Array.isArray(tuning?.tunes) ? tuning.tunes : [];
-              const totalSuggestedTunes = (slotRec?.favorable ? 1 : 0) + (autoRec?.favorable ? 1 : 0) + recTunes.length + (slRec?.favorable && slRec?.canApplyToConfig ? 1 : 0);
+              const totalSuggestedTunes = (slotRec?.favorable ? 1 : 0) + (autoRec?.favorable ? 1 : 0) + recTunes.length + (hasAnyFavorableSl ? 1 : 0);
               const cycleStatus = item.cycleStatus || null;
               const isMidCycle = Boolean(cycleStatus && !cycleStatus.isCycleComplete);
               const isEarlyGated = Boolean(waitFullCycle && isMidCycle);
@@ -2832,11 +3125,15 @@ export const PastWeekPromotionPanel = React.memo(({
                       ) : (
                         <span>{safeWindowDays}D window</span>
                       )}
-                      {slRec?.favorable && slRec?.canApplyToConfig && slRec?.bestScenario && (
+                      {slRec?.favorable && slRec?.canApplyToConfig && slRec?.bestScenario ? (
                         <span className="font-mono tabular-nums text-green font-medium">
                           {' '}· {slRec.recommendedScale}× SL +{slRec.bestScenario.deltaPfPct.toFixed(0)}% PF
                         </span>
-                      )}
+                      ) : lbRec?.favorable && lbRec?.canApplyToConfig && lbRec?.bestCandidate ? (
+                        <span className="font-mono tabular-nums text-green font-medium">
+                          {' '}· SL {lbRec.recommendedPeriod}b·{lbRec.recommendedTimeframe} +{lbRec.bestCandidate.deltaPfPct.toFixed(0)}% PF
+                        </span>
+                      ) : null}
                       {!primaryIsDemote && primaryPlan.hardCapWarning && ' · Exceeds hardening cap'}
                     </span>
 

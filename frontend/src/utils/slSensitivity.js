@@ -3,11 +3,52 @@ import { CONFIG_LIMITS } from '../constants/configLimits.js';
 export const SL_SENSITIVITY_SCALES = [0.5, 0.65, 0.75, 1.0, 1.25];
 export const MIN_FAVORABLE_SAMPLE = 8;
 
+export const SL_LOOKBACK_TIMEFRAMES = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d'];
+export const SL_LOOKBACK_UI_TIMEFRAMES = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'];
+export const SL_LOOKBACK_PERIOD_MIN = 0;
+export const SL_LOOKBACK_PERIOD_MAX = 200;
+export const ALLOWED_SL_ADJUSTMENT_FIELDS = [
+  'sl_type',
+  'sl_distance_pct',
+  'sl_min_pct',
+  'sl_max_pct',
+  'trailing_stop_distance_pct',
+  'sl_lookback_period',
+  'sl_lookback_timeframe',
+];
+
+const SL_LOOKBACK_TF_SET = new Set(SL_LOOKBACK_TIMEFRAMES);
+const TIMEFRAME_MINUTES = {
+  '1m': 1,
+  '3m': 3,
+  '5m': 5,
+  '15m': 15,
+  '30m': 30,
+  '1h': 60,
+  '2h': 120,
+  '4h': 240,
+  '6h': 360,
+  '8h': 480,
+  '12h': 720,
+  '1d': 1440,
+};
+// Empirical extreme-range scaling exponent: N-bar high/low range scales slightly below sqrt(T)
+const LOOKBACK_RANGE_EXPONENT = 0.45;
+
+const FLAG_WIN = 1;
+const FLAG_SL_CLOSURE = 2;
+const FLAG_EXACT_PATH = 4;
+
 const TERMINAL_EXCLUDE = new Set(['OPEN', 'ENTRY_FAILED', 'CANCELLED', 'REJECTED']);
 const SL_MIN_PCT = CONFIG_LIMITS.SL_DISTANCE_MIN ?? 0.1;
 const SL_MAX_PCT = CONFIG_LIMITS.SL_DISTANCE_MAX ?? 10.0;
 
 const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
+const clampInt = (val, min, max, fallback) => {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return fallback;
+  return clamp(n, min, max);
+};
 const round2 = (val) => Math.round((Number(val) || 0) * 100) / 100;
 const round3 = (val) => Math.round((Number(val) || 0) * 1000) / 1000;
 
@@ -16,6 +57,74 @@ function medianOf(nums) {
   const sorted = nums.slice().sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+export function resolveLookbackTimeframe(strategyCfg = {}) {
+  const rawSlTf = String(strategyCfg?.sl_lookback_timeframe || '').trim();
+  if (rawSlTf && rawSlTf !== 'default' && SL_LOOKBACK_TF_SET.has(rawSlTf)) return rawSlTf;
+  const rawScanTf = String(strategyCfg?.scan_interval || '').trim();
+  if (rawScanTf && SL_LOOKBACK_TF_SET.has(rawScanTf)) return rawScanTf;
+  return '5m';
+}
+
+function effectiveLookbackBars(period) {
+  const p = clampInt(period, SL_LOOKBACK_PERIOD_MIN, SL_LOOKBACK_PERIOD_MAX, 5);
+  return p === 0 ? 0.5 : p;
+}
+
+export function resolveBaselineLookback(strategyCfg = {}, medianDurationMs = null) {
+  const slType = String(strategyCfg?.sl_type || 'pct');
+  const isLookbackSl = slType === 'lookback_low/high';
+  const timeframe = resolveLookbackTimeframe(strategyCfg);
+  const tfMin = TIMEFRAME_MINUTES[timeframe] || 5;
+
+  const hasExplicitPeriod =
+    strategyCfg?.sl_lookback_period !== undefined &&
+    strategyCfg?.sl_lookback_period !== null &&
+    strategyCfg?.sl_lookback_period !== '' &&
+    Number.isFinite(Number(strategyCfg.sl_lookback_period));
+
+  let period;
+  let inferred = false;
+  if (isLookbackSl || hasExplicitPeriod) {
+    period = clampInt(strategyCfg?.sl_lookback_period, SL_LOOKBACK_PERIOD_MIN, SL_LOOKBACK_PERIOD_MAX, 5);
+  } else if (Number.isFinite(medianDurationMs) && medianDurationMs > 0) {
+    const durMin = medianDurationMs / 60_000;
+    period = clampInt(Math.round((durMin / Math.max(1, tfMin)) * 0.65), 3, 15, 5);
+    inferred = true;
+  } else {
+    period = 5;
+    inferred = true;
+  }
+
+  return {
+    slType,
+    isLookbackSl,
+    period,
+    timeframe,
+    tfMin,
+    horizonMin: effectiveLookbackBars(period) * tfMin,
+    inferred,
+  };
+}
+
+export function estimateLookbackScale(candidatePeriod, candidateTf, basePeriod, baseTf) {
+  const cPeriod = clampInt(candidatePeriod, SL_LOOKBACK_PERIOD_MIN, SL_LOOKBACK_PERIOD_MAX, 5);
+  const bPeriod = clampInt(basePeriod, SL_LOOKBACK_PERIOD_MIN, SL_LOOKBACK_PERIOD_MAX, 5);
+  const cTf = SL_LOOKBACK_TF_SET.has(candidateTf) ? candidateTf : (SL_LOOKBACK_TF_SET.has(baseTf) ? baseTf : '5m');
+  const bTf = SL_LOOKBACK_TF_SET.has(baseTf) ? baseTf : '5m';
+  if (cPeriod === bPeriod && cTf === bTf) return 1.0;
+
+  const candHorizon = effectiveLookbackBars(cPeriod) * (TIMEFRAME_MINUTES[cTf] || 5);
+  const baseHorizon = effectiveLookbackBars(bPeriod) * (TIMEFRAME_MINUTES[bTf] || 5);
+  const ratio = candHorizon / Math.max(0.25, baseHorizon);
+  return round2(clamp(Math.pow(ratio, LOOKBACK_RANGE_EXPONENT), 0.35, 2.25));
+}
+
+export function formatLookbackLabel(period, timeframe) {
+  const p = clampInt(period, SL_LOOKBACK_PERIOD_MIN, SL_LOOKBACK_PERIOD_MAX, 5);
+  const tf = SL_LOOKBACK_TF_SET.has(timeframe) ? timeframe : '5m';
+  return p === 0 ? `0b (curr) · ${tf}` : `${p}b · ${tf}`;
 }
 
 export function formatHoldDuration(ms) {
@@ -137,6 +246,10 @@ function normalizeTradeSample(t, fallbackTargetR = 2.0) {
     isSlClosure ||
     exitR !== 0;
 
+  const slDistPct = entryPrice > 0 && riskPerUnit > 0
+    ? clamp((riskPerUnit / entryPrice) * 100, 0.01, 50)
+    : -1;
+
   return {
     pnl,
     exitR,
@@ -151,11 +264,147 @@ function normalizeTradeSample(t, fallbackTargetR = 2.0) {
     timeToMfeMs,
     hasExactPath,
     hasExcursionData,
+    slDistPct,
+    exitMs,
   };
 }
 
-function summarizeScenario(scale, samples, mode, baseline) {
-  const count = samples.length;
+/**
+ * Extracts closed trades ONCE into contiguous TypedArrays for zero-GC O(N) What-If
+ * and lookback simulations (<0.05ms per 1,000 trades).
+ */
+export function extractSlSampleVector(trades = [], fallbackTargetR = 2.0) {
+  const safeTrades = Array.isArray(trades) ? trades : [];
+  const rawLen = safeTrades.length;
+  if (rawLen === 0) {
+    return {
+      count: 0,
+      exitR: new Float64Array(0),
+      maeR: new Float64Array(0),
+      mfeR: new Float64Array(0),
+      baseFeeR: new Float64Array(0),
+      targetR: new Float64Array(0),
+      durationMs: new Float64Array(0),
+      timeToMaeMs: new Float64Array(0),
+      timeToMfeMs: new Float64Array(0),
+      slDistPct: new Float64Array(0),
+      flags: new Uint8Array(0),
+      chronoOrder: new Uint32Array(0),
+      exactPathCount: 0,
+      maeSum: 0,
+      mfeSum: 0,
+      winMaeSum: 0,
+      winCount: 0,
+      medianSlPct: null,
+    };
+  }
+
+  const exitRBuf = new Float64Array(rawLen);
+  const maeRBuf = new Float64Array(rawLen);
+  const mfeRBuf = new Float64Array(rawLen);
+  const baseFeeRBuf = new Float64Array(rawLen);
+  const targetRBuf = new Float64Array(rawLen);
+  const durationBuf = new Float64Array(rawLen);
+  const timeToMaeBuf = new Float64Array(rawLen);
+  const timeToMfeBuf = new Float64Array(rawLen);
+  const slDistPctBuf = new Float64Array(rawLen);
+  const exitMsBuf = new Float64Array(rawLen);
+  const flagsBuf = new Uint8Array(rawLen);
+
+  let count = 0;
+  let exactPathCount = 0;
+  let maeSum = 0;
+  let mfeSum = 0;
+  let winMaeSum = 0;
+  let winCount = 0;
+  const validSlPcts = [];
+  let isAlreadyAsc = true;
+  let isAlreadyDesc = true;
+  let prevExitMs = -1;
+
+  for (let i = 0; i < rawLen; i++) {
+    const s = normalizeTradeSample(safeTrades[i], fallbackTargetR);
+    if (!s) continue;
+
+    exitRBuf[count] = s.exitR;
+    maeRBuf[count] = s.maeR;
+    mfeRBuf[count] = s.mfeR;
+    baseFeeRBuf[count] = s.baseFeeR;
+    targetRBuf[count] = s.targetR;
+    durationBuf[count] = s.durationMs !== null ? s.durationMs : -1;
+    timeToMaeBuf[count] = s.timeToMaeMs !== null ? s.timeToMaeMs : -1;
+    timeToMfeBuf[count] = s.timeToMfeMs !== null ? s.timeToMfeMs : -1;
+    slDistPctBuf[count] = s.slDistPct;
+    exitMsBuf[count] = s.exitMs;
+
+    let f = 0;
+    if (s.isWin) {
+      f |= FLAG_WIN;
+      winMaeSum += s.maeR;
+      winCount += 1;
+    }
+    if (s.isSlClosure) f |= FLAG_SL_CLOSURE;
+    if (s.hasExactPath) {
+      f |= FLAG_EXACT_PATH;
+      exactPathCount += 1;
+    }
+    flagsBuf[count] = f;
+
+    maeSum += s.maeR;
+    mfeSum += s.mfeR;
+    if (s.slDistPct > 0) validSlPcts.push(s.slDistPct);
+
+    if (count > 0 && s.exitMs > 0 && prevExitMs > 0) {
+      if (s.exitMs < prevExitMs) isAlreadyAsc = false;
+      if (s.exitMs > prevExitMs) isAlreadyDesc = false;
+    }
+    if (s.exitMs > 0) prevExitMs = s.exitMs;
+    count += 1;
+  }
+
+  const chronoOrder = new Uint32Array(count);
+  if (isAlreadyAsc) {
+    for (let i = 0; i < count; i++) chronoOrder[i] = i;
+  } else if (isAlreadyDesc) {
+    for (let i = 0; i < count; i++) chronoOrder[i] = count - 1 - i;
+  } else {
+    const indices = new Array(count);
+    for (let i = 0; i < count; i++) indices[i] = i;
+    indices.sort((a, b) => exitMsBuf[a] - exitMsBuf[b]);
+    for (let i = 0; i < count; i++) chronoOrder[i] = indices[i];
+  }
+
+  return {
+    count,
+    exitR: exitRBuf.subarray(0, count),
+    maeR: maeRBuf.subarray(0, count),
+    mfeR: mfeRBuf.subarray(0, count),
+    baseFeeR: baseFeeRBuf.subarray(0, count),
+    targetR: targetRBuf.subarray(0, count),
+    durationMs: durationBuf.subarray(0, count),
+    timeToMaeMs: timeToMaeBuf.subarray(0, count),
+    timeToMfeMs: timeToMfeBuf.subarray(0, count),
+    slDistPct: slDistPctBuf.subarray(0, count),
+    flags: flagsBuf.subarray(0, count),
+    chronoOrder,
+    exactPathCount,
+    maeSum,
+    mfeSum,
+    winMaeSum,
+    winCount,
+    medianSlPct: validSlPcts.length > 0 ? round2(medianOf(validSlPcts)) : null,
+  };
+}
+
+function summarizeScenarioFromVector(
+  scale,
+  vector,
+  mode,
+  baseline,
+  includeCurves = false,
+  maxCurvePoints = 80
+) {
+  const count = vector?.count || 0;
   if (count === 0) {
     return {
       scale,
@@ -167,13 +416,30 @@ function summarizeScenario(scale, samples, mode, baseline) {
       avgR: 0,
       deltaAvgR: 0,
       totalR: 0,
+      deltaTotalR: 0,
+      maxDrawdownR: 0,
+      drawdownSavedR: 0,
       feeDragR: 0,
       clippedWinnersCount: 0,
       convertedWinnersCount: 0,
       estAvgDurationMs: null,
       isBaseline: scale === 1,
+      ...(includeCurves ? { actualCurve: [0], simCurve: [0] } : {}),
     };
   }
+
+  const {
+    exitR,
+    maeR,
+    mfeR,
+    baseFeeR,
+    targetR,
+    durationMs,
+    timeToMaeMs,
+    timeToMfeMs,
+    flags,
+    chronoOrder,
+  } = vector;
 
   let wins = 0;
   let grossWinR = 0;
@@ -185,70 +451,107 @@ function summarizeScenario(scale, samples, mode, baseline) {
   let durSum = 0;
   let durCount = 0;
 
-  for (let i = 0; i < count; i++) {
-    const s = samples[i];
-    const scaledFeeR = s.baseFeeR / scale;
-    const extraFeeR = scaledFeeR - s.baseFeeR;
+  let cumR = 0;
+  let peakR = 0;
+  let maxDdR = 0;
+  let actualCumR = 0;
+
+  const stride = includeCurves && count > maxCurvePoints
+    ? Math.ceil(count / Math.max(12, maxCurvePoints - 1))
+    : 1;
+  const actualCurve = includeCurves ? [0] : null;
+  const simCurve = includeCurves ? [0] : null;
+
+  const isExactBaseline = Math.abs(scale - 1) < 1e-6;
+  const isTighter = !isExactBaseline && scale < 1;
+  const isFixedExit = mode === 'fixed_exit';
+  const invScale = 1 / scale;
+
+  for (let pos = 0; pos < count; pos++) {
+    const i = chronoOrder[pos];
+    const sExitR = exitR[i];
+    const sMaeR = maeR[i];
+    const sMfeR = mfeR[i];
+    const sBaseFeeR = baseFeeR[i];
+    const sTargetR = targetR[i];
+    const sDur = durationMs[i];
+    const sTimeMae = timeToMaeMs[i];
+    const sTimeMfe = timeToMfeMs[i];
+    const sFlags = flags[i];
+    const isWin = (sFlags & FLAG_WIN) !== 0;
+    const isSlClosure = (sFlags & FLAG_SL_CLOSURE) !== 0;
+    const hasExactPath = (sFlags & FLAG_EXACT_PATH) !== 0;
+
+    const scaledFeeR = sBaseFeeR * invScale;
+    const extraFeeR = scaledFeeR - sBaseFeeR;
     totalFeeDragR += scaledFeeR;
 
-    let simR = s.exitR;
-    let estDur = s.durationMs;
+    let simR = sExitR;
+    let estDur = sDur;
 
-    if (scale === 1) {
-      simR = s.exitR;
-    } else if (scale < 1) {
-      const clippedBySl = s.maeR >= scale;
-      if (mode === 'fixed_exit') {
+    if (isExactBaseline) {
+      simR = sExitR;
+    } else if (isTighter) {
+      const clippedBySl = sMaeR >= scale;
+      if (isFixedExit) {
         if (clippedBySl) {
           simR = -1.0 - extraFeeR;
-          if (s.isWin) clippedWinnersCount += 1;
-          if (s.timeToMaeMs !== null) estDur = s.timeToMaeMs;
-          else if (s.durationMs !== null) estDur = s.durationMs * scale;
+          if (isWin) clippedWinnersCount += 1;
+          if (sTimeMae >= 0) estDur = sTimeMae;
+          else if (sDur >= 0) estDur = sDur * scale;
         } else {
-          simR = s.exitR / scale - extraFeeR;
+          simR = sExitR * invScale - extraFeeR;
         }
       } else {
-        // scaled_tp: TP stays at same R-multiple (e.g. 2R), which is k× closer in price
-        const hitNewTp = s.mfeR >= s.targetR * scale;
+        const hitNewTp = sMfeR >= sTargetR * scale;
         if (hitNewTp && clippedBySl) {
-          // Disambiguate path order using exact excursion timestamps when present;
-          // fall back conservatively to SL-first when historical timestamps are unavailable.
-          const mfeFirst = s.hasExactPath && s.timeToMfeMs < s.timeToMaeMs;
+          const mfeFirst = hasExactPath && sTimeMfe < sTimeMae;
           if (mfeFirst) {
-            simR = s.targetR - extraFeeR;
-            if (!s.isWin) convertedWinnersCount += 1;
-            estDur = s.timeToMfeMs;
+            simR = sTargetR - extraFeeR;
+            if (!isWin) convertedWinnersCount += 1;
+            estDur = sTimeMfe;
           } else {
             simR = -1.0 - extraFeeR;
-            if (s.isWin) clippedWinnersCount += 1;
-            if (s.timeToMaeMs !== null) estDur = s.timeToMaeMs;
-            else if (s.durationMs !== null) estDur = s.durationMs * scale;
+            if (isWin) clippedWinnersCount += 1;
+            if (sTimeMae >= 0) estDur = sTimeMae;
+            else if (sDur >= 0) estDur = sDur * scale;
           }
         } else if (hitNewTp) {
-          simR = s.targetR - extraFeeR;
-          if (!s.isWin) convertedWinnersCount += 1;
-          if (s.timeToMfeMs !== null) estDur = Math.min(s.durationMs ?? s.timeToMfeMs, s.timeToMfeMs);
-          else if (s.durationMs !== null) estDur = s.durationMs * scale;
+          simR = sTargetR - extraFeeR;
+          if (!isWin) convertedWinnersCount += 1;
+          if (sTimeMfe >= 0) estDur = sDur >= 0 ? Math.min(sDur, sTimeMfe) : sTimeMfe;
+          else if (sDur >= 0) estDur = sDur * scale;
         } else if (clippedBySl) {
           simR = -1.0 - extraFeeR;
-          if (s.isWin) clippedWinnersCount += 1;
-          if (s.timeToMaeMs !== null) estDur = s.timeToMaeMs;
-          else if (s.durationMs !== null) estDur = s.durationMs * scale;
+          if (isWin) clippedWinnersCount += 1;
+          if (sTimeMae >= 0) estDur = sTimeMae;
+          else if (sDur >= 0) estDur = sDur * scale;
         } else {
-          simR = s.exitR / scale - extraFeeR;
+          simR = sExitR * invScale - extraFeeR;
         }
       }
     } else {
-      // Widened SL (scale > 1): cannot know post-SL price path for already-stopped trades,
-      // so keep stopped trades conservatively at scaled loss (-1/scale) without inventing reversals.
-      if (s.isSlClosure) {
-        simR = -Math.max(Math.abs(s.exitR), 1.0) / scale - extraFeeR;
+      if (isSlClosure) {
+        simR = -Math.max(Math.abs(sExitR), 1.0) * invScale - extraFeeR;
       } else {
-        simR = s.exitR / scale - extraFeeR;
+        simR = sExitR * invScale - extraFeeR;
       }
     }
 
     totalR += simR;
+    cumR += simR;
+    if (cumR > peakR) peakR = cumR;
+    const dd = peakR - cumR;
+    if (dd > maxDdR) maxDdR = dd;
+
+    if (includeCurves) {
+      actualCumR += sExitR;
+      if ((pos + 1) % stride === 0 || pos === count - 1) {
+        actualCurve.push(round2(actualCumR));
+        simCurve.push(round2(cumR));
+      }
+    }
+
     if (simR > 0) {
       wins += 1;
       grossWinR += simR;
@@ -256,7 +559,7 @@ function summarizeScenario(scale, samples, mode, baseline) {
       grossLossR += Math.abs(simR);
     }
 
-    if (estDur !== null && Number.isFinite(estDur) && estDur >= 0) {
+    if (estDur >= 0) {
       durSum += estDur;
       durCount += 1;
     }
@@ -270,6 +573,8 @@ function summarizeScenario(scale, samples, mode, baseline) {
   const baseWr = baseline ? baseline.winRate : winRate;
   const basePf = baseline ? baseline.profitFactor : profitFactor;
   const baseAvgR = baseline ? baseline.avgR : avgR;
+  const baseTotalR = baseline ? baseline.totalR : totalR;
+  const baseDdR = baseline ? baseline.maxDrawdownR : maxDdR;
 
   const deltaPfPct = basePf > 0
     ? ((profitFactor - basePf) / basePf) * 100
@@ -277,7 +582,7 @@ function summarizeScenario(scale, samples, mode, baseline) {
 
   return {
     scale,
-    label: scale === 1 ? '1.0× (Current)' : `${scale}× SL`,
+    label: isExactBaseline ? '1.0× (Current)' : `${scale}× SL`,
     winRate: round2(winRate),
     deltaWinRate: round2(winRate - baseWr),
     profitFactor: round2(Math.min(profitFactor, 99.99)),
@@ -285,15 +590,20 @@ function summarizeScenario(scale, samples, mode, baseline) {
     avgR: round3(avgR),
     deltaAvgR: round3(avgR - baseAvgR),
     totalR: round2(totalR),
+    deltaTotalR: round2(totalR - baseTotalR),
+    maxDrawdownR: round2(maxDdR),
+    drawdownSavedR: round2(baseDdR - maxDdR),
     feeDragR: round3(feeDragR),
     clippedWinnersCount,
     convertedWinnersCount,
     estAvgDurationMs: durCount > 0 ? Math.round(durSum / durCount) : null,
-    isBaseline: scale === 1,
+    isBaseline: isExactBaseline,
+    ...(includeCurves ? { actualCurve, simCurve } : {}),
   };
 }
 
-function buildDurationBuckets(samples) {
+function buildDurationBucketsFromVector(vector) {
+  const count = vector?.count || 0;
   const validDurations = [];
   const winDurations = [];
   const lossDurations = [];
@@ -302,19 +612,23 @@ function buildDurationBuckets(samples) {
   let timeToMaeSum = 0;
   let timeToMaeCount = 0;
 
-  for (let i = 0; i < samples.length; i++) {
-    const s = samples[i];
-    if (s.durationMs !== null) {
-      validDurations.push(s.durationMs);
-      if (s.isWin) winDurations.push(s.durationMs);
-      else if (s.exitR < 0) lossDurations.push(s.durationMs);
+  for (let i = 0; i < count; i++) {
+    const dur = vector.durationMs[i];
+    const exR = vector.exitR[i];
+    const isWin = (vector.flags[i] & FLAG_WIN) !== 0;
+    if (dur >= 0) {
+      validDurations.push(dur);
+      if (isWin) winDurations.push(dur);
+      else if (exR < 0) lossDurations.push(dur);
     }
-    if (s.timeToMfeMs !== null) {
-      timeToMfeSum += s.timeToMfeMs;
+    const tMfe = vector.timeToMfeMs[i];
+    if (tMfe >= 0) {
+      timeToMfeSum += tMfe;
       timeToMfeCount += 1;
     }
-    if (s.timeToMaeMs !== null) {
-      timeToMaeSum += s.timeToMaeMs;
+    const tMae = vector.timeToMaeMs[i];
+    if (tMae >= 0) {
+      timeToMaeSum += tMae;
       timeToMaeCount += 1;
     }
   }
@@ -368,20 +682,22 @@ function buildDurationBuckets(samples) {
     maeSum: 0,
   }));
 
-  for (let i = 0; i < samples.length; i++) {
-    const s = samples[i];
-    if (s.durationMs === null) continue;
+  for (let i = 0; i < count; i++) {
+    const dur = vector.durationMs[i];
+    if (dur < 0) continue;
+    const exR = vector.exitR[i];
+    const mR = vector.maeR[i];
     for (let b = 0; b < acc.length; b++) {
-      if (s.durationMs >= acc[b].min && s.durationMs < acc[b].max) {
+      if (dur >= acc[b].min && dur < acc[b].max) {
         const bucket = acc[b];
         bucket.count += 1;
-        bucket.totalR += s.exitR;
-        bucket.maeSum += s.maeR;
-        if (s.exitR > 0) {
+        bucket.totalR += exR;
+        bucket.maeSum += mR;
+        if (exR > 0) {
           bucket.wins += 1;
-          bucket.grossWinR += s.exitR;
-        } else if (s.exitR < 0) {
-          bucket.grossLossR += Math.abs(s.exitR);
+          bucket.grossWinR += exR;
+        } else if (exR < 0) {
+          bucket.grossLossR += Math.abs(exR);
         }
         break;
       }
@@ -400,7 +716,6 @@ function buildDurationBuckets(samples) {
     avgMaeR: b.count > 0 ? round2(b.maeSum / b.count) : 0,
   }));
 
-  // Compute early-half vs late-half PF decay signal
   let durationEdgeInsight = null;
   if (validDurations.length >= 6 && medianWinDurationMs !== null && medianLossDurationMs !== null) {
     const ratio = medianLossDurationMs / Math.max(1, medianWinDurationMs);
@@ -436,6 +751,8 @@ function buildDurationBuckets(samples) {
     durationEdgeInsight,
   };
 }
+
+
 
 /**
  * Computes a strictly bounded, allowlisted Stop Loss config adjustment plan
@@ -592,7 +909,133 @@ export function computeSlAdjustmentPlan(strategyCfg = {}, rawScale = 0.5) {
 }
 
 /**
- * Safely applies only allowlisted SL numeric updates from an SL adjustment plan onto a config clone.
+ * Computes a strictly bounded, allowlisted SL Lookback adjustment plan
+ * updating `sl_lookback_period`, `sl_lookback_timeframe`, and optionally switching `sl_type`
+ * to `'lookback_low/high'` when migrating from a non-lookback SL mode.
+ */
+export function computeSlLookbackAdjustmentPlan(strategyCfg = {}, options = {}) {
+  const currentType = String(strategyCfg?.sl_type || 'pct');
+  const isCurrentlyLookback = currentType === 'lookback_low/high';
+  const currentTf = resolveLookbackTimeframe(strategyCfg);
+  const currentPeriod = clampInt(
+    strategyCfg?.sl_lookback_period,
+    SL_LOOKBACK_PERIOD_MIN,
+    SL_LOOKBACK_PERIOD_MAX,
+    5
+  );
+
+  const rawPeriodNum = Number(options?.period);
+  const nextPeriod = clampInt(
+    options?.period,
+    SL_LOOKBACK_PERIOD_MIN,
+    SL_LOOKBACK_PERIOD_MAX,
+    currentPeriod
+  );
+  const clamped =
+    options?.period != null &&
+    options?.period !== '' &&
+    Number.isFinite(rawPeriodNum) &&
+    (Math.round(rawPeriodNum) < SL_LOOKBACK_PERIOD_MIN ||
+      Math.round(rawPeriodNum) > SL_LOOKBACK_PERIOD_MAX);
+
+  const hasExplicitTf = options?.timeframe != null && String(options.timeframe).trim() !== '';
+  const rawNextTf = hasExplicitTf ? String(options.timeframe).trim() : currentTf;
+  if (hasExplicitTf && !SL_LOOKBACK_TF_SET.has(rawNextTf)) {
+    return {
+      supported: false,
+      kind: 'lookback',
+      hasChange: false,
+      scale: 1,
+      slType: currentType,
+      period: currentPeriod,
+      timeframe: currentTf,
+      currentPeriod,
+      currentTimeframe: currentTf,
+      switchedFromType: null,
+      updates: {},
+      changes: [],
+      shortBadge: `Invalid TF (${rawNextTf})`,
+      summary: `Unsupported SL lookback timeframe "${rawNextTf}"`,
+      clamped: false,
+    };
+  }
+  const nextTf = SL_LOOKBACK_TF_SET.has(rawNextTf) ? rawNextTf : currentTf;
+  const switchToLookback = Boolean(options?.switchToLookback || !isCurrentlyLookback);
+
+  const effectiveScale = Number.isFinite(Number(options?.effectiveScale))
+    ? round2(clamp(Number(options.effectiveScale), 0.35, 2.25))
+    : estimateLookbackScale(nextPeriod, nextTf, currentPeriod, currentTf);
+
+  const updates = {};
+  const changes = [];
+
+  if (!isCurrentlyLookback && switchToLookback) {
+    updates.sl_type = 'lookback_low/high';
+    changes.push({
+      field: 'sl_type',
+      label: 'SL Type',
+      before: currentType,
+      after: 'lookback_low/high',
+      beforeText: currentType.toUpperCase(),
+      afterText: 'LOOKBACK',
+    });
+  }
+
+  if (nextPeriod !== currentPeriod || (!isCurrentlyLookback && switchToLookback)) {
+    updates.sl_lookback_period = nextPeriod;
+    changes.push({
+      field: 'sl_lookback_period',
+      label: 'SL Lookback Bars',
+      before: currentPeriod,
+      after: nextPeriod,
+      beforeText: `${currentPeriod}`,
+      afterText: `${nextPeriod}`,
+    });
+  }
+
+  if (nextTf !== currentTf || (!isCurrentlyLookback && switchToLookback)) {
+    updates.sl_lookback_timeframe = nextTf;
+    changes.push({
+      field: 'sl_lookback_timeframe',
+      label: 'SL Lookback TF',
+      before: currentTf,
+      after: nextTf,
+      beforeText: currentTf,
+      afterText: nextTf,
+    });
+  }
+
+  const hasChange = changes.length > 0;
+  const shortBadge = `SL Lookback ${nextPeriod}b·${nextTf}`;
+  const summary = !hasChange
+    ? `Lookback unchanged (${currentPeriod}b · ${currentTf})`
+    : !isCurrentlyLookback && switchToLookback
+      ? `Switch to Lookback ${nextPeriod}b · ${nextTf}`
+      : nextTf !== currentTf
+        ? `Lookback ${currentPeriod}b·${currentTf} → ${nextPeriod}b·${nextTf}`
+        : `Lookback ${currentPeriod} → ${nextPeriod} bars (${nextTf})`;
+
+  return {
+    supported: true,
+    kind: 'lookback',
+    hasChange,
+    scale: effectiveScale,
+    slType: 'lookback_low/high',
+    period: nextPeriod,
+    timeframe: nextTf,
+    currentPeriod,
+    currentTimeframe: currentTf,
+    switchedFromType: !isCurrentlyLookback && switchToLookback ? currentType : null,
+    updates,
+    changes,
+    shortBadge,
+    summary,
+    clamped,
+  };
+}
+
+/**
+ * Safely applies only allowlisted SL numeric/enum updates from an SL adjustment plan onto a config clone.
  */
 export function applySlAdjustmentToConfig(cfg = {}, slAdjustment = null) {
   const base = cfg && typeof cfg === 'object' ? { ...cfg } : {};
@@ -600,14 +1043,32 @@ export function applySlAdjustmentToConfig(cfg = {}, slAdjustment = null) {
     return base;
   }
 
-  const ALLOWED_SL_FIELDS = ['sl_distance_pct', 'sl_min_pct', 'sl_max_pct', 'trailing_stop_distance_pct'];
-  for (let i = 0; i < ALLOWED_SL_FIELDS.length; i++) {
-    const key = ALLOWED_SL_FIELDS[i];
+  const ALLOWED_PCT_FIELDS = ['sl_distance_pct', 'sl_min_pct', 'sl_max_pct', 'trailing_stop_distance_pct'];
+  for (let i = 0; i < ALLOWED_PCT_FIELDS.length; i++) {
+    const key = ALLOWED_PCT_FIELDS[i];
     if (Object.prototype.hasOwnProperty.call(slAdjustment.updates, key)) {
       const val = Number(slAdjustment.updates[key]);
       if (Number.isFinite(val)) {
         base[key] = clamp(round2(val), SL_MIN_PCT, SL_MAX_PCT);
       }
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(slAdjustment.updates, 'sl_type')) {
+    const rawType = String(slAdjustment.updates.sl_type || '').trim();
+    if (rawType === 'lookback_low/high' || rawType === 'pct') {
+      base.sl_type = rawType;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(slAdjustment.updates, 'sl_lookback_period')) {
+    const rawPeriod = Number(slAdjustment.updates.sl_lookback_period);
+    if (Number.isFinite(rawPeriod)) {
+      base.sl_lookback_period = clampInt(rawPeriod, SL_LOOKBACK_PERIOD_MIN, SL_LOOKBACK_PERIOD_MAX, 5);
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(slAdjustment.updates, 'sl_lookback_timeframe')) {
+    const rawTf = String(slAdjustment.updates.sl_lookback_timeframe || '').trim();
+    if (SL_LOOKBACK_TF_SET.has(rawTf)) {
+      base.sl_lookback_timeframe = rawTf;
     }
   }
   if (
@@ -621,14 +1082,357 @@ export function applySlAdjustmentToConfig(cfg = {}, slAdjustment = null) {
 }
 
 /**
- * Single-pass O(N) Stop-Loss Sensitivity & Duration-vs-Profit-Factor analyzer.
+ * Generates a compact, deduplicated set of SL lookback candidates around the strategy's
+ * baseline timeframe and period, evaluated in a single low-allocation loop over `vector`.
+ */
+function buildLookbackCandidates(baseLookback) {
+  const { period: baseP, timeframe: baseTf } = baseLookback;
+  const seen = new Set();
+  const list = [];
+
+  const add = (p, tf, tag = null) => {
+    const cleanP = clampInt(p, SL_LOOKBACK_PERIOD_MIN, SL_LOOKBACK_PERIOD_MAX, 5);
+    const cleanTf = SL_LOOKBACK_TF_SET.has(tf) ? tf : baseTf;
+    const key = `${cleanP}:${cleanTf}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const effectiveScale = estimateLookbackScale(cleanP, cleanTf, baseP, baseTf);
+    list.push({
+      id: key,
+      period: cleanP,
+      timeframe: cleanTf,
+      label: formatLookbackLabel(cleanP, cleanTf),
+      effectiveScale,
+      isCurrent: cleanP === baseP && cleanTf === baseTf,
+      tag,
+    });
+  };
+
+  // Same-timeframe period ladder (tighter -> baseline -> wider)
+  const tight1 = baseP <= 2 ? 0 : Math.max(1, Math.floor(baseP * 0.25));
+  const tight2 = baseP <= 2 ? Math.max(1, baseP - 1) : Math.max(1, Math.round(baseP * 0.5));
+  const tight3 = baseP >= 5 ? Math.max(2, Math.round(baseP * 0.75)) : null;
+  const wide1 = Math.min(SL_LOOKBACK_PERIOD_MAX, Math.max(baseP + 2, Math.round(baseP * 1.6)));
+  const wide2 = Math.min(SL_LOOKBACK_PERIOD_MAX, Math.max(baseP + 5, Math.round(baseP * 2.5)));
+
+  add(tight1, baseTf, 'Tight');
+  add(tight2, baseTf, 'Tighter');
+  if (tight3 !== null) add(tight3, baseTf, 'Trim');
+  add(baseP, baseTf, 'Baseline');
+  add(wide1, baseTf, 'Wider');
+  add(wide2, baseTf, 'Broad');
+
+  // Adjacent timeframe structural alternatives (1 step faster / 1 step slower in UI TF ladder)
+  const uiIdx = SL_LOOKBACK_UI_TIMEFRAMES.indexOf(baseTf);
+  if (uiIdx > 0) {
+    const fasterTf = SL_LOOKBACK_UI_TIMEFRAMES[uiIdx - 1];
+    add(Math.max(2, Math.min(8, Math.round(baseP * 0.75))), fasterTf, 'Faster TF');
+  }
+  if (uiIdx >= 0 && uiIdx < SL_LOOKBACK_UI_TIMEFRAMES.length - 1) {
+    const slowerTf = SL_LOOKBACK_UI_TIMEFRAMES[uiIdx + 1];
+    add(Math.max(1, Math.min(3, Math.round(baseP * 0.4))), slowerTf, 'HTF');
+  }
+
+  list.sort((a, b) => a.effectiveScale - b.effectiveScale || a.period - b.period);
+  return list.slice(0, 8);
+}
+
+/**
+ * Evaluates SL Lookback candidates & builds an actionable Lookback Recommendation
+ * directly from a pre-extracted TypedArray `vector`.
+ */
+export function analyzeSlLookbacksFromVector(
+  vector,
+  baselineScenario,
+  strategyConfig = {},
+  options = {}
+) {
+  const mode = options.mode === 'fixed_exit' ? 'fixed_exit' : 'scaled_tp';
+  const medianDurationMs = options.medianDurationMs ?? null;
+  const confidence = options.confidence || 'moderate';
+  const baseLookback = resolveBaselineLookback(strategyConfig, medianDurationMs);
+  const rawCandidates = buildLookbackCandidates(baseLookback);
+  const totalEvaluated = vector?.count || 0;
+  const baseSlPct = vector?.medianSlPct ?? (
+    Number(strategyConfig?.sl_distance_pct) > 0 ? round2(Number(strategyConfig.sl_distance_pct)) : null
+  );
+
+  const candidates = rawCandidates.map((cand) => {
+    const sim = cand.isCurrent
+      ? baselineScenario
+      : summarizeScenarioFromVector(cand.effectiveScale, vector, mode, baselineScenario, false);
+    const estSlDistPct = baseSlPct !== null ? round2(clamp(baseSlPct * cand.effectiveScale, SL_MIN_PCT, 50)) : null;
+    return {
+      ...cand,
+      ...sim,
+      estSlDistPct,
+    };
+  });
+
+  // Always evaluate recommendation consistently under scaled_tp
+  const evalCandidates = mode === 'scaled_tp'
+    ? candidates
+    : rawCandidates.map((cand) => {
+        const sim = cand.isCurrent
+          ? baselineScenario
+          : summarizeScenarioFromVector(cand.effectiveScale, vector, 'scaled_tp', baselineScenario, false);
+        const estSlDistPct = baseSlPct !== null ? round2(clamp(baseSlPct * cand.effectiveScale, SL_MIN_PCT, 50)) : null;
+        return { ...cand, ...sim, estSlDistPct };
+      });
+
+  let bestFavorable = null;
+  let bestTested = null;
+
+  for (let i = 0; i < evalCandidates.length; i++) {
+    const cand = evalCandidates[i];
+    if (cand.isCurrent) continue;
+
+    if (
+      !bestTested ||
+      cand.avgR > bestTested.avgR ||
+      (Math.abs(cand.avgR - bestTested.avgR) < 0.01 && cand.profitFactor > bestTested.profitFactor)
+    ) {
+      bestTested = cand;
+    }
+
+    if (cand.effectiveScale >= 1.0) continue; // Only auto-recommend tighter lookbacks where excursion path is observable
+    const pfImproves =
+      cand.profitFactor >= 1.15 &&
+      (cand.profitFactor >= baselineScenario.profitFactor * 1.1 ||
+        (baselineScenario.profitFactor < 1.0 && cand.profitFactor >= 1.15));
+    const avgRImproves = cand.avgR > baselineScenario.avgR + 0.05;
+    const wrStable = cand.winRate >= baselineScenario.winRate - 5;
+    const feeAcceptable = cand.feeDragR <= 0.35;
+
+    if (totalEvaluated >= MIN_FAVORABLE_SAMPLE && pfImproves && avgRImproves && wrStable && feeAcceptable) {
+      if (
+        !bestFavorable ||
+        cand.avgR > bestFavorable.avgR ||
+        (Math.abs(cand.avgR - bestFavorable.avgR) < 0.01 && cand.profitFactor > bestFavorable.profitFactor)
+      ) {
+        bestFavorable = cand;
+      }
+    }
+  }
+
+  let recommendation;
+  if (totalEvaluated < MIN_FAVORABLE_SAMPLE) {
+    recommendation = {
+      favorable: false,
+      confidence: 'low',
+      recommendedPeriod: null,
+      recommendedTimeframe: null,
+      effectiveScale: null,
+      headline: `Need ${MIN_FAVORABLE_SAMPLE}+ closed trades for SL lookback tuning`,
+      detail: `Baseline ${formatLookbackLabel(baseLookback.period, baseLookback.timeframe)} — gather ${MIN_FAVORABLE_SAMPLE - totalEvaluated} more closed trades before changing lookback bars.`,
+      bestCandidate: null,
+      bestTestedCandidate: bestTested,
+      slPlan: null,
+      canApplyToConfig: false,
+    };
+  } else if (bestFavorable) {
+    const slPlan = computeSlLookbackAdjustmentPlan(strategyConfig, {
+      period: bestFavorable.period,
+      timeframe: bestFavorable.timeframe,
+      switchToLookback: !baseLookback.isLookbackSl,
+      effectiveScale: bestFavorable.effectiveScale,
+    });
+    recommendation = {
+      favorable: true,
+      confidence,
+      recommendedPeriod: bestFavorable.period,
+      recommendedTimeframe: bestFavorable.timeframe,
+      effectiveScale: bestFavorable.effectiveScale,
+      headline: baseLookback.isLookbackSl
+        ? `Tighten SL Lookback to ${bestFavorable.label} (~${bestFavorable.effectiveScale}× width)`
+        : `Try Structural Lookback SL: ${bestFavorable.label} (~${bestFavorable.effectiveScale}× width)`,
+      detail: `Simulated PF ${baselineScenario.profitFactor.toFixed(2)} → ${bestFavorable.profitFactor.toFixed(2)} (${bestFavorable.deltaPfPct >= 0 ? '+' : ''}${bestFavorable.deltaPfPct.toFixed(0)}%), WR ${bestFavorable.deltaWinRate >= 0 ? '+' : ''}${bestFavorable.deltaWinRate.toFixed(1)}%, Avg R ${bestFavorable.deltaAvgR >= 0 ? '+' : ''}${bestFavorable.deltaAvgR.toFixed(2)}R after ${bestFavorable.feeDragR.toFixed(2)}R fee drag.`,
+      bestCandidate: bestFavorable,
+      bestTestedCandidate: bestFavorable,
+      slPlan,
+      canApplyToConfig: Boolean(slPlan?.supported && slPlan?.hasChange),
+    };
+  } else {
+    recommendation = {
+      favorable: false,
+      confidence,
+      recommendedPeriod: null,
+      recommendedTimeframe: null,
+      effectiveScale: null,
+      headline: baseLookback.isLookbackSl
+        ? `Keep current ${formatLookbackLabel(baseLookback.period, baseLookback.timeframe)} lookback`
+        : `Current SL outperforms tighter lookbacks (anchor ${formatLookbackLabel(baseLookback.period, baseLookback.timeframe)})`,
+      detail: 'Tighter lookback windows clip too many early winners or raise fee drag without a ≥10% PF gain. Test custom bars/TF in What-If below.',
+      bestCandidate: null,
+      bestTestedCandidate: bestTested,
+      slPlan: null,
+      canApplyToConfig: false,
+    };
+  }
+
+  return {
+    baseLookback,
+    baseSlPct,
+    candidates,
+    recommendation,
+  };
+}
+
+/**
+ * Ultra-fast What-If & Side-by-Side Comparison simulator over a pre-extracted TypedArray `vector`.
+ * Supports both SL Lookback (bars + timeframe) and direct SL Scale adjustments with zero trade re-parsing.
+ */
+export function simulateSlWhatIfFromVector(
+  vector,
+  strategyConfig = {},
+  params = {}
+) {
+  const mode = params.mode === 'fixed_exit' ? 'fixed_exit' : 'scaled_tp';
+  const kind = params.kind === 'scale' ? 'scale' : 'lookback';
+  const maxCurvePoints = clampInt(params.maxCurvePoints, 20, 160, 80);
+  const medianDurationMs = params.medianDurationMs ?? null;
+
+  const baseLookback = resolveBaselineLookback(strategyConfig, medianDurationMs);
+  const baseSlPct = vector?.medianSlPct ?? (
+    Number(strategyConfig?.sl_distance_pct) > 0 ? round2(Number(strategyConfig.sl_distance_pct)) : null
+  );
+
+  const baseline = summarizeScenarioFromVector(1.0, vector, mode, null, false);
+
+  let effectiveScale = 1.0;
+  let candidateConfigLabel = '';
+  let plan = null;
+  let period = baseLookback.period;
+  let timeframe = baseLookback.timeframe;
+
+  if (kind === 'lookback') {
+    period = clampInt(params.period, SL_LOOKBACK_PERIOD_MIN, SL_LOOKBACK_PERIOD_MAX, baseLookback.period);
+    timeframe = SL_LOOKBACK_TF_SET.has(params.timeframe) ? params.timeframe : baseLookback.timeframe;
+    const baseDerivedScale = estimateLookbackScale(period, timeframe, baseLookback.period, baseLookback.timeframe);
+    const fineTuneMult = Number.isFinite(Number(params.fineTuneMult))
+      ? clamp(Number(params.fineTuneMult), 0.7, 1.4)
+      : 1.0;
+    effectiveScale = round2(clamp(baseDerivedScale * fineTuneMult, 0.35, 2.25));
+    candidateConfigLabel = formatLookbackLabel(period, timeframe);
+    plan = computeSlLookbackAdjustmentPlan(strategyConfig, {
+      period,
+      timeframe,
+      switchToLookback: Boolean(params.switchToLookback ?? !baseLookback.isLookbackSl),
+      effectiveScale,
+    });
+  } else {
+    effectiveScale = round2(clamp(Number(params.scale) || 1.0, 0.35, 2.25));
+    candidateConfigLabel = `${effectiveScale.toFixed(2)}× SL`;
+    plan = computeSlAdjustmentPlan(strategyConfig, effectiveScale);
+  }
+
+  const candidate = summarizeScenarioFromVector(
+    effectiveScale,
+    vector,
+    mode,
+    baseline,
+    true,
+    maxCurvePoints
+  );
+
+  const currentConfigLabel = baseLookback.isLookbackSl
+    ? formatLookbackLabel(baseLookback.period, baseLookback.timeframe)
+    : baseSlPct !== null
+      ? `${String(strategyConfig?.sl_type || 'pct').toUpperCase()} · ${baseSlPct}%`
+      : String(strategyConfig?.sl_type || 'pct').toUpperCase();
+
+  const candidateEstSlPct = baseSlPct !== null
+    ? round2(clamp(baseSlPct * effectiveScale, SL_MIN_PCT, 50))
+    : null;
+
+  const deltaPf = round2(candidate.profitFactor - baseline.profitFactor);
+  const deltaFeeDragR = round3(candidate.feeDragR - baseline.feeDragR);
+  const estDurationDeltaMs =
+    candidate.estAvgDurationMs !== null && baseline.estAvgDurationMs !== null
+      ? candidate.estAvgDurationMs - baseline.estAvgDurationMs
+      : null;
+
+  const isNoChange = Math.abs(effectiveScale - 1) < 0.01 && !plan?.hasChange;
+  let verdict;
+  if ((vector?.count || 0) === 0) {
+    verdict = { tone: 'neutral', label: 'No closed trades', detail: 'Close trades to run What-If comparison.' };
+  } else if (isNoChange) {
+    verdict = { tone: 'neutral', label: 'Matches Current Baseline', detail: 'Adjust lookback bars, timeframe, or SL width to compare outcomes.' };
+  } else if (
+    effectiveScale < 1 &&
+    candidate.profitFactor >= baseline.profitFactor * 1.08 &&
+    candidate.avgR > baseline.avgR + 0.03 &&
+    candidate.feeDragR <= 0.35
+  ) {
+    verdict = {
+      tone: 'green',
+      label: `Improves Edge (+${candidate.deltaPfPct.toFixed(0)}% PF · ${candidate.deltaAvgR >= 0 ? '+' : ''}${candidate.deltaAvgR.toFixed(2)}R/t)`,
+      detail: `Net total R moves ${baseline.totalR.toFixed(1)}R → ${candidate.totalR.toFixed(1)}R with ${candidate.drawdownSavedR >= 0 ? `${candidate.drawdownSavedR.toFixed(1)}R lower` : `${Math.abs(candidate.drawdownSavedR).toFixed(1)}R higher`} peak drawdown.`,
+    };
+  } else if (effectiveScale > 1) {
+    verdict = {
+      tone: 'neutral',
+      label: `Wider SL (${effectiveScale.toFixed(2)}× · Conservative Bound)`,
+      detail: `Post-SL reversals on previously stopped trades cannot be invented without tick replay; lower notional trims fee drag to ${candidate.feeDragR.toFixed(2)}R/trade.`,
+    };
+  } else if (candidate.avgR < baseline.avgR - 0.02 || candidate.profitFactor < baseline.profitFactor) {
+    verdict = {
+      tone: 'amber',
+      label: `Degrades Edge (${candidate.deltaPfPct.toFixed(0)}% PF · ${candidate.deltaAvgR.toFixed(2)}R/t)`,
+      detail: candidate.clippedWinnersCount > 0
+        ? `Clips ${candidate.clippedWinnersCount} winner${candidate.clippedWinnersCount === 1 ? '' : 's'} on early drawdown and lifts fee drag to ${candidate.feeDragR.toFixed(2)}R.`
+        : `Fee drag (${candidate.feeDragR.toFixed(2)}R) outweighs tighter target gains.`,
+    };
+  } else {
+    verdict = {
+      tone: 'neutral',
+      label: `Marginal Shift (${candidate.deltaPfPct >= 0 ? '+' : ''}${candidate.deltaPfPct.toFixed(0)}% PF)`,
+      detail: 'Modest change vs. current baseline — verify across more trades before switching.',
+    };
+  }
+
+  return {
+    kind,
+    mode,
+    tradesCount: vector?.count || 0,
+    effectiveScale,
+    period,
+    timeframe,
+    baseLookback,
+    baseline: {
+      ...baseline,
+      configLabel: currentConfigLabel,
+      estSlDistPct: baseSlPct,
+    },
+    candidate: {
+      ...candidate,
+      configLabel: candidateConfigLabel,
+      estSlDistPct: candidateEstSlPct,
+    },
+    deltas: {
+      winRate: candidate.deltaWinRate,
+      pf: deltaPf,
+      pfPct: candidate.deltaPfPct,
+      avgR: candidate.deltaAvgR,
+      totalR: candidate.deltaTotalR,
+      drawdownSavedR: candidate.drawdownSavedR,
+      feeDragR: deltaFeeDragR,
+      estDurationDeltaMs,
+    },
+    curves: {
+      actual: candidate.actualCurve || [0],
+      simulated: candidate.simCurve || [0],
+    },
+    verdict,
+    plan,
+  };
+}
+
+/**
+ * Single-pass O(N) Stop-Loss Sensitivity, Lookback Recommender & Duration-vs-Profit-Factor analyzer.
  *
- * Evaluates counterfactual SL scaling (0.5×, 0.65×, 0.75×, 1.0×, 1.25×) with:
- *  - Exact scaled fee drag (1/k notional at constant $ risk)
- *  - Path-order disambiguation via `time_to_mae_ms` vs `time_to_mfe_ms` (conservative fallback otherwise)
- *  - Both `scaled_tp` (Same R-Multiple TP) and `fixed_exit` (Fixed Exit Price) modes
- *  - Trade Hold Duration vs. Win Rate & Profit Factor buckets
- *  - Strict statistical favorable gate for "Promote with SL Change"
+ * Uses pre-extracted TypedArray trade vectors for minimal memory pressure and sub-millisecond evaluation.
+ * Accepts an optional pre-extracted `options.vector` so interactive callers never re-parse trades.
  */
 export function analyzeSlSensitivityAndDuration(
   trades = [],
@@ -643,39 +1447,24 @@ export function analyzeSlSensitivityAndDuration(
     ? Number(strategyConfig.tp_ratio)
     : 2.0;
 
-  const safeTrades = Array.isArray(trades) ? trades : [];
-  const samples = [];
-  let exactPathCount = 0;
-  let maeSum = 0;
-  let mfeSum = 0;
-  let winMaeSum = 0;
-  let winCount = 0;
+  const vector = options.vector && typeof options.vector.count === 'number'
+    ? options.vector
+    : extractSlSampleVector(trades, fallbackTargetR);
 
-  for (let i = 0; i < safeTrades.length; i++) {
-    const sample = normalizeTradeSample(safeTrades[i], fallbackTargetR);
-    if (!sample) continue;
-    samples.push(sample);
-    if (sample.hasExactPath) exactPathCount += 1;
-    maeSum += sample.maeR;
-    mfeSum += sample.mfeR;
-    if (sample.isWin) {
-      winMaeSum += sample.maeR;
-      winCount += 1;
-    }
-  }
-
-  const totalEvaluated = samples.length;
-  const baselineScenario = summarizeScenario(1.0, samples, mode, null);
+  const totalEvaluated = vector.count;
+  const baselineScenario = summarizeScenarioFromVector(1.0, vector, mode, null, false);
   const scenarios = scales.map((scale) =>
-    scale === 1.0 ? baselineScenario : summarizeScenario(scale, samples, mode, baselineScenario)
+    scale === 1.0
+      ? baselineScenario
+      : summarizeScenarioFromVector(scale, vector, mode, baselineScenario, false)
   );
 
   // Also compute scaled_tp recommendation consistently regardless of current UI display mode
   const evalScenarios = mode === 'scaled_tp'
     ? scenarios
-    : [0.5, 0.65, 0.75].map((k) => summarizeScenario(k, samples, 'scaled_tp', baselineScenario));
+    : [0.5, 0.65, 0.75].map((k) => summarizeScenarioFromVector(k, vector, 'scaled_tp', baselineScenario, false));
 
-  const durationAnalysis = buildDurationBuckets(samples);
+  const durationAnalysis = buildDurationBucketsFromVector(vector);
 
   // Pick best tightening candidate (k < 1.0) that passes strict statistical & fee-adjusted gate
   let bestCandidate = null;
@@ -705,12 +1494,23 @@ export function analyzeSlSensitivityAndDuration(
     }
   }
 
-  const pathCoveragePct = totalEvaluated > 0 ? Math.round((exactPathCount / totalEvaluated) * 100) : 0;
+  const pathCoveragePct = totalEvaluated > 0 ? Math.round((vector.exactPathCount / totalEvaluated) * 100) : 0;
   const confidence = totalEvaluated < MIN_FAVORABLE_SAMPLE
     ? 'low'
     : pathCoveragePct >= 60 && totalEvaluated >= 20
       ? 'high'
       : 'moderate';
+
+  const lookbackAnalysis = analyzeSlLookbacksFromVector(
+    vector,
+    baselineScenario,
+    strategyConfig,
+    {
+      mode,
+      medianDurationMs: durationAnalysis.medianDurationMs,
+      confidence,
+    }
+  );
 
   let recommendation;
   if (totalEvaluated < MIN_FAVORABLE_SAMPLE) {
@@ -723,6 +1523,7 @@ export function analyzeSlSensitivityAndDuration(
       bestScenario: null,
       slPlan: null,
       canApplyToConfig: false,
+      lookbackRecommendation: lookbackAnalysis.recommendation,
     };
   } else if (bestCandidate) {
     const canApplyToConfig = Boolean(bestSlPlan?.supported && bestSlPlan?.hasChange);
@@ -735,11 +1536,12 @@ export function analyzeSlSensitivityAndDuration(
       bestScenario: bestCandidate,
       slPlan: bestSlPlan,
       canApplyToConfig,
+      lookbackRecommendation: lookbackAnalysis.recommendation,
     };
   } else {
     const halfScenario = evalScenarios.find((s) => s.scale === 0.5) || tighteningCandidates[0];
-    const clipPct = winCount > 0 && halfScenario
-      ? Math.round((halfScenario.clippedWinnersCount / winCount) * 100)
+    const clipPct = vector.winCount > 0 && halfScenario
+      ? Math.round((halfScenario.clippedWinnersCount / vector.winCount) * 100)
       : 0;
     const feeIssue = halfScenario && halfScenario.feeDragR > 0.25;
     recommendation = {
@@ -755,22 +1557,26 @@ export function analyzeSlSensitivityAndDuration(
       bestScenario: null,
       slPlan: null,
       canApplyToConfig: false,
+      lookbackRecommendation: lookbackAnalysis.recommendation,
     };
   }
 
   return {
     mode,
+    vector,
     baseline: {
       tradesCount: totalEvaluated,
       winRate: baselineScenario.winRate,
       profitFactor: baselineScenario.profitFactor,
       avgR: baselineScenario.avgR,
       totalR: baselineScenario.totalR,
+      maxDrawdownR: baselineScenario.maxDrawdownR,
       feeDragR: baselineScenario.feeDragR,
-      avgMaeR: totalEvaluated > 0 ? round2(maeSum / totalEvaluated) : 0,
-      avgMfeR: totalEvaluated > 0 ? round2(mfeSum / totalEvaluated) : 0,
-      avgWinnerMaeR: winCount > 0 ? round2(winMaeSum / winCount) : 0,
-      exactPathCount,
+      avgMaeR: totalEvaluated > 0 ? round2(vector.maeSum / totalEvaluated) : 0,
+      avgMfeR: totalEvaluated > 0 ? round2(vector.mfeSum / totalEvaluated) : 0,
+      avgWinnerMaeR: vector.winCount > 0 ? round2(vector.winMaeSum / vector.winCount) : 0,
+      medianSlPct: vector.medianSlPct,
+      exactPathCount: vector.exactPathCount,
       pathCoveragePct,
       avgDurationMs: durationAnalysis.avgDurationMs,
       medianDurationMs: durationAnalysis.medianDurationMs,
@@ -780,6 +1586,7 @@ export function analyzeSlSensitivityAndDuration(
       avgTimeToMaeMs: durationAnalysis.avgTimeToMaeMs,
     },
     scenarios,
+    lookbackAnalysis,
     durationBuckets: durationAnalysis.buckets,
     durationEdgeInsight: durationAnalysis.durationEdgeInsight,
     recommendation,

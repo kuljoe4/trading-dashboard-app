@@ -275,21 +275,83 @@ export function buildStrategyTradeActivitySeries({
   }
 
   const bucketMap = new Map();
+  // Single-pass running streak tracker across chronologically sorted activeTrades
+  let runningStreak = 0;
+  let maxWinStreak = 0;
+  let maxLossStreak = 0;
+  let winRunCount = 0;
+  let winRunLenSum = 0;
+  let lossRunCount = 0;
+  let lossRunLenSum = 0;
+  let winRuns3Plus = 0;
+  let lossRuns3Plus = 0;
+
+  const finalizeRun = (s) => {
+    if (s > 0) {
+      winRunCount++;
+      winRunLenSum += s;
+      if (s >= 3) winRuns3Plus++;
+    } else if (s < 0) {
+      const len = -s;
+      lossRunCount++;
+      lossRunLenSum += len;
+      if (len >= 3) lossRuns3Plus++;
+    }
+  };
+
   for (let i = 0; i < activeTrades.length; i++) {
     const tr = activeTrades[i];
+    if (tr.pnl > 0) {
+      if (runningStreak < 0) finalizeRun(runningStreak);
+      runningStreak = runningStreak > 0 ? runningStreak + 1 : 1;
+      if (runningStreak > maxWinStreak) maxWinStreak = runningStreak;
+    } else if (tr.pnl < 0) {
+      if (runningStreak > 0) finalizeRun(runningStreak);
+      runningStreak = runningStreak < 0 ? runningStreak - 1 : -1;
+      if (-runningStreak > maxLossStreak) maxLossStreak = -runningStreak;
+    }
+
     const bTs =
       effectiveBucketMs === MS_DAY || effectiveBucketMs === MS_WEEK || effectiveBucketMs === MS_HOUR || effectiveBucketMs === 4 * MS_HOUR
         ? floorToBucket(tr.ts, effectiveBucketMs)
         : alignedStart + Math.floor((tr.ts - alignedStart) / effectiveBucketMs) * effectiveBucketMs;
     let b = bucketMap.get(bTs);
     if (!b) {
-      b = { count: 0, wins: 0, netPnl: 0 };
+      b = {
+        count: 0,
+        wins: 0,
+        losses: 0,
+        netPnl: 0,
+        endStreak: 0,
+        maxWinStreak: 0,
+        maxLossStreak: 0,
+        peakSignedStreak: 0,
+      };
       bucketMap.set(bTs, b);
     }
     b.count++;
     if (tr.pnl > 0) b.wins++;
+    else if (tr.pnl < 0) b.losses++;
     b.netPnl += tr.pnl;
+    b.endStreak = runningStreak;
+    if (runningStreak > b.maxWinStreak) b.maxWinStreak = runningStreak;
+    if (runningStreak < 0 && -runningStreak > b.maxLossStreak) b.maxLossStreak = -runningStreak;
+    if (Math.abs(runningStreak) >= Math.abs(b.peakSignedStreak)) {
+      b.peakSignedStreak = runningStreak;
+    }
   }
+  finalizeRun(runningStreak);
+
+  const primaryStreaks = {
+    currentStreak: runningStreak,
+    maxWinStreak,
+    maxLossStreak,
+    avgWinStreak: winRunCount > 0 ? Math.round((winRunLenSum / winRunCount) * 10) / 10 : 0,
+    avgLossStreak: lossRunCount > 0 ? Math.round((lossRunLenSum / lossRunCount) * 10) / 10 : 0,
+    winRuns3Plus,
+    lossRuns3Plus,
+    maxAbsStreak: Math.max(1, maxWinStreak, maxLossStreak),
+  };
 
   const includeTime = effectiveBucketMs < MS_DAY;
   const buckets = [];
@@ -302,6 +364,7 @@ export function buildStrategyTradeActivitySeries({
 
   // Fill every contiguous period from start -> end so gaps (zero-trade days after tightening config) stand out cleanly
   const totalSlots = Math.max(1, Math.min(120, Math.floor((alignedEnd - alignedStart) / effectiveBucketMs) + 1));
+  let carryStreak = 0;
   for (let idx = 0; idx < totalSlots; idx++) {
     const bTs =
       effectiveBucketMs === MS_DAY
@@ -310,11 +373,15 @@ export function buildStrategyTradeActivitySeries({
     const hit = bucketMap.get(bTs);
     const count = hit ? hit.count : 0;
     const wins = hit ? hit.wins : 0;
+    const losses = hit ? hit.losses : 0;
     const netPnl = hit ? Math.round(hit.netPnl * 100) / 100 : 0;
     cumulative += count;
     cumulativeWins += wins;
     cumulativePnl = Math.round((cumulativePnl + netPnl) * 100) / 100;
     const cumWinRate = cumulative > 0 ? Math.round((cumulativeWins / cumulative) * 1000) / 10 : 0;
+
+    if (hit) carryStreak = hit.endStreak;
+    const peakSignedStreak = hit ? hit.peakSignedStreak : 0;
 
     if (count > maxBucketCount) maxBucketCount = count;
     if (cumulativePnl < minCumPnl) minCumPnl = cumulativePnl;
@@ -328,9 +395,14 @@ export function buildStrategyTradeActivitySeries({
       count,
       cumulative,
       wins,
+      losses,
       netPnl,
       cumPnl: cumulativePnl,
       cumWinRate,
+      endStreak: carryStreak,
+      peakSignedStreak,
+      maxWinStreak: hit ? hit.maxWinStreak : 0,
+      maxLossStreak: hit ? hit.maxLossStreak : 0,
     });
   }
 
@@ -409,6 +481,7 @@ export function buildStrategyTradeActivitySeries({
     domainEndTs,
     buckets,
     markers,
+    streaks: primaryStreaks,
     configChangeCount: matchingEvents.filter((e) => e.action === 'config_change').length,
     totalMarkerEvents: matchingEvents.length,
   };
@@ -430,8 +503,9 @@ export function alignComparisonStrategySeries({
   if (!target) return null;
 
   const { buckets: baseBuckets, domainStartTs, domainEndTs, bucketMs } = primarySeries;
-  const bucketMap = new Map();
-  let matchedTotal = 0;
+  const matchedTrades = [];
+  let prevTs = -Infinity;
+  let isSorted = true;
 
   if (Array.isArray(trades)) {
     for (let i = 0; i < trades.length; i++) {
@@ -440,25 +514,72 @@ export function alignComparisonStrategySeries({
       if (resolveTradeStrategyLabel(t) !== target) continue;
       const ts = resolveTradeTs(t);
       if (ts < domainStartTs || ts > domainEndTs) continue;
-      matchedTotal++;
-
-      const bTs =
-        bucketMs === MS_DAY || bucketMs === MS_WEEK || bucketMs === MS_HOUR || bucketMs === 4 * MS_HOUR
-          ? floorToBucket(ts, bucketMs)
-          : domainStartTs + Math.floor((ts - domainStartTs) / bucketMs) * bucketMs;
-      let hit = bucketMap.get(bTs);
-      if (!hit) {
-        hit = { count: 0, wins: 0, netPnl: 0 };
-        bucketMap.set(bTs, hit);
-      }
-      hit.count++;
+      if (ts < prevTs) isSorted = false;
+      prevTs = ts;
       const pnl = Number(t.pnl);
-      if (Number.isFinite(pnl)) {
-        if (pnl > 0) hit.wins++;
-        hit.netPnl += pnl;
-      }
+      matchedTrades.push({ ts, pnl: Number.isFinite(pnl) ? pnl : 0 });
     }
   }
+
+  if (!isSorted && matchedTrades.length > 1) {
+    matchedTrades.sort((a, b) => a.ts - b.ts);
+  }
+
+  const bucketMap = new Map();
+  let runningStreak = 0;
+  let maxWinStreak = 0;
+  let maxLossStreak = 0;
+  let winRunCount = 0;
+  let winRunLenSum = 0;
+  let lossRunCount = 0;
+  let lossRunLenSum = 0;
+  let winRuns3Plus = 0;
+  let lossRuns3Plus = 0;
+
+  const finalizeRun = (s) => {
+    if (s > 0) {
+      winRunCount++;
+      winRunLenSum += s;
+      if (s >= 3) winRuns3Plus++;
+    } else if (s < 0) {
+      const len = -s;
+      lossRunCount++;
+      lossRunLenSum += len;
+      if (len >= 3) lossRuns3Plus++;
+    }
+  };
+
+  for (let i = 0; i < matchedTrades.length; i++) {
+    const tr = matchedTrades[i];
+    if (tr.pnl > 0) {
+      if (runningStreak < 0) finalizeRun(runningStreak);
+      runningStreak = runningStreak > 0 ? runningStreak + 1 : 1;
+      if (runningStreak > maxWinStreak) maxWinStreak = runningStreak;
+    } else if (tr.pnl < 0) {
+      if (runningStreak > 0) finalizeRun(runningStreak);
+      runningStreak = runningStreak < 0 ? runningStreak - 1 : -1;
+      if (-runningStreak > maxLossStreak) maxLossStreak = -runningStreak;
+    }
+
+    const bTs =
+      bucketMs === MS_DAY || bucketMs === MS_WEEK || bucketMs === MS_HOUR || bucketMs === 4 * MS_HOUR
+        ? floorToBucket(tr.ts, bucketMs)
+        : domainStartTs + Math.floor((tr.ts - domainStartTs) / bucketMs) * bucketMs;
+    let hit = bucketMap.get(bTs);
+    if (!hit) {
+      hit = { count: 0, wins: 0, losses: 0, netPnl: 0, endStreak: 0, peakSignedStreak: 0 };
+      bucketMap.set(bTs, hit);
+    }
+    hit.count++;
+    if (tr.pnl > 0) hit.wins++;
+    else if (tr.pnl < 0) hit.losses++;
+    hit.netPnl += tr.pnl;
+    hit.endStreak = runningStreak;
+    if (Math.abs(runningStreak) >= Math.abs(hit.peakSignedStreak)) {
+      hit.peakSignedStreak = runningStreak;
+    }
+  }
+  finalizeRun(runningStreak);
 
   let cumulative = 0;
   let cumulativeWins = 0;
@@ -466,16 +587,21 @@ export function alignComparisonStrategySeries({
   let maxBucketCount = 0;
   let minCumPnl = 0;
   let maxCumPnl = 0;
+  let carryStreak = 0;
 
   const alignedBuckets = baseBuckets.map((b) => {
     const hit = bucketMap.get(b.ts);
     const count = hit ? hit.count : 0;
     const wins = hit ? hit.wins : 0;
+    const losses = hit ? hit.losses : 0;
     const netPnl = hit ? Math.round(hit.netPnl * 100) / 100 : 0;
     cumulative += count;
     cumulativeWins += wins;
     cumulativePnl = Math.round((cumulativePnl + netPnl) * 100) / 100;
     const cumWinRate = cumulative > 0 ? Math.round((cumulativeWins / cumulative) * 1000) / 10 : 0;
+
+    if (hit) carryStreak = hit.endStreak;
+    const peakSignedStreak = hit ? hit.peakSignedStreak : 0;
 
     if (count > maxBucketCount) maxBucketCount = count;
     if (cumulativePnl < minCumPnl) minCumPnl = cumulativePnl;
@@ -486,20 +612,34 @@ export function alignComparisonStrategySeries({
       ts: b.ts,
       count,
       cumulative,
+      wins,
+      losses,
       netPnl,
       cumPnl: cumulativePnl,
       cumWinRate,
+      endStreak: carryStreak,
+      peakSignedStreak,
     };
   });
 
   return {
     strategyLabel: target,
-    totalTrades: matchedTotal,
+    totalTrades: matchedTrades.length,
     maxBucketCount: Math.max(1, maxBucketCount),
     maxCumulative: Math.max(1, cumulative),
     minCumPnl,
     maxCumPnl,
     netPnl: cumulativePnl,
+    streaks: {
+      currentStreak: runningStreak,
+      maxWinStreak,
+      maxLossStreak,
+      avgWinStreak: winRunCount > 0 ? Math.round((winRunLenSum / winRunCount) * 10) / 10 : 0,
+      avgLossStreak: lossRunCount > 0 ? Math.round((lossRunLenSum / lossRunCount) * 10) / 10 : 0,
+      winRuns3Plus,
+      lossRuns3Plus,
+      maxAbsStreak: Math.max(1, maxWinStreak, maxLossStreak),
+    },
     buckets: alignedBuckets,
   };
 }

@@ -50,16 +50,48 @@ export function InlineSearchBar({
   const internalRef = useRef(null);
   const resolvedRef = externalRef || internalRef;
   const barRef = useRef(null);
+  const blurCloseTimerRef = useRef(null);
+  const suppressBlurCloseRef = useRef(false);
   const s = SIZE_CLASSES[size] || SIZE_CLASSES.sm;
 
   useEffect(() => {
     const id = requestAnimationFrame(() => {
       resolvedRef.current?.focus();
     });
-    return () => cancelAnimationFrame(id);
+    return () => {
+      cancelAnimationFrame(id);
+      if (blurCloseTimerRef.current) {
+        clearTimeout(blurCloseTimerRef.current);
+        blurCloseTimerRef.current = null;
+      }
+    };
   }, [resolvedRef]);
 
   const trimmed = (value || '').trim();
+
+  const armSuppressBlurClose = () => {
+    suppressBlurCloseRef.current = true;
+    if (typeof window !== 'undefined') {
+      const release = () => {
+        setTimeout(() => {
+          suppressBlurCloseRef.current = false;
+        }, 0);
+      };
+      window.addEventListener('pointerup', release, { once: true });
+      window.addEventListener('pointercancel', release, { once: true });
+    }
+  };
+
+  const handleCloseClick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (blurCloseTimerRef.current) {
+      clearTimeout(blurCloseTimerRef.current);
+      blurCloseTimerRef.current = null;
+    }
+    suppressBlurCloseRef.current = false;
+    onClose();
+  };
 
   return (
     <div
@@ -83,7 +115,14 @@ export function InlineSearchBar({
           placeholder={placeholder}
           aria-label={ariaLabel}
           value={value}
-          onFocus={onFocus}
+          onFocus={(e) => {
+            suppressBlurCloseRef.current = false;
+            if (blurCloseTimerRef.current) {
+              clearTimeout(blurCloseTimerRef.current);
+              blurCloseTimerRef.current = null;
+            }
+            onFocus?.(e);
+          }}
           onChange={(e) => {
             const next = transformValue ? transformValue(e.target.value) : e.target.value;
             onChange(next);
@@ -104,8 +143,18 @@ export function InlineSearchBar({
             }
           }}
           onBlur={(e) => {
+            if (suppressBlurCloseRef.current) return;
             if (trimmed === '' && !barRef.current?.contains(e.relatedTarget)) {
-              onClose();
+              if (blurCloseTimerRef.current) clearTimeout(blurCloseTimerRef.current);
+              // Defer empty-blur auto-dismiss past the active pointerup/click cycle so
+              // tapping Cancel/Done on Safari/iOS (where button clicks yield null relatedTarget)
+              // never swaps the collapsed toolbar buttons underneath the user's tap.
+              blurCloseTimerRef.current = setTimeout(() => {
+                blurCloseTimerRef.current = null;
+                if (suppressBlurCloseRef.current) return;
+                if (barRef.current?.contains(document.activeElement)) return;
+                onClose();
+              }, 150);
             }
           }}
           className={cn(
@@ -120,8 +169,19 @@ export function InlineSearchBar({
           {value && (
             <button
               type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
+              onMouseDown={(e) => {
+                e.preventDefault();
+                armSuppressBlurClose();
+              }}
+              onPointerDown={armSuppressBlurClose}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (blurCloseTimerRef.current) {
+                  clearTimeout(blurCloseTimerRef.current);
+                  blurCloseTimerRef.current = null;
+                }
+                suppressBlurCloseRef.current = false;
                 onChange('');
                 resolvedRef.current?.focus();
               }}
@@ -136,7 +196,12 @@ export function InlineSearchBar({
       <button
         type="button"
         data-testid={doneTestId}
-        onClick={onClose}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          armSuppressBlurClose();
+        }}
+        onPointerDown={armSuppressBlurClose}
+        onClick={handleCloseClick}
         className={cn(
           'rounded-xl text-xs font-semibold text-accent hover:bg-accent/10 shrink-0 cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
           s.doneBtn

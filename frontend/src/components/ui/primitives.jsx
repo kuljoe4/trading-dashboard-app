@@ -322,7 +322,7 @@ export const SectionLabel = ({ children, className }) => (
 )
 
 // --- Button ---
-export const Btn = React.forwardRef(({ children, variant = "primary", onClick, className, disabled, loading, icon: Icon, ...props }, ref) => {
+export const Btn = React.forwardRef(({ children, variant = "primary", type = "button", onClick, className, disabled, loading, icon: Icon, ...props }, ref) => {
   const variants = {
     success: "bg-green/15 text-green border border-green/30 hover:bg-green/25",
     danger: "bg-red/15 text-red border border-red/30 hover:bg-red/25",
@@ -333,6 +333,7 @@ export const Btn = React.forwardRef(({ children, variant = "primary", onClick, c
   return (
     <button
       ref={ref}
+      type={type}
       onClick={onClick}
       disabled={disabled || loading}
       className={cn(
@@ -728,7 +729,7 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
       {/* Dropdown Overlay containing the exact alert history */}
       {showDropdown && (
         <>
-          <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.stopPropagation(); setShowDropdown(false); }} />
+          <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowDropdown(false); }} />
           <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:top-full sm:mt-1.5 sm:right-0 bg-surface/98 border border-border/80 shadow-2xl rounded-2xl p-3 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-64 overflow-y-auto no-scrollbar z-50 animate-in fade-in slide-in-from-top-2 pointer-events-auto">
             <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-border/30">
               <span className="text-[9px] font-black uppercase tracking-widest text-dim">Recent Alerts ({alerts.length})</span>
@@ -1206,7 +1207,7 @@ export const ModalAlertTicker = React.memo(() => {
         {/* Dropdown Overlay containing the exact alert history */}
         {showDropdown && (
           <>
-            <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.stopPropagation(); setShowDropdown(false); }} />
+            <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowDropdown(false); }} />
             <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 bg-surface/95 border border-border/80 shadow-2xl rounded-2xl p-3 w-[min(20rem,calc(100vw-2rem))] max-h-56 overflow-y-auto no-scrollbar z-50 animate-in fade-in slide-in-from-top-2 pointer-events-auto">
               <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-border/30">
                 <span className="text-[9px] font-black uppercase tracking-widest text-dim">Recent Alerts ({alerts.length})</span>
@@ -1281,6 +1282,7 @@ export const CopyButton = React.memo(({ value, getValue, className, tooltip = "C
   return (
     <Tooltip content={copied ? successTooltip : tooltip}>
       <button
+        type="button"
         onClick={handleCopy}
         className={cn(
           "p-1.5 rounded-md transition-all active:scale-90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",

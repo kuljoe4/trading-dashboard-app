@@ -3937,9 +3937,13 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   const showResumingFeedback = sessionActive && isResuming;
   // UX-MOBILE: Virtual-keyboard-aware viewport + isolated scrollBody centering + outer scroll lock + Prev/Next/Done stepper
   const [isInputFocused, setIsInputFocused] = useState(false);
+  const [footerUtilityShielded, setFooterUtilityShielded] = useState(false);
   const [vvHeight, setVvHeight] = useState(null);
   const [vvOffsetTop, setVvOffsetTop] = useState(0);
   const blurCheckTimerRef = useRef(null);
+  const footerShieldTimerRef = useRef(null);
+  const footerClickShieldUntilRef = useRef(0);
+  const primaryActionPointerDownRef = useRef(false);
   const modalRef = React.useRef(null);
   const scrollBodyRef = React.useRef(null);
 
@@ -4038,6 +4042,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
 
     const onFocusIn = (e) => {
       if (isEditableTarget(e.target)) {
+        primaryActionPointerDownRef.current = false;
         if (blurCheckTimerRef.current) clearTimeout(blurCheckTimerRef.current);
         setIsInputFocused(true);
         handleInputFocus(e);
@@ -4047,7 +4052,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
 
     const onFocusOut = () => {
       if (blurCheckTimerRef.current) clearTimeout(blurCheckTimerRef.current);
+      if (primaryActionPointerDownRef.current) return;
       blurCheckTimerRef.current = setTimeout(() => {
+        if (primaryActionPointerDownRef.current) return;
         const active = document.activeElement;
         const stillFocused = isEditableTarget(active) && root.contains(active);
         setIsInputFocused(stillFocused);
@@ -4115,6 +4122,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       }
       window.removeEventListener('scroll', onWindowScrollGuard);
       if (blurCheckTimerRef.current) clearTimeout(blurCheckTimerRef.current);
+      if (footerShieldTimerRef.current) clearTimeout(footerShieldTimerRef.current);
       if (vv) {
         vv.removeEventListener('resize', handleViewportResize);
         vv.removeEventListener('scroll', handleViewportResize);
@@ -4139,11 +4147,35 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
   }, []);
 
+  const isFooterActionShielded = React.useCallback(() => {
+    return Date.now() < footerClickShieldUntilRef.current;
+  }, []);
+
   const dismissMobileKeyboard = React.useCallback(() => {
+    // Shield newly revealed footer utility buttons (Cancel/Reset/Copy/Paste/Patch)
+    // against synthetic ghost-clicks when the keyboard accessory bar swaps out.
+    footerClickShieldUntilRef.current = Date.now() + 450;
+    setFooterUtilityShielded(true);
+    if (footerShieldTimerRef.current) clearTimeout(footerShieldTimerRef.current);
+    footerShieldTimerRef.current = setTimeout(() => {
+      setFooterUtilityShielded(false);
+    }, 360);
+
+    if (blurCheckTimerRef.current) {
+      clearTimeout(blurCheckTimerRef.current);
+      blurCheckTimerRef.current = null;
+    }
+
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    setIsInputFocused(false);
+
+    const hideAccessoryBar = () => setIsInputFocused(false);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(hideAccessoryBar);
+    } else {
+      hideAccessoryBar();
+    }
     setTimeout(resetOuterScroll, 60);
   }, [resetOuterScroll]);
 
@@ -7063,7 +7095,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 </button>
                 <button
                   type="button"
-                  onClick={exitVariantEditing}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    exitVariantEditing();
+                  }}
                   className="px-2 py-1 rounded-lg text-[11px] font-medium text-dim hover:text-text hover:bg-white/5 transition-colors cursor-pointer shrink-0"
                   title="Exit variant editing and return to base"
                 >
@@ -10309,14 +10344,30 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onPointerDown={(e) => { e.preventDefault(); stepFocusedField(-1); }}
+                onMouseDown={(e) => { e.preventDefault(); }}
+                onPointerDown={() => {
+                  if (blurCheckTimerRef.current) clearTimeout(blurCheckTimerRef.current);
+                }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  stepFocusedField(-1);
+                }}
                 className="h-7 px-2.5 rounded-lg bg-background border border-border text-xs font-semibold text-text/90 active:scale-95 transition-transform cursor-pointer"
               >
                 ↑ Prev
               </button>
               <button
                 type="button"
-                onPointerDown={(e) => { e.preventDefault(); stepFocusedField(1); }}
+                onMouseDown={(e) => { e.preventDefault(); }}
+                onPointerDown={() => {
+                  if (blurCheckTimerRef.current) clearTimeout(blurCheckTimerRef.current);
+                }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  stepFocusedField(1);
+                }}
                 className="h-7 px-2.5 rounded-lg bg-background border border-border text-xs font-semibold text-text/90 active:scale-95 transition-transform cursor-pointer"
               >
                 ↓ Next
@@ -10324,7 +10375,15 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             </div>
             <button
               type="button"
-              onPointerDown={(e) => { e.preventDefault(); dismissMobileKeyboard(); }}
+              onMouseDown={(e) => { e.preventDefault(); }}
+              onPointerDown={() => {
+                if (blurCheckTimerRef.current) clearTimeout(blurCheckTimerRef.current);
+              }}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                dismissMobileKeyboard();
+              }}
               className="h-7 px-3 rounded-lg bg-accent/15 border border-accent/35 text-xs font-bold text-accent active:scale-95 transition-transform cursor-pointer"
             >
               Done
@@ -10333,10 +10392,44 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         )}
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
-          <div className={cn("items-center justify-between sm:justify-start gap-1.5 w-full sm:w-auto sm:shrink-0 min-w-0", isInputFocused ? "hidden sm:flex" : "flex")}>
+          <div
+            className={cn(
+              "items-center justify-between sm:justify-start gap-1.5 w-full sm:w-auto sm:shrink-0 min-w-0",
+              isInputFocused ? "hidden sm:flex" : "flex",
+              footerUtilityShielded && "pointer-events-none"
+            )}
+          >
              <div className="flex items-center gap-1.5 min-w-0">
-               <Btn variant="ghost" onClick={onClose} className="h-9 px-2.5 sm:px-3 text-xs shrink-0">Cancel</Btn>
-               {(isDirty || hasPendingSessionChanges) && <Btn variant="ghost" onClick={resetToLastSaved} className="text-red hover:bg-red/5 h-9 px-2.5 sm:px-3 text-xs shrink-0">Reset</Btn>}
+               <Btn
+                 variant="ghost"
+                 onClick={(e) => {
+                   if (isFooterActionShielded()) {
+                     e.preventDefault();
+                     e.stopPropagation();
+                     return;
+                   }
+                   onClose();
+                 }}
+                 className="h-9 px-2.5 sm:px-3 text-xs shrink-0"
+               >
+                 Cancel
+               </Btn>
+               {(isDirty || hasPendingSessionChanges) && (
+                 <Btn
+                   variant="ghost"
+                   onClick={(e) => {
+                     if (isFooterActionShielded()) {
+                       e.preventDefault();
+                       e.stopPropagation();
+                       return;
+                     }
+                     resetToLastSaved();
+                   }}
+                   className="text-red hover:bg-red/5 h-9 px-2.5 sm:px-3 text-xs shrink-0"
+                 >
+                   Reset
+                 </Btn>
+               )}
              </div>
              <div className="flex items-center gap-1.5 shrink-0">
                <Tooltip content="Copy Configuration to Clipboard">
@@ -10348,7 +10441,14 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                <Tooltip content="Paste or Patch Configuration from Clipboard">
                   <Btn
                     variant="ghost"
-                    onClick={handlePasteConfig}
+                    onClick={(e) => {
+                      if (isFooterActionShielded()) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        return;
+                      }
+                      handlePasteConfig();
+                    }}
                     aria-label="Paste Configuration from Clipboard"
                     className="w-9 h-9 p-0 flex items-center justify-center border border-border rounded-lg hover:bg-accent/5 hover:border-accent/40 transition-all shrink-0"
                   >
@@ -10358,7 +10458,14 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                <Tooltip content="Patch Configuration with Partial JSON">
                   <Btn
                     variant="ghost"
-                    onClick={openPatchOverlay}
+                    onClick={(e) => {
+                      if (isFooterActionShielded()) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        return;
+                      }
+                      openPatchOverlay();
+                    }}
                     aria-label="Patch Configuration with Partial JSON"
                     className="w-9 h-9 p-0 flex items-center justify-center border border-border rounded-lg hover:bg-accent/5 hover:border-accent/40 transition-all shrink-0"
                   >
@@ -10372,11 +10479,25 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             loading={loading}
             disabled={loading || (!isEdit && apiStatus?.isBanned)}
             onPointerDown={() => {
+              primaryActionPointerDownRef.current = true;
+              if (typeof window !== 'undefined') {
+                const releasePrimaryPress = () => {
+                  primaryActionPointerDownRef.current = false;
+                };
+                window.addEventListener('pointerup', releasePrimaryPress, { once: true });
+                window.addEventListener('pointercancel', releasePrimaryPress, { once: true });
+              }
+              if (blurCheckTimerRef.current) {
+                clearTimeout(blurCheckTimerRef.current);
+                blurCheckTimerRef.current = null;
+              }
               if (document.activeElement instanceof HTMLElement && modalRef.current?.contains(document.activeElement)) {
                 document.activeElement.blur();
               }
             }}
             onClick={async () => {
+              primaryActionPointerDownRef.current = false;
+              setIsInputFocused(false);
               if (!isEdit && apiStatus?.isBanned) {
                 addAlert?.({ level: 'error', title: 'Action Blocked', message: 'Cannot start session while API ban / geo-restriction is active.' });
                 return;

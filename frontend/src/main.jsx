@@ -7,6 +7,7 @@ import { getEngineGeneration, useTradingStore } from './store/trading';
 import api, { sessionAPI, setAdminApiKey, initializeAuth } from './api/client';
 import { getSelectedEngine } from './utils/engineMode.js';
 import { syncSeoHead } from './utils/seoManager.js';
+import { installGlobalTapGuard } from './utils/tapGuard.js';
 import { useSelectedEngine } from './hooks/useSelectedEngine';
 import { useVisibility, usePageWakeup } from './hooks/useVisibility';
 import { AuthOverlay } from './components/AuthOverlay';
@@ -233,6 +234,7 @@ const App = () => {
   const [guideBookSection, setGuideBookSection] = useState(null);
 
   useEffect(() => {
+    installGlobalTapGuard();
     const toggleShortcuts = () => setShowShortcuts(prev => !prev);
     const openGuideBook = (e) => {
       const nextSection = e?.detail?.sectionId || null;

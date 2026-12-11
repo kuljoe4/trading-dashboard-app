@@ -7,6 +7,7 @@ import { formatDuration, calculateProximity } from '../lib/formatters'
 import { useNow } from '../hooks/useNow'
 import { analyzeTradeDiagnostics } from '../utils/tradeDiagnostics'
 import { computeConditionMeter, buildRunwayRTicks } from '../utils/candidateConditions'
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 
 import { useTradingStore } from '../store/trading'
 
@@ -14,10 +15,19 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
   const strategyGateStates = useTradingStore(state => state.strategyGateStates || {})
   const now = useNow()
 
+  const handleCardClick = React.useCallback((e) => {
+    if (shouldIgnoreTapClick(e)) {
+      e?.preventDefault?.()
+      e?.stopPropagation?.()
+      return
+    }
+    onClick?.(e)
+  }, [onClick])
+
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
-      onClick()
+      onClick?.()
     }
   }
 
@@ -396,12 +406,12 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
         boxShadow: "0 0 12px rgba(91, 111, 255, 0.1)"
       }}
       transition={{ type: "spring", stiffness: 500, damping: 35 }}
-      onClick={onClick}
+      onClick={handleCardClick}
       onKeyDown={handleKeyDown}
       onMouseEnter={onMouseEnter}
       role="button"
       tabIndex={0}
-      className="bg-surface border border-border/80 rounded-xl p-2.5 sm:p-3 flex flex-col justify-between w-full min-h-[152px] h-full shadow-md shadow-black/20 cursor-pointer hover:border-accent/40 transition-all focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden select-none shrink-0"
+      className="bg-surface border border-border/80 rounded-xl p-2.5 sm:p-3 flex flex-col justify-between w-full min-h-[152px] h-full shadow-md shadow-black/20 cursor-pointer touch-manipulation hover:border-accent/40 transition-all focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden select-none shrink-0"
       aria-label={ariaText}
     >
 

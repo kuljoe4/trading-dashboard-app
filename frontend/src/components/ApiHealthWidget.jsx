@@ -6,6 +6,7 @@ import {
   Activity, Zap, ShieldAlert, AlertTriangle, ShieldCheck, RefreshCw, Clock, Globe, Cpu, Radio, ShieldX, ChevronDown
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js';
 
 // Compact Signal Strength Bars for Latency
 const SignalBars = memo(({ latency }) => {
@@ -154,11 +155,18 @@ export const ApiHealthWidget = ({ className, compact = false, defaultExpanded = 
       <div 
         role="button"
         tabIndex={0}
-        onClick={() => setExpanded(!expanded)}
+        onClick={(e) => {
+          if (shouldIgnoreTapClick(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          setExpanded(!expanded);
+        }}
         onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setExpanded(!expanded))}
         aria-expanded={expanded}
         aria-controls="api-health-widget-content"
-        className="flex items-center justify-between gap-2 cursor-pointer select-none group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-xl"
+        className="flex items-center justify-between gap-2 cursor-pointer select-none touch-manipulation group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-xl"
       >
         {/* Left Side: Icon & Title */}
         <div className="flex items-center gap-2 min-w-0 shrink-0">

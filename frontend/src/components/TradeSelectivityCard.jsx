@@ -7,6 +7,7 @@ import {
   MIN_STRATEGY_SELECTIVITY_TRADES,
   SELECTIVITY_TARGETS,
 } from '../utils/tradeSelectivity';
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js';
 
 const STATUS_META = {
   TIGHTEN_FREQUENCY: {
@@ -521,13 +522,16 @@ export const TradeSelectivityCard = React.memo(function TradeSelectivityCard({
                       key={sc.id}
                       type="button"
                       disabled={!selectable}
-                      onClick={() => selectable && setSelectedScenarioId(sc.id)}
+                      onClick={(e) => {
+                        if (shouldIgnoreTapClick(e)) return;
+                        if (selectable) setSelectedScenarioId(sc.id);
+                      }}
                       className={cn(
-                        'w-full text-left rounded-xl border p-3 min-h-[44px] font-mono tabular-nums transition-colors min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                        'w-full text-left rounded-xl border p-3 min-h-[44px] font-mono tabular-nums transition-colors min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent touch-manipulation',
                         isSelected
                           ? 'border-accent/60 bg-accent/8'
                           : 'border-border/60 bg-background/20',
-                        selectable ? 'cursor-pointer active:bg-white/[0.04]' : 'opacity-60 cursor-default'
+                        selectable ? 'cursor-pointer sm:active:bg-white/[0.04]' : 'opacity-60 cursor-default'
                       )}
                     >
                       <div className="flex items-center justify-between gap-2 min-w-0">
@@ -599,9 +603,12 @@ export const TradeSelectivityCard = React.memo(function TradeSelectivityCard({
                       return (
                         <tr
                           key={sc.id}
-                          onClick={() => sc.skippedCount > 0 && setSelectedScenarioId(sc.id)}
+                          onClick={(e) => {
+                            if (shouldIgnoreTapClick(e)) return;
+                            if (sc.skippedCount > 0) setSelectedScenarioId(sc.id);
+                          }}
                           className={cn(
-                            'transition-colors',
+                            'transition-colors touch-manipulation',
                             sc.skippedCount > 0 ? 'cursor-pointer hover:bg-white/[0.03]' : 'opacity-60',
                             isSelected && 'bg-accent/8'
                           )}

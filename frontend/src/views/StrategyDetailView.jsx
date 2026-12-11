@@ -33,6 +33,7 @@ import { ChartPanelSkeleton, CalendarGridSkeleton, ModalDrawerSkeleton } from '.
 import { calculateOpportunityProximity } from '../lib/formatters'
 import { calculatePerformanceMetrics } from '../lib/analytics'
 import { ScannerPreview } from '../components/ScannerPreview'
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import {
   Activity, BarChart3, Zap, Pause, Play, Edit3, Loader2, Calendar as CalendarIcon,
   ChevronDown, Turtle, Flame, RefreshCw, Clock, Radio, Search,
@@ -2947,14 +2948,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                               key={c.focusKey || c.symbol}
                               type="button"
                               title={c.title}
-                              onClick={() => {
+                              onClick={(e) => {
+                                if (shouldIgnoreTapClick(e)) return;
                                 setSelectedFocusSymbol(c.focusKey || c.symbol);
                                 setRotationMode('pinned');
                                 setLastRotationReason(`Pinned on ${c.symbol.replace('USDT', '')} · Auto-rotation paused`);
                                 scrollToInspectLive();
                               }}
                               className={cn(
-                                "min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-lg sm:rounded-md text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 border shrink-0",
+                                "min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-lg sm:rounded-md text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 border shrink-0 touch-manipulation",
                                 isSelected
                                   ? "bg-accent/15 border-accent/50 text-accent font-semibold"
                                   : "bg-background/40 border-border/40 text-text/80 hover:border-border hover:text-text"
@@ -2993,12 +2995,13 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                               key={c.focusKey}
                               type="button"
                               title={c.title}
-                              onClick={() => {
+                              onClick={(e) => {
+                                if (shouldIgnoreTapClick(e)) return;
                                 setSelectedFocusSymbol(c.focusKey);
                                 scrollToInspectLive();
                               }}
                               className={cn(
-                                "min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-lg sm:rounded-md text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 border shrink-0",
+                                "min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-lg sm:rounded-md text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 border shrink-0 touch-manipulation",
                                 isSelected
                                   ? (c.status === 'open'
                                       ? "bg-green/15 border-green/50 text-green font-semibold"
@@ -3524,8 +3527,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           <div className="bg-surface/30 border border-border/50 rounded-2xl overflow-hidden">
             <button
               type="button"
-              onClick={() => setShowScannerPreview(!showScannerPreview)}
-              className="w-full px-3 py-3 sm:px-4 min-h-[44px] flex items-center justify-between hover:bg-surface/50 transition-colors text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none gap-2"
+              onClick={(e) => {
+                if (shouldIgnoreTapClick(e)) return;
+                setShowScannerPreview(!showScannerPreview);
+              }}
+              className="w-full px-3 py-3 sm:px-4 min-h-[44px] flex items-center justify-between hover:bg-surface/50 transition-colors text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none gap-2 touch-manipulation"
               aria-expanded={showScannerPreview}
             >
               <div className="flex items-center gap-2 text-xs font-mono min-w-0">

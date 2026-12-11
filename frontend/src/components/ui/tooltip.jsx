@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useMemo } from 'react'
 import * as TooltipPrimitive from "@radix-ui/react-tooltip"
 import { cn } from "./utils"
+import { shouldIgnoreTapClick } from "../../utils/tapGuard.js"
 
 const TooltipContext = createContext({
   activeTooltipId: null,
@@ -12,7 +13,7 @@ export const useTooltipContext = () => useContext(TooltipContext)
 export const TooltipProvider = ({ children, ...props }) => {
   const [activeTooltipId, setActiveTooltipId] = useState(null)
 
-  // Clear tooltip on navigation or when Escape is pressed
+  // Clear tooltip on navigation, scrolling, or when Escape is pressed
   React.useEffect(() => {
     const handleEvents = () => setActiveTooltipId(null);
     const handleKeydown = (e) => {
@@ -21,9 +22,11 @@ export const TooltipProvider = ({ children, ...props }) => {
 
     window.addEventListener('hashchange', handleEvents);
     window.addEventListener('keydown', handleKeydown);
+    window.addEventListener('scroll', handleEvents, { capture: true, passive: true });
     return () => {
       window.removeEventListener('hashchange', handleEvents);
       window.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener('scroll', handleEvents, { capture: true, passive: true });
     };
   }, []);
 
@@ -85,6 +88,11 @@ export const Tooltip = ({ children, content, side = "top", align = "center", cla
       <TooltipPrimitive.Trigger
         asChild
         onClick={(e) => {
+          if (shouldIgnoreTapClick(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
           // On mobile/touch devices, toggle on click/tap
           if (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(max-width: 768px)').matches) {
             // Do not hijack clicks on interactive elements (e.g. buttons, links, inputs)

@@ -13,6 +13,7 @@ import { SkeletonBlock, BacktestResultsSkeleton } from './ui/Skeletons'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { formatSignalLabel } from '../utils/strategyDiagnostics.js'
 import { extractHtfEmaCross, formatHtfCrossCompact } from '../utils/htfEmaCross'
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, Search,
@@ -1585,7 +1586,14 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         key={trade.id}
                         role="button"
                         tabIndex={0}
-                        onClick={() => setSelectedTradeForChart(isSelected ? null : trade)}
+                        onClick={(e) => {
+                          if (shouldIgnoreTapClick(e)) {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            return
+                          }
+                          setSelectedTradeForChart(isSelected ? null : trade)
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault()
@@ -1593,10 +1601,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                           }
                         }}
                         className={cn(
-                          'rounded-xl border p-3 flex flex-col gap-1.5 transition-colors cursor-pointer min-w-0',
+                          'rounded-xl border p-3 flex flex-col gap-1.5 transition-colors cursor-pointer touch-manipulation min-w-0',
                           isSelected
                             ? 'bg-accent/10 border-accent/45'
-                            : 'bg-background/45 border-border/50 active:bg-background/70'
+                            : 'bg-background/45 border-border/50 sm:active:bg-background/70'
                         )}
                       >
                         <div className="flex items-center justify-between gap-2 min-w-0">
@@ -1676,7 +1684,14 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               'hover:bg-background/50 transition-colors cursor-pointer group',
                               isSelected && 'bg-accent/10'
                             )}
-                            onClick={() => setSelectedTradeForChart(trade)}
+                            onClick={(e) => {
+                              if (shouldIgnoreTapClick(e)) {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                return
+                              }
+                              setSelectedTradeForChart(trade)
+                            }}
                           >
                             <td className="py-2.5 pr-3 font-bold text-text group-hover:text-accent transition-colors">
                               {trade.symbol}

@@ -9,6 +9,7 @@ import { calculatePerformanceMetrics } from '../lib/analytics'
 import { resolveAdaptivePeriodicLimit, isClosedValidTrade, computePeriodicBuckets, computePeriodBadges } from '../utils/periodicPerformance'
 import { formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating.js'
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 
 const formatTimeAgo = (ts) => {
   if (!ts) return 'ago';
@@ -246,11 +247,18 @@ const MonthlyRevenueChart = React.memo(({
       <div
         role="button"
         tabIndex={0}
-        onClick={() => setIsChartExpanded(!isChartExpanded)}
+        onClick={(e) => {
+          if (shouldIgnoreTapClick(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          setIsChartExpanded(!isChartExpanded);
+        }}
         onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setIsChartExpanded(!isChartExpanded))}
         aria-expanded={isChartExpanded}
         aria-controls="periodic-chart-content"
-        className="flex items-center justify-between gap-2.5 sm:gap-4 cursor-pointer select-none group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-xl"
+        className="flex items-center justify-between gap-2.5 sm:gap-4 cursor-pointer select-none touch-manipulation group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-xl"
       >
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
           <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0">
@@ -519,7 +527,14 @@ const MonthlyRevenueChart = React.memo(({
                   )}
                   onMouseEnter={() => setHoveredIndex(idx)}
                   onMouseLeave={() => setHoveredIndex(null)}
-                  onClick={() => setSelectedIndex(prev => prev === idx ? null : idx)}
+                  onClick={(e) => {
+                    if (shouldIgnoreTapClick(e)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      return;
+                    }
+                    setSelectedIndex(prev => prev === idx ? null : idx);
+                  }}
                   tabIndex={0}
                   role="region"
                   aria-label={`${b.label} (${b.subLabel}): ${fmtUSD(b.pnl)} (${barPct >= 0 ? '+' : ''}${barPct.toFixed(2)}%), ${b.tradesCount} trades, win rate ${winRate}%`}
@@ -634,16 +649,29 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
   const sessionReturnPct = startingBalance > 0 ? (s.totalPnl / startingBalance) * 100 : 0;
 
   const handleCardClick = React.useCallback((e) => {
+    if (shouldIgnoreTapClick(e)) {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      return;
+    }
     onClick(s.strategy_label);
   }, [onClick, s.strategy_label]);
 
   const handleEditClick = React.useCallback((e) => {
     e.stopPropagation();
+    if (shouldIgnoreTapClick(e)) {
+      e.preventDefault();
+      return;
+    }
     onEdit(s.strategy_label);
   }, [onEdit, s.strategy_label]);
 
   const handlePauseClick = React.useCallback((e) => {
     e.stopPropagation();
+    if (shouldIgnoreTapClick(e)) {
+      e.preventDefault();
+      return;
+    }
     if (isPausing) return;
     onPause(s.strategy_label);
   }, [onPause, s.strategy_label, isPausing]);
@@ -702,7 +730,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
         tabIndex={0}
         data-testid="strategy-card-list"
         className={cn(
-          "bg-surface border border-border/45 rounded-2xl sm:rounded-xl px-3 py-2.5 sm:px-3 sm:py-2 flex items-center justify-between gap-2.5 w-full shadow-sm cursor-pointer hover:border-accent/40 hover:bg-white/[0.02] active:scale-[0.99] transition-[transform,background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden min-h-[58px] sm:min-h-[46px]",
+          "bg-surface border border-border/45 rounded-2xl sm:rounded-xl px-3 py-2.5 sm:px-3 sm:py-2 flex items-center justify-between gap-2.5 w-full shadow-sm cursor-pointer touch-manipulation hover:border-accent/40 hover:bg-white/[0.02] sm:active:scale-[0.99] transition-[transform,background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden min-h-[58px] sm:min-h-[46px]",
           className
         )}
         aria-label={`View details for ${s.strategy_label} strategy, active P&L ${fmtUSD(s.activePnl)}, session return ${fmtUSD(s.totalPnl)}`}
@@ -813,7 +841,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
       tabIndex={0}
       data-testid="strategy-card"
       className={cn(
-        "bg-surface border border-border/45 rounded-2xl sm:rounded-xl flex flex-col w-full h-full shadow-sm cursor-pointer hover:border-accent/35 active:scale-[0.995] transition-[transform,background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden",
+        "bg-surface border border-border/45 rounded-2xl sm:rounded-xl flex flex-col w-full h-full shadow-sm cursor-pointer touch-manipulation hover:border-accent/35 sm:active:scale-[0.995] transition-[transform,background-color,border-color,box-shadow] duration-150 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden",
         isCompact ? "p-3 sm:p-2.5 gap-2.5 sm:gap-2" : "p-3.5 sm:p-3.5 gap-3 sm:gap-2.5",
         className
       )}
@@ -2813,11 +2841,18 @@ export function DashboardView({ initialStrategy }) {
             <div
               role="button"
               tabIndex={0}
-              onClick={() => setShowSessionLogs(!showSessionLogs)}
+              onClick={(e) => {
+                if (shouldIgnoreTapClick(e)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  return;
+                }
+                setShowSessionLogs(!showSessionLogs);
+              }}
               onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setShowSessionLogs(!showSessionLogs))}
               aria-expanded={showSessionLogs}
               aria-controls="dashboard-session-logs-panel"
-              className="flex items-center justify-between gap-2 cursor-pointer select-none group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
+              className="flex items-center justify-between gap-2 cursor-pointer select-none touch-manipulation group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <Activity size={14} className="text-accent shrink-0" />

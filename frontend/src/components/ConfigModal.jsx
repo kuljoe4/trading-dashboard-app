@@ -23,6 +23,7 @@ const EMPTY_OBJECT = Object.freeze({});
 import { isSignalLayer } from '../utils/signalIdentity.js'
 import { analyzeConfigPatch, isLikelyPartialConfigPatch } from '../utils/configPatch.js'
 import { resolveStrategyConfig } from '../utils/strategyConfig.js'
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import {
   buildActiveConfigPromotionUpdate,
   buildPromotedPresetPayload,
@@ -3223,8 +3224,13 @@ const PresetItem = React.memo(React.forwardRef(({
     >
       {/* Card Primary Surface — Compact Vertical Rhythm */}
       <div
-        className="flex flex-col gap-1 p-2 sm:p-2.5 cursor-pointer"
+        className="flex flex-col gap-1 p-2 sm:p-2.5 cursor-pointer touch-manipulation"
         onClick={(e) => {
+          if (shouldIgnoreTapClick(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
           if (e.target.closest('button') || e.target.closest('input')) return;
           if (onToggleSelect && (isSelected || e.metaKey || e.ctrlKey)) {
             onToggleSelect(preset.name);

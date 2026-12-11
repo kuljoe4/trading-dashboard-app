@@ -32,6 +32,7 @@ import { buildPromotionEventPayload } from '../utils/promotionTimeline'
 import { computeStrategyConfigDiffs } from '../utils/configDiff'
 import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { formatDuration } from '../lib/formatters'
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import { lazyWithRetry } from '../lib/lazy'
 import { motion, AnimatePresence } from 'framer-motion'
 import { History as HistoryIcon, ArrowLeftRight, TrendingUp, TrendingDown, Clock, ShieldCheck, LayoutDashboard, Settings as SettingsIcon, ChevronRight, ChevronDown, ChevronUp, Zap, BarChart3, LineChart, Target, Trash2, Search, XCircle, Info, AlertTriangle, Layers, Eye, EyeOff, Copy, CheckCircle2, X, Loader2, SlidersHorizontal, RotateCcw } from 'lucide-react'
@@ -423,7 +424,14 @@ const TradeItem = React.memo(({ trade, session = {}, showStrategy = true, onInsp
       role={onInspectTrade ? "button" : undefined}
       tabIndex={onInspectTrade ? 0 : undefined}
       aria-label={onInspectTrade ? `Inspect trade details for ${trade.symbol} ${trade.direction}` : undefined}
-      onClick={() => onInspectTrade?.(trade)}
+      onClick={(e) => {
+        if (shouldIgnoreTapClick(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onInspectTrade?.(trade);
+      }}
       onKeyDown={(e) => {
         if (!onInspectTrade) return;
         if (e.key === 'Enter' || e.key === ' ') {
@@ -433,7 +441,7 @@ const TradeItem = React.memo(({ trade, session = {}, showStrategy = true, onInsp
       }}
       className={cn(
         "flex gap-3 sm:gap-4 p-3 sm:p-4 bg-surface border border-border/40 rounded-xl hover:border-accent/30 hover:bg-white/[0.02] transition-colors group/trade shadow-sm relative overflow-hidden",
-        onInspectTrade && "cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+        onInspectTrade && "cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
       )}
     >
       {/* Visual left outcome strip */}
@@ -936,7 +944,14 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
         tabIndex={0}
         aria-expanded={isExpanded}
         aria-label={isExpanded ? 'Collapse predictive RR target calculator' : 'Expand predictive RR target calculator'}
-        onClick={() => setIsExpanded(prev => !prev)}
+        onClick={(e) => {
+          if (shouldIgnoreTapClick(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          setIsExpanded(prev => !prev);
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -1287,14 +1302,19 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
   const [sessionFilterQuery, setSessionFilterQuery] = useState('');
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
 
-  const handleToggleClick = React.useCallback(() => {
+  const handleToggleClick = React.useCallback((e) => {
+    if (shouldIgnoreTapClick(e)) {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      return;
+    }
     if (onToggle) onToggle(session.id);
   }, [onToggle, session.id]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      handleToggleClick();
+      if (onToggle) onToggle(session.id);
     }
   }
 
@@ -2083,8 +2103,15 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                           <button
                             key={t.id || `session-win-${idx}`}
                             type="button"
-                            onClick={() => onInspectTrade?.(t)}
-                            className="w-full min-h-[52px] text-left p-2.5 bg-surface/60 hover:bg-surface/80 border border-green/20 hover:border-green/40 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                            onClick={(e) => {
+                              if (shouldIgnoreTapClick(e)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                return;
+                              }
+                              onInspectTrade?.(t);
+                            }}
+                            className="w-full min-h-[52px] text-left p-2.5 bg-surface/60 hover:bg-surface/80 border border-green/20 hover:border-green/40 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="w-5 h-5 rounded-full bg-green/10 text-green text-[9px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
@@ -2115,8 +2142,15 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                           <button
                             key={t.id || `session-loss-${idx}`}
                             type="button"
-                            onClick={() => onInspectTrade?.(t)}
-                            className="w-full min-h-[52px] text-left p-2.5 bg-surface/60 hover:bg-surface/80 border border-red/20 hover:border-red/40 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                            onClick={(e) => {
+                              if (shouldIgnoreTapClick(e)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                return;
+                              }
+                              onInspectTrade?.(t);
+                            }}
+                            className="w-full min-h-[52px] text-left p-2.5 bg-surface/60 hover:bg-surface/80 border border-red/20 hover:border-red/40 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="w-5 h-5 rounded-full bg-red/10 text-red text-[9px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
@@ -2658,7 +2692,12 @@ export const HistoryView = () => {
     });
   }, []);
 
-  const handleToggleAnalytics = () => {
+  const handleToggleAnalytics = (e) => {
+    if (shouldIgnoreTapClick(e)) {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      return;
+    }
     setAnalyticsExpanded(prev => {
       const next = !prev;
       localStorage.setItem('history_analytics_expanded', String(next));
@@ -3918,10 +3957,17 @@ export const HistoryView = () => {
                             key={t.id || `win-${idx}`}
                             role="button"
                             tabIndex={0}
-                            onClick={() => handleInspectTrade(t)}
+                            onClick={(e) => {
+                              if (shouldIgnoreTapClick(e)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                return;
+                              }
+                              handleInspectTrade(t);
+                            }}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleInspectTrade(t); } }}
                             aria-label={`Inspect winning trade ${t.symbol}`}
-                            className="min-h-[56px] p-3 bg-surface/50 border border-green/20 rounded-xl flex items-center justify-between gap-2.5 sm:gap-3 hover:border-green/40 hover:bg-surface/70 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                            className="min-h-[56px] p-3 bg-surface/50 border border-green/20 rounded-xl flex items-center justify-between gap-2.5 sm:gap-3 hover:border-green/40 hover:bg-surface/70 transition-colors cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="w-5 h-5 rounded-full bg-green/10 text-green text-[9.5px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
@@ -3957,10 +4003,17 @@ export const HistoryView = () => {
                             key={t.id || `loss-${idx}`}
                             role="button"
                             tabIndex={0}
-                            onClick={() => handleInspectTrade(t)}
+                            onClick={(e) => {
+                              if (shouldIgnoreTapClick(e)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                return;
+                              }
+                              handleInspectTrade(t);
+                            }}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleInspectTrade(t); } }}
                             aria-label={`Inspect losing trade ${t.symbol}`}
-                            className="min-h-[56px] p-3 bg-surface/50 border border-red/20 rounded-xl flex items-center justify-between gap-2.5 sm:gap-3 hover:border-red/40 hover:bg-surface/70 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                            className="min-h-[56px] p-3 bg-surface/50 border border-red/20 rounded-xl flex items-center justify-between gap-2.5 sm:gap-3 hover:border-red/40 hover:bg-surface/70 transition-colors cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="w-5 h-5 rounded-full bg-red/10 text-red text-[9.5px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
@@ -4385,7 +4438,14 @@ export const HistoryView = () => {
                         tabIndex={0}
                         aria-expanded={orphansExpanded}
                         aria-controls="orphans-list"
-                        onClick={() => setOrphansExpanded(!orphansExpanded)}
+                        onClick={(e) => {
+                          if (shouldIgnoreTapClick(e)) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            return;
+                          }
+                          setOrphansExpanded(!orphansExpanded);
+                        }}
                         onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setOrphansExpanded(!orphansExpanded))}
                         className="p-5 flex items-center justify-between cursor-pointer hover:bg-surface/50 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset group"
                       >

@@ -7,6 +7,7 @@ import { cn, CopyButton, Tooltip, VisuallyHidden } from './ui/primitives'
 import { SmoothCollapse } from './ui/SmoothMotion'
 import { InlineSearchBar, InlineSearchTrigger } from './InlineExpandableSearch'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating'
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 
 // BOLT OPTIMIZATION: Module-level pre-compiled regexes replace linear .some() array lookups & string transformations per word in log rendering
 const REGEX_POSITIVE = /BUY|PROFIT|TP|HIT|SUCCESS|STARTED|ENTER/i;
@@ -192,7 +193,12 @@ const LogEntry = React.memo(({ log }) => {
         <div
           role="button"
           tabIndex={0}
-          onClick={() => {
+          onClick={(e) => {
+            if (shouldIgnoreTapClick(e)) {
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
             if (shouldTruncate) {
               setIsExpanded(!isExpanded);
             } else {
@@ -200,7 +206,7 @@ const LogEntry = React.memo(({ log }) => {
             }
           }}
           onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (shouldTruncate ? setIsExpanded(!isExpanded) : setIsOpen(true))}
-          className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none rounded-sm w-full text-left"
+          className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5 cursor-pointer touch-manipulation outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none rounded-sm w-full text-left"
           aria-label={shouldTruncate ? (isExpanded ? "Collapse log message" : "Expand log message") : "View log details"}
           aria-expanded={shouldTruncate ? isExpanded : undefined}
         >

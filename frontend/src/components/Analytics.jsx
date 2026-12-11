@@ -8,6 +8,7 @@ import { cn, Tooltip } from '../components/ui/primitives';
 import { MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion';
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, ZoomOut, RotateCcw, Flame, TrendingUp, TrendingDown, History, SlidersHorizontal, CandlestickChart, Loader2 } from 'lucide-react';
 import { mapPromotionEventsToEquityCurve, clusterEquityCurveMarkers } from '../utils/promotionTimeline';
+import { shouldIgnoreTapClick } from '../utils/tapGuard.js';
 import { lazyWithRetry } from '../lib/lazy';
 
 const LazyTradeCandlestickChart = lazyWithRetry(() => import('./TradeCandlestickChart'));
@@ -1051,18 +1052,19 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                     <button
                       type="button"
                       tabIndex={0}
-                      onClick={() => {
+                      onClick={(e) => {
+                        if (shouldIgnoreTapClick(e)) return;
                         if (hasTrades) {
                           setSelectedDayDetail({ dateKey: key, dayNum, ...stats });
                         }
                       }}
                       aria-label={tooltipContent}
                       className={cn(
-                        "min-h-[54px] sm:min-h-[72px] p-1 sm:p-2 rounded-xl border flex flex-col justify-between transition-[transform,background-color,border-color] duration-150 ease-[var(--ease-out-expo)] relative group cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none overflow-hidden text-left w-full",
+                        "min-h-[54px] sm:min-h-[72px] p-1 sm:p-2 rounded-xl border flex flex-col justify-between transition-[transform,background-color,border-color] duration-150 ease-[var(--ease-out-expo)] relative group cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none overflow-hidden text-left w-full touch-manipulation",
                         hasTrades
                           ? isProfitable
-                            ? "bg-green/10 border-green/30 hover:border-green/60 hover:scale-[1.02] active:scale-95"
-                            : "bg-red/10 border-red/30 hover:border-red/60 hover:scale-[1.02] active:scale-95"
+                            ? "bg-green/10 border-green/30 hover:border-green/60 hover:scale-[1.02] sm:active:scale-95"
+                            : "bg-red/10 border-red/30 hover:border-red/60 hover:scale-[1.02] sm:active:scale-95"
                           : "bg-surface/20 border-border/20 hover:border-border/40"
                       )}
                     >
@@ -1114,8 +1116,11 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                     <button
                       key={day.key}
                       type="button"
-                      onClick={() => setSelectedDayDetail({ dateKey: day.key, ...day })}
-                      className="w-full min-h-[60px] text-left p-3 rounded-xl bg-surface/40 hover:bg-surface border border-border/30 hover:border-accent/40 transition-[background-color,border-color] duration-150 flex items-center justify-between gap-3 group focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+                      onClick={(e) => {
+                        if (shouldIgnoreTapClick(e)) return;
+                        setSelectedDayDetail({ dateKey: day.key, ...day });
+                      }}
+                      className="w-full min-h-[60px] text-left p-3 rounded-xl bg-surface/40 hover:bg-surface border border-border/30 hover:border-accent/40 transition-[background-color,border-color] duration-150 flex items-center justify-between gap-3 group focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer touch-manipulation"
                       aria-label={`${day.key}: ${fmtUSD(day.pnl)}, ${day.wins} Wins, ${day.losses} Losses (${winRate}% Win Rate). Tap for full trade details.`}
                     >
                       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
@@ -2898,6 +2903,7 @@ export const StrategyPerformanceOverlayChart = ({
                   className="cursor-pointer group/marker"
                   onClick={(e) => {
                     e.stopPropagation();
+                    if (shouldIgnoreTapClick(e)) return;
                     setActiveConfigDiff(isSelected ? null : cc);
                   }}
                   tabIndex={0}
@@ -2937,12 +2943,13 @@ export const StrategyPerformanceOverlayChart = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (shouldIgnoreTapClick(e)) return;
                       setActiveConfigDiff(isSelected ? null : cc);
                     }}
                     title={`${cc.label || 'Config change'} (${new Date(cc.ts).toLocaleDateString()})`}
                     aria-label={`Inspect config change ${cc.label || ''}`}
                     className={cn(
-                      "pointer-events-auto absolute top-0 -translate-x-1/2 w-3.5 h-3.5 rotate-45 rounded-[2px] border transition-transform cursor-pointer focus-visible:ring-2 focus-visible:ring-accent",
+                      "pointer-events-auto absolute top-0 -translate-x-1/2 w-3.5 h-3.5 rotate-45 rounded-[2px] border transition-transform cursor-pointer focus-visible:ring-2 focus-visible:ring-accent touch-manipulation",
                       isSelected
                         ? "bg-amber border-amber scale-110 shadow-md"
                         : "bg-background/95 border-amber/85 hover:bg-amber/30 hover:scale-110"

@@ -53,8 +53,9 @@ describe('Candidate Classification, Skip Reasons, PnL Integrity & Pipeline Motio
       'StrategyDetailView must separate live candidate watchlist chips from open and closed entry snapshots'
     );
     assert.ok(
-      detailSource.includes("inspectScope === 'snapshots'") && detailSource.includes('Entry Snapshots:'),
-      'Trade snapshots must render in their own separated Snapshots filter view with Entry Snapshots row'
+      /inspectScope === 'live' \? \([\s\S]*?\) : \([\s\S]*?visibleSnapshotChips\.map/.test(detailSource)
+        && detailSource.includes('aria-label="Filter snapshots by trade status"'),
+      'Trade snapshots must render separately from live candidates with their own status filters'
     );
     assert.ok(
       detailSource.includes('Recent Skips:') && detailSource.includes('recentSkipItems'),

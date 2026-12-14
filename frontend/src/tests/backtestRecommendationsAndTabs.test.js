@@ -59,10 +59,15 @@ test('BacktestPanel safely handles undefined results.trades without throwing Typ
     : path.resolve('frontend/src/components/BacktestPanel.jsx');
   const code = fs.readFileSync(backtestPanelPath, 'utf-8');
 
-  // Verify that results.trades is safely accessed with optional chaining or array fallback
-  assert.ok(
-    code.includes('results.trades?.length'),
-    'BacktestPanel must use optional chaining on results.trades?.length to prevent TypeError when trades is undefined'
+  assert.match(
+    code,
+    /Array\.isArray\(results\?\.trades\)\s*\?\s*results\.trades\s*:\s*\[\]/,
+    'The trade list must normalize a missing trades array to an empty list'
+  );
+  assert.match(
+    code,
+    /Array\.isArray\(results\.trades\)\s*&&\s*results\.trades\.length\s*>=\s*2/,
+    'The optional risk chart must check for an array before reading its length'
   );
   assert.ok(
     !code.includes('All ({results.trades.length})'),

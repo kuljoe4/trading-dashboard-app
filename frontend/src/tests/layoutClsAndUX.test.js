@@ -140,7 +140,7 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
     );
 
     assert.ok(
-      configModalSource.includes('pb-2 sm:pb-3 overscroll-contain') &&
+      /ref=\{scrollBodyRef\}[\s\S]{0,350}overflow-y-auto[\s\S]{0,300}overscroll-contain[\s\S]{0,300}pb-2 sm:pb-3/.test(configModalSource) &&
       !configModalSource.includes('pb-24 md:pb-24'),
       'ConfigModal scroll container must eliminate wasted pb-24 bottom dead space'
     );
@@ -201,14 +201,14 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
     );
 
     assert.ok(
-      tradesViewSource.includes('max-w-[1160px] mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6') &&
+      /max-w-\[1160px\][^\n"]*\bmx-auto px-2\.5 pt-2\.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6/.test(tradesViewSource) &&
       tradesViewSource.includes('hideMetricsNumbers') &&
       tradesViewSource.includes('mobileOneRow'),
       'TradesView must use unified mobile-first container padding, mobileOneRow, and hideMetricsNumbers'
     );
 
     assert.ok(
-      historyViewSource.includes('max-w-[1160px] mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6') &&
+      /max-w-\[1160px\][^\n"]*\bmx-auto px-2\.5 pt-2\.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6/.test(historyViewSource) &&
       !historyViewSource.includes('hover:translate-x-1'),
       'HistoryView must use unified mobile-first container padding and eliminate horizontal hover translate layout shifts on TradeItem'
     );

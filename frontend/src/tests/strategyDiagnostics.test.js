@@ -319,7 +319,9 @@ describe('Strategy Diagnostics & UX Clarity', () => {
     assert.ok(src.includes('sm:max-h-[540px] sm:overflow-y-auto'), 'Decision Log nested scroll must apply only at sm+ breakpoints');
     assert.ok(src.includes('handleCopyLogScope'), 'Must expose bulk log copy handler in Decision Log');
     assert.ok(src.includes("id: 'visible'") && src.includes("id: 'filtered'") && src.includes("id: 'all'"), 'Must expose Visible, Filtered, and All log copy options');
-    assert.ok(src.includes('· Standby'), 'Must display honest Standby status for buffers when no candidate is focused');
+    assert.match(src, /statusMsg:\s*!hasCand\s*\? 'Standby'/,
+      'Buffer status must be Standby when no candidate is focused');
+    assert.match(src, /\{item\.statusMsg\}/, 'The buffer panel must display its computed status');
   });
 
   test('formatDecisionLogsForCopy serializes visible, filtered, and all decision logs cleanly', () => {

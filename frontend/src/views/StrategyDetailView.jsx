@@ -3138,6 +3138,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       type="button"
                       role="tab"
                       aria-selected={inspectScope === 'snapshots'}
+                      aria-label={`Trade snapshots (${allSnapshotChips.length})`}
                       onClick={() => handleSelectInspectScope('snapshots')}
                       className={cn(
                         "relative h-6 px-2 rounded-md text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
@@ -3977,7 +3978,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 ) : (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     {/* Outcome Segmented Filter */}
-                    <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 p-1 bg-background/60 border border-border/40 rounded-xl w-full sm:w-auto">
+                    <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 p-1 bg-background/60 border border-border/40 rounded-xl w-full sm:w-auto" role="group" aria-label="Decision outcome">
                       {[
                         { id: 'all', short: 'All', label: 'All', count: reasonOutcomeCounts.all },
                         { id: 'allowed', short: 'Allow', label: 'Allowed / Fired', count: reasonOutcomeCounts.allowed },
@@ -3987,12 +3988,13 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                         <button
                           key={tab.id}
                           type="button"
+                          aria-pressed={reasonsOutcome === tab.id}
                           onClick={() => {
                             setReasonsOutcome(tab.id);
                             setVisibleReasonsLimit(25);
                           }}
                           className={cn(
-                            "min-h-[36px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 min-w-0",
+                            "min-h-[40px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 min-w-0",
                             reasonsOutcome === tab.id
                               ? "bg-surface text-text border border-border/60 shadow-xs"
                               : "text-dim hover:text-text"

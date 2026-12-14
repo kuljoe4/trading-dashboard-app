@@ -151,7 +151,7 @@ test('ConfigModal collapses explanatory text into clickable InfoHelpButton / Col
   assert.match(configModalSource, /title="Auto-Adjust Max Open Trades \(Zero Risk\)"/);
   assert.match(configModalSource, /expandedHelpMap\.risk_min_notional/);
   assert.match(configModalSource, /expandedHelpMap\.risk_hardening/);
-  assert.match(configModalSource, /title="Enable Martingale"/);
+  assert.match(configModalSource, /<CollapsibleHelpTitle\s+title="Risk Sizing Mode"[\s\S]*?helpText="/);
   assert.match(configModalSource, /title="Reject Entry If SL Exceeds Max"/);
   assert.match(configModalSource, /title="Include Forming Candle in SL Lookback"/);
   assert.match(configModalSource, /expandedHelpMap\.risk_dynamic_trailing/);

@@ -15,11 +15,11 @@ test('HistoryView SessionGroup & Main Filter Toolbar use mobile-first grids and 
   // SessionGroup modernized filter panel
   assert.ok(src.includes('sessionFilterQuery'), 'SessionGroup supports inline filter search query for large sessions');
   assert.ok(
-    src.includes('grid grid-cols-3 sm:inline-flex sm:self-start items-center gap-1 p-1 rounded-xl'),
+    /grid grid-cols-3 sm:inline-flex[^"\n]*\bmin-w-0[^"\n]*">[\s\S]{0,1000}aria-label="Filter session by strategy"/.test(src),
     'SessionGroup Strategy | Symbol | Pairs switcher uses mobile-first 3-col grid'
   );
   assert.ok(
-    src.includes('min-h-[46px] px-3 py-2 rounded-xl border text-left'),
+    (src.match(/min-h-\[4[4-9]px\][^"\n]*\bborder text-left/g) || []).length >= 3,
     'SessionGroup filter option cards meet >=44px mobile touch height without horizontal-only clipping'
   );
   assert.ok(
@@ -42,14 +42,18 @@ test('App-wide filter bars enforce mobile-first touch sizing and zero blind hori
 
   const log = readSrc('components/DecisionLog.jsx');
   assert.ok(log.includes('grid grid-cols-5 sm:inline-flex'), 'DecisionLog Limit selector uses 5-col mobile grid');
-  assert.ok(log.includes('min-h-[42px] sm:min-h-[36px]'), 'DecisionLog search input meets mobile touch height');
+  const search = readSrc('components/InlineExpandableSearch.jsx');
+  assert.match(log, /<InlineSearchBar\s+size="md"[\s\S]*?ariaLabel="Search activity logs"/);
+  assert.match(search, /md:\s*\{[^}]*input: 'h-\[40px\] sm:h-9'/,
+    'DecisionLog uses the shared 40px mobile search input');
 
   const strategyDetail = readSrc('views/StrategyDetailView.jsx');
   assert.ok(
-    strategyDetail.includes('role="group"') && strategyDetail.includes('grid grid-cols-3 sm:inline-flex items-center gap-0.5 p-1'),
-    'StrategyDetailView snapshot sub-filter spans full width cleanly on mobile'
+    /role="group"\s+aria-label="Filter snapshots by trade status"[\s\S]{0,1100}aria-pressed=\{snapshotStatusFilter === opt.id\}/.test(strategyDetail),
+    'StrategyDetailView snapshot status filter remains a named group with pressed state'
   );
-  assert.ok(strategyDetail.includes('min-h-[40px] sm:min-h-[30px]'), 'StrategyDetailView decision outcome tabs meet mobile touch height');
+  assert.match(strategyDetail, /grid grid-cols-4 sm:inline-flex[^\n]*w-full sm:w-auto[\s\S]{0,1800}min-h-\[40px\] sm:min-h-\[30px\]/,
+    'All four decision outcomes fit a mobile grid with 40px targets');
 
   const catalog = readSrc('components/SymbolCatalogPicker.jsx');
   assert.ok(catalog.includes('grid grid-cols-2 sm:flex'), 'SymbolCatalogPicker category tabs use 2-col mobile grid');
@@ -58,8 +62,11 @@ test('App-wide filter bars enforce mobile-first touch sizing and zero blind hori
   const config = readSrc('components/ConfigModal.jsx');
   assert.ok(config.includes('grid grid-cols-3 xs:grid-cols-5 sm:flex'), 'ConfigModal preset filter strip wraps cleanly on mobile');
   assert.ok(config.includes('data-testid="presets-usage-filter"') && config.includes('grid grid-cols-4 sm:flex'), 'ConfigModal preset usage filter strip fits 4 tabs cleanly on mobile');
-  assert.ok(config.includes('min-h-[38px] sm:min-h-0 sm:h-8'), 'ConfigModal usage and mode filter tabs meet >=38px mobile touch height');
-  assert.ok(config.includes('min-h-[42px] sm:min-h-0 sm:h-9'), 'ConfigModal sticky preset search and action bar meets >=42px mobile touch height');
+  assert.match(config, /data-testid="presets-usage-filter"[\s\S]{0,1500}min-h-\[38px\] sm:min-h-0 sm:h-8/,
+    'ConfigModal segmented usage tabs retain 38px mobile targets');
+  assert.match(config, /<InlineSearchBar\s+size="sm"[\s\S]*?testId="presets-search-expanded-bar"/);
+  assert.match(search, /sm:\s*\{[^}]*input: 'h-\[36px\] sm:h-8'/,
+    'Preset search uses the shared compact toolbar input');
 
   const metrics = readSrc('components/SystemMetrics.jsx');
   assert.ok(metrics.includes('min-h-[32px] sm:min-h-[24px] px-2.5 py-1 rounded-lg text-[10px]'), 'SystemMetrics REST filter buttons upgrade away from 8px micro chips');

@@ -185,7 +185,8 @@ describe('Periodic Performance Consistency, Adaptive Limits & Scope Isolation', 
     assert.ok(src.includes('use adaptive trade history limit'.toLowerCase()) || src.includes('Use adaptive trade history limit'));
     assert.ok(src.includes('if (!expanded)'));
     assert.ok(src.includes('allSessionsLoaded'));
-    assert.ok(src.includes('grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-border/15 tabular-nums'));
+    assert.match(src, /grid grid-cols-2 sm:grid-cols-4[^\n]*border-t border-border\/15 tabular-nums[^\n]*\n[\s\S]{0,240}>Win Rate</,
+      'Session summary keeps a two-column mobile and four-column desktop metrics grid');
     assert.ok(src.includes('min-h-[38px]') || src.includes('min-h-[40px]'));
     assert.ok(!src.includes('border-l-[5px]'), 'Session cards should avoid heavy left accent stripe noise');
     assert.ok(src.includes('data-testid="history-session-limit-custom-input"'));

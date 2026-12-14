@@ -97,11 +97,13 @@ test('ConfigModal mounts SavePresetModal at root level outside section === prese
   );
 
   const presetsSectionIdx = configModalSource.indexOf("{section === 'presets' && (");
-  const stickyFooterIdx = configModalSource.indexOf('p-1.5 sm:p-2 border-t border-border bg-surface/95 backdrop-blur-md flex flex-col gap-1.5 sticky bottom-0');
+  const scrollBodyIdx = configModalSource.indexOf('ref={scrollBodyRef}');
+  const stickyFooterIdx = configModalSource.search(/className="[^"]*\bsticky bottom-0 shrink-0\b/);
   const savePresetModalMountIdx = configModalSource.indexOf('<SavePresetModal');
 
   assert.ok(presetsSectionIdx > 0, 'Presets section block should exist');
-  assert.ok(stickyFooterIdx > presetsSectionIdx, 'Sticky footer should come after scrollBodyRef');
+  assert.ok(scrollBodyIdx > 0 && presetsSectionIdx > scrollBodyIdx, 'Presets should be inside the main scroll area');
+  assert.ok(stickyFooterIdx > presetsSectionIdx, 'Sticky footer should come after the Presets block');
   assert.ok(
     savePresetModalMountIdx > stickyFooterIdx,
     'SavePresetModal must be mounted at ConfigModal root after scrollBodyRef and sticky footer (not trapped inside section === presets)'

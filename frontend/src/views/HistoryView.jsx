@@ -2088,7 +2088,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                               }}
                               aria-pressed={isSelected}
                               className={cn(
-                                "min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
+                                "min-h-[44px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
                                 isSelected
                                   ? "bg-accent/12 border-accent text-text"
                                   : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40"
@@ -2128,7 +2128,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                               }}
                               aria-pressed={isSelected}
                               className={cn(
-                                "min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
+                                "min-h-[44px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
                                 isSelected
                                   ? "bg-accent/12 border-accent text-text"
                                   : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40"
@@ -2166,7 +2166,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                               }}
                               aria-pressed={isSelected}
                               className={cn(
-                                "min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
+                                "min-h-[44px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
                                 isSelected
                                   ? "bg-accent/12 border-accent text-text"
                                   : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40"

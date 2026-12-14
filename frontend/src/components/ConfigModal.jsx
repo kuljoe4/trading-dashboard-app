@@ -7189,7 +7189,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 "px-3 sm:px-4 py-0.5 sm:py-1 border-t border-b items-center justify-between gap-2 text-xs relative z-30",
                 isDirty
                   ? "flex bg-amber-950/25 border-amber-500/30 text-amber-200"
-                  : "hidden sm:flex bg-surface border-border/60 text-text/90"
+                  : "flex bg-surface border-border/60 text-text/90"
               )}>
                 {/* Left: Dot/Status, Strategy Name (Full Width on Mobile), and Status Pill */}
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -7263,7 +7263,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   <button
                     type="button"
                     onClick={() => handleOpenSaveAsNew(null)}
-                    className="px-2 py-1 rounded-lg text-[11px] font-bold text-dim hover:text-accent border border-border/60 hover:border-accent/40 hover:bg-white/5 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
+                    className="min-h-8 sm:min-h-0 px-2 py-1 rounded-lg text-[11px] font-bold text-dim hover:text-accent border border-border/60 hover:border-accent/40 hover:bg-white/5 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
                     title="Save configuration as a new preset in library"
                   >
                     Save As
@@ -10190,7 +10190,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                         aria-pressed={presetUsageFilter === f.id}
                         onClick={() => setPresetUsageFilter(f.id)}
                         className={cn(
-                          "min-h-[34px] sm:min-h-0 sm:h-8 px-1 sm:px-2.5 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-0.5 sm:gap-1 cursor-pointer sm:flex-1",
+                          "min-h-[38px] sm:min-h-0 sm:h-8 px-1 sm:px-2.5 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-0.5 sm:gap-1 cursor-pointer sm:flex-1",
                           presetUsageFilter === f.id
                             ? f.id === 'active'
                               ? "bg-green/15 text-green border border-green/35"

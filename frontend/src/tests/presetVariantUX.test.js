@@ -74,12 +74,9 @@ test('Presets & Variant UX Verification', async (t) => {
   });
 
   await t.test('5. Preset section search and filter tabs are clear and responsive', () => {
-    // Search input is not hidden on sm/mobile
-    assert.doesNotMatch(configModalContent, /placeholder="Search presets"[\s\S]*?hidden sm:block/);
-    assert.match(configModalContent, /aria-label="Search presets by name or mode"/);
-
-    // Filter tabs are horizontally scrollable with no-scrollbar
-    assert.match(configModalContent, /overflow-x-auto no-scrollbar/);
+    assert.match(configModalContent, /<InlineSearchTrigger\s+size="sm"[\s\S]{0,550}ariaLabel="Search presets"/);
+    assert.match(configModalContent, /<InlineSearchBar\s+size="sm"[\s\S]{0,550}ariaLabel="Search presets by name or mode"/);
+    assert.match(configModalContent, /grid grid-cols-3 xs:grid-cols-5 sm:flex[^"]*overflow-x-auto no-scrollbar/);
     assert.match(configModalContent, /Variants/);
   });
 

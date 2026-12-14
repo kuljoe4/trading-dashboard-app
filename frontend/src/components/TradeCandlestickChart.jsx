@@ -23,6 +23,8 @@ import {
   resolveChartIntervalForStrategy,
   computeCandlestickIndicators,
   computeMACD,
+  computeEfficiencyRatioSeries,
+  computeNoiseBandSeries,
   detectMacdDivConvPattern,
   findNearestCandleIndex,
   buildTradeChartMarkers,
@@ -315,6 +317,9 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         msg: rawMergedConfig.macd_signal,
         mdm: rawMergedConfig.macd_div_mode,
         mdp: rawMergedConfig.macd_div_pivot_window,
+        erf: rawMergedConfig.er_filter_enabled,
+        erp: rawMergedConfig.er_filter_period,
+        ert: rawMergedConfig.er_filter_min_threshold,
       });
     } catch {
       return '';
@@ -328,14 +333,21 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [indicatorConfigSignature]);
 
-  const strategyUsesDivConv = useMemo(() => {
+  const { strategyUsesDivConv, strategyUsesNoiseBand, strategyUsesEr } = useMemo(() => {
     const allSigs = [
       ...(Array.isArray(effectiveConfig.active_signals) ? effectiveConfig.active_signals : []),
       ...(Array.isArray(effectiveConfig.entry_signals) ? effectiveConfig.entry_signals : []),
       ...(Array.isArray(effectiveConfig.exit_signals) ? effectiveConfig.exit_signals : []),
       ...(Array.isArray(effectiveConfig.enabled_signals) ? effectiveConfig.enabled_signals : []),
+      ...(Array.isArray(effectiveConfig.required_signals) ? effectiveConfig.required_signals : []),
     ];
-    return allSigs.some((s) => /macd_(divergence|convergence)/i.test(String(s || '')));
+    return {
+      strategyUsesDivConv: allSigs.some((s) => /macd_(divergence|convergence)/i.test(String(s || ''))),
+      strategyUsesNoiseBand: allSigs.some((s) => /^noise_band(_\d+)?$/i.test(String(s || ''))),
+      strategyUsesEr:
+        Boolean(effectiveConfig.er_filter_enabled) ||
+        allSigs.some((s) => /^(efficiency_ratio|er_filter)(_\d+)?$/i.test(String(s || ''))),
+    };
   }, [effectiveConfig]);
 
   const strategyDefaultInterval = useMemo(
@@ -370,11 +382,16 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   const [showDivConv, setShowDivConv] = useState(
     () => Boolean(macdPattern || showDivConvDefault || strategyUsesDivConv)
   );
+  const [noiseBandOverride, setNoiseBandOverride] = useState(null);
+  const [erPaneOverride, setErPaneOverride] = useState(null);
+
+  const showNoiseBand = noiseBandOverride !== null ? noiseBandOverride : strategyUsesNoiseBand;
 
   // Auto-enable Div/Conv overlay whenever user drills in from a ranked MACD Div/Conv symbol
   useEffect(() => {
     if (macdPattern) {
       setShowDivConv(true);
+      setErPaneOverride(false);
       setShowOscillator(true);
       if (macdPattern.interval && INTERVAL_MS[macdPattern.interval]) {
         setIntervalState(macdPattern.interval);
@@ -636,97 +653,165 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     [candles, effectiveConfig]
   );
 
-  // On-demand MACD sub-pane + Divergence/Convergence pattern (ZERO cost when showDivConv is false!)
+  const showErPane =
+    erPaneOverride !== null
+      ? erPaneOverride
+      : Boolean(!showDivConv && baseIndicators.oscillator?.type === 'efficiency_ratio');
+
+  // On-demand Noise Band overlay, ER sub-pane, and MACD Div/Conv pattern (ZERO cost when off!)
   const { indicators, activeDivConvPattern } = useMemo(() => {
-    if (!showDivConv || candles.length < 28) {
-      return { indicators: baseIndicators, activeDivConvPattern: null };
+    const sp = effectiveConfig?.signal_params || {};
+
+    // 1. Resolve overlays (auto-include or on-demand Noise Band)
+    let overlays = baseIndicators.overlays;
+    const hasBaseNoiseBand = overlays.some((ov) => ov.type === 'noise_band');
+    if (showNoiseBand && !hasBaseNoiseBand && candles.length >= 6) {
+      const lookback = Math.max(3, Math.min(100, Math.floor(Number(sp.noise_band_lookback ?? 14) || 14)));
+      const multiplier = Math.max(0.2, Math.min(5.0, Number(sp.noise_band_multiplier ?? 1.0) || 1.0));
+      const anchor = String(sp.noise_band_anchor || 'day_open');
+      const volMethod = String(sp.noise_band_vol_method || 'avg_abs_move');
+      overlays = [
+        ...overlays,
+        {
+          id: `nb-${lookback}-${multiplier}-${anchor}`,
+          type: 'noise_band',
+          lookback,
+          multiplier,
+          anchor,
+          volMethod,
+          label: `Noise Band (${lookback}×${multiplier.toFixed(1)})`,
+          color: '#22d3ee',
+          ...computeNoiseBandSeries(candles, { anchor, lookback, multiplier, volMethod }),
+        },
+      ];
+    } else if (!showNoiseBand && hasBaseNoiseBand) {
+      overlays = overlays.filter((ov) => ov.type !== 'noise_band');
     }
 
-    const sp = effectiveConfig?.signal_params || {};
-    const fast = Number(sp.macd_fast ?? effectiveConfig?.macd_fast ?? 12) || 12;
-    const slow = Number(sp.macd_slow ?? effectiveConfig?.macd_slow ?? 26) || 26;
-    const sig = Number(sp.macd_signal ?? effectiveConfig?.macd_signal ?? 9) || 9;
+    // 2. Resolve oscillator sub-pane (Div/Conv MACD > explicit ER > strategy default)
+    if (showDivConv && candles.length >= 28) {
+      const fast = Number(sp.macd_fast ?? effectiveConfig?.macd_fast ?? 12) || 12;
+      const slow = Number(sp.macd_slow ?? effectiveConfig?.macd_slow ?? 26) || 26;
+      const sig = Number(sp.macd_signal ?? effectiveConfig?.macd_signal ?? 9) || 9;
 
-    const macdOsc =
-      baseIndicators.oscillator?.type === 'macd'
-        ? baseIndicators.oscillator
-        : {
-            id: `macd-${fast}-${slow}-${sig}`,
-            type: 'macd',
-            fast,
-            slow,
-            signal: sig,
-            label: `MACD (${fast},${slow},${sig})`,
-            ...computeMACD(candles.map((c) => Number(c.close)), fast, slow, sig),
+      const macdOsc =
+        baseIndicators.oscillator?.type === 'macd'
+          ? baseIndicators.oscillator
+          : {
+              id: `macd-${fast}-${slow}-${sig}`,
+              type: 'macd',
+              fast,
+              slow,
+              signal: sig,
+              label: `MACD (${fast},${slow},${sig})`,
+              ...computeMACD(candles.map((c) => Number(c.close)), fast, slow, sig),
+            };
+
+      let resolvedPattern = null;
+
+      // Prefer passed-in ranked pattern when symbol + interval align cleanly onto loaded candles
+      if (
+        macdPattern &&
+        macdPattern.pivot1 &&
+        macdPattern.pivot2 &&
+        (!macdPattern.symbol || String(macdPattern.symbol).toUpperCase() === cleanSymbol) &&
+        (!macdPattern.interval || macdPattern.interval === interval)
+      ) {
+        const p1Idx = findNearestCandleIndex(candles, macdPattern.pivot1.time);
+        const p2Idx = findNearestCandleIndex(candles, macdPattern.pivot2.time);
+        if (p1Idx >= 0 && p2Idx > p1Idx && p2Idx < candles.length) {
+          const m1 = macdOsc.macdLine[p1Idx];
+          const m2 = macdOsc.macdLine[p2Idx];
+          resolvedPattern = {
+            ...macdPattern,
+            pivot1: {
+              ...macdPattern.pivot1,
+              index: p1Idx,
+              price: Number.isFinite(macdPattern.pivot1.price)
+                ? macdPattern.pivot1.price
+                : macdPattern.direction === 'LONG'
+                  ? candles[p1Idx].low
+                  : candles[p1Idx].high,
+              macd: Number.isFinite(m1) ? m1 : macdPattern.pivot1.macd,
+            },
+            pivot2: {
+              ...macdPattern.pivot2,
+              index: p2Idx,
+              price: Number.isFinite(macdPattern.pivot2.price)
+                ? macdPattern.pivot2.price
+                : macdPattern.direction === 'LONG'
+                  ? candles[p2Idx].low
+                  : candles[p2Idx].high,
+              macd: Number.isFinite(m2) ? m2 : macdPattern.pivot2.macd,
+            },
           };
+        }
+      }
 
-    let resolvedPattern = null;
+      if (!resolvedPattern) {
+        const closedCount = !isHistorical && candles.length > 34 ? candles.length - 1 : candles.length;
+        const evalCandles = candles.slice(0, closedCount);
+        resolvedPattern = detectMacdDivConvPattern(
+          evalCandles,
+          {
+            macdLine: macdOsc.macdLine.slice(0, closedCount),
+            signalLine: macdOsc.signalLine.slice(0, closedCount),
+            histogram: macdOsc.histogram.slice(0, closedCount),
+          },
+          {
+            mode: sp.macd_div_mode || effectiveConfig?.macd_div_mode || 'all',
+            pivotWindow: Number(sp.macd_div_pivot_window ?? effectiveConfig?.macd_div_pivot_window ?? 3) || 3,
+            preferredSide: 'BOTH',
+          }
+        );
+      }
 
-    // Prefer passed-in ranked pattern when symbol + interval align cleanly onto loaded candles
-    if (
-      macdPattern &&
-      macdPattern.pivot1 &&
-      macdPattern.pivot2 &&
-      (!macdPattern.symbol || String(macdPattern.symbol).toUpperCase() === cleanSymbol) &&
-      (!macdPattern.interval || macdPattern.interval === interval)
-    ) {
-      const p1Idx = findNearestCandleIndex(candles, macdPattern.pivot1.time);
-      const p2Idx = findNearestCandleIndex(candles, macdPattern.pivot2.time);
-      if (p1Idx >= 0 && p2Idx > p1Idx && p2Idx < candles.length) {
-        const m1 = macdOsc.macdLine[p1Idx];
-        const m2 = macdOsc.macdLine[p2Idx];
-        resolvedPattern = {
-          ...macdPattern,
-          pivot1: {
-            ...macdPattern.pivot1,
-            index: p1Idx,
-            price: Number.isFinite(macdPattern.pivot1.price)
-              ? macdPattern.pivot1.price
-              : macdPattern.direction === 'LONG'
-                ? candles[p1Idx].low
-                : candles[p1Idx].high,
-            macd: Number.isFinite(m1) ? m1 : macdPattern.pivot1.macd,
-          },
-          pivot2: {
-            ...macdPattern.pivot2,
-            index: p2Idx,
-            price: Number.isFinite(macdPattern.pivot2.price)
-              ? macdPattern.pivot2.price
-              : macdPattern.direction === 'LONG'
-                ? candles[p2Idx].low
-                : candles[p2Idx].high,
-            macd: Number.isFinite(m2) ? m2 : macdPattern.pivot2.macd,
-          },
+      return {
+        indicators: {
+          overlays,
+          oscillator: macdOsc,
+        },
+        activeDivConvPattern: resolvedPattern,
+      };
+    }
+
+    let oscillator = baseIndicators.oscillator;
+    if (showErPane && candles.length >= 4) {
+      if (oscillator?.type !== 'efficiency_ratio') {
+        const erPeriod = Math.max(
+          2,
+          Math.min(
+            100,
+            Math.floor(
+              Number(baseIndicators.erSpec?.period ?? effectiveConfig?.er_filter_period ?? sp.er_period ?? 10) || 10
+            )
+          )
+        );
+        const rawThr = Number(
+          baseIndicators.erSpec?.threshold ?? effectiveConfig?.er_filter_min_threshold ?? sp.er_min_threshold ?? 0.30
+        );
+        const erThreshold = Math.max(0.05, Math.min(0.95, Number.isFinite(rawThr) && rawThr > 0 ? rawThr : 0.30));
+        oscillator = {
+          id: `er-${erPeriod}`,
+          type: 'efficiency_ratio',
+          period: erPeriod,
+          threshold: erThreshold,
+          label: `ER (${erPeriod}) ≥${erThreshold.toFixed(2)}`,
+          ...computeEfficiencyRatioSeries(candles.map((c) => Number(c.close)), erPeriod),
         };
       }
-    }
-
-    if (!resolvedPattern) {
-      const closedCount = !isHistorical && candles.length > 34 ? candles.length - 1 : candles.length;
-      const evalCandles = candles.slice(0, closedCount);
-      resolvedPattern = detectMacdDivConvPattern(
-        evalCandles,
-        {
-          macdLine: macdOsc.macdLine.slice(0, closedCount),
-          signalLine: macdOsc.signalLine.slice(0, closedCount),
-          histogram: macdOsc.histogram.slice(0, closedCount),
-        },
-        {
-          mode: sp.macd_div_mode || effectiveConfig?.macd_div_mode || 'all',
-          pivotWindow: Number(sp.macd_div_pivot_window ?? effectiveConfig?.macd_div_pivot_window ?? 3) || 3,
-          preferredSide: 'BOTH',
-        }
-      );
+    } else if (!showErPane && oscillator?.type === 'efficiency_ratio') {
+      oscillator = null;
     }
 
     return {
       indicators: {
-        overlays: baseIndicators.overlays,
-        oscillator: macdOsc,
+        overlays,
+        oscillator,
       },
-      activeDivConvPattern: resolvedPattern,
+      activeDivConvPattern: null,
     };
-  }, [showDivConv, candles, baseIndicators, effectiveConfig, macdPattern, cleanSymbol, interval, isHistorical]);
+  }, [showDivConv, showNoiseBand, showErPane, candles, baseIndicators, effectiveConfig, macdPattern, cleanSymbol, interval, isHistorical]);
 
   // Clean trade/snapshot price levels & directional markers (keyed on stable primitives, not volatile refs)
   const markers = useMemo(
@@ -1327,6 +1412,14 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             Number.isFinite(u) && Number.isFinite(m) && Number.isFinite(l)
               ? `UP ${formatPricePrecise(u)} · MB ${formatPricePrecise(m)} · DN ${formatPricePrecise(l)}`
               : '—';
+        } else if (ov.type === 'noise_band') {
+          const u = ov.upper?.[targetIdx];
+          const a = ov.anchor?.[targetIdx];
+          const l = ov.lower?.[targetIdx];
+          el.textContent =
+            Number.isFinite(u) && Number.isFinite(a) && Number.isFinite(l)
+              ? `UP ${formatPricePrecise(u)} · ANC ${formatPricePrecise(a)} · DN ${formatPricePrecise(l)}`
+              : '—';
         } else if (ov.type === 'donchian') {
           const u = ov.upper?.[targetIdx];
           const l = ov.lower?.[targetIdx];
@@ -1348,6 +1441,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         if (osc.type === 'rsi') {
           const v = osc.series?.[targetIdx];
           oscValRef.current.textContent = Number.isFinite(v) ? v.toFixed(1) : '—';
+        } else if (osc.type === 'efficiency_ratio') {
+          const v = osc.series?.[targetIdx];
+          const d = osc.dirs?.[targetIdx] ?? 0;
+          const thr = Number(osc.threshold ?? 0.30);
+          oscValRef.current.textContent = Number.isFinite(v)
+            ? `${v.toFixed(2)} · ${v >= thr ? (d < 0 ? 'TREND ↓' : 'TREND ↑') : 'CHOP'}`
+            : '—';
         } else if (osc.type === 'macd') {
           const m = osc.macdLine?.[targetIdx];
           const s = osc.signalLine?.[targetIdx];
@@ -1530,7 +1630,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     for (let o = 0; o < activeOverlays.length; o++) {
       const ov = activeOverlays[o];
       const seriesList =
-        ov.type === 'bollinger' || ov.type === 'donchian'
+        ov.type === 'bollinger' || ov.type === 'donchian' || ov.type === 'noise_band'
           ? [ov.upper, ov.lower]
           : ov.type === 'supertrend'
             ? [ov.values]
@@ -1745,7 +1845,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     }
 
     // 5. Strategy Indicator Overlays
-    const drawLine = (arr, color, width = 1.35, dashed = false) => {
+    const drawLine = (arr, color, width = 1.35, dashed = false, breaks = null) => {
       if (!arr) return;
       ctx.strokeStyle = color;
       ctx.lineWidth = width;
@@ -1757,6 +1857,9 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         if (v === null || v === undefined || !Number.isFinite(v)) {
           started = false;
           continue;
+        }
+        if (breaks && breaks[i]) {
+          started = false;
         }
         const x = xOf(i);
         const y = yOf(v);
@@ -1799,6 +1902,40 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         drawLine(ov.upper, 'rgba(168, 85, 247, 0.7)', 1.1, false);
         drawLine(ov.middle, 'rgba(168, 85, 247, 0.45)', 1.0, true);
         drawLine(ov.lower, 'rgba(168, 85, 247, 0.7)', 1.1, false);
+      } else if (ov.type === 'noise_band') {
+        // Shaded Volatility Noise Area split cleanly across UTC day open resets
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.06)';
+        let segStart = -1;
+        const flushNoiseFill = (segEnd) => {
+          if (segStart === -1 || segEnd < segStart) return;
+          ctx.beginPath();
+          ctx.moveTo(xOf(segStart), yOf(ov.upper[segStart]));
+          for (let k = segStart + 1; k <= segEnd; k++) {
+            if (ov.upper[k] !== null) ctx.lineTo(xOf(k), yOf(ov.upper[k]));
+          }
+          for (let k = segEnd; k >= segStart; k--) {
+            if (ov.lower[k] !== null) ctx.lineTo(xOf(k), yOf(ov.lower[k]));
+          }
+          ctx.closePath();
+          ctx.fill();
+          segStart = -1;
+        };
+        for (let i = drawStart; i <= drawEnd; i++) {
+          const valid = ov.upper[i] !== null && ov.lower[i] !== null;
+          if (!valid) {
+            flushNoiseFill(i - 1);
+            continue;
+          }
+          if (ov.dayBreak?.[i] && segStart !== -1) {
+            flushNoiseFill(i - 1);
+          }
+          if (segStart === -1) segStart = i;
+        }
+        flushNoiseFill(drawEnd);
+
+        drawLine(ov.upper, 'rgba(34, 211, 238, 0.85)', 1.2, false, ov.dayBreak);
+        drawLine(ov.anchor, 'rgba(240, 185, 11, 0.7)', 1.1, true, ov.dayBreak);
+        drawLine(ov.lower, 'rgba(34, 211, 238, 0.85)', 1.2, false, ov.dayBreak);
       } else if (ov.type === 'donchian') {
         drawLine(ov.upper, 'rgba(56, 189, 248, 0.65)', 1.1, true);
         drawLine(ov.lower, 'rgba(56, 189, 248, 0.65)', 1.1, true);
@@ -2107,6 +2244,78 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           }
         }
         ctx.stroke();
+        ctx.restore();
+      } else if (osc.type === 'efficiency_ratio') {
+        const yEr = (v) => oscPlotTop + (1 - Math.max(0, Math.min(1, v))) * oscPlotH;
+        const thr = Math.max(0.05, Math.min(0.95, Number(osc.threshold ?? 0.30)));
+        const thrY = Math.round(yEr(thr)) + 0.5;
+        const bottomErY = oscPlotTop + oscPlotH;
+
+        // Subtle chop-zone band below threshold
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.055)';
+        ctx.fillRect(padLeft, thrY, plotW, Math.max(0, bottomErY - thrY));
+
+        // 1.0, threshold, and 0.0 horizontal guides + right-axis labels
+        const erGuides = [
+          { lvl: 1.0, color: 'rgba(132, 142, 156, 0.1)', textColor: BINANCE_AXIS_TEXT, label: '1.0', dashed: false },
+          { lvl: thr, color: 'rgba(240, 185, 11, 0.65)', textColor: '#f0b90b', label: thr.toFixed(2), dashed: true },
+          { lvl: 0.0, color: 'rgba(132, 142, 156, 0.1)', textColor: BINANCE_AXIS_TEXT, label: '0.0', dashed: false },
+        ];
+        ctx.font = '500 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+        for (let g = 0; g < erGuides.length; g++) {
+          const guide = erGuides[g];
+          const ly = Math.round(yEr(guide.lvl)) + 0.5;
+          ctx.strokeStyle = guide.color;
+          ctx.lineWidth = guide.dashed ? 1.1 : 1;
+          ctx.setLineDash(guide.dashed ? [3, 3] : []);
+          ctx.beginPath();
+          ctx.moveTo(padLeft, ly);
+          ctx.lineTo(padLeft + plotW, ly);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = guide.textColor;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(guide.label, padLeft + plotW + 6, ly);
+        }
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padLeft, oscPlotTop - 1, plotW, oscPlotH + 2);
+        ctx.clip();
+
+        // Translucent trend fill above threshold & directional color-segmented ER curve
+        for (let i = Math.max(drawStart + 1, 1); i <= drawEnd; i++) {
+          const prevV = osc.series?.[i - 1];
+          const currV = osc.series?.[i];
+          if (prevV === null || prevV === undefined || currV === null || currV === undefined) continue;
+          const x1 = xOf(i - 1);
+          const y1 = yEr(prevV);
+          const x2 = xOf(i);
+          const y2 = yEr(currV);
+          const dir = osc.dirs?.[i] ?? 0;
+          const isTrend = currV >= thr;
+          const segColor = isTrend ? (dir < 0 ? BINANCE_DOWN : BINANCE_UP) : '#848e9c';
+
+          if (isTrend || prevV >= thr) {
+            ctx.fillStyle = dir < 0 ? 'rgba(246, 70, 93, 0.13)' : 'rgba(14, 203, 129, 0.13)';
+            ctx.beginPath();
+            ctx.moveTo(x1, Math.min(y1, thrY));
+            ctx.lineTo(x2, Math.min(y2, thrY));
+            ctx.lineTo(x2, thrY);
+            ctx.lineTo(x1, thrY);
+            ctx.closePath();
+            ctx.fill();
+          }
+
+          ctx.strokeStyle = segColor;
+          ctx.lineWidth = isTrend ? 1.5 : 1.15;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
         ctx.restore();
       } else if (osc.type === 'macd') {
         let maxAbs = 0;
@@ -2814,7 +3023,10 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             onClick={() => {
               setShowDivConv((v) => {
                 const next = !v;
-                if (next) setShowOscillator(true);
+                if (next) {
+                  setShowOscillator(true);
+                  setErPaneOverride(false);
+                }
                 return next;
               });
             }}
@@ -2830,6 +3042,59 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           >
             <GitCompareArrows size={11} />
             <span>Div/Conv</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showNoiseBand;
+              setNoiseBandOverride(next);
+              if (next) {
+                setDisabledOverlays((prev) => {
+                  const updated = { ...prev };
+                  for (const key of Object.keys(updated)) {
+                    if (key.startsWith('nb-')) delete updated[key];
+                  }
+                  return updated;
+                });
+              }
+            }}
+            data-testid="chart-noise-band-toggle"
+            className={cn(
+              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
+              showNoiseBand
+                ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-300'
+                : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef]'
+            )}
+            title="Toggle Volatility Noise Band (Upper / Anchor / Lower) overlay on price chart"
+            aria-pressed={showNoiseBand}
+          >
+            <span>NB</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showErPane;
+              setErPaneOverride(next);
+              if (next) {
+                setShowOscillator(true);
+                setShowDivConv(false);
+              }
+            }}
+            data-testid="chart-er-toggle"
+            className={cn(
+              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
+              showErPane && showOscillator
+                ? 'bg-[#0ecb81]/15 border-[#0ecb81]/50 text-[#0ecb81]'
+                : strategyUsesEr
+                  ? 'bg-[#0b0e11] border-[#0ecb81]/30 text-[#848e9c] hover:text-[#eaecef]'
+                  : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef]'
+            )}
+            title="Toggle Kaufman Efficiency Ratio (ER) 0–1 trend vs. chop sub-pane"
+            aria-pressed={showErPane && showOscillator}
+          >
+            <span>ER</span>
           </button>
 
           {!isFullscreen && (
@@ -3013,8 +3278,19 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
                 )}
                 title={`Click to toggle ${indicators.oscillator.label} sub-pane`}
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-purple-400 shrink-0" />
-                <span className="text-purple-400">{indicators.oscillator.label}:</span>
+                <span
+                  className={cn(
+                    'w-1.5 h-1.5 rounded-full shrink-0',
+                    indicators.oscillator.type === 'efficiency_ratio' ? 'bg-[#0ecb81]' : 'bg-purple-400'
+                  )}
+                />
+                <span
+                  className={
+                    indicators.oscillator.type === 'efficiency_ratio' ? 'text-[#0ecb81]' : 'text-purple-400'
+                  }
+                >
+                  {indicators.oscillator.label}:
+                </span>
                 <span ref={oscValRef} className="text-[#eaecef]/90" />
               </button>
             )}

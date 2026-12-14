@@ -9,12 +9,19 @@ import { rankCandidatesWithLookbackAndPullbacks } from '../../../backend/node/sr
 import {
   formatSignalLabel,
   getSignalParamsSummary,
+  getStrategyRulesDiagnostics,
 } from '../utils/strategyDiagnostics.js';
 import {
   buildEfficiencyRatioModel,
   buildNoiseBandModel,
   buildCandidateConditionsModel,
 } from '../utils/candidateConditions.js';
+import {
+  computeEfficiencyRatioSeries,
+  computeNoiseBandSeries,
+  extractStrategyIndicatorSpecs,
+  computeCandlestickIndicators,
+} from '../utils/candlestickIndicators.js';
 
 function makeCandles(closes, { startTs = Date.UTC(2026, 6, 15, 0, 0, 0), stepMs = 5 * 60 * 1000, spread = 0.002 } = {}) {
   return closes.map((close, idx) => {
@@ -300,6 +307,147 @@ describe('Frontend diagnostics & condition models', () => {
     const keys = condModel.conditions.map((c) => c.key);
     assert.ok(keys.includes('noise_band'));
     assert.ok(keys.includes('er_filter'));
+  });
+
+  it('attaches noiseBandMeta on in-position exit cards and exposes er_filter gate in strategy diagnostics', () => {
+    const cfg = {
+      enabled_signals: ['noise_band'],
+      exit_signals: ['noise_band'],
+      er_filter_enabled: true,
+      er_filter_period: 10,
+      er_filter_min_threshold: 0.30,
+      signal_params: {
+        noise_band_lookback: 14,
+        noise_band_multiplier: 1.0,
+        noise_band_anchor: 'day_open',
+      },
+    };
+
+    const exitModel = buildCandidateConditionsModel({
+      opp: {
+        symbol: 'ETHUSDT',
+        dir: 'long',
+        price: 99.4,
+        pct: -0.6,
+        signalResult: {
+          signals: {
+            noise_band: {
+              metric: 'noise_band',
+              anchor: 100,
+              upper_band: 102,
+              lower_band: 98,
+              value: 99.4,
+              threshold: 100,
+              nb_state: 'EXIT_TRIGGERED',
+              fired: true,
+            },
+          },
+        },
+      },
+      activeTrade: {
+        symbol: 'ETHUSDT',
+        direction: 'LONG',
+        entry_price: 102.5,
+        current_price: 99.4,
+        exit_signals_status: {
+          noise_band: {
+            metric: 'noise_band',
+            anchor: 100,
+            upper_band: 102,
+            lower_band: 98,
+            value: 99.4,
+            threshold: 100,
+            nb_state: 'EXIT_TRIGGERED',
+            fired: true,
+            active: true,
+          },
+        },
+      },
+      strategyConfig: cfg,
+    });
+
+    const nbExitCard = exitModel.conditions.find((c) => c.key === 'noise_band');
+    assert.ok(nbExitCard, 'Expected noise_band exit condition card');
+    assert.ok(nbExitCard.noiseBandMeta, 'Expected noiseBandMeta attached to exit condition card');
+    assert.equal(nbExitCard.noiseBandMeta.isExit, true);
+    assert.equal(nbExitCard.noiseBandMeta.state, 'EXIT_TRIGGERED');
+
+    const diag = getStrategyRulesDiagnostics({
+      strategyConfig: cfg,
+      focusedOpp: {
+        symbol: 'SOLUSDT',
+        dir: 'long',
+        pct: 3.1,
+        signalResult: {
+          allFired: false,
+          signals: {
+            noise_band: { metric: 'noise_band', value: 102.5, threshold: 102, fired: true },
+            er_filter: { metric: 'efficiency_ratio', er: 0.18, threshold: 0.30, period: 10, fired: false, rejected: true, status: 'blocked', is_filter: true },
+          },
+        },
+      },
+    });
+
+    const erGateRule = diag.entryRules.find((r) => r.key === 'er_filter');
+    assert.ok(erGateRule, 'Expected er_filter gate rule in entryRules');
+    assert.equal(erGateRule.role, 'Gate');
+    assert.equal(erGateRule.status, 'rejected');
+  });
+
+  it('computes Noise Band overlay (with UTC dayBreak) and ER sub-pane series for TradeCandlestickChart', () => {
+    const startTs = Date.UTC(2026, 6, 15, 23, 0, 0);
+    // 24 hourly candles spanning a UTC midnight rollover
+    const closes = Array.from({ length: 24 }, (_, i) => 100 + i * 0.5);
+    const candles = makeCandles(closes, { startTs, stepMs: 60 * 60 * 1000 });
+
+    const erRes = computeEfficiencyRatioSeries(closes, 10);
+    assert.equal(erRes.series[9], null);
+    assert.ok(Math.abs(erRes.series[10] - 1.0) < 1e-4);
+    assert.equal(erRes.dirs[10], 1);
+
+    const nbRes = computeNoiseBandSeries(candles, {
+      anchor: 'day_open',
+      lookback: 5,
+      multiplier: 1.0,
+      volMethod: 'avg_abs_move',
+    });
+    assert.equal(nbRes.upper[4], null);
+    assert.ok(nbRes.upper[10] > nbRes.anchor[10]);
+    assert.ok(nbRes.lower[10] < nbRes.anchor[10]);
+
+    // Ensure UTC midnight rollover beyond lookback flags dayBreak
+    const crossDayCandles = makeCandles(
+      Array.from({ length: 20 }, (_, i) => 100 + i * 0.25),
+      { startTs: Date.UTC(2026, 6, 15, 16, 0, 0), stepMs: 60 * 60 * 1000 }
+    );
+    const nbCross = computeNoiseBandSeries(crossDayCandles, {
+      anchor: 'day_open',
+      lookback: 5,
+      multiplier: 1.0,
+    });
+    assert.ok(nbCross.dayBreak.some(Boolean), 'Expected UTC midnight rollover to set dayBreak');
+
+    const cfg = {
+      enabled_signals: ['noise_band'],
+      er_filter_enabled: true,
+      er_filter_period: 10,
+      er_filter_min_threshold: 0.35,
+      signal_params: {
+        noise_band_lookback: 5,
+        noise_band_multiplier: 1.2,
+        noise_band_anchor: 'day_open',
+      },
+    };
+    const specs = extractStrategyIndicatorSpecs(cfg);
+    assert.ok(specs.overlays.some((ov) => ov.type === 'noise_band'));
+    assert.equal(specs.oscillator?.type, 'efficiency_ratio');
+    assert.equal(specs.oscillator?.threshold, 0.35);
+
+    const computed = computeCandlestickIndicators(crossDayCandles, cfg);
+    const nbOv = computed.overlays.find((ov) => ov.type === 'noise_band');
+    assert.ok(nbOv && Array.isArray(nbOv.upper) && Array.isArray(nbOv.anchor) && Array.isArray(nbOv.lower));
+    assert.equal(computed.oscillator?.type, 'efficiency_ratio');
+    assert.ok(Array.isArray(computed.oscillator.series));
   });
 });
 

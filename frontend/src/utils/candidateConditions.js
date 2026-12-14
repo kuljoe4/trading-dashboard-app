@@ -2365,6 +2365,18 @@ export function buildCandidateConditionsModel({
         isExit: true,
         nowMs,
       });
+      const erMeta = buildEfficiencyRatioModel({
+        sigKey,
+        signalDetail: s,
+        strategyConfig: tradeCfg,
+      });
+      const noiseBandMeta = buildNoiseBandModel({
+        sigKey,
+        signalDetail: s,
+        strategyConfig: tradeCfg,
+        isLong,
+        isExit: true,
+      });
       const triggerCandle = buildTriggerCandleModel({
         sigKey,
         signalDetail: s,
@@ -2400,6 +2412,8 @@ export function buildCandidateConditionsModel({
         engulfingPattern,
         knifeCatch,
         supertrendMeta,
+        erMeta,
+        noiseBandMeta,
         triggerCandle,
         exitAction,
         remainingDelaySec,

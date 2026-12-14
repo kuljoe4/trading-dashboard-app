@@ -36,6 +36,8 @@ export function resolveChartIntervalForStrategy(strategyConfig = {}, trade = nul
     cfg.signal_timeframes?.ema,
     cfg.signal_timeframes?.momentum,
     cfg.signal_timeframes?.breakout,
+    cfg.signal_timeframes?.noise_band,
+    cfg.signal_timeframes?.efficiency_ratio,
     cfg.signal_timeframes?.rsi,
     cfg.signal_timeframes?.macd,
   ];
@@ -277,6 +279,153 @@ export function computeMACD(closes, fast = 12, slow = 26, signalPeriod = 9) {
   return { macdLine, signalLine, histogram };
 }
 
+/**
+ * Computes Kaufman Efficiency Ratio (ER) time-series in O(N) single pass.
+ * Matches backend `efficiency-noise.util.ts`:
+ *   ER[i] = |Close[i] - Close[i - N]| / sum_{k = i - N + 1..i} |Close[k] - Close[k - 1]|
+ */
+export function computeEfficiencyRatioSeries(closes, period = 10) {
+  const len = Array.isArray(closes) ? closes.length : 0;
+  const p = Math.max(2, Math.min(100, Math.floor(Number(period) || 10)));
+  const series = new Array(len).fill(null);
+  const dirs = new Array(len).fill(0); // +1 up, -1 down, 0 neutral
+  if (len <= p) return { series, dirs };
+
+  const stepDiffs = new Float64Array(len);
+  let pathSum = 0;
+
+  for (let i = 1; i < len; i++) {
+    const cur = Number(closes[i]);
+    const prev = Number(closes[i - 1]);
+    const diff = Number.isFinite(cur) && Number.isFinite(prev) ? Math.abs(cur - prev) : 0;
+    stepDiffs[i] = diff;
+    pathSum += diff;
+    if (i > p) {
+      pathSum -= stepDiffs[i - p];
+      if (pathSum < 0) pathSum = 0;
+    }
+    if (i >= p) {
+      const startClose = Number(closes[i - p]);
+      if (Number.isFinite(cur) && Number.isFinite(startClose) && cur > 0 && startClose > 0) {
+        const net = cur - startClose;
+        const absNet = Math.abs(net);
+        const er = pathSum > 1e-12 ? Math.min(1, Math.max(0, absNet / pathSum)) : 0;
+        series[i] = er;
+        dirs[i] = net > 1e-12 ? 1 : net < -1e-12 ? -1 : 0;
+      }
+    }
+  }
+
+  return { series, dirs };
+}
+
+const MS_PER_UTC_DAY = 86_400_000;
+
+/**
+ * Computes Volatility Noise Band (upper, anchor, lower) time-series in O(N) single pass.
+ * Matches backend `efficiency-noise.util.ts` bar-for-bar:
+ * - Anchor: 'day_open' (UTC 00:00 open), 'rolling_open' (open N bars ago), or 'prev_close'
+ * - Volatility: 'avg_abs_move' (70% body + 30% range) or 'atr' over prior `lookback` completed bars
+ * - Tracks `dayBreak[i]` when UTC day rolls over so canvas cleanly breaks day_open lines.
+ */
+export function computeNoiseBandSeries(
+  candles,
+  { anchor = 'day_open', lookback = 14, multiplier = 1.0, volMethod = 'avg_abs_move' } = {}
+) {
+  const len = Array.isArray(candles) ? candles.length : 0;
+  const lb = Math.max(3, Math.min(100, Math.floor(Number(lookback) || 14)));
+  const mult = Math.max(0.2, Math.min(5.0, Number(multiplier) || 1.0));
+  const anchorType =
+    anchor === 'rolling_open' || anchor === 'prev_close' ? anchor : 'day_open';
+  const method = volMethod === 'atr' ? 'atr' : 'avg_abs_move';
+
+  const upper = new Array(len).fill(null);
+  const anchorSeries = new Array(len).fill(null);
+  const lower = new Array(len).fill(null);
+  const dayBreak = new Array(len).fill(false);
+
+  if (len <= lb) {
+    return { upper, anchor: anchorSeries, lower, dayBreak };
+  }
+
+  const barMetrics = new Float64Array(len);
+  let metricSum = 0;
+  let currentUtcDay = -1;
+  let dayOpenPrice = 0;
+
+  for (let i = 0; i < len; i++) {
+    const c = candles[i];
+    const o = Number(c?.open);
+    const h = Number(c?.high);
+    const l = Number(c?.low);
+    const cl = Number(c?.close);
+    const rawTs = Number(c?.openTime ?? c?.time ?? c?.timestamp ?? 0);
+    const tsMs = rawTs > 0 ? (rawTs < 1e11 ? rawTs * 1000 : rawTs) : 0;
+
+    // Update UTC day open tracker in O(1)
+    let isNewDay = false;
+    if (tsMs > 0) {
+      const dayIdx = Math.floor(tsMs / MS_PER_UTC_DAY);
+      if (dayIdx !== currentUtcDay) {
+        if (currentUtcDay !== -1) isNewDay = true;
+        currentUtcDay = dayIdx;
+        dayOpenPrice = Number.isFinite(o) && o > 0 ? o : cl;
+      }
+    }
+
+    // Compute bands for bar i using strictly completed prior `lb` bars [i - lb .. i - 1]
+    if (i >= lb) {
+      let anchorPrice = 0;
+      if (anchorType === 'prev_close') {
+        anchorPrice = Number(candles[i - 1]?.close);
+      } else if (anchorType === 'rolling_open') {
+        anchorPrice = Number(candles[Math.max(0, i - lb)]?.open);
+      } else if (dayOpenPrice > 0) {
+        anchorPrice = dayOpenPrice;
+        if (isNewDay) dayBreak[i] = true;
+      } else {
+        anchorPrice = Number(candles[Math.max(0, i - lb)]?.open);
+      }
+
+      if (!Number.isFinite(anchorPrice) || anchorPrice <= 0) {
+        anchorPrice = Number(candles[i - 1]?.close) || cl;
+      }
+
+      if (Number.isFinite(anchorPrice) && anchorPrice > 0) {
+        const avgMetric = metricSum / lb;
+        const volRatio = method === 'atr' ? avgMetric / anchorPrice : avgMetric;
+        const safeVolRatio = Math.max(Number.isFinite(volRatio) ? volRatio : 0, 0.0005);
+        const halfWidth = anchorPrice * safeVolRatio * mult;
+        anchorSeries[i] = anchorPrice;
+        upper[i] = anchorPrice + halfWidth;
+        lower[i] = Math.max(anchorPrice * 0.01, anchorPrice - halfWidth);
+      }
+    }
+
+    // Push bar i's volatility contribution into sliding window for subsequent bars
+    let mVal = 0;
+    if (method === 'atr') {
+      const prevClose = i > 0 ? Number(candles[i - 1]?.close) : o;
+      if (Number.isFinite(h) && Number.isFinite(l) && Number.isFinite(prevClose)) {
+        mVal = Math.max(h - l, Math.abs(h - prevClose), Math.abs(l - prevClose));
+      }
+    } else if (Number.isFinite(o) && o > 0 && Number.isFinite(cl)) {
+      const bodyMove = Math.abs(cl - o) / o;
+      const rangeMove = Number.isFinite(h) && Number.isFinite(l) && h >= l ? (h - l) / o : bodyMove;
+      mVal = bodyMove * 0.7 + rangeMove * 0.3;
+    }
+
+    barMetrics[i] = mVal;
+    metricSum += mVal;
+    if (i >= lb) {
+      metricSum -= barMetrics[i - lb];
+      if (metricSum < 0) metricSum = 0;
+    }
+  }
+
+  return { upper, anchor: anchorSeries, lower, dayBreak };
+}
+
 const OVERLAY_PALETTE = [
   '#f0b90b', // Binance Gold
   '#38bdf8', // Sky Cyan
@@ -374,6 +523,10 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
   let macdFast = Number(sp.macd_fast ?? cfg.macd_fast ?? 12) || 12;
   let macdSlow = Number(sp.macd_slow ?? cfg.macd_slow ?? 26) || 26;
   let macdSig = Number(sp.macd_signal ?? cfg.macd_signal ?? 9) || 9;
+  let wantsErOscillator = Boolean(cfg.er_filter_enabled);
+  let erPeriod = Number(cfg.er_filter_period ?? sp.er_period ?? 10) || 10;
+  let erThreshold = Number(cfg.er_filter_min_threshold ?? sp.er_min_threshold ?? 0.30);
+  if (!Number.isFinite(erThreshold) || erThreshold <= 0) erThreshold = 0.30;
 
   const inspectSignals = (list, purpose) => {
     for (let i = 0; i < list.length; i++) {
@@ -498,7 +651,35 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
         continue;
       }
 
-      // 8. MACD family (impulse, fade, pbc, divergence, convergence)
+      // 8. Volatility Noise Band (Upper / Anchor / Lower)
+      if (base === 'noise_band') {
+        const lookback = Math.max(3, Math.min(100, Math.floor(Number(p('noise_band_lookback', 14)) || 14)));
+        const multiplier = Math.max(0.2, Math.min(5.0, Number(p('noise_band_multiplier', 1.0)) || 1.0));
+        const anchor = String(p('noise_band_anchor', 'day_open') || 'day_open');
+        const volMethod = String(p('noise_band_vol_method', 'avg_abs_move') || 'avg_abs_move');
+        addOverlay({
+          id: `nb-${lookback}-${multiplier}-${anchor}`,
+          type: 'noise_band',
+          lookback,
+          multiplier,
+          anchor,
+          volMethod,
+          label: `Noise Band (${lookback}×${multiplier.toFixed(1)})`,
+          color: '#22d3ee',
+        });
+        continue;
+      }
+
+      // 9. Kaufman Efficiency Ratio (ER)
+      if (base === 'efficiency_ratio' || base === 'er_filter') {
+        wantsErOscillator = true;
+        erPeriod = Math.max(2, Math.min(100, Math.floor(Number(p('er_period', erPeriod)) || erPeriod)));
+        const rawThr = Number(p('er_min_threshold', erThreshold));
+        if (Number.isFinite(rawThr) && rawThr > 0) erThreshold = rawThr;
+        continue;
+      }
+
+      // 10. MACD family (impulse, fade, pbc, divergence, convergence)
       if (base.startsWith('macd')) {
         wantsMacdOscillator = true;
         macdFast = Number(p('macd_fast', macdFast)) || macdFast;
@@ -544,6 +725,16 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
   }
 
   // Optional single oscillator sub-pane (only when explicitly used by strategy)
+  const erSpec = wantsErOscillator
+    ? {
+        id: `er-${erPeriod}`,
+        type: 'efficiency_ratio',
+        period: erPeriod,
+        threshold: Math.max(0.05, Math.min(0.95, erThreshold)),
+        label: `ER (${erPeriod}) ≥${Math.max(0.05, Math.min(0.95, erThreshold)).toFixed(2)}`,
+      }
+    : null;
+
   let oscillator = null;
   if (wantsMacdOscillator || hasToken(/macd/)) {
     oscillator = {
@@ -559,6 +750,8 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
     const overbought = Number(sp.rsi_overbought ?? cfg.rsi_overbought ?? 70) || 70;
     const oversold = Number(sp.rsi_oversold ?? cfg.rsi_oversold ?? 30) || 30;
     oscillator = { id: `rsi-${period}`, type: 'rsi', period, overbought, oversold, label: `RSI (${period})` };
+  } else if (erSpec) {
+    oscillator = erSpec;
   }
 
   // Fallback: if strategy uses pure price action/momentum with zero configured overlay OR oscillator
@@ -568,7 +761,7 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
     addEmaPeriod(21);
   }
 
-  return { overlays, oscillator };
+  return { overlays, oscillator, erSpec };
 }
 
 /**
@@ -604,6 +797,17 @@ export function computeCandlestickIndicators(candles = [], strategyConfig = {}) 
     if (spec.type === 'supertrend') {
       return { ...spec, ...computeSupertrend(candles, spec.period, spec.mult) };
     }
+    if (spec.type === 'noise_band') {
+      return {
+        ...spec,
+        ...computeNoiseBandSeries(candles, {
+          anchor: spec.anchor,
+          lookback: spec.lookback,
+          multiplier: spec.multiplier,
+          volMethod: spec.volMethod,
+        }),
+      };
+    }
     return spec;
   });
 
@@ -618,9 +822,14 @@ export function computeCandlestickIndicators(candles = [], strategyConfig = {}) 
       ...specs.oscillator,
       ...computeMACD(closes, specs.oscillator.fast, specs.oscillator.slow, specs.oscillator.signal),
     };
+  } else if (specs.oscillator?.type === 'efficiency_ratio') {
+    oscillator = {
+      ...specs.oscillator,
+      ...computeEfficiencyRatioSeries(closes, specs.oscillator.period),
+    };
   }
 
-  return { overlays, oscillator };
+  return { overlays, oscillator, erSpec: specs.erSpec };
 }
 
 /**

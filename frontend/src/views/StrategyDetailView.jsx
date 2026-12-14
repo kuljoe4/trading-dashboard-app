@@ -45,7 +45,6 @@ import { usePersistedFilter } from '../hooks/usePersistedFilter'
 import { useNow } from '../hooks/useNow'
 import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { sessionAPI } from '../api/client'
-import { ActiveTradeCard } from '../components/ActiveTradeCard'
 import { TradeSelectivityCard } from '../components/TradeSelectivityCard'
 import { buildStrategyConfigPatch } from '../utils/tradeSelectivity'
 import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpandableSearch'
@@ -56,6 +55,10 @@ const LazyStrategyCalendarPnL = lazyWithRetry(() => import('../components/Analyt
 const LazyTradeCandlestickChart = lazyWithRetry(() => import('../components/TradeCandlestickChart'))
 const LazyMacdDivConvRankPanel = lazyWithRetry(() => import('../components/MacdDivConvRankPanel'))
 const LazyTradeActivityConfigChart = lazyWithRetry(() => import('../components/TradeActivityConfigChart').then(m => ({ default: m.TradeActivityConfigChart })))
+const LazyActiveTradeCard = lazyWithRetry(() => import('../components/ActiveTradeCard').then(m => ({ default: m.ActiveTradeCard })))
+const preloadActiveTradeCard = () => {
+  import('../components/ActiveTradeCard');
+};
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
@@ -436,6 +439,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const [isRiskLimitsOpen, setIsRiskLimitsOpen] = useState(false)
   const [isSelectivityOpen, setIsSelectivityOpen] = useState(false)
   const [isActivityChartOpen, setIsActivityChartOpen] = useState(false)
+  const [isActivePositionsOpen, setIsActivePositionsOpen] = useState(false)
   const [isNarrativeDetailOpen, setIsNarrativeDetailOpen] = useState(false)
   const [isLifecycleExpanded, setIsLifecycleExpanded] = useState(false)
   const [syncingTfMap, setSyncingTfMap] = useState({})
@@ -703,6 +707,99 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   }, [activeTrades, s?.strategy_label]);
 
   const activeTradeCount = strategyActiveTrades.length;
+
+  useEffect(() => {
+    if (activeTradeCount === 0) {
+      setIsActivePositionsOpen(false);
+    }
+  }, [activeTradeCount]);
+
+  useEffect(() => {
+    setIsActivePositionsOpen(false);
+  }, [s?.strategy_label]);
+
+  const activePositionsSummary = useMemo(() => {
+    let totalPnl = 0;
+    let totalR = 0;
+    let rCount = 0;
+    let longCount = 0;
+    let shortCount = 0;
+    let hasBlockedAlert = false;
+    let hasExitFiring = false;
+    const items = [];
+
+    for (let i = 0; i < strategyActiveTrades.length; i++) {
+      const t = strategyActiveTrades[i];
+      if (!t) continue;
+      const isLong = String(t.direction || 'LONG').toUpperCase() !== 'SHORT';
+      if (isLong) longCount++;
+      else shortCount++;
+
+      const pnl = Number(t.pnl || 0);
+      totalPnl += Number.isFinite(pnl) ? pnl : 0;
+
+      const entry = Number(t.entry_price || 0);
+      const mark = Number(t.current_price || t.mark_price || t.last_price || 0);
+      const riskUsd = Number(t.initial_risk_usdt || t.risk_usdt || 0);
+      const initSl = Number(t.initial_sl || t.current_sl || t.sl_price || 0);
+      const slDist = Math.abs(entry - initSl);
+      let tradeR = null;
+      if (riskUsd > 0) {
+        tradeR = pnl / riskUsd;
+      } else if (entry > 0 && mark > 0 && slDist > 0) {
+        tradeR = (isLong ? (mark - entry) : (entry - mark)) / slDist;
+      }
+      if (tradeR !== null && Number.isFinite(tradeR)) {
+        totalR += tradeR;
+        rCount++;
+      }
+
+      const pnlPct = entry > 0 && mark > 0
+        ? (isLong ? ((mark - entry) / entry) * 100 : ((entry - mark) / entry) * 100)
+        : null;
+
+      const isBlocked = Boolean(
+        t.close_blocked ||
+        t.illiquid_blocked ||
+        t.status === 'close_blocked' ||
+        t.status === 'illiquid_blocked'
+      );
+      if (isBlocked) hasBlockedAlert = true;
+
+      let isExitFiring = false;
+      if (t.exit_signals_status && typeof t.exit_signals_status === 'object') {
+        for (const sig of Object.values(t.exit_signals_status)) {
+          if (sig && sig.fired && sig.active) {
+            isExitFiring = true;
+            hasExitFiring = true;
+            break;
+          }
+        }
+      }
+
+      const sym = String(t.symbol || '');
+      items.push({
+        id: t.id || sym,
+        symbol: sym,
+        shortSymbol: sym.replace(/USDT$/i, ''),
+        isLong,
+        pnl: Number.isFinite(pnl) ? pnl : 0,
+        pnlPct,
+        isBlocked,
+        isExitFiring,
+      });
+    }
+
+    return {
+      totalPnl,
+      totalR: rCount > 0 ? totalR : null,
+      longCount,
+      shortCount,
+      hasBlockedAlert,
+      hasExitFiring,
+      items,
+    };
+  }, [strategyActiveTrades]);
 
   const proximityLeaderboard = useMemo(() => {
     const list = strategyScannerResults || [];
@@ -1583,19 +1680,37 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       } else if (!allFired) {
         const fired = sigRes.firedSignals || [];
         const missing = (strategyConfig.enabled_signals || []).filter(sig => !fired.includes(sig));
-        const missingLabels = missing.map(m => formatSignalLabel(m)).join(', ');
+        const erFilterSig = sigRes.signals?.er_filter || sigRes.details?.er_filter;
+        const isErChopBlocked = Boolean(
+          erFilterSig && !erFilterSig.insufficientData && (erFilterSig.rejected || erFilterSig.status === 'blocked' || erFilterSig.fired === false)
+        );
+        const missingLabels = [
+          ...missing.map(m => formatSignalLabel(m)),
+          ...(isErChopBlocked ? ['ER Chop Filter'] : []),
+        ].join(', ');
+        const erValNum = Number(erFilterSig?.er ?? erFilterSig?.value);
+        const erThrNum = Number(erFilterSig?.threshold ?? strategyConfig.er_filter_min_threshold ?? 0.30);
         list.push({
           id: `cand-sig-${opp.symbol}`,
-          outcome: 'waiting',
+          outcome: isErChopBlocked && missing.length === 0 ? 'rejected' : 'waiting',
           isRoutine: false,
           stageNum: '2',
           stage: '2. Signals',
           symbol: opp.symbol,
           direction: candDir,
-          title: `Signals Pending (${fired.length}/${(strategyConfig.enabled_signals || []).length} Fired)`,
-          reason: `Velocity passed (${oppPctAbs.toFixed(2)}%). Waiting for: ${missingLabels || 'formula confirmation'}.`,
+          title: isErChopBlocked && missing.length === 0
+            ? `Blocked by ER Chop Filter (${Number.isFinite(erValNum) ? erValNum.toFixed(2) : '--'} < ${erThrNum.toFixed(2)})`
+            : `Signals Pending (${fired.length}/${(strategyConfig.enabled_signals || []).length} Fired)`,
+          reason: isErChopBlocked && missing.length === 0
+            ? (erFilterSig.description || `Entry signals fired, but Kaufman Efficiency Ratio is below ${erThrNum.toFixed(2)} chop threshold.`)
+            : `Velocity passed (${oppPctAbs.toFixed(2)}%). Waiting for: ${missingLabels || 'formula confirmation'}.`,
           timestamp: candTs,
-          details: { firedSignals: fired.map(formatSignalLabel), missingSignals: missing.map(formatSignalLabel), formula: conditionFormula }
+          details: {
+            firedSignals: fired.map(formatSignalLabel),
+            missingSignals: missing.map(formatSignalLabel),
+            ...(isErChopBlocked ? { erFilter: `${Number.isFinite(erValNum) ? erValNum.toFixed(2) : '--'} / ${erThrNum.toFixed(2)}` } : {}),
+            formula: conditionFormula,
+          }
         });
       } else {
         const stage3Block = activeStage3BlockBySymbol.get(opp.symbol);
@@ -2748,21 +2863,160 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         )}
       </div>
 
-      {/* Promoted Active Positions Section (Smoothly expands/collapses when positions open/close) */}
+      {/* Collapsible On-Demand Active Positions Panel (Collapsed by default to avoid per-second card ticks until expanded) */}
       <SmoothCollapse isOpen={activeTradeCount > 0} innerClassName="mb-2.5 sm:mb-3 text-left">
-        <SectionLabel>Active Positions ({activeTradeCount})</SectionLabel>
-        <div className="grid grid-cols-1 md:grid-cols-2 auto-rows-fr items-stretch gap-2.5 sm:gap-3">
-          {strategyActiveTrades.map(trade => (
-            <ActiveTradeCard
-              key={trade.id || trade.symbol}
-              trade={trade}
-              config={strategyConfig}
-              onClick={() => setSelectedTradeId(trade.id || trade.symbol)}
-              onMouseEnter={preloadTradeDetailModal}
-              isResuming={isResuming}
-              showResumingFeedback={showResumingFeedback}
-            />
-          ))}
+        <div
+          className={cn(
+            "rounded-xl border overflow-hidden transition-colors",
+            activePositionsSummary.hasBlockedAlert
+              ? "bg-red/[0.04] border-red/35"
+              : activePositionsSummary.hasExitFiring
+                ? "bg-amber/[0.04] border-amber/35"
+                : "bg-surface/40 border-border/60"
+          )}
+          data-testid="strategy-active-positions-section"
+        >
+          <button
+            type="button"
+            onClick={() => setIsActivePositionsOpen(v => !v)}
+            onMouseEnter={preloadActiveTradeCard}
+            onFocus={preloadActiveTradeCard}
+            aria-expanded={isActivePositionsOpen}
+            aria-controls="strategy-active-positions-panel"
+            data-testid="strategy-active-positions-toggle"
+            className="w-full min-h-[40px] px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-surface/60 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <span
+                className={cn(
+                  "w-2 h-2 rounded-full shrink-0",
+                  activePositionsSummary.hasBlockedAlert
+                    ? "bg-red animate-pulse"
+                    : activePositionsSummary.hasExitFiring
+                      ? "bg-amber animate-pulse"
+                      : activePositionsSummary.totalPnl >= 0
+                        ? "bg-green"
+                        : "bg-red"
+                )}
+                aria-hidden="true"
+              />
+              <span className="text-[11.5px] sm:text-xs font-semibold text-text whitespace-nowrap">
+                Active Positions
+                <span className="ml-1 font-mono text-dim font-medium tabular-nums">({activeTradeCount})</span>
+              </span>
+              <span className="text-[10.5px] font-mono text-dim tabular-nums whitespace-nowrap">
+                {activePositionsSummary.longCount > 0 && activePositionsSummary.shortCount > 0
+                  ? `${activePositionsSummary.longCount}L · ${activePositionsSummary.shortCount}S`
+                  : activePositionsSummary.longCount > 0
+                    ? `${activePositionsSummary.longCount}L`
+                    : `${activePositionsSummary.shortCount}S`}
+              </span>
+              {activePositionsSummary.hasBlockedAlert && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red/15 text-red text-[10px] font-mono font-semibold uppercase tracking-wide whitespace-nowrap">
+                  <AlertTriangle size={10} className="shrink-0" />
+                  Action Needed
+                </span>
+              )}
+              {!activePositionsSummary.hasBlockedAlert && activePositionsSummary.hasExitFiring && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber/15 text-amber text-[10px] font-mono font-semibold uppercase tracking-wide whitespace-nowrap">
+                  <Zap size={10} className="shrink-0" />
+                  Exit Firing
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 font-mono text-xs font-semibold tabular-nums">
+                <span className={pnlClass(activePositionsSummary.totalPnl)}>
+                  {fmtUSD(activePositionsSummary.totalPnl, true)}
+                </span>
+                {activePositionsSummary.totalR !== null && (
+                  <span className="hidden sm:inline text-[10.5px] text-dim font-medium">
+                    ({activePositionsSummary.totalR >= 0 ? '+' : ''}{activePositionsSummary.totalR.toFixed(2)}R)
+                  </span>
+                )}
+              </div>
+              <span className="hidden sm:inline text-[10.5px] font-medium text-dim whitespace-nowrap">
+                {isActivePositionsOpen ? 'Hide' : 'Expand'}
+              </span>
+              <ChevronDown
+                size={14}
+                className={cn(
+                  "text-dim shrink-0 transition-transform duration-150",
+                  isActivePositionsOpen && "rotate-180"
+                )}
+              />
+            </div>
+          </button>
+
+          {/* Compact 1-click quick-inspect trade strip while cards are collapsed */}
+          {!isActivePositionsOpen && activePositionsSummary.items.length > 0 && (
+            <div
+              className="px-2.5 sm:px-3 pb-1.5 pt-0.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-border/30"
+              data-testid="strategy-active-positions-quick-strip"
+            >
+              {activePositionsSummary.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedTradeId(item.id)}
+                  onMouseEnter={preloadTradeDetailModal}
+                  onFocus={preloadTradeDetailModal}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10.5px] font-mono tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    item.isBlocked
+                      ? "bg-red/10 border-red/35 text-text hover:bg-red/15"
+                      : item.isExitFiring
+                        ? "bg-amber/10 border-amber/35 text-text hover:bg-amber/15"
+                        : "bg-background/60 border-border/50 text-text hover:border-border hover:bg-background"
+                  )}
+                  title={`Inspect ${item.symbol} (${item.isLong ? 'LONG' : 'SHORT'}) details`}
+                >
+                  <span className={cn("font-bold", item.isLong ? "text-green" : "text-red")}>
+                    {item.isLong ? 'L' : 'S'}
+                  </span>
+                  <span className="font-semibold text-text">{item.shortSymbol}</span>
+                  <span className={cn("font-semibold", pnlClass(item.pnl))}>
+                    {fmtUSD(item.pnl, true)}
+                  </span>
+                  {item.pnlPct !== null && (
+                    <span className="text-[9.5px] text-dim hidden sm:inline">
+                      {item.pnlPct >= 0 ? '+' : ''}{item.pnlPct.toFixed(1)}%
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Heavy ActiveTradeCard grid strictly mounts only when expanded on demand */}
+          <SmoothCollapse isOpen={isActivePositionsOpen} id="strategy-active-positions-panel">
+            <div className="p-2.5 sm:p-3 border-t border-border/40 bg-background/25">
+              <Suspense
+                fallback={
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+                    {strategyActiveTrades.map((trade) => (
+                      <SkeletonBlock key={trade.id || trade.symbol} className="h-[148px] w-full rounded-xl" />
+                    ))}
+                  </div>
+                }
+              >
+                <div className="grid grid-cols-1 md:grid-cols-2 auto-rows-fr items-stretch gap-2.5 sm:gap-3">
+                  {strategyActiveTrades.map(trade => (
+                    <LazyActiveTradeCard
+                      key={trade.id || trade.symbol}
+                      trade={trade}
+                      config={strategyConfig}
+                      onClick={() => setSelectedTradeId(trade.id || trade.symbol)}
+                      onMouseEnter={preloadTradeDetailModal}
+                      isResuming={isResuming}
+                      showResumingFeedback={showResumingFeedback}
+                    />
+                  ))}
+                </div>
+              </Suspense>
+            </div>
+          </SmoothCollapse>
         </div>
       </SmoothCollapse>
 

@@ -356,6 +356,44 @@ export function getStrategyRulesDiagnostics({
     });
   }
 
+  // Strategy-wide Kaufman Efficiency Ratio (ER) Chop Filter gate
+  if ((strategyConfig.er_filter_enabled || sigMap.er_filter) && !enabledSignals.includes('er_filter')) {
+    const erSummary = getSignalParamsSummary(strategyConfig, 'er_filter', 'entry');
+    const erDetail = sigMap.er_filter;
+    const thrVal = Number(erDetail?.threshold ?? strategyConfig.er_filter_min_threshold ?? 0.30);
+    let erStatus = 'waiting';
+    let erLiveText = '---';
+    const erThresholdText = `${thrVal.toFixed(2)}ER`;
+    let erReasonText = hasCandidate ? 'Awaiting candle evaluation' : 'Blocks entries when market is choppy';
+
+    if (erDetail) {
+      erLiveText = erDetail.insufficientData ? 'Warming' : `${Number(erDetail.er ?? erDetail.value ?? 0).toFixed(2)}ER`;
+      if (erDetail.insufficientData) {
+        erStatus = 'warming';
+        erReasonText = erDetail.description || 'ER chop filter warming up';
+      } else if (erDetail.rejected || erDetail.status === 'blocked' || erDetail.fired === false) {
+        erStatus = 'rejected';
+        erReasonText = erDetail.description || `Blocked: ER ${Number(erDetail.er ?? erDetail.value ?? 0).toFixed(2)} < ${thrVal.toFixed(2)}`;
+      } else {
+        erStatus = 'allowed';
+        erReasonText = erDetail.description || `Trend efficiency passed (${Number(erDetail.er ?? erDetail.value ?? 0).toFixed(2)} >= ${thrVal.toFixed(2)})`;
+      }
+    }
+
+    entryRules.push({
+      key: 'er_filter',
+      label: formatSignalLabel('er_filter'),
+      role: 'Gate',
+      timeframe: erSummary.timeframe,
+      paramsText: erSummary.paramsText,
+      liveText: erLiveText,
+      thresholdText: erThresholdText,
+      status: erStatus,
+      reasonText: erReasonText,
+      freshnessTs: erDetail?.evaluated_at_ms || focusedOpp?.snapshotCapturedAt,
+    });
+  }
+
   // 2. Exit Rules & Take Profit
   const exitRules = [];
   const rawExits = [...(strategyConfig.exit_signals || [])];

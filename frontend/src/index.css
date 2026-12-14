@@ -254,7 +254,6 @@ html[data-low-glare="true"] .animate-pulse {
     animation-duration: var(--ui-enter-duration, 220ms);
     animation-timing-function: var(--ease-out-expo);
     animation-fill-mode: both;
-    will-change: transform, opacity;
   }
   .fade-in {
     --ui-enter-opacity: 0;
@@ -290,7 +289,6 @@ html[data-low-glare="true"] .animate-pulse {
   /* Smooth SVG indicator transitions for dials, ladders, and progress meters */
   .svg-smooth-transform {
     transition: transform 340ms var(--ease-out-expo);
-    will-change: transform;
   }
   .svg-smooth-stroke {
     transition: stroke-dashoffset 340ms var(--ease-out-expo), stroke 240ms var(--ease-focus);

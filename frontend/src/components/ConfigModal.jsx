@@ -502,6 +502,8 @@ const SIGNALS = [
   ['knife_catch', 'Knife Catch', 'Velocity ROC & wick rejection burst entry.'],
   ['htf_breakout', 'HTF / Prev-Day Breakout', 'Trigger candle close vs higher-timeframe extreme (e.g. 1h close > prev 1d high).'],
   ['trigger_candle_exit', 'Trigger Candle Exit', 'Exit when candle closes beyond trigger candle low (long) or high (short), or ±N surrounding candles.'],
+  ['efficiency_ratio', 'Efficiency Ratio (ER)', 'Kaufman trend-efficiency filter/signal (0 = chop, 1 = clean directional move). Zero extra API weight.'],
+  ['noise_band', 'Noise Band Breakout', 'Volatility-adjusted intraday noise channel breakout above/below anchor (day open, rolling open, or prev close).'],
 ]
 
 const getBaseSignalType = (signalType) => {
@@ -701,6 +703,36 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
     addParam('trigger_candle_exit_buffer_pct', 'number', 0, null, { min: 0, max: 5, step: 0.05 }, 'Exit Buffer %');
   }
 
+  if (baseType === 'efficiency_ratio') {
+    addParam('er_period', 'number', 10, null, { min: 2, max: 100, step: 1 }, 'ER Period');
+    addParam('er_min_threshold', 'number', 0.35, null, { min: 0.05, max: 0.95, step: 0.05 }, 'Min ER Threshold');
+    addParam('er_directional', 'boolean', true, null, {}, 'Match Side Direction');
+    addParam('er_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
+  if (baseType === 'noise_band') {
+    addParam('noise_band_anchor', 'text', 'day_open', [
+      { value: 'day_open', label: 'UTC Day Open' },
+      { value: 'rolling_open', label: 'Rolling Open (N Bars Ago)' },
+      { value: 'prev_close', label: 'Previous Candle Close' },
+    ], {}, 'Band Anchor');
+    addParam('noise_band_lookback', 'number', 14, null, { min: 3, max: 100, step: 1 }, 'Noise Lookback');
+    addParam('noise_band_multiplier', 'number', 1.0, null, { min: 0.2, max: 5.0, step: 0.1 }, 'Band Multiplier');
+    addParam('noise_band_vol_method', 'text', 'avg_abs_move', [
+      { value: 'avg_abs_move', label: 'Avg Abs Move (Noise Area)' },
+      { value: 'atr', label: 'ATR Envelope' },
+    ], {}, 'Volatility Method');
+    addParam('noise_band_mode', 'text', 'close_break', [
+      { value: 'close_break', label: 'Closed Candle Break' },
+      { value: 'closed_candle_confirm', label: 'Closed + Live Confirmed' },
+      { value: 'live_break', label: 'Live Price Break' },
+    ], {}, 'Breakout Mode');
+    addParam('noise_band_max_expansion_pct', 'number', 0, null, { min: 0, max: 500, step: 5 }, 'Max Over-Ext Cap (% Band)');
+  }
+
   return schema;
 };
 
@@ -751,7 +783,17 @@ const TOOLTIPS = {
   trigger_candle_exit_offset_mode: "Window direction around trigger candle: Prev & Next (both sides), Previous Only (candles prior to entry), or Next Only (candles after entry).",
   trigger_candle_exit_mode: "Candle Close requires the bar to close beyond the level. Wick / Touch fires immediately upon touching or wicking past the boundary.",
   trigger_candle_exit_timeframe: "Timeframe used to monitor the trigger candle exit boundary (default uses the entry trigger timeframe, e.g. 1h).",
-  trigger_candle_exit_buffer_pct: "Additional safety buffer percentage beyond the boundary before triggering exit."
+  trigger_candle_exit_buffer_pct: "Additional safety buffer percentage beyond the boundary before triggering exit.",
+  er_period: "Lookback bars for Kaufman Efficiency Ratio: |Close - Close[N]| / Sum(|ΔClose|). Lower periods react faster; 10–14 is balanced.",
+  er_min_threshold: "Minimum Efficiency Ratio (0.05–0.95) required to confirm a clean trend and block choppy sideways noise (0.30–0.40 recommended).",
+  er_directional: "When enabled, net displacement over the ER lookback must match the trade side (up for LONG, down for SHORT). Disable for a pure direction-agnostic chop filter.",
+  er_mode: "Completed Candle evaluates on the last closed bar to prevent mid-bar whipsaws; Live Forming Candle updates intra-bar.",
+  noise_band_anchor: "Reference anchor price for the upper/lower noise envelope: UTC Day Open (intraday breakout), Rolling Open (N bars ago), or Previous Close.",
+  noise_band_lookback: "Number of completed candles used to measure typical background volatility noise width.",
+  noise_band_multiplier: "Scales the noise envelope half-width (1.0 = 1x average noise; higher values demand stronger breakouts).",
+  noise_band_vol_method: "Avg Abs Move blends candle body and range noise (Zarattini style); ATR Envelope uses Average True Range.",
+  noise_band_mode: "Closed Candle Break requires a closed bar beyond the band; Closed + Live Confirmed requires live price to stay beyond; Live Price Break triggers intra-bar.",
+  noise_band_max_expansion_pct: "Optional anti-chase cap expressed as % of half-band width beyond the breakout edge (0 = disabled). Rejects parabolic late entries.",
 };
 
 const SectionHeader = React.memo(({ icon: Icon, title, subtitle, className }) => {
@@ -3218,8 +3260,7 @@ const PresetItem = React.memo(React.forwardRef(({
             : isLoaded
               ? "border-accent/40 bg-accent/[0.04] hover:bg-accent/[0.07]"
               : "border-border/55 bg-surface-elevated/35 hover:bg-surface-elevated/60 hover:border-border-hover",
-        isEditingVariant && "ring-1 ring-violet-500 bg-violet-500/[0.08]",
-        "[content-visibility:auto] [contain-intrinsic-size:auto_112px]"
+        isEditingVariant && "ring-1 ring-violet-500 bg-violet-500/[0.08]"
       )}
     >
       {/* Card Primary Surface — Compact Vertical Rhythm */}
@@ -3661,6 +3702,19 @@ const flattenConfig = (config) => {
       macd_watchlist_pivot_window: config.macd_watchlist_pivot_window !== undefined ? Number(config.macd_watchlist_pivot_window) : 3,
       macd_watchlist_follow_direction: config.macd_watchlist_follow_direction !== false,
       macd_watchlist_require_pattern: !!config.macd_watchlist_require_pattern,
+      mtf_sync_candidate_filter_enabled: !!config.mtf_sync_candidate_filter_enabled,
+      mtf_sync_skip_divergent: config.mtf_sync_skip_divergent !== false,
+      mtf_sync_min_score: config.mtf_sync_min_score !== undefined ? Number(config.mtf_sync_min_score) : 50,
+      mtf_sync_entry_guard_enabled: !!config.mtf_sync_entry_guard_enabled,
+      mtf_sync_entry_mode: config.mtf_sync_entry_mode === 'full_sync' ? 'full_sync' : 'partial_or_full',
+      mtf_corr_risk_guard_enabled: !!config.mtf_corr_risk_guard_enabled,
+      mtf_corr_max_overlap: config.mtf_corr_max_overlap !== undefined ? Number(config.mtf_corr_max_overlap) : 0.75,
+      er_filter_enabled: !!config.er_filter_enabled,
+      er_filter_period: config.er_filter_period !== undefined ? Number(config.er_filter_period) : 10,
+      er_filter_min_threshold: config.er_filter_min_threshold !== undefined ? Number(config.er_filter_min_threshold) : 0.30,
+      er_filter_directional: !!config.er_filter_directional,
+      er_filter_mode: config.er_filter_mode === 'live' ? 'live' : 'completed',
+      er_ranking_boost_enabled: config.er_ranking_boost_enabled !== false,
     };
 
     // Dynamically map params without overwriting live UI edits on already-flattened configs
@@ -3733,6 +3787,7 @@ const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
         'ma_period', 'ema_period', 'entry_ema_period', 'exit_ema_period',
         'entry_ema_fast', 'entry_ema_slow', 'exit_ema_fast', 'exit_ema_slow',
         'ema_dual_', 'engulfing_', 'macd_', 'supertrend_', 'htf_breakout_', 'trigger_candle_exit_',
+        'er_', 'noise_band_',
       ];
       return schemaRoots.some(prefix => paramKey === prefix || paramKey.startsWith(prefix));
     };
@@ -3816,6 +3871,7 @@ const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'cold_throttle_step_factor', 'cold_throttle_min_multiplier', 'cold_throttle_recovery_wins',
       'regime_window_trades', 'regime_pf_boost_threshold', 'regime_pf_cut_threshold',
       'regime_wr_boost_pct', 'regime_boost_multiplier', 'regime_throttle_multiplier', 'regime_max_risk_pct',
+      'er_filter_period', 'er_filter_min_threshold',
       'rate_limit_warning_interval_min', 'log_retention_days', 'trade_retention_days',
     ];
 
@@ -5198,6 +5254,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         'ma_period', 'ema_period', 'entry_ema_period', 'exit_ema_period',
         'entry_ema_fast', 'entry_ema_slow', 'exit_ema_fast', 'exit_ema_slow',
         'ema_dual_', 'engulfing_', 'macd_', 'supertrend_', 'htf_breakout_', 'trigger_candle_exit_',
+        'er_', 'noise_band_',
       ];
       return schemaRoots.some(prefix => paramKey === prefix || paramKey.startsWith(prefix));
     };
@@ -5281,6 +5338,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       'regime_window_trades', 'regime_pf_boost_threshold', 'regime_pf_cut_threshold',
       'regime_wr_boost_pct', 'regime_boost_multiplier', 'regime_throttle_multiplier', 'regime_max_risk_pct',
       'macd_watchlist_min_score', 'macd_watchlist_pivot_window',
+      'er_filter_period', 'er_filter_min_threshold',
       'rate_limit_warning_interval_min', 'log_retention_days', 'trade_retention_days',
     ];
 
@@ -5315,6 +5373,19 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     c.macd_watchlist_mode = c.macd_watchlist_mode || 'all';
     c.macd_watchlist_follow_direction = c.macd_watchlist_follow_direction !== false;
     c.macd_watchlist_require_pattern = !!c.macd_watchlist_require_pattern;
+    c.mtf_sync_candidate_filter_enabled = !!c.mtf_sync_candidate_filter_enabled;
+    c.mtf_sync_skip_divergent = c.mtf_sync_skip_divergent !== false;
+    c.mtf_sync_min_score = Math.min(100, Math.max(0, Number(c.mtf_sync_min_score ?? 50)));
+    c.mtf_sync_entry_guard_enabled = !!c.mtf_sync_entry_guard_enabled;
+    c.mtf_sync_entry_mode = c.mtf_sync_entry_mode === 'full_sync' ? 'full_sync' : 'partial_or_full';
+    c.mtf_corr_risk_guard_enabled = !!c.mtf_corr_risk_guard_enabled;
+    c.mtf_corr_max_overlap = Math.min(0.98, Math.max(0.3, Number(c.mtf_corr_max_overlap ?? 0.75)));
+    c.er_filter_enabled = !!c.er_filter_enabled;
+    c.er_filter_period = Math.min(100, Math.max(2, Math.round(Number(c.er_filter_period ?? 10) || 10)));
+    c.er_filter_min_threshold = Math.min(0.95, Math.max(0.05, Number(c.er_filter_min_threshold ?? 0.30) || 0.30));
+    c.er_filter_directional = !!c.er_filter_directional;
+    c.er_filter_mode = c.er_filter_mode === 'live' ? 'live' : 'completed';
+    c.er_ranking_boost_enabled = c.er_ranking_boost_enabled !== false;
 
     c.scanner_weights = {
       momentum: Number(cfg.scanner_weights_momentum || 0) / 100,
@@ -7428,6 +7499,149 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             </CollapsibleSection>
             ),
 
+            scan_mtf_correlation: (
+            <CollapsibleSection
+              id="scan_mtf_correlation"
+              icon={LayoutGrid}
+              title="MTF Sync & Correlation Guards"
+              subtitle="Optional 15m / 1h / 4h candidate filter, entry alignment & overlap risk guard"
+              isOpen={openSectionId === 'scan_mtf_correlation'}
+              onToggle={() => setOpenSectionId(openSectionId === 'scan_mtf_correlation' ? null : 'scan_mtf_correlation')}
+            >
+              <div className="flex flex-col gap-3.5">
+                <p className="text-[11px] text-muted leading-relaxed">
+                  Reads existing in-memory 15m, 1h, and 4h kline buffers (0 extra Binance API weight). Each guard is opt-in and off by default.
+                </p>
+
+                {/* 1. Candidate Filter */}
+                <div className="p-3 bg-background/50 border border-border/60 rounded-xl flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-text block">Candidate Sync Filter & Score Boost</span>
+                      <span className="text-[11px] text-muted block">
+                        Prioritize synchronized 15m/1h/4h symbols in the scanner and drop noisy chop
+                      </span>
+                    </div>
+                    <Toggle
+                      value={!!cfg.mtf_sync_candidate_filter_enabled}
+                      onChange={(v) => setField('mtf_sync_candidate_filter_enabled', v)}
+                    />
+                  </div>
+                  <div className={cn(
+                    "grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-border/40",
+                    !cfg.mtf_sync_candidate_filter_enabled && "opacity-45 pointer-events-none"
+                  )}>
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-surface/60 border border-border/40">
+                      <div className="min-w-0">
+                        <span className="text-[11px] font-semibold text-text block">Skip Divergent Symbols</span>
+                        <span className="text-[10px] text-muted block">Exclude mixed 15m vs 4h chop</span>
+                      </div>
+                      <Toggle
+                        value={cfg.mtf_sync_skip_divergent !== false}
+                        onChange={(v) => setField('mtf_sync_skip_divergent', v)}
+                      />
+                    </div>
+                    {renderField('Min Sync Score (0–100)', 'mtf_sync_min_score', 'number', null, { min: 0, max: 100, step: 5 })}
+                  </div>
+                </div>
+
+                {/* 2. Entry Sync Guard */}
+                <div className="p-3 bg-background/50 border border-border/60 rounded-xl flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-text block">Entry MTF Alignment Guard</span>
+                      <span className="text-[11px] text-muted block">
+                        Require 15m / 1h / 4h momentum to align with trade direction before opening
+                      </span>
+                    </div>
+                    <Toggle
+                      value={!!cfg.mtf_sync_entry_guard_enabled}
+                      onChange={(v) => setField('mtf_sync_entry_guard_enabled', v)}
+                    />
+                  </div>
+                  <div className={cn(
+                    "pt-1 border-t border-border/40",
+                    !cfg.mtf_sync_entry_guard_enabled && "opacity-45 pointer-events-none"
+                  )}>
+                    {renderField('Required Alignment Mode', 'mtf_sync_entry_mode', 'text', [
+                      { value: 'partial_or_full', label: '2/3+ Aligned (Partial or Full Sync)' },
+                      { value: 'full_sync', label: 'Strict 3/3 Aligned (Full Sync Only)' },
+                    ])}
+                  </div>
+                </div>
+
+                {/* 3. Open-Position Correlation Overlap Guard */}
+                <div className="p-3 bg-background/50 border border-border/60 rounded-xl flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-text block">Open-Position Correlation Guard</span>
+                      <span className="text-[11px] text-muted block">
+                        Block entries highly correlated (|r|) with an already-open position to prevent hidden double-sizing
+                      </span>
+                    </div>
+                    <Toggle
+                      value={!!cfg.mtf_corr_risk_guard_enabled}
+                      onChange={(v) => setField('mtf_corr_risk_guard_enabled', v)}
+                    />
+                  </div>
+                  <div className={cn(
+                    "pt-1 border-t border-border/40",
+                    !cfg.mtf_corr_risk_guard_enabled && "opacity-45 pointer-events-none"
+                  )}>
+                    {renderField('Max Allowed |r| Overlap (0.30–0.98)', 'mtf_corr_max_overlap', 'number', null, { min: 0.3, max: 0.98, step: 0.05 })}
+                  </div>
+                </div>
+
+                {/* 4. Kaufman Efficiency Ratio (ER) Chop Filter & Trend Quality Ranking */}
+                <div className="p-3 bg-background/50 border border-border/60 rounded-xl flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-text block">Efficiency Ratio (ER) Chop Filter</span>
+                      <span className="text-[11px] text-muted block">
+                        Gate entries when Kaufman ER drops into sideways chop (O(N) cached, 0 extra API calls)
+                      </span>
+                    </div>
+                    <Toggle
+                      value={!!cfg.er_filter_enabled}
+                      onChange={(v) => setField('er_filter_enabled', v)}
+                    />
+                  </div>
+                  <div className={cn(
+                    "grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-border/40",
+                    !cfg.er_filter_enabled && "opacity-45 pointer-events-none"
+                  )}>
+                    {renderField('ER Period (2–100)', 'er_filter_period', 'number', null, { min: 2, max: 100, step: 1 })}
+                    {renderField('Min ER Threshold (0.05–0.95)', 'er_filter_min_threshold', 'number', null, { min: 0.05, max: 0.95, step: 0.05 })}
+                    {renderField('Evaluation Candle', 'er_filter_mode', 'text', [
+                      { value: 'completed', label: 'Completed Candle (Anti-Whipsaw)' },
+                      { value: 'live', label: 'Live Forming Candle' },
+                    ])}
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-surface/60 border border-border/40">
+                      <div className="min-w-0">
+                        <span className="text-[11px] font-semibold text-text block">Require Side Alignment</span>
+                        <span className="text-[10px] text-muted block">ER displacement matches LONG/SHORT</span>
+                      </div>
+                      <Toggle
+                        value={!!cfg.er_filter_directional}
+                        onChange={(v) => setField('er_filter_directional', v)}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/30">
+                    <div className="min-w-0">
+                      <span className="text-[11px] font-semibold text-text block">Prefer Cleaner Trends in Candidate Ranking</span>
+                      <span className="text-[10px] text-muted block">Higher ER candidates win tie-breaks inside the same readiness tier</span>
+                    </div>
+                    <Toggle
+                      value={cfg.er_ranking_boost_enabled !== false}
+                      onChange={(v) => setField('er_ranking_boost_enabled', v)}
+                    />
+                  </div>
+                </div>
+              </div>
+            </CollapsibleSection>
+            ),
+
             scan_global: (
             <CollapsibleSection
               id="scan_global"
@@ -7906,7 +8120,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               <SignalListWithCollapse
                 signals={SIGNALS}
                 activeSet={new Set(cfg.enabled_signals || [])}
-                commonSet={new Set(['momentum_pct', 'ema_dual_cross', 'supertrend', 'engulfing', 'htf_breakout'])}
+                commonSet={new Set(['momentum_pct', 'ema_dual_cross', 'supertrend', 'engulfing', 'htf_breakout', 'efficiency_ratio', 'noise_band'])}
                 renderCard={(signal) => (
                   <EntrySignalCard
                     key={signal[0]}
@@ -8138,7 +8352,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               <SignalListWithCollapse
                 signals={SIGNALS}
                 activeSet={new Set(cfg.exit_signals || [])}
-                commonSet={new Set(['trigger_candle_exit', 'supertrend', 'engulfing', 'macd_fade'])}
+                commonSet={new Set(['trigger_candle_exit', 'supertrend', 'engulfing', 'macd_fade', 'noise_band'])}
                 renderCard={(signal) => (
                   <ExitSignalCard
                     key={signal[0]}

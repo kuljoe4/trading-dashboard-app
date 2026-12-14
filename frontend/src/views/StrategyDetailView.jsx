@@ -29,9 +29,9 @@ import {
 } from '../components/ui/primitives'
 import { CandidateConditionsGauge } from '../components/ui/CandidateConditionsGauge'
 import { SmoothCollapse, SmoothHeightContainer, SmoothSwap, MotionSegmentedPill, FocusCueBar } from '../components/ui/SmoothMotion'
-import { ChartPanelSkeleton, CalendarGridSkeleton, ModalDrawerSkeleton } from '../components/ui/Skeletons'
+import { ChartPanelSkeleton, CalendarGridSkeleton, ModalDrawerSkeleton, SkeletonBlock } from '../components/ui/Skeletons'
 import { calculateOpportunityProximity } from '../lib/formatters'
-import { calculatePerformanceMetrics } from '../lib/analytics'
+import { calculatePerformanceMetrics, fmtR } from '../lib/analytics'
 import { ScannerPreview } from '../components/ScannerPreview'
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import {
@@ -268,6 +268,49 @@ const LiveRelativeTime = React.memo(({ ts, nowMs }) => {
 });
 LiveRelativeTime.displayName = 'LiveRelativeTime';
 
+const CompactKpiCell = React.memo(({
+  label,
+  topMeta,
+  value,
+  valueClass,
+  rightMeta,
+  rightMetaClass,
+  valueLoading = false,
+  hasRightMobileBorder = false,
+  tooltipText,
+}) => (
+  <Tooltip content={tooltipText}>
+    <div className={cn(
+      "px-2.5 py-1.5 sm:px-3 sm:py-2 flex flex-col gap-0.5 min-w-0 cursor-help",
+      hasRightMobileBorder && "border-r border-border/25 lg:border-r-0"
+    )}>
+      <div className="flex items-center justify-between gap-1 min-w-0">
+        <span className="text-[9px] font-bold uppercase tracking-wider text-dim truncate">{label}</span>
+        {valueLoading ? (
+          <SkeletonBlock className="h-2.5 w-10 rounded opacity-60 shrink-0" />
+        ) : (
+          <span className="text-[9.5px] font-mono tabular-nums text-dim truncate">{topMeta}</span>
+        )}
+      </div>
+      <div className="flex items-baseline justify-between gap-1.5 min-w-0 font-mono tabular-nums">
+        {valueLoading ? (
+          <SkeletonBlock className="h-4 w-16 rounded" />
+        ) : (
+          <span className={cn("text-sm sm:text-[15px] font-bold tracking-tight truncate", valueClass)}>
+            {value}
+          </span>
+        )}
+        {!valueLoading && rightMeta && (
+          <span className={cn("text-[9.5px] text-dim truncate", rightMetaClass)}>
+            {rightMeta}
+          </span>
+        )}
+      </div>
+    </div>
+  </Tooltip>
+));
+CompactKpiCell.displayName = 'CompactKpiCell';
+
 const entrySnapshotOpportunity = (trade) => {
   if (!trade || !trade.symbol) return null;
   const snapshot = trade.entry_signal_snapshot || null;
@@ -385,10 +428,16 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const [showPf, setShowPf] = useState(false)
   const [showSharpe, setShowSharpe] = useState(false)
   const [showSortino, setShowSortino] = useState(false)
+  const [showAvgR, setShowAvgR] = useState(false)
   const [showStreaks, setShowStreaks] = useState(false)
   const [showConfigMarkers, setShowConfigMarkers] = useState(true)
   const [isPausing, setIsPausing] = useState(false)
   const [isCalendarOpen, setIsCalendarOpen] = useState(false)
+  const [isRiskLimitsOpen, setIsRiskLimitsOpen] = useState(false)
+  const [isSelectivityOpen, setIsSelectivityOpen] = useState(false)
+  const [isActivityChartOpen, setIsActivityChartOpen] = useState(false)
+  const [isNarrativeDetailOpen, setIsNarrativeDetailOpen] = useState(false)
+  const [isLifecycleExpanded, setIsLifecycleExpanded] = useState(false)
   const [syncingTfMap, setSyncingTfMap] = useState({})
   const [isBatchSyncing, setIsBatchSyncing] = useState(false)
   const [activeTab, setActiveTab] = useState('pipeline') // 'pipeline' | 'decisions' | 'performance'
@@ -620,6 +669,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       profitFactor: Number(metrics.profitFactor) || 0,
       sharpe: Number(metrics.sharpe) || 0,
       sortino: Number(metrics.sortino) || 0,
+      avgR: metrics.rCount > 0 ? Number(metrics.avgR) : null,
+      totalR: metrics.rCount > 0 ? Number(metrics.totalR) : null,
+      avgWinR: metrics.avgWinR ?? null,
+      avgLossR: metrics.avgLossR ?? null,
+      rCount: Number(metrics.rCount) || 0,
       targetRr: Number(targetRr) || 1.5,
       breakevenWr: Number(breakevenWr) || 40,
       recommendedWr: Number(recommendedWr) || 52
@@ -2462,7 +2516,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
   return (
     <div className={cn(
-      "max-w-[1300px] w-full min-w-0 overflow-x-clip mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-5 md:pt-5 lg:px-6 lg:pt-6",
+      "max-w-[1300px] w-full min-w-0 overflow-x-clip mx-auto px-2 pt-2 sm:px-4 sm:pt-3 md:px-5 md:pt-4 lg:px-6 lg:pt-5",
       healthEnabled ? "pb-48 sm:pb-48 md:pb-48 lg:pb-16" : "pb-36 sm:pb-36 md:pb-36 lg:pb-16"
     )}>
       <ViewHeader
@@ -2548,7 +2602,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       </ViewHeader>
 
       {/* Unboxed live telemetry metadata strip below header on mobile/small-tablet so Row 1 stays cleanly single-row */}
-      <div className="flex md:hidden items-center justify-between gap-2 px-1 mb-2.5 text-[10.5px] font-mono text-dim min-w-0">
+      <div className="flex md:hidden items-center justify-between gap-2 px-1 mb-2 text-[10.5px] font-mono text-dim min-w-0">
         <span className="truncate uppercase font-bold tracking-wider opacity-80 sm:hidden">
           {isVariant ? 'Variant' : 'Base'} · {strategyConfig.scan_interval || '5m'} · {(strategyConfig.entry_side || 'both').toUpperCase()}
         </span>
@@ -2609,84 +2663,93 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           ? stratPerformance.hitRate
           : (expectedEntries > 0 ? Math.min(100, Math.max(0, (expectedHits / expectedEntries) * 100)) : 0);
         return (
-      <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-2 sm:gap-2.5 mb-2.5 sm:mb-3">
-        <StatCard
-          compact
+      <div className="bg-surface/60 border border-border/50 rounded-xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border/25 mb-1.5 sm:mb-2 text-left">
+        <CompactKpiCell
           label="Active P&L"
+          topMeta={`Ses ${fmtUSD(effectiveTotalPnl)}`}
           value={fmtUSD(effectiveActivePnl)}
+          valueClass={pnlClass(effectiveActivePnl)}
+          rightMeta={`Real ${fmtUSD(effectiveRealizedPnl)}`}
+          rightMetaClass="hidden sm:inline"
           valueLoading={coldUnhydrated}
-          subValueLoading={coldUnhydrated}
-          color={pnlClass(effectiveActivePnl)}
-          subValue={`Session: ${fmtUSD(effectiveTotalPnl)} · Realized: ${fmtUSD(effectiveRealizedPnl)}`}
+          hasRightMobileBorder
           tooltipText="Unrealized P&L on active positions, total Session Return (realized + unrealized), and cumulative realized strategy P&L."
         />
-        <StatCard
-          compact
-          label="Exposure & Slots"
+        <CompactKpiCell
+          label="Risk & Slots"
+          topMeta={`${activeTradeCount}/${strategyConfig.max_open_trades || 3} Open`}
           value={`${Number(effectiveRiskPct || 0).toFixed(1)}% / ${strategyConfig.max_total_risk_pct || 5}%`}
+          valueClass={effectiveRiskPct > (strategyConfig.max_total_risk_pct || 5) * 0.8 ? "text-amber" : "text-text"}
+          rightMeta={`$${riskPerTradeUsdt.toFixed(0)}/tr`}
           valueLoading={coldUnhydrated}
-          subValueLoading={coldUnhydrated}
-          color={effectiveRiskPct > (strategyConfig.max_total_risk_pct || 5) * 0.8 ? "text-amber" : "text-text"}
-          subValue={`${activeTradeCount}/${strategyConfig.max_open_trades || 3} Open · $${riskPerTradeUsdt.toFixed(0)}/tr`}
           tooltipText="Total active risk exposure against portfolio cap, open trade slots, and configured risk per trade."
         />
-        <StatCard
-          compact
+        <CompactKpiCell
           label="Win Rate"
+          topMeta={`${displayWins}W/${displayLosses}L`}
           value={`${displayHitRate.toFixed(1)}%`}
+          valueClass={displayHitRate >= stratPerformance.recommendedWr ? "text-green" : "text-amber"}
+          rightMeta={`≥${stratPerformance.recommendedWr}%`}
           valueLoading={perfHistoryLoading}
-          subValueLoading={perfHistoryLoading}
-          color={displayHitRate >= stratPerformance.recommendedWr ? "text-green" : "text-amber"}
-          subValue={`${displayWins}W/${displayLosses}L · Target ≥${stratPerformance.recommendedWr}%`}
+          hasRightMobileBorder
           tooltipText={`Strategy Win Rate (${displayTotalTrades} trades). Breakeven >= ${stratPerformance.breakevenWr}% at ${stratPerformance.targetRr}R, Recommended >= ${stratPerformance.recommendedWr}%.`}
         />
-        <StatCard
-          compact
+        <CompactKpiCell
           label="Profit Factor"
+          topMeta="≥1.50"
           value={stratPerformance.total > 0 ? stratPerformance.profitFactor.toFixed(2) : '---'}
+          valueClass={stratPerformance.profitFactor >= 1.5 ? "text-green" : stratPerformance.profitFactor >= 1.0 ? "text-amber" : "text-text"}
+          rightMeta={`${displayTotalTrades} tr`}
           valueLoading={perfHistoryLoading}
-          color={stratPerformance.profitFactor >= 1.5 ? "text-green" : stratPerformance.profitFactor >= 1.0 ? "text-amber" : "text-text"}
-          subValue="Target ≥ 1.50"
           tooltipText="Profit Factor (Gross Wins / Gross Losses). Recommended: > 1.00 (Profitable), >= 1.50 (Solid), >= 2.00 (Excellent)."
         />
       </div>
         );
       })()}
 
-      {/* Live Diagnostic Narrative Strip ("What, Why & When") */}
+      {/* Live Diagnostic Narrative Strip ("What, Why & When") — ultra-compact single-row tap-to-expand on mobile */}
       <div
         role="status"
         className={cn(
-          "mb-3 px-3 py-2 sm:px-3.5 sm:py-2.5 min-h-[42px] rounded-xl border text-left transition-colors flex flex-col justify-center",
+          "mb-1.5 sm:mb-2 px-2.5 py-1 sm:px-3 sm:py-1.5 min-h-[32px] sm:min-h-[34px] rounded-xl border text-left transition-colors flex flex-col justify-center",
           narrative.tone === 'danger' ? "bg-red/5 border-red/30" :
           narrative.tone === 'warning' ? "bg-amber/5 border-amber/30" :
           narrative.tone === 'positive' ? "bg-green/5 border-green/30" :
           "bg-surface/60 border-border/50"
         )}
       >
-        <div className="flex items-start sm:items-center justify-between gap-2">
-          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
-            {narrative.tone === 'danger' && <Ban size={14} className="text-red shrink-0 mt-0.5 sm:mt-0" />}
-            {narrative.tone === 'warning' && <AlertTriangle size={14} className="text-amber shrink-0 mt-0.5 sm:mt-0" />}
-            {narrative.tone === 'positive' && <CheckCircle2 size={14} className="text-green shrink-0 mt-0.5 sm:mt-0" />}
-            {narrative.tone === 'neutral' && <Activity size={14} className="text-accent shrink-0 mt-0.5 sm:mt-0" />}
-            <div className="text-xs leading-snug min-w-0">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setIsNarrativeDetailOpen(v => !v)}
+            aria-expanded={isNarrativeDetailOpen}
+            aria-label={isNarrativeDetailOpen ? "Hide diagnostic details" : "Show diagnostic details"}
+            className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 text-left sm:pointer-events-none cursor-pointer sm:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+          >
+            {narrative.tone === 'danger' && <Ban size={13} className="text-red shrink-0" />}
+            {narrative.tone === 'warning' && <AlertTriangle size={13} className="text-amber shrink-0" />}
+            {narrative.tone === 'positive' && <CheckCircle2 size={13} className="text-green shrink-0" />}
+            {narrative.tone === 'neutral' && <Activity size={13} className="text-accent shrink-0" />}
+            <div className="text-[11.5px] sm:text-xs leading-snug min-w-0 truncate sm:whitespace-normal">
               <span className="font-semibold text-text">{narrative.headline}</span>
               <span className="text-dim mx-1.5 hidden sm:inline" aria-hidden="true">—</span>
               <span className="text-dim hidden sm:inline">{narrative.detail}</span>
             </div>
-          </div>
-          <span className="text-[11px] font-mono text-dim tabular-nums whitespace-nowrap shrink-0">
+            <ChevronDown size={12} className={cn("sm:hidden text-dim shrink-0 transition-transform duration-150", isNarrativeDetailOpen && "rotate-180")} />
+          </button>
+          <span className="text-[10.5px] sm:text-[11px] font-mono text-dim tabular-nums whitespace-nowrap shrink-0">
             {narrative.when}
           </span>
         </div>
-        <p className="text-[11px] text-dim leading-snug mt-1 pl-[22px] sm:hidden">
-          {narrative.detail}
-        </p>
+        {isNarrativeDetailOpen && (
+          <p className="text-[11px] text-dim leading-snug mt-1 pl-[20px] sm:hidden">
+            {narrative.detail}
+          </p>
+        )}
       </div>
 
       {/* Promoted Active Positions Section (Smoothly expands/collapses when positions open/close) */}
-      <SmoothCollapse isOpen={activeTradeCount > 0} innerClassName="mb-3 sm:mb-4 text-left">
+      <SmoothCollapse isOpen={activeTradeCount > 0} innerClassName="mb-2.5 sm:mb-3 text-left">
         <SectionLabel>Active Positions ({activeTradeCount})</SectionLabel>
         <div className="grid grid-cols-1 md:grid-cols-2 auto-rows-fr items-stretch gap-2.5 sm:gap-3">
           {strategyActiveTrades.map(trade => (
@@ -2703,15 +2766,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         </div>
       </SmoothCollapse>
 
-      {/* Segmented Navigation Tabs (Zero horizontal overflow even on 320px screens) */}
-      <div className="grid grid-cols-3 gap-1 p-1 bg-surface/50 border border-border/50 rounded-xl mb-3 sm:mb-4 text-left" role="tablist" aria-label="Strategy Navigation">
+      {/* Segmented Navigation Tabs (Ultra-compact single row, zero horizontal overflow) */}
+      <div className="grid grid-cols-3 gap-1 p-0.5 bg-surface/50 border border-border/50 rounded-xl mb-1.5 sm:mb-2 text-left" role="tablist" aria-label="Strategy Navigation">
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'pipeline'}
           onClick={() => setActiveTab('pipeline')}
           className={cn(
-            "relative min-h-[42px] sm:min-h-[38px] py-1.5 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+            "relative min-h-[34px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
             activeTab === 'pipeline'
               ? "text-text"
               : "text-dim hover:text-text hover:bg-surface/40"
@@ -2723,7 +2786,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               className="rounded-lg bg-background border border-border/60 shadow-xs"
             />
           )}
-          <ShieldCheck size={13} className={cn("relative z-10 shrink-0 transition-colors duration-200", activeTab === 'pipeline' ? "text-accent" : "text-dim")} />
+          <ShieldCheck size={12} className={cn("relative z-10 shrink-0 transition-colors duration-200", activeTab === 'pipeline' ? "text-accent" : "text-dim")} />
           <span className="relative z-10 sm:hidden truncate">Rules</span>
           <span className="relative z-10 hidden sm:inline">Rules &amp; Diagnostics</span>
         </button>
@@ -2734,7 +2797,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           aria-selected={activeTab === 'decisions'}
           onClick={() => setActiveTab('decisions')}
           className={cn(
-            "relative min-h-[42px] sm:min-h-[38px] py-1.5 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+            "relative min-h-[34px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
             activeTab === 'decisions'
               ? "text-text"
               : "text-dim hover:text-text hover:bg-surface/40"
@@ -2746,10 +2809,10 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               className="rounded-lg bg-background border border-border/60 shadow-xs"
             />
           )}
-          <FileText size={13} className={cn("relative z-10 shrink-0 transition-colors duration-200", activeTab === 'decisions' ? "text-accent" : "text-dim")} />
+          <FileText size={12} className={cn("relative z-10 shrink-0 transition-colors duration-200", activeTab === 'decisions' ? "text-accent" : "text-dim")} />
           <span className="relative z-10 sm:hidden truncate">Log</span>
           <span className="relative z-10 hidden sm:inline">Decision Log</span>
-          <span className="relative z-10 text-[10px] sm:text-[11px] font-mono text-dim tabular-nums">({strategyReasons.length})</span>
+          <span className="relative z-10 text-[10px] font-mono text-dim tabular-nums">({strategyReasons.length})</span>
         </button>
 
         <button
@@ -2758,7 +2821,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           aria-selected={activeTab === 'performance'}
           onClick={() => setActiveTab('performance')}
           className={cn(
-            "relative min-h-[42px] sm:min-h-[38px] py-1.5 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+            "relative min-h-[34px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
             activeTab === 'performance'
               ? "text-text"
               : "text-dim hover:text-text hover:bg-surface/40"
@@ -2770,26 +2833,26 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               className="rounded-lg bg-background border border-border/60 shadow-xs"
             />
           )}
-          <BarChart3 size={13} className={cn("relative z-10 shrink-0 transition-colors duration-200", activeTab === 'performance' ? "text-accent" : "text-dim")} />
+          <BarChart3 size={12} className={cn("relative z-10 shrink-0 transition-colors duration-200", activeTab === 'performance' ? "text-accent" : "text-dim")} />
           <span className="relative z-10 sm:hidden truncate">Perf</span>
           <span className="relative z-10 hidden sm:inline">Performance &amp; Charts</span>
-          <span className="relative z-10 text-[10px] sm:text-[11px] font-mono text-dim tabular-nums">({stratPerformance.total})</span>
+          <span className="relative z-10 text-[10px] font-mono text-dim tabular-nums">({stratPerformance.total})</span>
         </button>
       </div>
 
       {/* Smooth Tab Container (Rules & Diagnostics | Decision Log | Performance & Charts) */}
-      <SmoothSwap contentKey={activeTab} duration={0.16} yOffset={4} className="min-h-[420px]">
+      <SmoothSwap contentKey={activeTab} duration={0.16} yOffset={4} className="min-h-[360px]">
       {/* TAB 1: Rules & Diagnostics */}
       {activeTab === 'pipeline' && (
-        <div className="space-y-3 sm:space-y-4 text-left">
+        <div className="space-y-2 sm:space-y-2.5 text-left">
           {/* Single-elevation Diagnostic Surface (overflow-x-clip preserves sticky condition widget header while clipping horizontal bleed) */}
-          <div ref={inspectLiveRef} className="border border-border/50 bg-surface/30 rounded-2xl overflow-x-clip scroll-mt-16">
+          <div ref={inspectLiveRef} className="border border-border/50 bg-surface/30 rounded-xl sm:rounded-2xl overflow-x-clip scroll-mt-16">
 
-            {/* Row 1: Separated Live / Snapshots Scope Filter + Buffer Warmup Status */}
-            <div className="px-3 py-2.5 sm:px-3.5 bg-surface/50 border-b border-border/30 flex flex-col gap-2">
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 min-h-[32px]">
-                {/* Left: Segmented Live vs Snapshots Filter + Sub-filter for Snapshots */}
-                <div className="flex items-center gap-2 flex-wrap min-w-0">
+            {/* Row 1: Unified Single-Row Live/Snapshots Scope + Buffers/Sync + Inline Candidate Strip */}
+            <div className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-surface/50 border-b border-border/30 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-1.5 flex-wrap sm:flex-nowrap min-h-[28px]">
+                {/* Left: Segmented Live vs Snapshots Filter */}
+                <div className="flex items-center gap-1.5 min-w-0">
                   <div
                     role="tablist"
                     aria-label="Inspect filter scope"
@@ -2801,7 +2864,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       aria-selected={inspectScope === 'live'}
                       onClick={() => handleSelectInspectScope('live')}
                       className={cn(
-                        "relative min-h-[30px] sm:min-h-[26px] px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        "relative h-6 px-2 rounded-md text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                         inspectScope === 'live'
                           ? "text-text"
                           : "text-dim hover:text-text"
@@ -2815,7 +2878,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                         />
                       )}
                       <span className="relative z-10">Live</span>
-                      <span className="relative z-10 text-[10px] text-dim tabular-nums">({liveCandidateChips.length})</span>
+                      <span className="relative z-10 text-[9.5px] text-dim tabular-nums">({liveCandidateChips.length})</span>
                     </button>
                     <button
                       type="button"
@@ -2823,7 +2886,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       aria-selected={inspectScope === 'snapshots'}
                       onClick={() => handleSelectInspectScope('snapshots')}
                       className={cn(
-                        "relative min-h-[30px] sm:min-h-[26px] px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        "relative h-6 px-2 rounded-md text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                         inspectScope === 'snapshots'
                           ? "text-accent"
                           : "text-dim hover:text-text"
@@ -2836,22 +2899,22 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                           className="rounded-md bg-accent/15 border border-accent/40 shadow-xs"
                         />
                       )}
-                      <span className="relative z-10">Snapshots</span>
-                      <span className="relative z-10 text-[10px] opacity-80 tabular-nums">({allSnapshotChips.length})</span>
+                      <span className="relative z-10">Snaps</span>
+                      <span className="relative z-10 text-[9.5px] opacity-80 tabular-nums">({allSnapshotChips.length})</span>
                     </button>
                   </div>
 
-                  {/* Secondary Snapshot Sub-Filter: All | In Pos | Closed */}
+                  {/* Secondary Snapshot Sub-Filter: All | In Pos | Closed (compact inline) */}
                   {inspectScope === 'snapshots' && allSnapshotChips.length > 0 && (
                     <div
                       role="group"
                       aria-label="Filter snapshots by trade status"
-                      className="grid grid-cols-3 sm:inline-flex items-center gap-0.5 p-1 bg-background/60 border border-border/40 rounded-xl w-full sm:w-auto shrink-0 animate-in fade-in duration-150"
+                      className="inline-flex items-center gap-0.5 p-0.5 bg-background/60 border border-border/40 rounded-lg shrink-0"
                     >
                       {[
                         { id: 'all', label: 'All', count: allSnapshotChips.length },
-                        { id: 'open', label: 'In Pos', count: openSnapshotChips.length },
-                        { id: 'closed', label: 'Closed', count: closedSnapshotChips.length },
+                        { id: 'open', label: 'Pos', count: openSnapshotChips.length },
+                        { id: 'closed', label: 'Cls', count: closedSnapshotChips.length },
                       ].map(opt => (
                         <button
                           key={opt.id}
@@ -2859,7 +2922,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                           aria-pressed={snapshotStatusFilter === opt.id}
                           onClick={() => handleSelectSnapshotStatusFilter(opt.id)}
                           className={cn(
-                            "relative min-h-[38px] sm:min-h-[26px] px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                            "relative h-6 px-1.5 sm:px-2 rounded-md text-[10px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                             snapshotStatusFilter === opt.id
                               ? (opt.id === 'open' ? "text-green" : "text-text")
                               : "text-dim hover:text-text"
@@ -2870,7 +2933,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                               layoutId="strategy-snapshot-status"
                               duration={0.18}
                               className={cn(
-                                "rounded-lg",
+                                "rounded-md",
                                 opt.id === 'open'
                                   ? "bg-green/15 border border-green/35"
                                   : "bg-surface border border-border/60"
@@ -2883,62 +2946,52 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       ))}
                     </div>
                   )}
-
-                  {inspectScope === 'live' && isStaticWatchlist && staticSymbols.length > 8 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllStaticSymbols(!showAllStaticSymbols)}
-                      className="sm:hidden text-[11px] font-mono text-accent hover:underline cursor-pointer ml-auto"
-                    >
-                      {showAllStaticSymbols ? 'Less' : `+${staticSymbols.length - 8} more`}
-                    </button>
-                  )}
                 </div>
 
-                {/* Right: Warmup Summary & Sync */}
-                <div className="flex items-center justify-between lg:justify-end gap-3 text-[11px] font-mono text-dim shrink-0 pt-1.5 lg:pt-0 border-t border-border/20 lg:border-t-0">
+                {/* Right: Compact Buffer Status & Sync on Same Row */}
+                <div className="flex items-center gap-2 text-[10.5px] font-mono text-dim shrink-0 ml-auto">
                   <button
                     type="button"
                     onClick={() => setShowWarmupDebug(prev => !(prev === null ? anyWarming : prev))}
                     className={cn(
-                      "min-h-[34px] sm:min-h-0 flex items-center gap-1.5 cursor-pointer hover:text-text transition-colors whitespace-nowrap",
+                      "h-6 px-1.5 rounded flex items-center gap-1 cursor-pointer hover:text-text transition-colors whitespace-nowrap",
                       anyWarming ? "text-amber font-semibold" : "text-dim"
                     )}
                     aria-expanded={isWarmupOpen}
                   >
-                    <Clock size={12} className={anyWarming ? "text-amber" : "text-accent"} />
-                    <span>
+                    <Clock size={11} className={anyWarming ? "text-amber" : "text-accent"} />
+                    <span className="tabular-nums">
                       {bestOpp.symbol === '---'
-                        ? `Buffers: ${timeframeDebugItems.length} TFs · Standby`
-                        : `Buffers: ${timeframeDebugItems.filter(i => !i.isWarming).length}/${timeframeDebugItems.length} Ready`}
+                        ? `${timeframeDebugItems.length} TFs`
+                        : `${timeframeDebugItems.filter(i => !i.isWarming).length}/${timeframeDebugItems.length} TF`}
                     </span>
-                    <ChevronDown size={12} className={cn("transition-transform duration-150", isWarmupOpen && "rotate-180")} />
+                    <ChevronDown size={11} className={cn("transition-transform duration-150", isWarmupOpen && "rotate-180")} />
                   </button>
-                  <span className="text-border hidden lg:inline" aria-hidden="true">|</span>
                   <button
                     type="button"
                     disabled={isBatchSyncing || bestOpp.symbol === '---'}
                     onClick={handleBatchSyncTimeframes}
                     className={cn(
-                      "min-h-[34px] sm:min-h-0 text-accent hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap",
+                      "h-6 px-1.5 rounded text-accent hover:bg-accent/10 flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors",
                       isBatchSyncing && "opacity-60 cursor-wait"
                     )}
                     aria-label="Batch sync all evaluation timeframes"
                   >
-                    <RefreshCw size={11} className={cn(isBatchSyncing && "animate-spin")} />
-                    <span>{isBatchSyncing ? 'Syncing...' : 'Sync Klines'}</span>
+                    <RefreshCw size={10.5} className={cn(isBatchSyncing && "animate-spin")} />
+                    <span className="hidden sm:inline">{isBatchSyncing ? 'Syncing...' : 'Sync Klines'}</span>
+                    <span className="sm:hidden">{isBatchSyncing ? '...' : 'Sync'}</span>
                   </button>
                 </div>
               </div>
 
-              {/* In-Place Height-Interpolated Candidate / Snapshot Chip Strip (no unmount flash or height jump on switch) */}
+              {/* Inline Single-Row Candidate / Snapshot Chip Strip */}
               <SmoothHeightContainer duration={0.2}>
-                <div className="min-h-[34px] sm:min-h-[28px] flex items-center">
+                <div className="min-h-[26px] flex items-center">
                 {inspectScope === 'live' ? (
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0 w-full">
-                    <span className="text-[11px] font-semibold text-dim whitespace-nowrap shrink-0">Inspect Live:</span>
+                  <div className="flex items-center gap-1.5 min-w-0 w-full">
+                    <span className="text-[10px] font-semibold text-dim whitespace-nowrap shrink-0">Live:</span>
                     {liveCandidateChips.length > 0 ? (
-                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
+                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap">
                         {liveCandidateChips.map(c => {
                           const isSelected = selectedFocusSymbol
                             ? selectedFocusSymbol === c.focusKey
@@ -2956,14 +3009,14 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                                 scrollToInspectLive();
                               }}
                               className={cn(
-                                "min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-lg sm:rounded-md text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 border shrink-0 touch-manipulation",
+                                "h-6 px-2 rounded-md text-[10.5px] font-mono transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 border shrink-0 touch-manipulation",
                                 isSelected
                                   ? "bg-accent/15 border-accent/50 text-accent font-semibold"
                                   : "bg-background/40 border-border/40 text-text/80 hover:border-border hover:text-text"
                               )}
                             >
                               <span>{c.symbol.replace('USDT', '')}<span className="hidden sm:inline text-dim/70">USDT</span></span>
-                              <span className={cn("text-[10px] tabular-nums", isSelected ? "text-accent" : c.tone)}>{c.tag}</span>
+                              <span className={cn("text-[9.5px] tabular-nums", isSelected ? "text-accent" : c.tone)}>{c.tag}</span>
                             </button>
                           );
                         })}
@@ -2971,23 +3024,23 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                           <button
                             type="button"
                             onClick={() => setShowAllStaticSymbols(!showAllStaticSymbols)}
-                            className="hidden sm:inline-flex px-2 py-1 text-[11px] font-mono text-accent hover:underline cursor-pointer shrink-0"
+                            className="px-1.5 py-0.5 text-[10px] font-mono text-accent hover:underline cursor-pointer shrink-0 whitespace-nowrap"
                           >
-                            {showAllStaticSymbols ? 'Less' : `+${staticSymbols.length - 8} more`}
+                            {showAllStaticSymbols ? 'Less' : `+${staticSymbols.length - 8}`}
                           </button>
                         )}
                       </div>
                     ) : (
-                      <span className="text-xs font-mono text-dim">
-                        {isStaticWatchlist ? `${staticSymbols.length} static targets · awaiting scan tick` : `Top ${strategyConfig.watchlist_size || 15} by ${strategyConfig.discovery_mode || 'volume'} · awaiting candidate`}
+                      <span className="text-[11px] font-mono text-dim truncate">
+                        {isStaticWatchlist ? `${staticSymbols.length} targets · awaiting scan` : `Top ${strategyConfig.watchlist_size || 15} · awaiting candidate`}
                       </span>
                     )}
                   </div>
                 ) : (
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0 w-full">
-                    <span className="text-[11px] font-semibold text-accent whitespace-nowrap shrink-0">Entry Snapshots:</span>
+                  <div className="flex items-center gap-1.5 min-w-0 w-full">
+                    <span className="text-[10px] font-semibold text-accent whitespace-nowrap shrink-0">Snaps:</span>
                     {visibleSnapshotChips.length > 0 ? (
-                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
+                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap">
                         {visibleSnapshotChips.map(c => {
                           const isSelected = selectedFocusSymbol === c.focusKey;
                           return (
@@ -3001,7 +3054,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                                 scrollToInspectLive();
                               }}
                               className={cn(
-                                "min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-lg sm:rounded-md text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 border shrink-0 touch-manipulation",
+                                "h-6 px-2 rounded-md text-[10.5px] font-mono transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 border shrink-0 touch-manipulation",
                                 isSelected
                                   ? (c.status === 'open'
                                       ? "bg-green/15 border-green/50 text-green font-semibold"
@@ -3010,18 +3063,18 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                               )}
                             >
                               <span className="text-text/90">{c.symbol.replace('USDT', '')}<span className="hidden sm:inline text-dim/70">USDT</span></span>
-                              <span className={cn("text-[10px] tabular-nums", isSelected ? (c.status === 'open' ? "text-green" : "text-accent") : c.tone)}>{c.tag}</span>
+                              <span className={cn("text-[9.5px] tabular-nums", isSelected ? (c.status === 'open' ? "text-green" : "text-accent") : c.tone)}>{c.tag}</span>
                             </button>
                           );
                         })}
                       </div>
                     ) : (
-                      <span className="text-xs font-mono text-dim">
+                      <span className="text-[11px] font-mono text-dim truncate">
                         {snapshotStatusFilter === 'open'
-                          ? 'No active open positions to inspect yet.'
+                          ? 'No active open positions.'
                           : snapshotStatusFilter === 'closed'
-                            ? 'No closed trade snapshots recorded yet.'
-                            : 'No trade snapshots captured yet — open and closed trades appear here automatically.'}
+                            ? 'No closed snapshots yet.'
+                            : 'No trade snapshots captured yet.'}
                       </span>
                     )}
                   </div>
@@ -3105,9 +3158,41 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               </div>
             </SmoothCollapse>
 
-            {/* Row 2: Compact Interactive 6-Stage Lifecycle Stepper with Cubic-Bezier Progress Rail */}
-            <div className="px-3 py-2.5 sm:px-3.5 bg-background/25 border-b border-border/30">
-              <div className="flex items-center justify-between gap-2 mb-1.5 h-4 overflow-hidden">
+            {/* Row 2: Ultra-Compact 6-Stage Lifecycle Strip (1-row tap-to-expand on mobile, 1-row 6-col on desktop) */}
+            <div className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-background/25 border-b border-border/30">
+              {/* Mobile single-row lifecycle summary toggle */}
+              <button
+                type="button"
+                onClick={() => setIsLifecycleExpanded(v => !v)}
+                aria-expanded={isLifecycleExpanded}
+                className="sm:hidden w-full flex items-center justify-between gap-2 py-0.5 text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none rounded"
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="text-[10.5px] font-mono font-semibold text-text whitespace-nowrap shrink-0 tabular-nums">
+                    Stage {currentLifecycleStage.stageNumber}/6
+                  </span>
+                  <span className="text-[10.5px] text-dim truncate">
+                    {journeyMilestones.find(m => m.num === currentLifecycleStage.stageNumber)?.short || 'Pipeline'} · {journeyMilestones.find(m => m.num === currentLifecycleStage.stageNumber)?.status || ''}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="w-14 h-1 bg-background/80 rounded-full overflow-hidden border border-border/30" aria-hidden="true">
+                    <div
+                      className={cn(
+                        "h-full w-full origin-left transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] rounded-full",
+                        currentLifecycleStage.stageNumber >= 6 ? "bg-red" :
+                        currentLifecycleStage.stageNumber >= 4 ? "bg-green" :
+                        currentLifecycleStage.stageNumber === 3 ? "bg-amber" : "bg-accent"
+                      )}
+                      style={{ transform: `scaleX(${Math.max(0.08, currentLifecycleStage.stageNumber / 6)})` }}
+                    />
+                  </div>
+                  <ChevronDown size={12} className={cn("text-dim transition-transform duration-150", isLifecycleExpanded && "rotate-180")} />
+                </div>
+              </button>
+
+              {/* Desktop progress rail */}
+              <div className="hidden sm:flex items-center justify-between gap-2 mb-1.5 h-3 overflow-hidden">
                 <div className="h-1 flex-1 bg-background/70 rounded-full overflow-hidden border border-border/25" aria-hidden="true">
                   <div
                     className={cn(
@@ -3125,7 +3210,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+
+              <div className={cn(
+                "grid-cols-3 sm:grid-cols-6 gap-1",
+                isLifecycleExpanded ? "grid mt-1.5 sm:mt-0" : "hidden sm:grid"
+              )}>
                 {journeyMilestones.map(m => {
                   const isSelected = activeJourneyMilestone === m.num;
                   const isCurrent = currentLifecycleStage.stageNumber === m.num;
@@ -3139,7 +3228,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       aria-expanded={isSelected}
                       aria-label={`Milestone ${m.num}: ${m.title} (${m.status})`}
                       className={cn(
-                        "relative overflow-hidden px-2 py-1.5 sm:px-2.5 min-h-[44px] sm:min-h-[34px] rounded-lg border text-left transition-colors cursor-pointer flex flex-col items-start justify-center sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-1.5 min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        "relative overflow-hidden px-2 py-1 min-h-[34px] sm:min-h-[28px] rounded-lg border text-left transition-colors cursor-pointer flex flex-col items-start justify-center sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-1 min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                         isSelected
                           ? "bg-accent/15 border-accent text-accent"
                           : isCurrent
@@ -3157,8 +3246,8 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                           className="!inset-x-1.5 !top-0 !bottom-auto h-[2px] rounded-full bg-accent"
                         />
                       )}
-                      <span className="text-[11px] font-semibold truncate w-full sm:w-auto leading-tight">{m.num}. {m.short}</span>
-                      <span className="text-[10px] font-mono tabular-nums opacity-85 truncate w-full sm:w-auto shrink-0 leading-tight">{m.status}</span>
+                      <span className="text-[10.5px] font-semibold truncate w-full sm:w-auto leading-tight">{m.num}. {m.short}</span>
+                      <span className="text-[9.5px] font-mono tabular-nums opacity-85 truncate w-full sm:w-auto shrink-0 leading-tight">{m.status}</span>
                     </button>
                   );
                 })}
@@ -3172,7 +3261,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 return (
                   <SmoothCollapse isOpen={Boolean(milestone)}>
                     {milestone && (
-                      <div className="mt-2.5 pt-2.5 border-t border-border/30 flex flex-col gap-2">
+                      <div className="mt-2 pt-2 border-t border-border/30 flex flex-col gap-1.5">
                         <div className="flex items-start justify-between gap-2">
                           <div className="text-xs leading-snug">
                             <span className="font-semibold text-text">{milestone.title}</span>
@@ -3182,13 +3271,13 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                           <button
                             type="button"
                             onClick={() => setActiveJourneyMilestone(null)}
-                            className="p-1.5 text-dim hover:text-text cursor-pointer rounded shrink-0"
+                            className="p-1 text-dim hover:text-text cursor-pointer rounded shrink-0"
                             aria-label="Close milestone inspection"
                           >
-                            <X size={14} />
+                            <X size={13} />
                           </button>
                         </div>
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 text-xs font-mono pt-1">
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs font-mono pt-0.5">
                           {milestone.criteria.map((crit, idx) => (
                             <div key={idx} className="min-w-0">
                               <div className="text-[10px] text-dim truncate">{crit.label}</div>
@@ -3197,11 +3286,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                           ))}
                         </div>
                         {milestone.protocolNote && (
-                          <div className="pt-1">
+                          <div>
                             <button
                               type="button"
                               onClick={() => setShowComplianceNotes(!showComplianceNotes)}
-                              className="text-[11px] text-dim hover:text-accent cursor-pointer flex items-center gap-1 py-1"
+                              className="text-[10.5px] text-dim hover:text-accent cursor-pointer flex items-center gap-1 py-0.5"
                             >
                               <span>{showComplianceNotes ? 'Hide Execution Protocol Note' : 'Show Execution Protocol Note'}</span>
                               <ChevronDown size={11} className={cn("transition-transform duration-150", showComplianceNotes && "rotate-180")} />
@@ -3218,18 +3307,18 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               })()}
             </div>
 
-            {/* Rule Focus Filter Bar (All / Entry / Exit / Risk — active across all viewports including Snapshots) */}
-            <div className="px-3 py-2 sm:px-3.5 bg-surface/35 border-b border-border/30 flex items-center justify-between gap-2 flex-wrap min-h-[44px] sm:min-h-[38px]">
+            {/* Single-Row Rule Focus Filter Bar (All / Entry / Exit / Risk + Div/Conv + Chart) */}
+            <div className="px-2.5 py-1.5 sm:px-3 bg-surface/35 border-b border-border/30 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
               <div
                 role="tablist"
                 aria-label="Filter rules section"
-                className="grid grid-cols-4 sm:inline-flex items-center gap-1 p-0.5 bg-background/60 border border-border/40 rounded-lg w-full sm:w-auto"
+                className="inline-flex items-center gap-0.5 p-0.5 bg-background/60 border border-border/40 rounded-lg shrink-0"
               >
                 {[
-                  { id: 'all', label: 'All Rules' },
-                  { id: 'entry', label: `Entry (${rulesDiagnostics.entryRules.length})` },
-                  { id: 'exit', label: `Exit (${rulesDiagnostics.exitRules.length})` },
-                  { id: 'risk', label: `Risk (${rulesDiagnostics.riskChecks.length})` },
+                  { id: 'all', short: 'All', label: 'All Rules' },
+                  { id: 'entry', short: `In (${rulesDiagnostics.entryRules.length})`, label: `Entry (${rulesDiagnostics.entryRules.length})` },
+                  { id: 'exit', short: `Out (${rulesDiagnostics.exitRules.length})`, label: `Exit (${rulesDiagnostics.exitRules.length})` },
+                  { id: 'risk', short: `Risk (${rulesDiagnostics.riskChecks.length})`, label: `Risk (${rulesDiagnostics.riskChecks.length})` },
                 ].map(sec => (
                   <button
                     key={sec.id}
@@ -3238,7 +3327,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     aria-selected={rulesMobileSection === sec.id}
                     onClick={() => setRulesMobileSection(sec.id)}
                     className={cn(
-                      "relative min-h-[32px] sm:min-h-[26px] px-2 sm:px-2.5 py-1 sm:py-0.5 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer truncate focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                      "relative h-6 px-2 rounded-md text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                       rulesMobileSection === sec.id
                         ? "text-text"
                         : "text-dim hover:text-text"
@@ -3251,22 +3340,12 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                         className="rounded-md bg-surface border border-border/60 shadow-xs"
                       />
                     )}
-                    <span className="relative z-10">{sec.label}</span>
+                    <span className="relative z-10 sm:hidden">{sec.short}</span>
+                    <span className="relative z-10 hidden sm:inline">{sec.label}</span>
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2 ml-auto">
-                {rulesMobileSection !== 'all' && (
-                  <span className="hidden md:inline text-[10.5px] font-mono text-dim">
-                    {rulesMobileSection === 'entry'
-                      ? (isInspectingSnapshot ? 'Snapshot · Entry conditions' : 'Entry conditions')
-                      : rulesMobileSection === 'exit'
-                        ? (isInspectingSnapshot
-                            ? (matchingOpenTradeForSymbol ? 'In-Pos · Live Exit Monitor' : 'Snapshot · Closed Exit')
-                            : (focusedTradeForGauge ? 'In-Pos · Live Exit Monitor' : 'Armed Exit rules'))
-                        : 'Risk, SL & Guard checks'}
-                  </span>
-                )}
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                 <button
                   type="button"
                   onClick={() => setShowMacdRanks(v => !v)}
@@ -3274,14 +3353,14 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   data-testid="strategy-macd-ranks-toggle"
                   title="On-demand MACD Divergence & Convergence pattern ranks (click any ranked symbol to visualize on chart)"
                   className={cn(
-                    'inline-flex items-center gap-1.5 min-h-[30px] sm:min-h-[26px] px-2.5 py-1 sm:py-0.5 rounded-md border text-[11px] font-mono font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                    'inline-flex items-center gap-1 h-7 sm:h-6 px-2 rounded-md border text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                     showMacdRanks
                       ? 'bg-purple-500/15 border-purple-400/50 text-purple-300'
                       : 'bg-background/60 border-border/50 text-dim hover:text-text hover:border-border'
                   )}
                 >
-                  <GitCompareArrows size={12} className="shrink-0" />
-                  <span>{showMacdRanks ? 'Hide Ranks' : 'Div/Conv'}</span>
+                  <GitCompareArrows size={11} className="shrink-0" />
+                  <span>{showMacdRanks ? 'Ranks' : 'Div/Conv'}</span>
                 </button>
                 {(selectedRankedPattern?.symbol || (bestOpp?.symbol && bestOpp.symbol !== '---')) && (
                   <button
@@ -3290,14 +3369,14 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     aria-expanded={showInspectChart}
                     title={showInspectChart ? 'Hide candlestick chart' : `Open ${selectedRankedPattern?.symbol || bestOpp?.symbol} candlestick chart with strategy indicators`}
                     className={cn(
-                      'inline-flex items-center gap-1.5 min-h-[30px] sm:min-h-[26px] px-2.5 py-1 sm:py-0.5 rounded-md border text-[11px] font-mono font-semibold transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                      'inline-flex items-center gap-1 h-7 sm:h-6 px-2 rounded-md border text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                       showInspectChart
                         ? 'bg-[#f0b90b]/15 border-[#f0b90b]/45 text-[#f0b90b]'
                         : 'bg-background/60 border-border/50 text-dim hover:text-text hover:border-border'
                     )}
                   >
-                    <CandlestickChart size={12} className="shrink-0" />
-                    <span>{showInspectChart ? 'Hide Chart' : 'Chart'}</span>
+                    <CandlestickChart size={11} className="shrink-0" />
+                    <span>{showInspectChart ? 'Hide' : 'Chart'}</span>
                   </button>
                 )}
               </div>
@@ -3385,7 +3464,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
             {/* Live Capitalize.ai Entry/Exit & Anti-Whipsaw Target Meters (overflow-x-clip allows sticky Condition Widget header) */}
             <div className={cn(
-              "relative overflow-x-clip px-3 py-2.5 sm:px-3.5 border-b border-border/30 bg-background/15",
+              "relative overflow-x-clip px-2 py-2 sm:px-3 sm:py-2.5 border-b border-border/30 bg-background/15",
               rulesMobileSection === 'risk' && "hidden"
             )}>
               <FocusCueBar
@@ -3393,7 +3472,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 tone={focusedTradeForGauge ? 'green' : 'accent'}
               />
               {focusedOtherStrategyTrade && (
-                <div className="mb-2 px-2.5 py-1.5 rounded-lg border border-amber/35 bg-amber/10 text-[11px] font-mono text-amber flex items-center gap-2">
+                <div className="mb-1.5 px-2.5 py-1.5 rounded-lg border border-amber/35 bg-amber/10 text-[11px] font-mono text-amber flex items-center gap-2">
                   <AlertTriangle size={12} className="shrink-0" />
                   <span className="leading-snug">
                     Entry paused on <strong className="text-text">{focusedOtherStrategyTrade.symbol}</strong> — open {String(focusedOtherStrategyTrade.direction || 'OPEN').toUpperCase()} held by <strong className="text-text">{focusedOtherStrategyTrade.strategy_label || 'another strategy'}</strong>. Live signals continue evaluating.
@@ -3401,6 +3480,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 </div>
               )}
               <CandidateConditionsGauge
+                compact
                 opp={bestOpp}
                 strategyConfig={diagnosticStrategyConfig}
                 activeTrade={focusedTradeForGauge}
@@ -3437,101 +3517,137 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               />
             </div>
 
-            {/* Unified Risk, Stop-Loss & Guard Meters (No duplicate Entry/Exit condition tables) */}
-            <div className={cn(
-              "relative overflow-hidden p-3 sm:p-4 flex flex-col gap-2.5 min-w-0",
-              (rulesMobileSection === 'entry' || rulesMobileSection === 'exit') && "hidden"
-            )}>
-              <FocusCueBar
-                triggerKey={rulesMobileSection === 'risk' ? `risk:${bestOpp?.symbol || 'portfolio'}` : ''}
-                tone="amber"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-border/30">
-                <div className="flex items-center gap-2 text-xs font-mono min-w-0 flex-wrap">
-                  <span className="font-bold uppercase tracking-wider text-text font-sans">Risk, SL &amp; Guard Limits</span>
-                  <span className="text-dim/40" aria-hidden="true">·</span>
-                  <span className="text-[11px] text-dim">{bestOpp.symbol !== '---' ? bestOpp.symbol : 'Portfolio'}</span>
-                </div>
-                {(() => {
-                  const tpRule = rulesDiagnostics.exitRules.find(r => r.key === '_tp_ladder');
-                  if (!tpRule) return null;
-                  return (
-                    <Tooltip content={tpRule.reasonText}>
-                      <span className="text-[11px] font-mono text-dim cursor-help tabular-nums">
-                        {tpRule.label}: <strong className="text-text">{tpRule.paramsText}</strong>
-                      </span>
-                    </Tooltip>
-                  );
-                })()}
-              </div>
+            {/* Unified Risk, Stop-Loss & Guard Meters — collapsible by default unless Risk filter is active */}
+            {(() => {
+              const riskPanelExpanded = rulesMobileSection === 'risk' || isRiskLimitsOpen;
+              const rejectedCount = rulesDiagnostics.riskChecks.filter(c => c.status === 'rejected').length;
+              const warnCount = rulesDiagnostics.riskChecks.filter(c => c.status === 'clamped' || c.status === 'warning').length;
+              const tpRule = rulesDiagnostics.exitRules.find(r => r.key === '_tp_ladder');
+              return (
+                <div className={cn(
+                  "relative overflow-hidden min-w-0",
+                  (rulesMobileSection === 'entry' || rulesMobileSection === 'exit') && "hidden"
+                )}>
+                  <FocusCueBar
+                    triggerKey={rulesMobileSection === 'risk' ? `risk:${bestOpp?.symbol || 'portfolio'}` : ''}
+                    tone="amber"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (rulesMobileSection === 'risk') {
+                        setIsRiskLimitsOpen(true);
+                      } else {
+                        setIsRiskLimitsOpen(v => !v);
+                      }
+                    }}
+                    aria-expanded={riskPanelExpanded}
+                    aria-controls="strategy-risk-limits-panel"
+                    data-testid="strategy-risk-limits-toggle"
+                    className="w-full px-3 py-2.5 sm:px-3.5 min-h-[42px] flex items-center justify-between gap-2 text-left hover:bg-surface/40 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                  >
+                    <div className="flex items-center gap-2 text-xs font-mono min-w-0 flex-wrap">
+                      <ShieldCheck size={13} className={cn("shrink-0", rejectedCount > 0 ? "text-red" : warnCount > 0 ? "text-amber" : "text-accent")} />
+                      <span className="font-bold uppercase tracking-wider text-text font-sans">Risk, SL &amp; Guard Limits</span>
+                      <span className="text-dim/40 hidden sm:inline" aria-hidden="true">·</span>
+                      <span className="text-[11px] text-dim hidden sm:inline">{bestOpp.symbol !== '---' ? bestOpp.symbol : 'Portfolio'}</span>
+                      <span className="text-dim/40" aria-hidden="true">·</span>
+                      {rejectedCount > 0 ? (
+                        <span className="text-[10.5px] font-semibold text-red tabular-nums">{rejectedCount} blocked</span>
+                      ) : warnCount > 0 ? (
+                        <span className="text-[10.5px] font-semibold text-amber tabular-nums">{warnCount} caution</span>
+                      ) : (
+                        <span className="text-[10.5px] text-green font-semibold">All OK</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {tpRule && (
+                        <span className="text-[10.5px] font-mono text-dim hidden md:inline tabular-nums">
+                          {tpRule.label}: <strong className="text-text">{tpRule.paramsText}</strong>
+                        </span>
+                      )}
+                      <ChevronDown size={13} className={cn("text-dim transition-transform duration-150", riskPanelExpanded && "rotate-180")} />
+                    </div>
+                  </button>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-5 gap-y-2.5">
-                {rulesDiagnostics.riskChecks.map(check => {
-                  const hasAlert = check.status === 'rejected' || check.status === 'clamped' || check.status === 'warning';
-                  let fillScale = null;
-                  let barTone = 'bg-accent';
-                  if (check.key === 'sl_bounds') {
-                    const liveVal = parseFloat(check.liveText);
-                    const maxSl = Math.max(0.1, Number(strategyConfig.sl_max_pct ?? 3.0));
-                    if (Number.isFinite(liveVal)) {
-                      fillScale = Math.max(0, Math.min(1, liveVal / maxSl));
-                      barTone = check.status === 'rejected' ? 'bg-red' : check.status === 'clamped' ? 'bg-amber' : 'bg-green';
-                    }
-                  } else if (check.key === 'risk_cap') {
-                    const maxCap = Math.max(0.1, Number(strategyConfig.max_total_risk_pct ?? 5.0));
-                    fillScale = Math.max(0, Math.min(1, Number(s.totalRiskPct || 0) / maxCap));
-                    barTone = check.status === 'rejected' ? 'bg-red' : check.status === 'warning' ? 'bg-amber' : 'bg-green';
-                  } else if (check.key === 'concurrency_whipsaw') {
-                    const maxOpen = Math.max(1, Number(strategyConfig.max_open_trades ?? 3));
-                    fillScale = Math.max(0, Math.min(1, activeTradeCount / maxOpen));
-                    barTone = check.status === 'rejected' ? 'bg-red' : check.status === 'warning' ? 'bg-amber' : 'bg-accent';
-                  }
-
-                  return (
-                    <div key={check.key} className="py-1 flex flex-col gap-1 text-xs min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <Tooltip content={`${check.configuredText}${check.reasonText ? ` — ${check.reasonText}` : ''}`}>
-                          <span className="font-semibold text-text truncate cursor-help">{check.label}</span>
-                        </Tooltip>
-                        <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
-                          <span className="text-[11px] font-semibold text-text">{check.liveText}</span>
-                          <VerdictTag status={check.status} customLabel={check.verdictLabel} />
-                        </div>
-                      </div>
-
-                      {fillScale !== null && (
-                        <div className="h-1.5 w-full bg-background/80 rounded-full overflow-hidden border border-border/30">
-                          <div
-                            className={cn('h-full w-full origin-left transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform rounded-full', barTone)}
-                            style={{ transform: `scaleX(${fillScale})` }}
-                          />
+                  <SmoothCollapse isOpen={riskPanelExpanded} id="strategy-risk-limits-panel">
+                    <div className="px-3 pb-3 pt-1.5 sm:px-4 sm:pb-3.5 border-t border-border/30 flex flex-col gap-2.5">
+                      {tpRule && (
+                        <div className="md:hidden text-[11px] font-mono text-dim tabular-nums">
+                          {tpRule.label}: <strong className="text-text">{tpRule.paramsText}</strong>
                         </div>
                       )}
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-5 gap-y-2">
+                        {rulesDiagnostics.riskChecks.map(check => {
+                          const hasAlert = check.status === 'rejected' || check.status === 'clamped' || check.status === 'warning';
+                          let fillScale = null;
+                          let barTone = 'bg-accent';
+                          if (check.key === 'sl_bounds') {
+                            const liveVal = parseFloat(check.liveText);
+                            const maxSl = Math.max(0.1, Number(strategyConfig.sl_max_pct ?? 3.0));
+                            if (Number.isFinite(liveVal)) {
+                              fillScale = Math.max(0, Math.min(1, liveVal / maxSl));
+                              barTone = check.status === 'rejected' ? 'bg-red' : check.status === 'clamped' ? 'bg-amber' : 'bg-green';
+                            }
+                          } else if (check.key === 'risk_cap') {
+                            const maxCap = Math.max(0.1, Number(strategyConfig.max_total_risk_pct ?? 5.0));
+                            fillScale = Math.max(0, Math.min(1, Number(s.totalRiskPct || 0) / maxCap));
+                            barTone = check.status === 'rejected' ? 'bg-red' : check.status === 'warning' ? 'bg-amber' : 'bg-green';
+                          } else if (check.key === 'concurrency_whipsaw') {
+                            const maxOpen = Math.max(1, Number(strategyConfig.max_open_trades ?? 3));
+                            fillScale = Math.max(0, Math.min(1, activeTradeCount / maxOpen));
+                            barTone = check.status === 'rejected' ? 'bg-red' : check.status === 'warning' ? 'bg-amber' : 'bg-accent';
+                          }
 
-                      <div className={cn(
-                        "text-[11px] font-mono truncate leading-snug",
-                        check.status === 'rejected' ? "text-red font-medium" :
-                        (check.status === 'clamped' || check.status === 'warning') ? "text-amber" :
-                        "text-dim/85"
-                      )}>
-                        {hasAlert ? check.reasonText : check.configuredText}
+                          return (
+                            <div key={check.key} className="py-1 flex flex-col gap-1 text-xs min-w-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <Tooltip content={`${check.configuredText}${check.reasonText ? ` — ${check.reasonText}` : ''}`}>
+                                  <span className="font-semibold text-text truncate cursor-help">{check.label}</span>
+                                </Tooltip>
+                                <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                                  <span className="text-[11px] font-semibold text-text">{check.liveText}</span>
+                                  <VerdictTag status={check.status} customLabel={check.verdictLabel} />
+                                </div>
+                              </div>
+
+                              {fillScale !== null && (
+                                <div className="h-1.5 w-full bg-background/80 rounded-full overflow-hidden border border-border/30">
+                                  <div
+                                    className={cn('h-full w-full origin-left transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform rounded-full', barTone)}
+                                    style={{ transform: `scaleX(${fillScale})` }}
+                                  />
+                                </div>
+                              )}
+
+                              <div className={cn(
+                                "text-[11px] font-mono truncate leading-snug",
+                                check.status === 'rejected' ? "text-red font-medium" :
+                                (check.status === 'clamped' || check.status === 'warning') ? "text-amber" :
+                                "text-dim/85"
+                              )}>
+                                {hasAlert ? check.reasonText : check.configuredText}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
+                  </SmoothCollapse>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Collapsible Live Scanner Preview Bar */}
-          <div className="bg-surface/30 border border-border/50 rounded-2xl overflow-hidden">
+          <div className="bg-surface/30 border border-border/50 rounded-xl overflow-hidden">
             <button
               type="button"
               onClick={(e) => {
                 if (shouldIgnoreTapClick(e)) return;
                 setShowScannerPreview(!showScannerPreview);
               }}
-              className="w-full px-3 py-3 sm:px-4 min-h-[44px] flex items-center justify-between hover:bg-surface/50 transition-colors text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none gap-2 touch-manipulation"
+              className="w-full px-3 py-2 sm:px-3.5 min-h-[38px] flex items-center justify-between hover:bg-surface/50 transition-colors text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none gap-2 touch-manipulation"
               aria-expanded={showScannerPreview}
             >
               <div className="flex items-center gap-2 text-xs font-mono min-w-0">
@@ -4054,7 +4170,17 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       {activeTab === 'performance' && (
         <div className="space-y-3 sm:space-y-4">
           {/* Quant Metrics Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-2 sm:gap-2.5">
+          <div className="grid grid-cols-2 lg:grid-cols-5 auto-rows-fr items-stretch gap-2 sm:gap-2.5">
+            <StatCard
+              compact
+              label="Avg R"
+              value={stratPerformance.rCount > 0 ? fmtR(stratPerformance.avgR, 2) : '---'}
+              color={stratPerformance.rCount > 0 ? (stratPerformance.avgR > 0 ? "text-green" : stratPerformance.avgR < 0 ? "text-red" : "text-text") : "text-dim"}
+              subValue={stratPerformance.rCount > 0 ? `Cum ${fmtR(stratPerformance.totalR, 1)} · ${stratPerformance.rCount}R` : 'No R data'}
+              tooltipText={stratPerformance.rCount > 0
+                ? `Mean realized R-multiple across ${stratPerformance.rCount} closed trades (normalized to 1R initial risk). Avg Win: ${fmtR(stratPerformance.avgWinR, 2)} · Avg Loss: ${fmtR(stratPerformance.avgLossR, 2)} · Total: ${fmtR(stratPerformance.totalR, 2)}.`
+                : 'Average realized R-multiple per trade (normalized to 1R initial risk) for size-independent strategy comparison.'}
+            />
             <StatCard
               compact
               label="Hit Rate Ratio"
@@ -4099,13 +4225,13 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 </div>
               </div>
 
-              <div className="grid grid-cols-6 sm:inline-flex items-center p-0.5 bg-surface/60 rounded-xl border border-border/40 text-dim gap-0.5 sm:gap-1 w-full sm:w-auto">
+              <div className="flex flex-wrap sm:inline-flex items-center p-0.5 bg-surface/60 rounded-xl border border-border/40 text-dim gap-0.5 sm:gap-1 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => setShowPnl(!showPnl)}
                   aria-pressed={showPnl}
                   className={cn(
-                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     showPnl ? "bg-background border border-border/60 text-green" : "text-dim hover:text-text"
                   )}
                 >
@@ -4116,7 +4242,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   onClick={() => setShowHitRate(!showHitRate)}
                   aria-pressed={showHitRate}
                   className={cn(
-                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     showHitRate ? "bg-background border border-border/60 text-accent" : "text-dim hover:text-text"
                   )}
                 >
@@ -4128,7 +4254,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   onClick={() => setShowPf(!showPf)}
                   aria-pressed={showPf}
                   className={cn(
-                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     showPf ? "bg-background border border-border/60 text-purple" : "text-dim hover:text-text"
                   )}
                 >
@@ -4139,7 +4265,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   onClick={() => setShowSharpe(!showSharpe)}
                   aria-pressed={showSharpe}
                   className={cn(
-                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     showSharpe ? "bg-background border border-border/60 text-amber" : "text-dim hover:text-text"
                   )}
                 >
@@ -4150,7 +4276,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   onClick={() => setShowSortino(!showSortino)}
                   aria-pressed={showSortino}
                   className={cn(
-                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     showSortino ? "bg-background border border-border/60 text-cyan-400" : "text-dim hover:text-text"
                   )}
                 >
@@ -4158,11 +4284,23 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShowAvgR(!showAvgR)}
+                  aria-pressed={showAvgR}
+                  data-testid="perf-overlay-header-avgr"
+                  className={cn(
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    showAvgR ? "bg-background border border-pink-400/50 text-pink-400" : "text-dim hover:text-text"
+                  )}
+                >
+                  Avg R
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowStreaks(!showStreaks)}
                   aria-pressed={showStreaks}
                   data-testid="perf-overlay-header-streaks"
                   className={cn(
-                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     showStreaks ? "bg-background border border-green/50 text-green" : "text-dim hover:text-text"
                   )}
                 >
@@ -4174,7 +4312,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   aria-pressed={showConfigMarkers}
                   data-testid="perf-overlay-toggle-cfg"
                   className={cn(
-                    "min-h-[36px] sm:min-h-0 px-1.5 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     showConfigMarkers ? "bg-background border border-amber/50 text-amber" : "text-dim hover:text-text"
                   )}
                 >
@@ -4183,7 +4321,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               </div>
             </div>
 
-            {(showPnl || showHitRate || showPf || showSharpe || showSortino || showStreaks) ? (
+            {(showPnl || showHitRate || showPf || showSharpe || showSortino || showAvgR || showStreaks) ? (
               <Suspense fallback={<ChartPanelSkeleton height={220} label="Loading strategy performance chart" />}>
                 <LazyStrategyPerformanceOverlayChart
                   trades={strategyTrades}
@@ -4193,6 +4331,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   showPf={showPf}
                   showSharpe={showSharpe}
                   showSortino={showSortino}
+                  showAvgR={showAvgR}
                   showStreaks={showStreaks}
                   showConfigMarkers={showConfigMarkers}
                   totalConfigChangesCount={strategyConfigOverlayMarkers.length}
@@ -4204,6 +4343,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     else if (key === 'showPf') setShowPf((v) => !v);
                     else if (key === 'showSharpe') setShowSharpe((v) => !v);
                     else if (key === 'showSortino') setShowSortino((v) => !v);
+                    else if (key === 'showAvgR') setShowAvgR((v) => !v);
                     else if (key === 'showStreaks') setShowStreaks((v) => !v);
                     else if (key === 'showConfigMarkers') setShowConfigMarkers((v) => !v);
                   }}
@@ -4241,23 +4381,62 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           </div>
 
           {strategyTrades.length >= 5 && (
-            <TradeSelectivityCard
-              trades={strategyTrades}
-              strategyLabel={s?.strategy_label}
-              hitRateRatio={stratPerformance?.hitRateRatio}
-              onApplyPatch={handleApplySelectivityPatch}
-            />
+            <div className="bg-surface/30 border border-border/50 rounded-2xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setIsSelectivityOpen(v => !v)}
+                aria-expanded={isSelectivityOpen}
+                aria-controls="strategy-selectivity-content"
+                className="w-full min-h-[42px] px-3 py-2 sm:px-4 flex items-center justify-between text-left hover:bg-surface/50 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <SlidersHorizontal size={13} className="text-accent shrink-0" />
+                  <span className="text-xs font-semibold text-text truncate">Trade Selectivity &amp; Filter Tuning</span>
+                  <span className="text-[10.5px] font-mono text-dim hidden sm:inline">· {strategyTrades.length} trades analyzed</span>
+                </div>
+                <ChevronDown size={14} className={cn("text-dim shrink-0 transition-transform duration-150", isSelectivityOpen && "rotate-180")} />
+              </button>
+              <SmoothCollapse isOpen={isSelectivityOpen} id="strategy-selectivity-content">
+                <div className="p-2.5 sm:p-3 border-t border-border/30">
+                  <TradeSelectivityCard
+                    trades={strategyTrades}
+                    strategyLabel={s?.strategy_label}
+                    hitRateRatio={stratPerformance?.hitRateRatio}
+                    onApplyPatch={handleApplySelectivityPatch}
+                  />
+                </div>
+              </SmoothCollapse>
+            </div>
           )}
 
           {strategyTrades.length > 0 && (
-            <Suspense fallback={<ChartPanelSkeleton height={215} label="Loading trade activity chart" />}>
-              <LazyTradeActivityConfigChart
-                trades={strategyTrades}
-                promotionEvents={strategyPromotionEvents}
-                strategyLabel={s?.strategy_label}
-                mode={activeTradingMode}
-              />
-            </Suspense>
+            <div className="bg-surface/30 border border-border/50 rounded-2xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setIsActivityChartOpen(v => !v)}
+                aria-expanded={isActivityChartOpen}
+                aria-controls="strategy-activity-chart-content"
+                className="w-full min-h-[42px] px-3 py-2 sm:px-4 flex items-center justify-between text-left hover:bg-surface/50 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <BarChart3 size={13} className="text-accent shrink-0" />
+                  <span className="text-xs font-semibold text-text truncate">Trade Activity &amp; Config Change Timeline</span>
+                </div>
+                <ChevronDown size={14} className={cn("text-dim shrink-0 transition-transform duration-150", isActivityChartOpen && "rotate-180")} />
+              </button>
+              <SmoothCollapse isOpen={isActivityChartOpen} id="strategy-activity-chart-content">
+                <div className="p-2.5 sm:p-3 border-t border-border/30">
+                  <Suspense fallback={<ChartPanelSkeleton height={215} label="Loading trade activity chart" />}>
+                    <LazyTradeActivityConfigChart
+                      trades={strategyTrades}
+                      promotionEvents={strategyPromotionEvents}
+                      strategyLabel={s?.strategy_label}
+                      mode={activeTradingMode}
+                    />
+                  </Suspense>
+                </div>
+              </SmoothCollapse>
+            </div>
           )}
         </div>
       )}

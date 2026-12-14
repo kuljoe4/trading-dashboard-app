@@ -491,12 +491,18 @@ if (container) {
     </ErrorBoundary>
   );
 
-  // Register service worker
+  // Register service worker in production only; unregister stale dev SWs that can stall Vite module loading
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(err => {
-        console.error('SW registration failed: ', err);
+    if (import.meta.env.PROD) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js').catch(err => {
+          console.error('SW registration failed: ', err);
+        });
       });
-    });
+    } else {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        regs.forEach((reg) => reg.unregister().catch(() => {}));
+      }).catch(() => {});
+    }
   }
 }

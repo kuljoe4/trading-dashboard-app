@@ -219,6 +219,47 @@ export class SessionController {
     });
   }
 
+  @Get("mtf-correlation")
+  getMtfCorrelation(
+    @Query("lookback") lookback?: string,
+    @Query("limit") limit?: string,
+    @Query("symbols") symbols?: string,
+  ) {
+    const parsedLookback = lookback !== undefined && lookback !== "" ? Number(lookback) : 36;
+    if (!Number.isFinite(parsedLookback) || parsedLookback < 12 || parsedLookback > 100) {
+      throw new BadRequestException("Invalid lookback parameter (must be 12..100)");
+    }
+
+    const parsedLimit = limit !== undefined && limit !== "" ? Number(limit) : 12;
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 2) {
+      throw new BadRequestException("Invalid limit parameter (must be >= 2)");
+    }
+    const boundedLimit = Math.min(25, Math.max(2, Math.floor(parsedLimit)));
+
+    let cleanSymbols: string[] | undefined;
+    if (symbols !== undefined && String(symbols).trim() !== "") {
+      const parts = String(symbols)
+        .split(",")
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      if (parts.length > 25) {
+        throw new BadRequestException("Too many symbols requested (max 25)");
+      }
+      for (const s of parts) {
+        if (!/^[A-Z0-9_-]{3,24}$/.test(s)) {
+          throw new BadRequestException(`Invalid symbol parameter: ${s}`);
+        }
+      }
+      cleanSymbols = Array.from(new Set(parts));
+    }
+
+    return this.sessionService.getMtfCorrelationOnDemand({
+      lookback: Math.floor(parsedLookback),
+      limit: boundedLimit,
+      symbols: cleanSymbols,
+    });
+  }
+
   @Post("smart-optimizer/run")
   async runSmartOptimization(@Body() body: RunOptimizationDto) {
     // SEC-SENTINEL: Defense-in-depth validation of outer RunOptimizationDto payload

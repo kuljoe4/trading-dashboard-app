@@ -121,10 +121,10 @@ const RRLadder = memo(({ trade, interactiveEnabled }) => {
   }
 
   return (
-    <div className="bg-surface border border-border rounded-2xl p-3 md:p-5 shadow-sm min-w-0 overflow-hidden">
-      <div className="flex justify-between items-center gap-2 flex-wrap mb-3 md:mb-5 min-w-0">
+    <div className="bg-surface border border-border rounded-xl p-2.5 md:p-3.5 shadow-sm min-w-0 overflow-hidden">
+      <div className="flex justify-between items-center gap-2 flex-wrap mb-2 md:mb-3 min-w-0">
          <SectionLabel className="mb-0 min-w-0">
-             <Zap size={14} className="text-accent shrink-0" fill="currentColor" /> Guard Ladder
+             <Zap size={13} className="text-accent shrink-0" fill="currentColor" /> Guard Ladder
           </SectionLabel>
           <div className="flex items-center gap-1.5 flex-wrap shrink-0">
             <Tooltip content="Copy Guard Ladder Milestones to Clipboard">
@@ -193,13 +193,13 @@ const RRLadder = memo(({ trade, interactiveEnabled }) => {
           </div>
       </div>
 
-      <div className="relative flex items-center justify-between gap-2 overflow-x-auto no-scrollbar mb-4 md:mb-8 pb-3 pt-2 w-full">
+      <div className="relative flex items-center justify-between gap-2 overflow-x-auto no-scrollbar pb-1 pt-1 w-full">
         {/* Continuous background connector timeline */}
-        <div className="absolute left-[30px] right-[30px] top-[43px] h-1 bg-border/40 rounded-full z-0 pointer-events-none" />
+        <div className="absolute left-[30px] right-[30px] top-[39px] h-1 bg-border/40 rounded-full z-0 pointer-events-none" />
 
         {/* Dynamic colored progress fill based on activeIdx / triggers count */}
         <div
-          className="absolute left-[30px] top-[43px] h-1 bg-gradient-to-r from-green to-accent rounded-full z-0 pointer-events-none transition-all duration-500"
+          className="absolute left-[30px] top-[39px] h-1 bg-gradient-to-r from-green to-accent rounded-full z-0 pointer-events-none transition-all duration-500"
           style={{
             width: triggers.length > 1
               ? `calc(${(Math.max(0, activeIdx) / (triggers.length - 1)) * 100}% - ${(Math.max(0, activeIdx) / (triggers.length - 1)) * 12}px)`
@@ -2025,36 +2025,32 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
   if (!trade) return null
 
   return (
-    <div className="flex flex-col gap-4 md:gap-6 w-full min-w-0 overflow-x-hidden">
-      {/* Top Diagnostic Control Bar */}
-      <div className="flex items-center justify-between gap-2 flex-wrap bg-surface/80 border border-border/60 rounded-2xl p-2.5 md:px-4 md:py-3 shadow-sm min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <SectionLabel className="mb-0 flex items-center gap-1.5 text-text min-w-0">
-            <Activity size={13} className="text-accent shrink-0" /> <span className="truncate">Active Trade Diagnostics</span>
-          </SectionLabel>
-        </div>
+    <div className="flex flex-col gap-2.5 sm:gap-3.5 w-full min-w-0 overflow-x-hidden">
+      {/* Compact Top Diagnostic Control Bar */}
+      <div className="flex items-center justify-between gap-2 bg-surface/80 border border-border/60 rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 min-w-0">
+        <SectionLabel className="mb-0 flex items-center gap-1.5 text-text min-w-0">
+          <Activity size={12} className="text-accent shrink-0" /> <span className="truncate">{trade.exit_ts ? 'Trade Diagnostics' : 'Active Trade Diagnostics'}</span>
+        </SectionLabel>
 
-        <div className="flex items-center gap-2 flex-wrap shrink-0">
-          <Tooltip content="Copy complete Markdown diagnostic trace snippet for this trade to clipboard">
-            <Btn
-              variant="ghost"
-              onClick={handleCopyTrace}
-              className="px-2.5 py-1 text-[9px] font-bold border border-accent/30 bg-accent/10 hover:bg-accent/20 text-accent flex items-center gap-1.5 shrink-0"
-              aria-label="Copy Diagnostic Trace Snippet"
-            >
-              {copiedTrace ? <CheckCircle2 size={11} className="text-green" /> : <Copy size={11} />}
-              {copiedTrace ? "Copied Trace" : "Trace Diagnostics"}
-            </Btn>
-          </Tooltip>
-        </div>
+        <Tooltip content="Copy complete Markdown diagnostic trace snippet for this trade to clipboard">
+          <Btn
+            variant="ghost"
+            onClick={handleCopyTrace}
+            className="px-2 py-1 text-[9.5px] font-bold border border-accent/30 bg-accent/10 hover:bg-accent/20 text-accent flex items-center gap-1 shrink-0 whitespace-nowrap"
+            aria-label="Copy Diagnostic Trace Snippet"
+          >
+            {copiedTrace ? <CheckCircle2 size={11} className="text-green" /> : <Copy size={11} />}
+            {copiedTrace ? "Copied" : "Trace"}
+          </Btn>
+        </Tooltip>
       </div>
 
       {/* Discrepancy & Diagnostic Callout Banner */}
       {diagnostics.issues.length > 0 && (
-        <div className="flex flex-col gap-2 p-3 md:p-4 bg-background/90 border border-border/80 rounded-2xl shadow-sm min-w-0 overflow-hidden">
-          <div className="flex items-center justify-between gap-2 flex-wrap border-b border-border/40 pb-2 min-w-0">
-            <div className="flex items-center gap-2 font-black uppercase text-xs tracking-wider min-w-0">
-              <ShieldAlert size={14} className={cn("shrink-0", diagnostics.hasError ? "text-red" : "text-amber")} />
+        <div className="flex flex-col gap-1.5 p-2.5 sm:p-3 bg-background/90 border border-border/80 rounded-xl min-w-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-2 flex-wrap border-b border-border/40 pb-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 font-bold uppercase text-[11px] tracking-wider min-w-0">
+              <ShieldAlert size={13} className={cn("shrink-0", diagnostics.hasError ? "text-red" : "text-amber")} />
               <span className={cn("break-words", diagnostics.hasError ? "text-red" : "text-amber")}>
                 {diagnostics.hasError ? "Critical Trade Discrepancy Detected" : "Trade Protection & Execution Warnings"}
               </span>
@@ -2062,7 +2058,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
             <Btn
               variant="ghost"
               onClick={handleCopyTrace}
-              className="px-2 py-0.5 text-[8px] font-bold border border-border/60 hover:border-accent/40 text-dim hover:text-accent flex items-center gap-1 shrink-0"
+              className="px-2 py-0.5 text-[8.5px] font-bold border border-border/60 hover:border-accent/40 text-dim hover:text-accent flex items-center gap-1 shrink-0"
               aria-label="Copy Diagnostic Trace"
             >
               <Copy size={9} /> Copy Trace
@@ -2073,20 +2069,20 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
               <div
                 key={idx}
                 className={cn(
-                  "p-2.5 rounded-xl border flex items-start gap-2.5 text-[10px] md:text-[11px] min-w-0",
+                  "p-2 rounded-lg border flex items-start gap-2 text-[10px] md:text-[11px] min-w-0",
                   issue.type === 'error' ? "bg-red/10 border-red/30 text-red-200" :
                   issue.type === 'warning' ? "bg-amber/10 border-amber/30 text-amber-200" :
                   "bg-surface border-border/60 text-dim"
                 )}
               >
                 <div className="mt-0.5 shrink-0">
-                  {issue.type === 'error' ? <ShieldAlert size={13} className="text-red" /> :
-                   issue.type === 'warning' ? <AlertTriangle size={13} className="text-amber" /> :
-                   <Info size={13} className="text-accent" />}
+                  {issue.type === 'error' ? <ShieldAlert size={12} className="text-red" /> :
+                   issue.type === 'warning' ? <AlertTriangle size={12} className="text-amber" /> :
+                   <Info size={12} className="text-accent" />}
                 </div>
                 <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <span className="font-black uppercase tracking-wider text-[9px] break-words">{issue.title}</span>
-                  <span className="font-medium text-text/90 leading-normal break-words">{issue.message}</span>
+                  <span className="font-bold uppercase tracking-wider text-[9px] break-words">{issue.title}</span>
+                  <span className="font-medium text-text/90 leading-snug break-words">{issue.message}</span>
                 </div>
               </div>
             ))}
@@ -2094,62 +2090,49 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
         </div>
       )}
 
-      {/* PnL Hero Section */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 md:gap-6">
-        <div className="relative group flex-1">
-          <div className={cn(
-            "absolute -inset-1 rounded-xl md:rounded-[2rem] blur opacity-25 group-hover:opacity-40 transition duration-1000",
-            trade.pnl >= 0 ? "bg-gradient-to-r from-green/30 to-accent/30" : "bg-gradient-to-r from-red/30 to-purple/30"
-          )} />
-          <div className={cn(
-            "relative border rounded-2xl py-5 md:py-6 px-4 md:px-6 flex flex-col items-center text-center shadow-[0_4px_30px_rgba(0,0,0,0.1)] backdrop-blur-md overflow-hidden",
-            trade.pnl >= 0
-              ? "bg-green/5 border-green/20 shadow-[inset_0_0_24px_rgba(0,229,160,0.05)]"
-              : "bg-red/5 border-red/20 shadow-[inset_0_0_24px_rgba(255,68,102,0.05)]"
-          )}>
-            <div className="absolute top-0 right-0 p-3 opacity-5">
-              <Activity size={32} className="md:w-16 md:h-12" />
-            </div>
-            <div className="flex flex-col items-center gap-1 mb-2">
-              <span className="text-[9px] md:text-[10px] font-black text-dim uppercase tracking-[0.2em]">
-                {trade.exit_ts ? 'Realized P&L' : 'Live Return'}
-              </span>
-              <div className={cn("text-3xl md:text-4xl lg:text-5xl font-black font-mono tracking-tighter filter drop-shadow-[0_2px_10px_rgba(0,0,0,0.3)]", pnlClass(trade.pnl))}>
-                {fmtUSD(trade.pnl)}
-              </div>
-            </div>
-            <div className="flex items-center gap-2.5 flex-wrap justify-center text-xs font-mono font-bold mt-1">
-              <span className={cn("text-xs font-bold font-mono", pnlClass(trade.pnl))}>
-                ROI: {toSafeNum(pnlPct) >= 0 ? '+' : ''}{toSafeNum(pnlPct).toFixed(2)}% · {fmt(trade.rr || 0, 2)}R
-              </span>
-              {trade.is_knife && (
-                <>
-                  <span className="text-dim/40">·</span>
-                  <span className="text-amber flex items-center gap-1 uppercase tracking-wider text-[11px] font-bold">
-                    🗡️ Knife
-                  </span>
-                </>
-              )}
-              {trade.is_reconciliation && (
-                <>
-                  <span className="text-dim/40">·</span>
-                  <span className="text-amber flex items-center gap-1 uppercase tracking-wider text-[11px] font-bold">
-                    <Activity size={12} /> Reconciled
-                  </span>
-                </>
-              )}
-              {trade.strategy_config?.is_nominal_overshoot && (
-                <>
-                  <span className="text-dim/40">·</span>
-                  <Tooltip content="SCALED RISK: The position notional size was scaled up to meet Binance's minimum order requirements. This forces a higher actual risk percentage than configured. Exercise caution.">
-                    <span className="text-amber uppercase tracking-wider text-[11px] font-bold cursor-help underline decoration-dotted">
-                      Scaled Risk
-                    </span>
-                  </Tooltip>
-                </>
-              )}
-            </div>
+      {/* Compact PnL Hero Section */}
+      <div className={cn(
+        "relative border rounded-xl py-2.5 sm:py-3.5 px-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-4 overflow-hidden",
+        trade.pnl >= 0
+          ? "bg-green/5 border-green/25"
+          : "bg-red/5 border-red/25"
+      )}>
+        <div className="flex items-baseline justify-between sm:justify-start gap-2.5 min-w-0">
+          <span className="text-[9.5px] font-bold text-dim uppercase tracking-wider shrink-0">
+            {trade.exit_ts ? 'Realized P&L' : 'Live Return'}
+          </span>
+          <div className={cn("text-2xl sm:text-3xl font-black font-mono tracking-tight tabular-nums leading-none", pnlClass(trade.pnl))}>
+            {fmtUSD(trade.pnl)}
           </div>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap justify-between sm:justify-end text-[11px] font-mono font-semibold tabular-nums">
+          <span className={cn(pnlClass(trade.pnl))}>
+            ROI {toSafeNum(pnlPct) >= 0 ? '+' : ''}{toSafeNum(pnlPct).toFixed(2)}% · {fmt(trade.rr || 0, 2)}R
+          </span>
+          {trade.is_knife && (
+            <>
+              <span className="text-dim/40">·</span>
+              <span className="text-amber uppercase tracking-wider text-[10px] font-bold">Knife</span>
+            </>
+          )}
+          {trade.is_reconciliation && (
+            <>
+              <span className="text-dim/40">·</span>
+              <span className="text-amber inline-flex items-center gap-1 uppercase tracking-wider text-[10px] font-bold">
+                <Activity size={11} /> Reconciled
+              </span>
+            </>
+          )}
+          {trade.strategy_config?.is_nominal_overshoot && (
+            <>
+              <span className="text-dim/40">·</span>
+              <Tooltip content="SCALED RISK: The position notional size was scaled up to meet Binance's minimum order requirements. This forces a higher actual risk percentage than configured. Exercise caution.">
+                <span className="text-amber uppercase tracking-wider text-[10px] font-bold cursor-help underline decoration-dotted">
+                  Scaled Risk
+                </span>
+              </Tooltip>
+            </>
+          )}
         </div>
       </div>
 
@@ -2629,7 +2612,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
       )}
 
       {/* Primary Metrics Grid */}
-       <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-3 md:gap-4 gap-y-4">
+       <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-2 sm:gap-3">
          <StatCard label="Mark Price" value={price(mark)} color={pnlClass(trade.pnl)} syncing={isSyncing} compact tooltipText="Latest traded mark price from Binance WebSocket" />
          <StatCard label="Position Size" value={qtyFormatted} subValue={trade.symbol.replace('USDT', '')} color="text-text" compact tooltipText="Contract size currently allocated to this trade" />
          <StatCard label="Stop Distance (Live)" value={riskFormatted} subValue={`${toSafeNum(slDistPct).toFixed(2)}% distance`} color="text-red" compact tooltipText="Current dollar risk and percentage distance to the active stop-loss level" />
@@ -2637,13 +2620,13 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
       </div>
 
       {/* Core Operational Controls: Guard Ladder & Exit Signal Monitors */}
-      <div className="flex flex-col gap-4 md:gap-5 mt-2">
+      <div className="flex flex-col gap-2.5 sm:gap-3.5">
         <RRLadder trade={trade} interactiveEnabled={interactiveEnabled} />
         <ExitMonitor status={enhancedExitSignals} logic={trade.exit_signal_logic} trade={trade} interactiveEnabled={interactiveEnabled} setInteractiveEnabled={setInteractiveEnabled} />
       </div>
 
       {/* Progressive Disclosure Sections for Technical Meta, Logs & Config */}
-      <div className="flex flex-col gap-3 mt-3">
+      <div className="flex flex-col gap-2">
         {/* Entry Signal Context */}
         <CollapsibleSection
           title="Entry Signal Context & Execution Metadata"
@@ -2659,7 +2642,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
           title="Exit Signal Snapshot & Closure Context"
           icon={<ShieldCheck size={14} className="text-accent" />}
           badge={trade.status === 'OPEN' ? 'Live Exit Snapshot' : 'Exit Snapshot'}
-          defaultOpen={trade.status !== 'OPEN'}
+          defaultOpen={false}
         >
           <ExitSignalSnapshot trade={trade} activeSessionConfig={activeSessionConfig} />
         </CollapsibleSection>

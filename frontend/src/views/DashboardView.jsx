@@ -36,7 +36,7 @@ import {
   Settings as SettingsIcon, Activity, Zap, ShieldCheck, Search, Filter,
   BarChart3, XCircle, Pause, Play, Edit3, RefreshCw, Leaf, DollarSign, Users, Clock, ArrowUpRight, ArrowDownRight,
   Briefcase, TrendingUp, TrendingDown, ArrowRight, AlertCircle, CheckCircle2, Info, Loader2,
-  Turtle, Flame, Gauge, Wind, PauseCircle, Moon
+  Turtle, Flame, Gauge, Wind, PauseCircle, Moon, Grid3X3
 } from 'lucide-react'
 import { Drawer } from 'vaul'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -153,6 +153,7 @@ const DecisionLog = lazyWithRetry(() => import('../components/DecisionLog').then
 const ConfigModal = lazyWithRetry(() => import('../components/ConfigModal').then(module => ({ default: module.ConfigModal })))
 const ScannerOverlay = lazyWithRetry(() => import('../components/ScannerOverlay').then(module => ({ default: module.ScannerOverlay })))
 const StrategyDetailView = lazyWithRetry(() => import('./StrategyDetailView'))
+const LazyMtfCorrelationMatrixWidget = lazyWithRetry(() => import('../components/MtfCorrelationMatrixWidget'))
 
 // --- Observable Periodic Revenue Bar Chart (Daily, Weekly, Monthly) ---
 const MonthlyRevenueChart = React.memo(({
@@ -1428,6 +1429,22 @@ export function DashboardView({ initialStrategy }) {
 
   const [showTemporalRisk, setShowTemporalRisk] = useState(false)
   const [showSessionLogs, setShowSessionLogs] = useState(false)
+  const [showMtfMatrix, setShowMtfMatrix] = useState(() => {
+    try {
+      return localStorage.getItem('dashboard_mtf_matrix_enabled') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleMtfMatrix = () => {
+    setShowMtfMatrix((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('dashboard_mtf_matrix_enabled', String(next));
+      } catch {}
+      return next;
+    });
+  };
 
   useEffect(() => {
     setSelected(initialStrategy || null);
@@ -2260,7 +2277,7 @@ export function DashboardView({ initialStrategy }) {
         </Suspense>
       ) : (
         <div className={cn(
-          "max-w-[1600px] w-full min-w-0 overflow-x-clip mx-auto px-2.5 pt-1.5 sm:px-4 sm:pt-2.5 lg:px-5 lg:pt-2.5 transition-[padding] duration-300 ease-[var(--ease-glide)]",
+          "max-w-[1600px] w-full min-w-0 overflow-x-clip mx-auto px-2 pt-1.5 sm:px-4 sm:pt-2.5 lg:px-5 lg:pt-2.5 transition-[padding] duration-300 ease-[var(--ease-glide)]",
           healthEnabled ? "pb-48 sm:pb-48 md:pb-48 lg:pb-16" : "pb-36 sm:pb-36 md:pb-36 lg:pb-16"
         )}>
 
@@ -2410,7 +2427,7 @@ export function DashboardView({ initialStrategy }) {
           <div
             data-global-metrics-expanded={globalMetricsExpanded ? 'true' : 'false'}
             className={cn(
-              "grid auto-rows-fr items-stretch gap-2.5",
+              "grid auto-rows-fr items-stretch gap-1.5 sm:gap-2.5",
               globalMetricsExpanded ? "grid-cols-1 sm:grid-cols-2 xl:grid-cols-4" : "grid-cols-2 md:grid-cols-4"
             )}
           >
@@ -2580,8 +2597,8 @@ export function DashboardView({ initialStrategy }) {
         </div>
 
         {/* Primary Workspace: Active Strategy Cards Promoted to Top */}
-        <div className="bg-surface border border-border rounded-2xl sm:rounded-xl p-3 sm:p-4 flex flex-col shadow-sm mb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3 sm:mb-2.5 min-h-[36px] sm:min-h-[30px]">
+        <div className="bg-surface border border-border rounded-2xl sm:rounded-xl p-2.5 sm:p-3.5 flex flex-col shadow-sm mb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2 sm:mb-2.5 min-h-[34px] sm:min-h-[30px]">
             <SectionLabel className="mb-0 flex items-center gap-1.5 shrink-0">
               <Zap size={13} className="text-accent" /> Active Strategy
             </SectionLabel>
@@ -2821,7 +2838,7 @@ export function DashboardView({ initialStrategy }) {
         </div>
 
         {/* Full-Width Secondary Drawers: Periodic P&L + Collapsible Session Logs */}
-        <div className="flex flex-col gap-3 w-full">
+        <div className="flex flex-col gap-2 sm:gap-2.5 w-full">
           <MonthlyRevenueChart
             tradeHistory={periodicTradeHistory}
             balance={balance}
@@ -2837,7 +2854,72 @@ export function DashboardView({ initialStrategy }) {
             isEngineSwitching={isEngineSwitching}
           />
 
-          <div className="bg-surface border border-border rounded-xl px-3 py-2.5 sm:px-3.5 shadow-sm flex flex-col gap-2.5 overflow-hidden w-full">
+          {/* Optional Multi-Timeframe (15m / 1h / 4h) Correlation Matrix Widget */}
+          <div className="bg-surface border border-border rounded-xl px-3 py-2 sm:px-3.5 sm:py-2.5 shadow-sm flex flex-col gap-2 overflow-hidden w-full">
+            <div
+              role="button"
+              tabIndex={0}
+              data-testid="dashboard-mtf-matrix-toggle"
+              onClick={(e) => {
+                if (shouldIgnoreTapClick(e)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  return;
+                }
+                toggleMtfMatrix();
+              }}
+              onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleMtfMatrix())}
+              aria-expanded={showMtfMatrix}
+              aria-controls="dashboard-mtf-matrix-panel"
+              className="flex items-center justify-between gap-2 cursor-pointer select-none touch-manipulation group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Grid3X3 size={14} className="text-accent shrink-0" />
+                <h3 className="text-[11px] sm:text-xs font-bold tracking-tight text-text truncate group-hover:text-accent transition-colors">
+                  Multi-Timeframe Correlation Matrix
+                </h3>
+                <span className="text-[10px] text-dim font-mono hidden sm:inline">
+                  15m · 1h · 4h · Optional
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className={cn(
+                  "text-[10px] font-mono",
+                  showMtfMatrix ? "text-accent" : "text-dim"
+                )}>
+                  {showMtfMatrix ? 'Enabled' : 'Off'}
+                </span>
+                <div className={cn(
+                  "p-1 rounded-md border border-border/40 bg-surface/50 text-dim group-hover:text-accent group-hover:border-accent/40 transition-[transform,color,border-color,background-color] duration-200",
+                  showMtfMatrix && "text-accent border-accent/40 bg-accent/5 rotate-180"
+                )}>
+                  <ChevronLeft size={12} className="-rotate-90" />
+                </div>
+              </div>
+            </div>
+
+            {showMtfMatrix && (
+              <div id="dashboard-mtf-matrix-panel" className="pt-2 border-t border-border/20">
+                <Suspense
+                  fallback={
+                    <div className="rounded-xl border border-border/50 bg-background/60 py-6 flex items-center justify-center gap-2 text-xs font-mono text-dim">
+                      <Loader2 size={14} className="animate-spin text-accent" />
+                      <span>Loading 15m / 1h / 4h correlation matrix…</span>
+                    </div>
+                  }
+                >
+                  <LazyMtfCorrelationMatrixWidget
+                    symbols={Array.isArray(config?.symbols) && config.symbols.length > 0 ? config.symbols : null}
+                    strategyConfig={config}
+                    inlineChart={true}
+                    onClose={toggleMtfMatrix}
+                  />
+                </Suspense>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-surface border border-border rounded-xl px-3 py-2 sm:px-3.5 sm:py-2.5 shadow-sm flex flex-col gap-2 overflow-hidden w-full">
             <div
               role="button"
               tabIndex={0}

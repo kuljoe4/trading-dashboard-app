@@ -15,7 +15,7 @@ export interface RiskWidthBucket {
 }
 
 export interface AnalyticsResult {
-  cumulativePnL: { ts: string; pnl: number }[];
+  cumulativePnL: { ts: string; pnl: number; cumR?: number; r?: number }[];
   maxDrawdown: number;
   maxDrawdownPct: number;
   timeOfDay: {
@@ -24,6 +24,9 @@ export interface AnalyticsResult {
     wins: number;
     total: number;
     winRate: number;
+    avgR: number;
+    totalR: number;
+    rCount: number;
   }[];
   totalTrades: number;
   overallWinRate: number;
@@ -34,6 +37,11 @@ export interface AnalyticsResult {
   avgLossPct: number;
   expectancyPct: number;
   avgWinLossRatio: number;
+  avgRealizedR: number;
+  totalRealizedR: number;
+  avgWinR: number;
+  avgLossR: number;
+  rTradesCount: number;
   profitFactor: number;
   sharpeRatio: number;
   sortinoRatio: number;
@@ -149,12 +157,21 @@ export class AnalyticsService {
 
     let rollingBalance = effectiveStartingBalance;
     // BOLT OPTIMIZATION: Defer exitTs.toISOString() stringification to output curve construction
-    const rawCumulativePnL: { exitTs: Date; pnl: number }[] = new Array(totalTrades);
+    const rawCumulativePnL: { exitTs: Date; pnl: number; cumR: number; r?: number }[] = new Array(totalTrades);
+
+    // Realized R-multiple tracking (normalized to initial 1R risk for size-independent comparison)
+    let currentCumR = 0;
+    let sumRealizedR = 0;
+    let rTradesCount = 0;
+    let sumWinR = 0;
+    let winRCount = 0;
+    let sumLossR = 0;
+    let lossRCount = 0;
 
     // Time of day analysis (0-23 hours) - Pre-allocated fixed size array without closure allocations
     const todStats = new Array(24);
     for (let h = 0; h < 24; h++) {
-      todStats[h] = { pnl: 0, wins: 0, total: 0 };
+      todStats[h] = { pnl: 0, wins: 0, total: 0, sumR: 0, rCount: 0 };
     }
 
     // BOLT OPTIMIZATION: Single-pass calculation for ALL metrics including ROI trends
@@ -180,9 +197,43 @@ export class AnalyticsService {
       const ddPct = peakBalance > 0 ? (dd / peakBalance) * 100 : 0;
       if (ddPct > maxDDPct) maxDDPct = ddPct;
 
+      // Realized R extraction (prefer stored exit_rr, fallback to entry/exit/SL geometry)
+      let tradeR: number | null = null;
+      const rawExitRr = (t as any).exit_rr;
+      if (rawExitRr !== null && rawExitRr !== undefined && rawExitRr !== '') {
+        const parsedR = Number(rawExitRr);
+        if (Number.isFinite(parsedR)) tradeR = parsedR;
+      }
+      if (tradeR === null) {
+        const entryValR = Number(t.entry_price || 0);
+        const exitValR = Number(t.exit_price || 0);
+        const slValR = Number(t.initial_sl || t.current_sl || 0);
+        const riskDist = Math.abs(entryValR - slValR);
+        if (entryValR > 0 && exitValR > 0 && riskDist > 0) {
+          const isShort = String(t.direction || '').toUpperCase() === 'SHORT';
+          const rawR = isShort ? (entryValR - exitValR) / riskDist : (exitValR - entryValR) / riskDist;
+          if (Number.isFinite(rawR)) tradeR = rawR;
+        }
+      }
+
+      if (tradeR !== null) {
+        currentCumR += tradeR;
+        sumRealizedR += tradeR;
+        rTradesCount += 1;
+        if (tradeR > 0) {
+          sumWinR += tradeR;
+          winRCount += 1;
+        } else if (tradeR < 0) {
+          sumLossR += Math.abs(tradeR);
+          lossRCount += 1;
+        }
+      }
+
       rawCumulativePnL[i] = {
         exitTs,
         pnl: roundTo(currentPnL, 2),
+        cumR: roundTo(currentCumR, 2),
+        ...(tradeR !== null ? { r: roundTo(tradeR, 2) } : {}),
       };
 
       // ROI Trends (Fused into main loop)
@@ -194,6 +245,10 @@ export class AnalyticsService {
       const stats = todStats[hour];
       stats.pnl += pnl;
       stats.total += 1;
+      if (tradeR !== null) {
+        stats.sumR += tradeR;
+        stats.rCount += 1;
+      }
 
       // Wins & Return Sums (Performance Engineering: use returns for ratios)
       sumReturnPct += tradeReturnPct;
@@ -255,6 +310,9 @@ export class AnalyticsService {
         wins: stats.wins,
         total: stats.total,
         winRate: stats.total > 0 ? (stats.wins / stats.total) * 100 : 0,
+        avgR: stats.rCount > 0 ? roundTo(stats.sumR / stats.rCount, 2) : 0,
+        totalR: roundTo(stats.sumR, 2),
+        rCount: stats.rCount,
       };
     }
 
@@ -265,6 +323,9 @@ export class AnalyticsService {
     const expectancyPct = totalTrades > 0 ? sumReturnPct / totalTrades : 0;
 
     const avgWinLossRatio = avgLoss > 0 ? avgWin / avgLoss : 0;
+    const avgRealizedR = rTradesCount > 0 ? sumRealizedR / rTradesCount : 0;
+    const avgWinR = winRCount > 0 ? sumWinR / winRCount : 0;
+    const avgLossR = lossRCount > 0 ? sumLossR / lossRCount : 0;
     const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 100 : 0);
 
     // Performance Engineering: Use the calculated effective starting balance for PnL %
@@ -311,7 +372,7 @@ export class AnalyticsService {
     }
 
     // BOLT OPTIMIZATION: Deferred timestamp stringification (ISO string conversion) executed only on downsampled points (max 200)
-    let finalizedCurve: { ts: string; pnl: number }[];
+    let finalizedCurve: { ts: string; pnl: number; cumR?: number; r?: number }[];
     const maxPoints = 200;
     if (totalTrades > maxPoints) {
       finalizedCurve = new Array(maxPoints);
@@ -319,6 +380,8 @@ export class AnalyticsService {
       finalizedCurve[0] = {
         ts: rawCumulativePnL[0].exitTs.toISOString(),
         pnl: rawCumulativePnL[0].pnl,
+        cumR: rawCumulativePnL[0].cumR,
+        ...(rawCumulativePnL[0].r !== undefined ? { r: rawCumulativePnL[0].r } : {}),
       };
 
       const step = (totalTrades - 1) / (maxPoints - 1);
@@ -328,6 +391,8 @@ export class AnalyticsService {
         finalizedCurve[j] = {
           ts: item.exitTs.toISOString(),
           pnl: item.pnl,
+          cumR: item.cumR,
+          ...(item.r !== undefined ? { r: item.r } : {}),
         };
       }
 
@@ -336,6 +401,8 @@ export class AnalyticsService {
       finalizedCurve[maxPoints - 1] = {
         ts: lastItem.exitTs.toISOString(),
         pnl: lastItem.pnl,
+        cumR: lastItem.cumR,
+        ...(lastItem.r !== undefined ? { r: lastItem.r } : {}),
       };
     } else {
       finalizedCurve = new Array(totalTrades);
@@ -344,6 +411,8 @@ export class AnalyticsService {
         finalizedCurve[j] = {
           ts: item.exitTs.toISOString(),
           pnl: item.pnl,
+          cumR: item.cumR,
+          ...(item.r !== undefined ? { r: item.r } : {}),
         };
       }
     }
@@ -362,6 +431,11 @@ export class AnalyticsService {
       avgLossPct: roundTo(avgLossPct, 2),
       expectancyPct: roundTo(expectancyPct, 2),
       avgWinLossRatio: roundTo(avgWinLossRatio, 2),
+      avgRealizedR: roundTo(avgRealizedR, 2),
+      totalRealizedR: roundTo(sumRealizedR, 2),
+      avgWinR: roundTo(avgWinR, 2),
+      avgLossR: roundTo(avgLossR, 2),
+      rTradesCount,
       profitFactor: roundTo(profitFactor, 2),
       sharpeRatio: roundTo(sharpeRatio, 2),
       sortinoRatio: roundTo(sortinoRatio, 2),

@@ -53,9 +53,53 @@ export const getSharpeStatus = (sharpe) => {
  * Aligned with backend AnalyticsService to use percentage returns for Sharpe/Sortino.
  * This ensures consistency across session and lifetime views.
  */
+/**
+ * Extract normalized realized R-multiple for a closed trade.
+ * Uses stored exit_rr / rr when finite; falls back to entry/exit/SL geometry or pnl/risk_usdt.
+ * Returns null if the trade lacks R metadata so legacy trades do not distort Avg R.
+ */
+export const extractTradeR = (t) => {
+  if (!t || typeof t !== 'object') return null;
+  const raw = t.exit_rr !== undefined && t.exit_rr !== null && t.exit_rr !== ''
+    ? t.exit_rr
+    : (t.rr !== undefined && t.rr !== null && t.rr !== '' ? t.rr : null);
+  if (raw !== null) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const entry = Number(t.entry_price || 0);
+  const exit = Number(t.exit_price || 0);
+  const sl = Number(t.initial_sl || t.current_sl || 0);
+  const riskDist = Math.abs(entry - sl);
+  if (entry > 0 && exit > 0 && riskDist > 0) {
+    const isShort = String(t.direction || '').toUpperCase() === 'SHORT';
+    const r = isShort ? (entry - exit) / riskDist : (exit - entry) / riskDist;
+    if (Number.isFinite(r)) return r;
+  }
+  const riskUsdt = Number(t.risk_usdt || 0);
+  if (riskUsdt > 0 && t.pnl !== undefined && t.pnl !== null) {
+    const r = Number(t.pnl) / riskUsdt;
+    if (Number.isFinite(r)) return r;
+  }
+  return null;
+};
+
+export const fmtR = (val, decimals = 2) => {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0.00R';
+  const sign = n > 0 ? '+' : '';
+  return `${sign}${n.toFixed(decimals)}R`;
+};
+
 export const calculatePerformanceMetrics = (trades = [], sessionBalance) => {
   const count = trades.length;
-  if (count === 0) return { sharpe: 0, sortino: 0, profitFactor: 0, winRate: 0, wins: 0, losses: 0, count: 0, totalPnl: 0, grossProfit: 0, grossLoss: 0 };
+  if (count === 0) {
+    return {
+      sharpe: 0, sortino: 0, profitFactor: 0, winRate: 0,
+      wins: 0, losses: 0, count: 0, totalPnl: 0, grossProfit: 0, grossLoss: 0,
+      avgR: 0, totalR: 0, avgWinR: 0, avgLossR: 0, rCount: 0,
+    };
+  }
 
   // BOLT OPTIMIZATION: Single-pass pre-processing and loop fusion.
   // We pre-calculate numeric values and timestamps once, prioritizing pre-computed ms timestamps (exit_ts_ms, entry_ts_ms)
@@ -69,6 +113,7 @@ export const calculatePerformanceMetrics = (trades = [], sessionBalance) => {
     totalNetPnL += pnl;
     processed[i] = {
       pnl,
+      r: extractTradeR(t),
       exitTs: t.exit_ts_ms !== undefined ? t.exit_ts_ms : (t.exit_ts || t.createdAt ? new Date(t.exit_ts || t.createdAt).getTime() : 0),
       entryTs: t.entry_ts_ms !== undefined ? t.entry_ts_ms : (t.entry_ts || t.createdAt ? new Date(t.entry_ts || t.createdAt).getTime() : 0)
     };
@@ -116,12 +161,30 @@ export const calculatePerformanceMetrics = (trades = [], sessionBalance) => {
   let currentWinStreak = 0;
   let currentLossStreak = 0;
   let totalDurationMs = 0;
+  let sumR = 0;
+  let rCount = 0;
+  let sumWinR = 0;
+  let winRCount = 0;
+  let sumLossR = 0;
+  let lossRCount = 0;
 
   // BOLT OPTIMIZATION: Fused three passes into a single O(N) iteration.
   for (let i = 0; i < count; i++) {
     const t = processed[i];
     const pnl = t.pnl;
     sumPnL += pnl;
+
+    if (t.r !== null) {
+      sumR += t.r;
+      rCount++;
+      if (t.r > 0) {
+        sumWinR += t.r;
+        winRCount++;
+      } else if (t.r < 0) {
+        sumLossR += Math.abs(t.r);
+        lossRCount++;
+      }
+    }
 
     const tradeReturnPct = rollingBalance > 0 ? (pnl / rollingBalance) * 100 : 0;
     rollingBalance = Math.max(1, rollingBalance + pnl);
@@ -172,6 +235,11 @@ export const calculatePerformanceMetrics = (trades = [], sessionBalance) => {
     totalPnl: sumPnL,
     grossProfit,
     grossLoss,
+    avgR: rCount > 0 ? sumR / rCount : 0,
+    totalR: sumR,
+    avgWinR: winRCount > 0 ? sumWinR / winRCount : 0,
+    avgLossR: lossRCount > 0 ? sumLossR / lossRCount : 0,
+    rCount,
     maxWinStreak,
     maxLossStreak,
     avgDuration: count > 0 ? Math.round(totalDurationMs / count) : 0

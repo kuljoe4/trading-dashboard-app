@@ -16,6 +16,17 @@ import {
   buildPullbackLimitGate,
   parseIntervalToMs,
 } from './macd_pullback_limit';
+import {
+  computeEfficiencyRatio,
+  computeNoiseBand,
+  BoundedIndicatorCache,
+  EfficiencyRatioResult,
+  NoiseBandResult,
+  EfficiencyRatioMode,
+  NoiseBandAnchor,
+  NoiseBandVolMethod,
+  NoiseBandMode,
+} from './efficiency-noise.util';
 
 export interface ExtendedHistoryProvider {
   /**
@@ -103,6 +114,10 @@ export class SignalEngineService {
   private readonly emaCrossAnchorCache = new Map<string, ReturnType<typeof findLatestEmaDualCross>>();
   private static readonly EMA_CROSS_ANCHOR_CACHE_MAX = 500;
 
+  // BOLT OPTIMIZATION: Bounded FIFO caches for O(N) Efficiency Ratio & Volatility Noise Band
+  private readonly erCache = new BoundedIndicatorCache<EfficiencyRatioResult>(1000);
+  private readonly noiseBandCache = new BoundedIndicatorCache<NoiseBandResult>(1000);
+
   // BOLT OPTIMIZATION: Cache resolved base signal types and handlers to eliminate redundant string manipulation
   private readonly handlerResolutionCache = new Map<string, { baseType: string; handler: Function | null }>();
   private extendedHistoryProvider: ExtendedHistoryProvider | null = null;
@@ -133,6 +148,8 @@ export class SignalEngineService {
     prev_day_breakout: this.htfBreakoutSignal.bind(this),
     trigger_candle_exit: this.triggerCandleExitSignal.bind(this),
     entry_candle_boundary: this.triggerCandleExitSignal.bind(this),
+    efficiency_ratio: this.efficiencyRatioSignal.bind(this),
+    noise_band: this.noiseBandSignal.bind(this),
   };
 
   constructor(private readonly klineStore: KlineStoreService) {}
@@ -314,6 +331,14 @@ export class SignalEngineService {
         const nVal = resolveParam(signalType, baseType, 'trigger_candle_exit_n', 0);
         const n = parseInt(String(nVal), 10) || 0;
         maxReq = Math.max(maxReq, n + 2);
+      } else if (baseType === 'efficiency_ratio') {
+        const periodVal = resolveParam(signalType, baseType, 'er_period', 10);
+        const period = Math.max(2, parseInt(String(periodVal), 10) || 10);
+        maxReq = Math.max(maxReq, period + 2);
+      } else if (baseType === 'noise_band') {
+        const lookbackVal = resolveParam(signalType, baseType, 'noise_band_lookback', 14);
+        const lookback = Math.max(3, parseInt(String(lookbackVal), 10) || 14);
+        maxReq = Math.max(maxReq, lookback + 2);
       }
     };
 
@@ -331,6 +356,11 @@ export class SignalEngineService {
 
     if (config.trigger_candle_exit_enabled) {
       processSignal('trigger_candle_exit');
+    }
+
+    if ((config as any).er_filter_enabled) {
+      const erFilterPeriod = Math.max(2, parseInt(String((config as any).er_filter_period ?? 10), 10) || 10);
+      maxReq = Math.max(maxReq, erFilterPeriod + 2);
     }
 
     this.warmupCache.set(config, maxReq);
@@ -428,6 +458,12 @@ export class SignalEngineService {
     } else if (baseType === 'trigger_candle_exit' || baseType === 'entry_candle_boundary') {
       const n = parseInt(String(resolveParam(signalType, baseType, 'trigger_candle_exit_n', 0)), 10) || 0;
       return n + 2;
+    } else if (baseType === 'efficiency_ratio') {
+      const period = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'er_period', 10)), 10) || 10);
+      return period + 2;
+    } else if (baseType === 'noise_band') {
+      const lookback = Math.max(3, parseInt(String(resolveParam(signalType, baseType, 'noise_band_lookback', 14)), 10) || 14);
+      return lookback + 2;
     }
     return Math.max((config.scan_lookback || 3) + 1, 2);
   }
@@ -475,6 +511,11 @@ export class SignalEngineService {
       if (signalTf === targetInterval) {
         maxReq = Math.max(maxReq, this.getRequiredWarmupForSignal(config, signalType, purpose));
       }
+    }
+
+    if (purpose === 'entry' && (config as any).er_filter_enabled && targetInterval === (config.scan_interval || targetInterval)) {
+      const erFilterPeriod = Math.max(2, parseInt(String((config as any).er_filter_period ?? 10), 10) || 10);
+      maxReq = Math.max(maxReq, erFilterPeriod + 2);
     }
 
     return maxReq;
@@ -581,11 +622,76 @@ export class SignalEngineService {
       };
     }
 
+    // BOLT OPTIMIZATION: Fast-path ER Chop Gate in minimal mode BEFORE heavier indicator loops.
+    // Runs in O(period) (~10 scalar ops) with bounded tip cache, cutting wasted CPU in choppy regimes.
+    const erFilterEnabled = purpose === 'entry' && Boolean((config as any).er_filter_enabled);
+    let erFilterEval: { passed: boolean; detail?: SignalDetail } | null = null;
+    if (erFilterEnabled) {
+      const erPeriod = Math.max(2, parseInt(String((config as any).er_filter_period ?? 10), 10) || 10);
+      const erThreshold = Number((config as any).er_filter_min_threshold ?? 0.30);
+      const erDirectional = Boolean((config as any).er_filter_directional ?? false);
+      const erMode: EfficiencyRatioMode = (config as any).er_filter_mode === 'live' ? 'live' : 'completed';
+      const isBt = Boolean(candlesByInterval || (config as any)._bt_candles_by_interval);
+      const erRes = this.getCachedEfficiencyRatio(symbol, interval, candles, {
+        period: erPeriod,
+        minThreshold: erThreshold,
+        directional: erDirectional,
+        mode: erMode,
+      }, isBt);
+
+      const dirOk = !erDirectional || !side || erRes.direction === side;
+      const passed = erRes.sufficientData && erRes.er >= erRes.threshold && dirOk;
+
+      if (minimal && !passed) {
+        return { allFired: false, firedSignals: [], reason: 'minimal' };
+      }
+
+      if (!minimal) {
+        const status: SignalDetail['status'] = !erRes.sufficientData
+          ? 'approaching'
+          : passed
+            ? 'fired'
+            : 'blocked';
+        erFilterEval = {
+          passed,
+          detail: {
+            fired: passed,
+            status,
+            rejected: erRes.sufficientData && !passed,
+            value: erRes.er,
+            threshold: erRes.threshold,
+            unit: 'ER',
+            metric: 'efficiency_ratio',
+            description: !erRes.sufficientData
+              ? `ER chop filter warming up (${candles.length}/${erPeriod + 2} bars on ${interval})`
+              : passed
+                ? `ER ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime}${erDirectional ? ` · ${erRes.direction}` : ''})`
+                : !dirOk && erRes.er >= erRes.threshold
+                  ? `ER ${erRes.er.toFixed(2)} direction ${erRes.direction} opposes ${side}`
+                  : `Chop filter blocked: ER ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)}`,
+            insufficientData: !erRes.sufficientData,
+            er: erRes.er,
+            direction: erRes.direction,
+            regime: erRes.regime,
+            period: erRes.period,
+            directional: erDirectional,
+            mode: erMode,
+            is_filter: true,
+            timeframe: interval,
+            evaluated_at_ms: evaluatedAtMs,
+          },
+        };
+      }
+    }
+
     // BOLT OPTIMIZATION: Avoid array/object allocations when minimal mode is active
     const firedSignals: string[] = minimal ? [] : [];
     const failedSignals: string[] = minimal ? [] : [];
     const warmupReasons: string[] = [];
     const details: Record<string, SignalDetail> = minimal ? {} : {};
+    if (!minimal && erFilterEval?.detail) {
+      details['er_filter'] = erFilterEval.detail;
+    }
 
     for (const signalType of activeSignals) {
       // BOLT OPTIMIZATION: Check for cached resolved handler first
@@ -718,13 +824,22 @@ export class SignalEngineService {
       allFired = requiredSatisfied && optionalSatisfied;
     }
 
-    const reason = (!allFired && warmupReasons.length > 0 && failedSignals.every(f => Boolean(details[f]?.insufficientData)))
+    const erBlocked = Boolean(erFilterEval && !erFilterEval.passed);
+    if (erBlocked) {
+      allFired = false;
+    }
+
+    const baseReason = (!allFired && warmupReasons.length > 0 && failedSignals.every(f => Boolean(details[f]?.insufficientData)))
       ? warmupReasons[0]
       : logic === 'combo'
         ? `Combo (${requiredSet.join(' AND ')} [Req] + ${optionalSet.join(' OR ')} [Opt]): ${firedSignals.length}/${activeSignals.length} fired`
         : `Signals fired: ${firedSignals.length}/${activeSignals.length}` +
           (firedSignals.length > 0 ? ` (${firedSignals.join(', ')})` : '') +
           (failedSignals.length > 0 ? `; Failed: ${failedSignals.join(', ')}` : '');
+
+    const reason = erBlocked && erFilterEval?.detail
+      ? `${baseReason}; ${erFilterEval.detail.description}`
+      : baseReason;
 
     return { allFired, firedSignals, reason, details };
   }
@@ -4917,6 +5032,268 @@ export class SignalEngineService {
     };
   }
 
+  private getCachedEfficiencyRatio(
+    symbol: string,
+    interval: string,
+    candles: Candle[],
+    opts: { period: number; minThreshold: number; directional: boolean; mode: EfficiencyRatioMode },
+    isBacktest: boolean
+  ): EfficiencyRatioResult {
+    const len = candles.length;
+    const tipIdx = opts.mode === 'live' ? len - 1 : Math.max(0, len - 2);
+    const tip = len > 0 ? candles[tipIdx] : undefined;
+    const tipTs = tip ? ((tip as any).openTime ?? tip.time ?? 0) : 0;
+    const tipClose = tip ? tip.close : 0;
+    const cacheKey = `${isBacktest ? '__bt__:' : ''}${symbol}:${interval}:${len}:${tipTs}:${tipClose}:${opts.period}:${opts.minThreshold}:${opts.directional ? 1 : 0}:${opts.mode}`;
+    const cached = this.erCache.get(cacheKey);
+    if (cached) return cached;
+    const computed = computeEfficiencyRatio(candles, opts);
+    this.erCache.set(cacheKey, computed);
+    return computed;
+  }
+
+  private getCachedNoiseBand(
+    symbol: string,
+    interval: string,
+    candles: Candle[],
+    opts: {
+      anchor: NoiseBandAnchor;
+      lookback: number;
+      multiplier: number;
+      volMethod: NoiseBandVolMethod;
+      mode: NoiseBandMode;
+      maxExpansionPct: number;
+      purpose: 'entry' | 'exit';
+      positionSide?: 'LONG' | 'SHORT';
+    },
+    isBacktest: boolean
+  ): NoiseBandResult {
+    const len = candles.length;
+    const last = len > 0 ? candles[len - 1] : undefined;
+    const prev = len > 1 ? candles[len - 2] : undefined;
+    const lastTs = last ? ((last as any).openTime ?? last.time ?? 0) : 0;
+    const prevTs = prev ? ((prev as any).openTime ?? prev.time ?? 0) : 0;
+    const priceKey = opts.mode === 'close_break' ? (prev?.close ?? 0) : (last?.close ?? 0);
+    const cacheKey = `${isBacktest ? '__bt__:' : ''}${symbol}:${interval}:${len}:${prevTs}:${lastTs}:${priceKey}:${opts.anchor}:${opts.lookback}:${opts.multiplier}:${opts.volMethod}:${opts.mode}:${opts.maxExpansionPct}:${opts.purpose}:${opts.positionSide ?? 'ANY'}`;
+    const cached = this.noiseBandCache.get(cacheKey);
+    if (cached) return cached;
+    const computed = computeNoiseBand(candles, opts);
+    this.noiseBandCache.set(cacheKey, computed);
+    return computed;
+  }
+
+  private efficiencyRatioSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    side?: 'LONG' | 'SHORT',
+    purpose: 'entry' | 'exit' = 'entry',
+    passedCandles?: Candle[],
+    minimal: boolean = false,
+    signalType: string = 'efficiency_ratio',
+  ): boolean | SignalDetail {
+    const params: any = config.signal_params || {};
+    const period = Math.max(2, parseInt(String(this.resolveSignalParam(params, signalType, 'efficiency_ratio', 'er_period', 10)), 10) || 10);
+    const minThreshold = Number(this.resolveSignalParam(params, signalType, 'efficiency_ratio', 'er_min_threshold', 0.35));
+    const rawDir = this.resolveSignalParam(params, signalType, 'efficiency_ratio', 'er_directional', true);
+    const directional = rawDir !== false && rawDir !== 'false';
+    const rawMode = String(this.resolveSignalParam(params, signalType, 'efficiency_ratio', 'er_mode', 'completed'));
+    const mode: EfficiencyRatioMode = rawMode === 'live' ? 'live' : 'completed';
+
+    const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+    const isBt = Boolean(config._bt_candles_by_interval);
+    const res = this.getCachedEfficiencyRatio(symbol, interval, candles, {
+      period,
+      minThreshold,
+      directional,
+      mode,
+    }, isBt);
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false,
+        status: 'approaching',
+        value: 0,
+        threshold: res.threshold,
+        unit: 'ER',
+        metric: 'efficiency_ratio',
+        description: `ER(${period}) warming up (${candles.length}/${period + 2} bars on ${interval})`,
+        insufficientData: true,
+        er: 0,
+        period,
+        direction: 'NEUTRAL',
+        regime: 'CHOP',
+        directional,
+        mode,
+        timeframe: interval,
+      };
+    }
+
+    let fired = false;
+    let dirBlocked = false;
+    if (purpose === 'exit') {
+      const chopCollapse = res.er < res.threshold;
+      const dirFlip = directional && side && res.direction !== 'NEUTRAL' && res.direction !== side;
+      fired = Boolean(chopCollapse || dirFlip);
+    } else {
+      const dirOk = !directional || !side || res.direction === side;
+      dirBlocked = Boolean(directional && side && res.direction !== side);
+      fired = res.er >= res.threshold && dirOk;
+    }
+
+    if (minimal) return fired;
+
+    const status: SignalDetail['status'] = fired
+      ? 'fired'
+      : dirBlocked
+        ? 'blocked'
+        : 'approaching';
+
+    return {
+      fired,
+      status,
+      rejected: !fired && dirBlocked,
+      value: res.er,
+      threshold: res.threshold,
+      unit: 'ER',
+      metric: 'efficiency_ratio',
+      description: purpose === 'exit'
+        ? fired
+          ? `ER(${period}) exit triggered: ${res.er.toFixed(2)} (${res.regime}, dir ${res.direction})`
+          : `ER(${period}) trend intact: ${res.er.toFixed(2)} >= ${res.threshold.toFixed(2)}`
+        : fired
+          ? `ER(${period}) ${res.er.toFixed(2)} >= ${res.threshold.toFixed(2)} (${res.regime} · ${res.direction})`
+          : dirBlocked
+            ? `ER(${period}) ${res.er.toFixed(2)} aligned ${res.direction} (opposes ${side})`
+            : `ER(${period}) ${res.er.toFixed(2)} < ${res.threshold.toFixed(2)} (${res.regime})`,
+      er: res.er,
+      direction: res.direction,
+      regime: res.regime,
+      period,
+      directional,
+      mode,
+      timeframe: interval,
+    };
+  }
+
+  private noiseBandSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    side?: 'LONG' | 'SHORT',
+    purpose: 'entry' | 'exit' = 'entry',
+    passedCandles?: Candle[],
+    minimal: boolean = false,
+    signalType: string = 'noise_band',
+  ): boolean | SignalDetail {
+    const params: any = config.signal_params || {};
+    const rawAnchor = String(this.resolveSignalParam(params, signalType, 'noise_band', 'noise_band_anchor', 'day_open'));
+    const anchor: NoiseBandAnchor = rawAnchor === 'rolling_open' || rawAnchor === 'prev_close' ? rawAnchor : 'day_open';
+    const lookback = Math.max(3, parseInt(String(this.resolveSignalParam(params, signalType, 'noise_band', 'noise_band_lookback', 14)), 10) || 14);
+    const multiplier = Number(this.resolveSignalParam(params, signalType, 'noise_band', 'noise_band_multiplier', 1.0));
+    const rawVol = String(this.resolveSignalParam(params, signalType, 'noise_band', 'noise_band_vol_method', 'avg_abs_move'));
+    const volMethod: NoiseBandVolMethod = rawVol === 'atr' ? 'atr' : 'avg_abs_move';
+    const rawMode = String(this.resolveSignalParam(params, signalType, 'noise_band', 'noise_band_mode', 'close_break'));
+    const mode: NoiseBandMode = rawMode === 'closed_candle_confirm' || rawMode === 'live_break' ? rawMode : 'close_break';
+    const maxExpansionPct = Number(this.resolveSignalParam(params, signalType, 'noise_band', 'noise_band_max_expansion_pct', 0));
+
+    const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+    const isBt = Boolean(config._bt_candles_by_interval);
+    const res = this.getCachedNoiseBand(symbol, interval, candles, {
+      anchor,
+      lookback,
+      multiplier,
+      volMethod,
+      mode,
+      maxExpansionPct,
+      purpose,
+      positionSide: side,
+    }, isBt);
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false,
+        status: 'approaching',
+        value: res.livePrice,
+        threshold: 0,
+        unit: 'USDT',
+        metric: 'noise_band',
+        description: `Noise Band(${lookback}) warming up (${candles.length}/${lookback + 2} bars on ${interval})`,
+        insufficientData: true,
+        threshold_is_price: true,
+        timeframe: interval,
+      };
+    }
+
+    let fired = false;
+    if (purpose === 'exit') {
+      fired = res.fired;
+    } else if (side === 'LONG') {
+      fired = res.fired && res.side === 'LONG';
+    } else if (side === 'SHORT') {
+      fired = res.fired && res.side === 'SHORT';
+    } else {
+      fired = res.fired;
+    }
+
+    if (minimal) return fired;
+
+    const targetBand = purpose === 'exit'
+      ? res.anchor
+      : side === 'SHORT'
+        ? res.lowerBand
+        : res.upperBand;
+    const isOverCapForSide = res.overCap && (!side || (side === 'LONG' && res.evalPrice > res.upperBand) || (side === 'SHORT' && res.evalPrice < res.lowerBand));
+    const status: SignalDetail['status'] = isOverCapForSide
+      ? 'blocked'
+      : fired
+        ? 'fired'
+        : 'approaching';
+
+    const sideLabel = side || (res.side ?? 'LONG');
+    const desc = purpose === 'exit'
+      ? fired
+        ? `Noise Band exit: ${this.formatAdaptiveNumber(res.evalPrice)} crossed anchor ${this.formatAdaptiveNumber(res.anchor)}`
+        : `Price ${this.formatAdaptiveNumber(res.evalPrice)} holding beyond anchor ${this.formatAdaptiveNumber(res.anchor)}`
+      : isOverCapForSide
+        ? `Noise Band over-cap (${res.expansionPct.toFixed(0)}% > ${res.maxExpansionPct}% cap)`
+        : fired
+          ? `Noise Band ${sideLabel} breakout: ${this.formatAdaptiveNumber(res.evalPrice)} ${sideLabel === 'LONG' ? '>' : '<'} ${this.formatAdaptiveNumber(targetBand)} (±${res.bandWidthPct.toFixed(2)}%)`
+          : `Inside Noise Band [${this.formatAdaptiveNumber(res.lowerBand)} – ${this.formatAdaptiveNumber(res.upperBand)}] (±${res.bandWidthPct.toFixed(2)}%)`;
+
+    return {
+      fired,
+      status,
+      rejected: isOverCapForSide,
+      value: res.evalPrice,
+      threshold: targetBand,
+      unit: 'USDT',
+      metric: 'noise_band',
+      description: desc,
+      threshold_is_price: true,
+      anchor: res.anchor,
+      anchor_type: res.anchorType,
+      upper_band: res.upperBand,
+      lower_band: res.lowerBand,
+      band_width_pct: res.bandWidthPct,
+      vol_metric_pct: res.volMetricPct,
+      band_position: res.bandPosition,
+      dist_to_upper_pct: res.distToUpperPct,
+      dist_to_lower_pct: res.distToLowerPct,
+      expansion_pct: res.expansionPct,
+      max_expansion_pct: res.maxExpansionPct,
+      over_cap: isOverCapForSide,
+      nb_state: res.state,
+      lookback: res.lookback,
+      multiplier: res.multiplier,
+      vol_method: res.volMethod,
+      mode: res.mode,
+      timeframe: interval,
+    };
+  }
+
   /**
    * Prunes indicator caches for symbols that are no longer in the active watchlist or open trades.
    * Also enforces bounds on warningCache and array-heavy MACD/Supertrend caches.
@@ -4947,6 +5324,8 @@ export class SignalEngineService {
     pruneMapBySymbolPrefix(this.macdDivCache);
     pruneMapBySymbolPrefix(this.emaCrossAnchorCache);
     pruneMapBySymbolPrefix(this.supertrendCache);
+    this.erCache.pruneByActiveSymbols(activeSymbols);
+    this.noiseBandCache.pruneByActiveSymbols(activeSymbols);
   }
 
   /**
@@ -4962,6 +5341,8 @@ export class SignalEngineService {
     this.macdDivCache.clear();
     this.emaCrossAnchorCache.clear();
     this.supertrendCache.clear();
+    this.erCache.clear();
+    this.noiseBandCache.clear();
   }
 
   /**
@@ -4983,5 +5364,7 @@ export class SignalEngineService {
     purgeBacktestKeys(this.macdDivCache);
     purgeBacktestKeys(this.emaCrossAnchorCache);
     purgeBacktestKeys(this.supertrendCache);
+    this.erCache.deleteByPrefix('__bt__:');
+    this.noiseBandCache.deleteByPrefix('__bt__:');
   }
 }

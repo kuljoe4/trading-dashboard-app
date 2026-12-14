@@ -17,8 +17,11 @@ export default defineConfig({
     dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
   },
   optimizeDeps: {
-    holdUntilCrawlEnd: true,
-    entries: ['index.html', 'src/main.jsx', 'src/views/**/*.jsx', 'src/components/**/*.jsx'],
+    holdUntilCrawlEnd: false,
+    entries: ['index.html', 'src/main.jsx'],
+    esbuildOptions: {
+      sourcemap: false,
+    },
     include: [
       'react',
       'react-dom',

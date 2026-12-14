@@ -249,6 +249,39 @@ export class SessionConfig {
   @IsOptional()
   macd_watchlist_require_pattern?: boolean = false;
 
+  // Optional Multi-Timeframe (15m / 1h / 4h) Momentum Sync & Correlation Guards
+  @IsBoolean()
+  @IsOptional()
+  mtf_sync_candidate_filter_enabled?: boolean = false;
+
+  @IsBoolean()
+  @IsOptional()
+  mtf_sync_skip_divergent?: boolean = true;
+
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  @IsOptional()
+  mtf_sync_min_score?: number = 50;
+
+  @IsBoolean()
+  @IsOptional()
+  mtf_sync_entry_guard_enabled?: boolean = false;
+
+  @IsEnum(['full_sync', 'partial_or_full'])
+  @IsOptional()
+  mtf_sync_entry_mode?: 'full_sync' | 'partial_or_full' = 'partial_or_full';
+
+  @IsBoolean()
+  @IsOptional()
+  mtf_corr_risk_guard_enabled?: boolean = false;
+
+  @IsNumber()
+  @Min(0.3)
+  @Max(0.98)
+  @IsOptional()
+  mtf_corr_max_overlap?: number = 0.75;
+
   @IsEnum(['both', 'long', 'short'])
   @IsOptional()
   entry_side?: 'both' | 'long' | 'short' = 'both';
@@ -1111,6 +1144,35 @@ export class SessionConfig {
   @Max(365)
   @IsOptional()
   trade_retention_days?: number = 30;
+
+  // Kaufman Efficiency Ratio (ER) Chop/Trend Entry Filter & Ranking Preferences
+  @IsBoolean()
+  @IsOptional()
+  er_filter_enabled?: boolean = false;
+
+  @IsNumber()
+  @Min(2)
+  @Max(100)
+  @IsOptional()
+  er_filter_period?: number = 10;
+
+  @IsNumber()
+  @Min(0.05)
+  @Max(0.95)
+  @IsOptional()
+  er_filter_min_threshold?: number = 0.30;
+
+  @IsBoolean()
+  @IsOptional()
+  er_filter_directional?: boolean = false;
+
+  @IsEnum(['completed', 'live'])
+  @IsOptional()
+  er_filter_mode?: 'completed' | 'live' = 'completed';
+
+  @IsBoolean()
+  @IsOptional()
+  er_ranking_boost_enabled?: boolean = true;
 
   @IsObject()
   @IsOptional()

@@ -7,7 +7,7 @@ import { useResourceFocus } from '../hooks/useResourceFocus'
 import { useNow } from '../hooks/useNow'
 import { useDelayedActive } from '../hooks/useDelayedActive'
 import { getMarketRegimeInfo } from '../utils/marketRegime'
-import { X, Shield, ChevronDown, ChevronUp, Activity, Clock, RefreshCw, PauseCircle, Eye, Layers, Target, Filter, GitCompareArrows, Loader2 } from 'lucide-react'
+import { X, Shield, ChevronDown, ChevronUp, Activity, Clock, RefreshCw, PauseCircle, Eye, Layers, Target, Filter, GitCompareArrows, Loader2, Grid3X3 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { shallow } from 'zustand/shallow'
 import { WatchlistManager } from './WatchlistManager'
@@ -17,6 +17,7 @@ import { compareCandidatesByRank, formatCandidateRankMeta } from '../utils/candi
 import { lazyWithRetry } from '../lib/lazy'
 
 const LazyMacdDivConvRankPanel = lazyWithRetry(() => import('./MacdDivConvRankPanel'))
+const LazyMtfCorrelationMatrixWidget = lazyWithRetry(() => import('./MtfCorrelationMatrixWidget'))
 
 export const StrategySelectorDropdown = React.memo(({
   allStrategies = [],
@@ -957,6 +958,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
   const activeTradeSymbols = useMemo(() => new Set((activeTrades || []).map(t => t.symbol)), [activeTrades])
   const [discoveryMode, setDiscoveryMode] = useState('all') // 'all' | 'volume' | 'pct_change'
   const [showMacdRanks, setShowMacdRanks] = useState(false)
+  const [showMtfMatrix, setShowMtfMatrix] = useState(false)
   const [sortBy, setSortBy] = useState('score') // 'score' | 'score_asc' | 'pct_desc' | 'pct_asc' | 'vol_desc' | 'vol_asc' | 'symbol_asc' | 'symbol_desc' | 'proximity' | 'proximity_asc'
   const [rangeFilter, setRangeFilter] = useState('all') // 'all' | 'pos' | 'neg' | 'movers' | 'extreme'
 
@@ -1242,6 +1244,23 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             <span className="hidden xs:inline">Div/Conv</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowMtfMatrix(v => !v)}
+            aria-expanded={showMtfMatrix}
+            data-testid="scanner-mtf-matrix-toggle"
+            title="Optional on-demand 15m / 1h / 4h synchronized momentum & correlation matrix (0 extra API calls)"
+            className={cn(
+              "h-8 sm:h-7 inline-flex items-center gap-1 px-2 rounded-lg text-[10.5px] font-mono font-bold transition-colors border shrink-0 cursor-pointer select-none whitespace-nowrap",
+              showMtfMatrix
+                ? "bg-accent/15 border-accent/50 text-accent"
+                : "bg-surface/90 border-border/80 text-dim hover:text-text hover:border-accent/40"
+            )}
+          >
+            <Grid3X3 size={11} className="shrink-0" />
+            <span className="hidden xs:inline">MTF Matrix</span>
+          </button>
+
           <ScanStatus />
         </div>
 
@@ -1316,6 +1335,27 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
               strategyConfig={strategyConfig}
               inlineChart={true}
               onClose={() => setShowMacdRanks(false)}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {/* Optional On-Demand Multi-Timeframe (15m / 1h / 4h) Correlation Matrix */}
+      {showMtfMatrix && (
+        <div className="px-3 py-2 border-b border-border/60 bg-background/40 shrink-0 max-h-[55vh] overflow-y-auto">
+          <Suspense
+            fallback={
+              <div className="rounded-xl border border-border/50 bg-surface py-6 flex items-center justify-center gap-2 text-xs font-mono text-dim">
+                <Loader2 size={14} className="animate-spin text-accent" />
+                <span>Loading 15m / 1h / 4h correlation matrix…</span>
+              </div>
+            }
+          >
+            <LazyMtfCorrelationMatrixWidget
+              symbols={Array.isArray(strategyConfig?.symbols) && strategyConfig.symbols.length > 0 ? strategyConfig.symbols : null}
+              strategyConfig={strategyConfig}
+              inlineChart={true}
+              onClose={() => setShowMtfMatrix(false)}
             />
           </Suspense>
         </div>

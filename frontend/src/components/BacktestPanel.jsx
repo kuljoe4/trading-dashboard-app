@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { motion } from 'framer-motion'
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion'
 import { fmtUSD, pnlClass } from '../lib/theme'
+import { extractTradeR, fmtR } from '../lib/analytics'
 import { useTradingStore } from '../store/trading'
 import { sessionAPI, presetsAPI } from '../api/client'
 import { EquityCurve } from './Analytics'
@@ -534,12 +535,55 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     [filteredTrades, visibleTradeCount]
   )
 
-  // Memoize EquityCurve series so typing in search/filter never recomputes the SVG chart
-  const equityCurveData = useMemo(() => {
-    if (!Array.isArray(results?.equityCurve) || results.equityCurve.length === 0) return []
+  // Compute Backtest Avg R / Cumulative R stats & enrich EquityCurve with cumR for $ vs R comparison
+  const { equityCurveData, btAvgR, btTotalR, btRCount } = useMemo(() => {
+    const trades = Array.isArray(results?.trades) ? results.trades : []
+    const sortedTrades = trades.length > 0
+      ? [...trades].sort((a, b) => (Number(a.exit_ts || a.exitTime || 0) - Number(b.exit_ts || b.exitTime || 0)))
+      : []
+
+    let totalR = 0
+    let rCount = 0
+    const tradeRSteps = []
+    for (let i = 0; i < sortedTrades.length; i++) {
+      const t = sortedTrades[i]
+      const rVal = extractTradeR(t)
+      if (rVal !== null) {
+        totalR += rVal
+        rCount += 1
+        const ts = Number(t.exit_ts || t.exitTime || t.timestamp || 0)
+        tradeRSteps.push({ ts, r: rVal, cumR: totalR })
+      }
+    }
+    const avgR = rCount > 0 ? totalR / rCount : null
+
+    if (!Array.isArray(results?.equityCurve) || results.equityCurve.length === 0) {
+      return { equityCurveData: [], btAvgR: avgR, btTotalR: rCount > 0 ? totalR : null, btRCount: rCount }
+    }
+
     const startBal = Number(results.startingBalance) || 0
-    return results.equityCurve.map((p) => ({ ts: p.timestamp, pnl: p.balance - startBal }))
-  }, [results?.equityCurve, results?.startingBalance])
+    let rIdx = 0
+    let runningCumR = 0
+    const curve = results.equityCurve.map((p) => {
+      const ts = Number(p.timestamp || 0)
+      let stepR = null
+      while (rIdx < tradeRSteps.length && (tradeRSteps[rIdx].ts <= ts || tradeRSteps[rIdx].ts === 0)) {
+        runningCumR = tradeRSteps[rIdx].cumR
+        stepR = tradeRSteps[rIdx].r
+        rIdx += 1
+      }
+      return rCount > 0
+        ? { ts: p.timestamp, pnl: p.balance - startBal, cumR: runningCumR, r: stepR }
+        : { ts: p.timestamp, pnl: p.balance - startBal }
+    })
+
+    return {
+      equityCurveData: curve,
+      btAvgR: avgR,
+      btTotalR: rCount > 0 ? totalR : null,
+      btRCount: rCount,
+    }
+  }, [results?.equityCurve, results?.startingBalance, results?.trades])
 
   const recommendedPairCount = useMemo(() => {
     if (!Array.isArray(results?.symbolPerformance)) return 0
@@ -1215,13 +1259,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 />
               </div>
             </Tooltip>
-            <Tooltip content="Average expected profit or loss per trade based on win rate and win/loss size.">
+            <Tooltip content={btRCount > 0
+              ? `Average expected profit or loss per trade. Avg R: ${fmtR(btAvgR, 2)} · Cumulative: ${fmtR(btTotalR, 1)} across ${btRCount} trades.`
+              : 'Average expected profit or loss per trade based on win rate and win/loss size.'}
+            >
               <div className="h-full">
                 <StatCard
                   label="Expectancy"
                   value={`${fmtUSD(results.expectancy)}`}
                   color={results.expectancy >= 0 ? 'text-green' : 'text-red'}
-                  subValue="Avg per trade"
+                  subValue={btRCount > 0 ? `Avg ${fmtR(btAvgR, 2)} · ${fmtR(btTotalR, 1)}` : 'Avg per trade'}
                 />
               </div>
             </Tooltip>
@@ -1260,7 +1307,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </div>
 
             <div className="w-full pt-1 min-w-0">
-              <EquityCurve data={equityCurveData} height={220} />
+              <EquityCurve data={equityCurveData} height={220} avgR={btAvgR} totalR={btTotalR} rCount={btRCount} />
             </div>
           </div>
 

@@ -1703,6 +1703,94 @@ export function buildSupertrendModel({
   };
 }
 
+/** Normalizes Kaufman Efficiency Ratio (ER) standalone signal or chop-filter telemetry. */
+export function buildEfficiencyRatioModel({
+  sigKey = '',
+  signalDetail = {},
+  strategyConfig = {},
+} = {}) {
+  const baseType = getBaseSignalType(sigKey);
+  const isEr = baseType === 'efficiency_ratio' || baseType === 'er_filter' || signalDetail?.metric === 'efficiency_ratio';
+  if (!isEr) return null;
+
+  const isFilter = baseType === 'er_filter' || Boolean(signalDetail?.is_filter);
+  const params = strategyConfig?.signal_params || {};
+  const erVal = Number(signalDetail?.er ?? signalDetail?.value);
+  const thrVal = Number(
+    signalDetail?.threshold ??
+    (isFilter ? (strategyConfig?.er_filter_min_threshold ?? 0.30) : resolveSignalParamClient(params, sigKey, baseType, 'er_min_threshold', 0.35))
+  );
+  const period = Number(
+    signalDetail?.period ??
+    (isFilter ? (strategyConfig?.er_filter_period ?? 10) : resolveSignalParamClient(params, sigKey, baseType, 'er_period', 10))
+  ) || 10;
+
+  const er = Number.isFinite(erVal) ? Math.max(0, Math.min(1, erVal)) : 0;
+  const threshold = Number.isFinite(thrVal) ? Math.max(0.05, Math.min(0.95, thrVal)) : 0.35;
+  const direction = String(signalDetail?.direction || 'NEUTRAL').toUpperCase();
+  const regime = String(signalDetail?.regime || (er >= Math.max(threshold, 0.45) ? 'TREND' : er >= threshold * 0.7 ? 'MODERATE' : 'CHOP')).toUpperCase();
+  const directional = Boolean(
+    signalDetail?.directional !== undefined
+      ? signalDetail.directional
+      : (isFilter ? strategyConfig?.er_filter_directional : resolveSignalParamClient(params, sigKey, baseType, 'er_directional', true))
+  );
+
+  return {
+    er,
+    threshold,
+    period,
+    direction,
+    regime,
+    directional,
+    isFilter,
+    fired: Boolean(signalDetail?.fired),
+    rejected: Boolean(signalDetail?.rejected || signalDetail?.status === 'blocked'),
+  };
+}
+
+/** Normalizes Volatility Noise Band channel & breakout telemetry for condition strips. */
+export function buildNoiseBandModel({
+  sigKey = '',
+  signalDetail = {},
+  strategyConfig = {},
+  isLong = true,
+  isExit = false,
+} = {}) {
+  const baseType = getBaseSignalType(sigKey);
+  const isNb = baseType === 'noise_band' || signalDetail?.metric === 'noise_band';
+  if (!isNb) return null;
+
+  const anchor = Number(signalDetail?.anchor);
+  const upperBand = Number(signalDetail?.upper_band);
+  const lowerBand = Number(signalDetail?.lower_band);
+  const evalPrice = Number(signalDetail?.value);
+  const bandWidthPct = Number(signalDetail?.band_width_pct);
+  const bandPos = Number(signalDetail?.band_position);
+  const expansionPct = Number(signalDetail?.expansion_pct);
+  const maxExpansionPct = Number(signalDetail?.max_expansion_pct ?? 0);
+  const overCap = Boolean(signalDetail?.over_cap || signalDetail?.nb_state === 'OVER_CAP');
+  const nbState = String(signalDetail?.nb_state || (overCap ? 'OVER_CAP' : signalDetail?.fired ? (isLong ? 'BREAKOUT_LONG' : 'BREAKOUT_SHORT') : 'INSIDE'));
+  const params = strategyConfig?.signal_params || {};
+  const anchorType = String(signalDetail?.anchor_type || resolveSignalParamClient(params, sigKey, baseType, 'noise_band_anchor', 'day_open'));
+
+  return {
+    anchor: Number.isFinite(anchor) ? anchor : null,
+    upperBand: Number.isFinite(upperBand) ? upperBand : null,
+    lowerBand: Number.isFinite(lowerBand) ? lowerBand : null,
+    evalPrice: Number.isFinite(evalPrice) ? evalPrice : null,
+    bandWidthPct: Number.isFinite(bandWidthPct) ? bandWidthPct : null,
+    bandPosition: Number.isFinite(bandPos) ? bandPos : 0,
+    expansionPct: Number.isFinite(expansionPct) ? expansionPct : 0,
+    maxExpansionPct: Number.isFinite(maxExpansionPct) ? maxExpansionPct : 0,
+    overCap,
+    state: nbState,
+    anchorType,
+    isLong,
+    isExit,
+    fired: Boolean(signalDetail?.fired),
+  };
+}
+
 /** Normalizes Trigger Candle Exit boundary & action metadata for in-position exit cards. */
 export function buildTriggerCandleModel({
   sigKey = '',
@@ -2501,7 +2589,12 @@ export function buildCandidateConditionsModel({
     evaluatedAtMs: opp?.isEntrySnapshot ? opp?.snapshotCapturedAt : liveEvalTs,
   };
 
-  const signalConditionItems = enabledSignals.map((sigKey) => {
+  const erFilterActive = Boolean(strategyConfig.er_filter_enabled || signalDetails.er_filter);
+  const effectiveEntrySignalKeys = (erFilterActive && !enabledSignals.includes('er_filter'))
+    ? [...enabledSignals, 'er_filter']
+    : enabledSignals;
+
+  const signalConditionItems = effectiveEntrySignalKeys.map((sigKey) => {
     const s = signalDetails[sigKey] || {};
     const baseType = getBaseSignalType(sigKey);
     const isHtfBreakout = baseType === 'htf_breakout' || baseType === 'prev_day_breakout';
@@ -2592,6 +2685,18 @@ export function buildCandidateConditionsModel({
       isExit: false,
       nowMs,
     });
+    const erMeta = buildEfficiencyRatioModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+    });
+    const noiseBandMeta = buildNoiseBandModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+      isLong,
+      isExit: false,
+    });
 
     const isWarming = Boolean(s.insufficientData);
     const isLateImpulse = Boolean(
@@ -2600,7 +2705,7 @@ export function buildCandidateConditionsModel({
       Number.isFinite(macdFilter.maxEntryCandle) &&
       macdFilter.barCount > macdFilter.maxEntryCandle
     );
-    const isRejected = Boolean(s.rejected || s.status === 'blocked' || ladder?.isOverCap || engulfingPattern?.overCap || isLateImpulse);
+    const isRejected = Boolean(s.rejected || s.status === 'blocked' || ladder?.isOverCap || engulfingPattern?.overCap || noiseBandMeta?.overCap || isLateImpulse);
     const isPassed = Boolean(
       !isRejected && (
         s.fired ||
@@ -2661,7 +2766,7 @@ export function buildCandidateConditionsModel({
       stateLabel = 'WARMING';
       tone = 'warning';
     } else if (isRejected) {
-      stateLabel = engulfingPattern?.overCap ? 'OVER CAP' : isLateImpulse ? 'LATE' : 'REJECTED';
+      stateLabel = (engulfingPattern?.overCap || noiseBandMeta?.overCap) ? 'OVER CAP' : isLateImpulse ? 'LATE' : (erMeta?.isFilter ? 'CHOP BLOCK' : 'REJECTED');
       tone = 'danger';
     } else if (isPassed) {
       stateLabel = 'PASS';
@@ -2772,7 +2877,9 @@ export function buildCandidateConditionsModel({
       };
     }
 
-    const connector = signalLogic === 'any'
+    const connector = sigKey === 'er_filter'
+      ? 'GATE'
+      : signalLogic === 'any'
       ? 'OR'
       : (signalLogic === 'combo'
           ? (requiredSignals.includes(sigKey) ? 'REQ' : 'OPT')
@@ -2789,6 +2896,8 @@ export function buildCandidateConditionsModel({
       engulfingPattern,
       knifeCatch,
       supertrendMeta,
+      erMeta,
+      noiseBandMeta,
       label: asText(s.label, formatSignalLabel(sigKey)),
       timeframe: tf,
       paramsText,

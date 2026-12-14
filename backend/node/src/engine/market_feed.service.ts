@@ -19,6 +19,7 @@ import { BinanceRequestQueue, BinanceClientFactory } from '../lib/binanceClientF
 import { BinanceSubscriptionManager } from '../lib/binanceSubscriptionManager';
 import { evaluateHtfEmaCross, HtfEmaCrossSummary } from './htfEmaCross';
 import { computeMacdSeries, detectMacdDivConvPattern, MacdDivConvMode } from './macd_divergence';
+import { buildMtfCorrelationMatrix, MTF_INTERVALS } from './mtf-correlation.util';
 import { isGatingState } from './gating.utils';
 
 interface BinanceKline {
@@ -2957,6 +2958,50 @@ export class MarketFeedService {
       generatedAt: Date.now(),
       ranks,
     };
+  }
+
+  /**
+   * On-demand, zero-REST-weight Multi-Timeframe (15m / 1h / 4h) Momentum Sync
+   * & Pairwise Return Correlation Matrix computed strictly from RAM kline buffers.
+   */
+  public getMtfCorrelationOnDemand(params: {
+    lookback?: number;
+    limit?: number;
+    symbols?: string[];
+  }) {
+    const lookback = Math.min(100, Math.max(12, Math.floor(Number(params.lookback ?? 36))));
+    const limit = Math.min(25, Math.max(2, Math.floor(Number(params.limit ?? 12))));
+
+    const requested = Array.isArray(params.symbols) && params.symbols.length > 0
+      ? params.symbols
+      : this.klineStore.getBufferedSymbols('15m');
+
+    const candidateSymbols = (
+      requested.length > 0
+        ? requested
+        : this.klineStore.getBufferedSymbols()
+    ).slice(0, limit);
+
+    const entries = candidateSymbols.map((sym) => {
+      const candlesByInterval: Record<string, Candle[]> = {};
+      for (const tf of MTF_INTERVALS) {
+        candlesByInterval[tf] = this.klineStore.getRawCandles(sym, tf) || [];
+      }
+      const last15 = candlesByInterval['15m']?.[candlesByInterval['15m'].length - 1];
+      const last1h = candlesByInterval['1h']?.[candlesByInterval['1h'].length - 1];
+      const ticker = this.tickerCache.getTicker(sym);
+      const price = Number(ticker?.price || last15?.close || last1h?.close || 0);
+      return {
+        symbol: sym,
+        price,
+        candlesByInterval,
+      };
+    });
+
+    return buildMtfCorrelationMatrix(entries, {
+      lookback,
+      maxPairwiseSymbols: Math.min(10, Math.max(2, entries.length)),
+    });
   }
 
   private backfillKlines(symbol: string, interval: string) {

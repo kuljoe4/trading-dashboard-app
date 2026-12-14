@@ -2835,6 +2835,14 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     return this.marketFeed.getMacdRanksOnDemand(params);
   }
 
+  getMtfCorrelationOnDemand(params: {
+    lookback?: number;
+    limit?: number;
+    symbols?: string[];
+  }) {
+    return this.marketFeed.getMtfCorrelationOnDemand(params);
+  }
+
   async updateSession(
     id: string,
     partialConfig: Partial<SessionConfig>,

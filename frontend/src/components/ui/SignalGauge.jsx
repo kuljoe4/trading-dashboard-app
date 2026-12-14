@@ -9,6 +9,8 @@ import {
   buildEngulfingPatternModel,
   buildKnifeCatchModel,
   buildSupertrendModel,
+  buildEfficiencyRatioModel,
+  buildNoiseBandModel,
   computeConditionValueDelta,
   isCrossoverEventSignal,
 } from '../../utils/candidateConditions';
@@ -20,6 +22,8 @@ import {
   EngulfingPatternStrip,
   KnifeCatchStrip,
   SupertrendStatusStrip,
+  EfficiencyRatioStrip,
+  NoiseBandStrip,
 } from './CandidateConditionsGauge';
 
 const ZONE_TEXT_CLASS = {
@@ -203,7 +207,27 @@ export const SignalGauge = React.memo(({
     });
   }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig, isLong, effectiveIsExit]);
 
-  const effectiveRejected = Boolean(isRejected || ladder?.isOverCap || engulfingPattern?.overCap);
+  const erMeta = useMemo(() => {
+    if (finalInsufficient) return null;
+    return buildEfficiencyRatioModel({
+      sigKey: s.key || propSignalKey || finalLabel,
+      signalDetail: s,
+      strategyConfig,
+    });
+  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig]);
+
+  const noiseBandMeta = useMemo(() => {
+    if (finalInsufficient) return null;
+    return buildNoiseBandModel({
+      sigKey: s.key || propSignalKey || finalLabel,
+      signalDetail: s,
+      strategyConfig,
+      isLong,
+      isExit: effectiveIsExit,
+    });
+  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig, isLong, effectiveIsExit]);
+
+  const effectiveRejected = Boolean(isRejected || ladder?.isOverCap || engulfingPattern?.overCap || noiseBandMeta?.overCap);
 
   const meter = useMemo(() => computeConditionMeter({
     value: finalValue,
@@ -379,6 +403,8 @@ export const SignalGauge = React.memo(({
               {engulfingPattern && <EngulfingPatternStrip pattern={engulfingPattern} />}
               {knifeCatch && <KnifeCatchStrip knifeCatch={knifeCatch} />}
               {supertrendMeta && <SupertrendStatusStrip supertrendMeta={supertrendMeta} />}
+              {erMeta && <EfficiencyRatioStrip erMeta={erMeta} />}
+              {noiseBandMeta && <NoiseBandStrip noiseBandMeta={noiseBandMeta} />}
             </div>
           </>
         )}

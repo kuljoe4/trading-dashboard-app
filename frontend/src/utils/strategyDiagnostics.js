@@ -23,6 +23,9 @@ export const SIGNAL_LABELS = {
   prev_day_breakout: 'Prev-Day Breakout',
   trigger_candle_exit: 'Trigger Candle Exit',
   entry_candle_boundary: 'Trigger Candle Exit',
+  efficiency_ratio: 'Efficiency Ratio',
+  er_filter: 'ER Chop Filter',
+  noise_band: 'Noise Band',
 };
 
 export function getBaseSignalType(signalType) {
@@ -168,6 +171,21 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
     const wick = p('knife_wick_pct', 30.0);
     const lb = p('knife_lookback', 3);
     tokens.push(`ROC≥${roc}% · Wick≥${wick}% · ${lb}b`);
+  } else if (baseType === 'efficiency_ratio' || baseType === 'er_filter') {
+    const isFilter = baseType === 'er_filter';
+    const period = isFilter ? (config.er_filter_period ?? 10) : p('er_period', 10);
+    const thr = isFilter ? (config.er_filter_min_threshold ?? 0.30) : p('er_min_threshold', 0.35);
+    const dir = isFilter ? Boolean(config.er_filter_directional) : (p('er_directional', true) !== false && p('er_directional', true) !== 'false');
+    tokens.push(`ER(${period}) ≥${Number(thr).toFixed(2)}`);
+    if (dir) tokens.push('Dir');
+  } else if (baseType === 'noise_band') {
+    const lb = p('noise_band_lookback', 14);
+    const mult = p('noise_band_multiplier', 1.0);
+    const anchor = p('noise_band_anchor', 'day_open');
+    const maxExp = Number(p('noise_band_max_expansion_pct', 0)) || 0;
+    const anchorLbl = anchor === 'rolling_open' ? 'RollOpen' : anchor === 'prev_close' ? 'PrevClose' : 'DayOpen';
+    tokens.push(`NB(${lb})×${mult} · ${anchorLbl}`);
+    if (maxExp > 0) tokens.push(`Cap ${maxExp}%`);
   } else if (baseType === 'htf_breakout' || baseType === 'prev_day_breakout') {
     const refTf = p('htf_breakout_ref_timeframe', config.htf_breakout_ref_timeframe || '1d');
     const trigRaw = p('htf_breakout_trigger_timeframe', config.htf_breakout_trigger_timeframe || '1h');

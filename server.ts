@@ -7,10 +7,13 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import crypto from 'crypto';
 import fs from 'fs';
+import zlib from 'zlib';
 import { evaluateHtfEmaCrossFromCandles, pickBestRotationCandidate } from './frontend/src/utils/htfEmaCross.js';
 import { applyConfigPatch } from './frontend/src/utils/configPatch.js';
 import { computeMACD, detectMacdDivConvPattern } from './frontend/src/utils/candlestickIndicators.js';
+import { buildMtfCorrelationMatrix, MTF_INTERVALS } from './frontend/src/utils/mtfCorrelation.js';
 import { AdaptiveRiskTracker, evaluateAdaptiveRiskFromHistory } from './backend/node/src/engine/adaptive-risk.util';
+import { computeEfficiencyRatio, computeNoiseBand } from './backend/node/src/engine/efficiency-noise.util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,6 +58,83 @@ app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  next();
+});
+
+// Built-in gzip compression for JS/CSS/JSON/HTML/SVG (slashes 14MB Vite dev payload to ~1.5MB on mobile 4G)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip') || req.method === 'HEAD') {
+    return next();
+  }
+  const urlPath = req.path || '';
+  if (urlPath.includes('stream') || urlPath.endsWith('/ws')) {
+    return next();
+  }
+
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+  const chunks: Buffer[] = [];
+  let bypassed = false;
+
+  const isCompressible = () => {
+    if (res.getHeader('Content-Encoding')) return false;
+    const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
+    if (!ct || ct.includes('event-stream') || ct.includes('ndjson')) return false;
+    return (
+      ct.includes('javascript') ||
+      ct.includes('json') ||
+      ct.includes('text/') ||
+      ct.includes('svg+xml')
+    );
+  };
+
+  (res as any).write = function (chunk: any, encoding?: any, cb?: any) {
+    if (bypassed) return origWrite(chunk, encoding, cb);
+    if (res.headersSent) {
+      bypassed = true;
+      return origWrite(chunk, encoding, cb);
+    }
+    if (chunk !== undefined && chunk !== null) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8'));
+    }
+    if (typeof encoding === 'function') encoding();
+    else if (typeof cb === 'function') cb();
+    return true;
+  };
+
+  (res as any).end = function (chunk?: any, encoding?: any, cb?: any) {
+    if (bypassed) return origEnd(chunk, encoding, cb);
+    if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8'));
+    }
+    const callback = typeof chunk === 'function' ? chunk : typeof encoding === 'function' ? encoding : cb;
+    const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+
+    if (res.headersSent || body.length < 1024 || !isCompressible()) {
+      bypassed = true;
+      return origEnd(body, callback);
+    }
+
+    zlib.gzip(body, { level: 6 }, (err, compressed) => {
+      bypassed = true;
+      if (err || res.headersSent) {
+        return origEnd(body, callback);
+      }
+      res.removeHeader('Content-Length');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', String(compressed.length));
+      const existingVary = res.getHeader('Vary');
+      if (!existingVary) {
+        res.setHeader('Vary', 'Accept-Encoding');
+      } else if (!String(existingVary).toLowerCase().includes('accept-encoding')) {
+        res.setHeader('Vary', `${existingVary}, Accept-Encoding`);
+      }
+      return origEnd(compressed, callback);
+    });
+    return res;
+  };
+
   next();
 });
 
@@ -317,6 +397,13 @@ const state = {
     watchlist_size: 25,
     watchlist_offset: 0,
     discovery_mode: 'volume',
+    mtf_sync_candidate_filter_enabled: false,
+    mtf_sync_skip_divergent: true,
+    mtf_sync_min_score: 50,
+    mtf_sync_entry_guard_enabled: false,
+    mtf_sync_entry_mode: 'partial_or_full',
+    mtf_corr_risk_guard_enabled: false,
+    mtf_corr_max_overlap: 0.75,
     enabled_signals: ['momentum_pct'],
     signal_logic: 'all',
     required_signals: [],
@@ -649,6 +736,116 @@ function resolveCfgSignalParam(cfg: any, sigType: string, baseType: string, key:
   return fallback;
 }
 
+const serverMtfMatrixCache = new Map<string, { ts: number; payload: any }>();
+
+function buildServerCoherentMtfSeries(
+  sym: string,
+  tf: '15m' | '1h' | '4h',
+  count: number,
+  anchorPrice: number,
+  phaseOffset: number,
+  isTradFi: boolean,
+  now: number,
+) {
+  const stepMs = SERVER_KLINE_INTERVAL_MS[tf];
+  const alignedEnd = Math.floor(now / stepMs) * stepMs;
+  const bucketNow = Math.floor(now / 900_000);
+  const volScale = tf === '15m' ? 0.0045 : tf === '1h' ? 0.0085 : 0.014;
+  let seed = 0;
+  const key = `mtf:${sym}:${tf}:${Math.floor(bucketNow / 4)}`;
+  for (let i = 0; i < key.length; i++) {
+    seed = ((seed << 5) - seed + key.charCodeAt(i)) | 0;
+  }
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) | 0;
+    return ((seed >>> 0) % 10000) / 10000;
+  };
+
+  const macroDir = Math.cos(phaseOffset * 1.35);
+  const tfPhaseShift = tf === '15m' ? 0.55 : tf === '1h' ? 0.25 : 0;
+  const tfBias = Math.cos(phaseOffset * 1.35 + tfPhaseShift * (phaseOffset > 1.7 ? 2.4 : 0.35));
+  const beta = isTradFi ? -0.25 : 0.65;
+
+  const rawSteps: number[] = [];
+  let drift = 0;
+  for (let i = 0; i < count; i++) {
+    const marketWave = Math.sin(i * 0.24 + (tf === '15m' ? 0.4 : tf === '1h' ? 0.2 : 0)) * volScale * 0.65;
+    const symTrend = (0.55 * macroDir + 0.45 * tfBias) * volScale * 0.38;
+    const idioNoise = (nextRand() - 0.5) * volScale * 0.9;
+    drift += beta * marketWave + symTrend + idioNoise;
+    rawSteps.push(drift);
+  }
+
+  const lastDrift = rawSteps[rawSteps.length - 1] || 0;
+  const candles = [];
+  let prevClose = anchorPrice * Math.exp(rawSteps[0] - lastDrift);
+  for (let i = 0; i < count; i++) {
+    const time = alignedEnd - (count - 1 - i) * stepMs;
+    const close = i === count - 1 ? anchorPrice : anchorPrice * Math.exp(rawSteps[i] - lastDrift);
+    const open = i === 0 ? close * (1 + (nextRand() - 0.5) * volScale * 0.3) : prevClose;
+    const high = Math.max(open, close) * (1 + Math.abs(nextRand()) * volScale * 0.45);
+    const low = Math.min(open, close) * (1 - Math.abs(nextRand()) * volScale * 0.45);
+    candles.push({
+      time,
+      open: Number(open.toPrecision(6)),
+      high: Number(high.toPrecision(6)),
+      low: Number(low.toPrecision(6)),
+      close: Number(close.toPrecision(6)),
+      volume: Math.round(50000 + nextRand() * 150000),
+    });
+    prevClose = close;
+  }
+  return candles;
+}
+
+function getCachedServerMtfMatrix(candidateSymbols: string[], lookback = 36, maxPairwise = 12) {
+  const uniqueSyms = Array.from(new Set(candidateSymbols.map((s) => String(s).toUpperCase())));
+  const now = Date.now();
+  const bucket15s = Math.floor(now / 15_000);
+  const cacheKey = `${bucket15s}|${lookback}|${maxPairwise}|${uniqueSyms.join(',')}`;
+  const cached = serverMtfMatrixCache.get(cacheKey);
+  if (cached && now - cached.ts < 15_000) {
+    return cached.payload;
+  }
+  if (serverMtfMatrixCache.size > 24) {
+    serverMtfMatrixCache.clear();
+  }
+
+  const candleCount = Math.min(180, Math.max(60, lookback * 4 + 24));
+  const symMetaByName = new Map(SYMBOLS.map((s) => [s.symbol, s]));
+  const entries = uniqueSyms.map((sym) => {
+    const pInfo = prices.get(sym);
+    const meta = symMetaByName.get(sym);
+    const anchor = pInfo?.price || meta?.basePrice || 100;
+    const phase = meta?.phaseOffset ?? ((sym.charCodeAt(0) % 10) * 0.31);
+    const isTradFi = meta?.assetClass === 'tradfi';
+    const candlesByInterval: Record<string, any[]> = {};
+    for (const tf of MTF_INTERVALS) {
+      candlesByInterval[tf] = buildServerCoherentMtfSeries(
+        sym,
+        tf as '15m' | '1h' | '4h',
+        candleCount,
+        anchor,
+        phase,
+        isTradFi,
+        now,
+      );
+    }
+    return {
+      symbol: sym,
+      price: anchor,
+      candlesByInterval,
+    };
+  });
+
+  const payload = buildMtfCorrelationMatrix(entries, {
+    lookback,
+    maxPairwiseSymbols: Math.min(maxPairwise, entries.length),
+  });
+  serverMtfMatrixCache.set(cacheKey, { ts: now, payload });
+  return payload;
+}
+
 function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>) {
   const targetConfig = cfg || state.config || {};
   const staticSymbols = Array.isArray(targetConfig.symbols) && targetConfig.symbols.length > 0 ? targetConfig.symbols : null;
@@ -708,6 +905,32 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
     : String(targetConfig.scan_interval || '15m');
   const macdPreferredSide = entrySideCfg === 'long' ? 'LONG' : entrySideCfg === 'short' ? 'SHORT' : 'BOTH';
   const nowTs = Date.now();
+
+  const mtfCandidateFilterEnabled = Boolean(targetConfig.mtf_sync_candidate_filter_enabled);
+  const mtfSkipDivergent = targetConfig.mtf_sync_skip_divergent !== false;
+  const mtfMinScore = Math.min(100, Math.max(0, Number(targetConfig.mtf_sync_min_score ?? 50)));
+  const mtfEntryGuardEnabled = Boolean(targetConfig.mtf_sync_entry_guard_enabled);
+  const mtfEntryMode = String(targetConfig.mtf_sync_entry_mode || 'partial_or_full').toLowerCase() === 'full_sync' ? 'full_sync' : 'partial_or_full';
+  const mtfCorrGuardEnabled = Boolean(targetConfig.mtf_corr_risk_guard_enabled);
+  const mtfCorrMaxOverlap = Math.min(0.98, Math.max(0.3, Number(targetConfig.mtf_corr_max_overlap ?? 0.75)));
+  const needsMtfEval = mtfCandidateFilterEnabled || mtfEntryGuardEnabled || mtfCorrGuardEnabled;
+
+  let mtfRowBySymbol: Map<string, any> | null = null;
+  let mtfPairMatrix: any = null;
+  let mtfPairIndex: Map<string, number> | null = null;
+  const activeSymbolsForCorr = mtfCorrGuardEnabled
+    ? Array.from(new Set((state.activeTrades || []).map((t: any) => String(t.symbol || '').toUpperCase()).filter(Boolean)))
+    : [];
+
+  if (needsMtfEval && items.length > 0) {
+    const evalSyms = Array.from(new Set([...items.map((it) => it.symbol), ...activeSymbolsForCorr])).slice(0, 25);
+    const matrix = getCachedServerMtfMatrix(evalSyms, 36, Math.min(25, evalSyms.length));
+    mtfRowBySymbol = new Map((matrix.symbols || []).map((r: any) => [r.symbol, r]));
+    if (mtfCorrGuardEnabled && matrix.pairwise) {
+      mtfPairMatrix = matrix.pairwise.blended || null;
+      mtfPairIndex = new Map((matrix.pairwise.symbols || []).map((s: string, idx: number) => [s, idx]));
+    }
+  }
 
   let rank = 1;
   for (const item of items) {
@@ -976,6 +1199,107 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
           description: sigDescription,
           ...(macdFilterMeta ? { macd_filter: macdFilterMeta } : {}),
         };
+      } else if (baseType === 'efficiency_ratio') {
+        const erPeriod = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'er_period', 10)), 10) || 10);
+        const erMinThreshold = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'er_min_threshold', 0.35));
+        const rawDir = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'er_directional', true);
+        const erDirectional = rawDir !== false && rawDir !== 'false';
+        const erMode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'er_mode', 'completed')) === 'live' ? 'live' : 'completed';
+        const erInterval = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
+        const erCandles = ohlc.length >= erPeriod + 2
+          ? ohlc
+          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[erInterval] ? erInterval : '5m', Math.max(40, erPeriod + 10), nowTs, item.price).candles || ohlc);
+        const erRes = computeEfficiencyRatio(erCandles, {
+          period: erPeriod,
+          minThreshold: erMinThreshold,
+          directional: erDirectional,
+          mode: erMode,
+        });
+        const dirOk = !erDirectional || erRes.direction === sideUpper;
+        const dirBlocked = erDirectional && erRes.direction !== sideUpper;
+        const sigFired = erRes.sufficientData && erRes.er >= erRes.threshold && dirOk;
+        signalsMap[sigKey] = {
+          label: 'Efficiency Ratio',
+          metric: 'efficiency_ratio',
+          fired: sigFired,
+          rejected: erRes.sufficientData && !sigFired && dirBlocked,
+          status: sigFired ? 'fired' : dirBlocked ? 'blocked' : 'approaching',
+          value: erRes.er,
+          threshold: erRes.threshold,
+          unit: 'ER',
+          er: erRes.er,
+          direction: erRes.direction,
+          regime: erRes.regime,
+          period: erRes.period,
+          directional: erDirectional,
+          mode: erMode,
+          timeframe: erInterval,
+          description: sigFired
+            ? `ER(${erRes.period}) ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime} · ${erRes.direction})`
+            : dirBlocked
+              ? `ER(${erRes.period}) ${erRes.er.toFixed(2)} aligned ${erRes.direction} (opposes ${sideUpper})`
+              : `ER(${erRes.period}) ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)} (${erRes.regime})`,
+        };
+      } else if (baseType === 'noise_band') {
+        const rawAnchor = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_anchor', 'day_open'));
+        const nbAnchor = rawAnchor === 'rolling_open' || rawAnchor === 'prev_close' ? rawAnchor : 'day_open';
+        const nbLookback = Math.max(3, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_lookback', 14)), 10) || 14);
+        const nbMult = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_multiplier', 1.0));
+        const nbVolMethod = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_vol_method', 'avg_abs_move')) === 'atr' ? 'atr' : 'avg_abs_move';
+        const rawNbMode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_mode', 'close_break'));
+        const nbMode = rawNbMode === 'closed_candle_confirm' || rawNbMode === 'live_break' ? rawNbMode : 'close_break';
+        const nbMaxExp = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_max_expansion_pct', 0));
+        const nbInterval = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
+        const nbCandles = ohlc.length >= nbLookback + 2
+          ? ohlc
+          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[nbInterval] ? nbInterval : '5m', Math.max(48, nbLookback + 12), nowTs, item.price).candles || ohlc);
+        const nbRes = computeNoiseBand(nbCandles, {
+          anchor: nbAnchor,
+          lookback: nbLookback,
+          multiplier: nbMult,
+          volMethod: nbVolMethod,
+          mode: nbMode,
+          maxExpansionPct: nbMaxExp,
+          purpose: 'entry',
+          positionSide: sideUpper as 'LONG' | 'SHORT',
+        });
+        const sigFired = nbRes.sufficientData && nbRes.fired && nbRes.side === sideUpper;
+        const isOverCap = nbRes.overCap && ((sideUpper === 'LONG' && nbRes.evalPrice > nbRes.upperBand) || (sideUpper === 'SHORT' && nbRes.evalPrice < nbRes.lowerBand));
+        const targetBand = sideUpper === 'SHORT' ? nbRes.lowerBand : nbRes.upperBand;
+        signalsMap[sigKey] = {
+          label: 'Noise Band',
+          metric: 'noise_band',
+          fired: sigFired,
+          rejected: isOverCap,
+          status: isOverCap ? 'blocked' : sigFired ? 'fired' : 'approaching',
+          value: nbRes.evalPrice,
+          threshold: targetBand,
+          threshold_is_price: true,
+          unit: 'USDT',
+          anchor: nbRes.anchor,
+          anchor_type: nbRes.anchorType,
+          upper_band: nbRes.upperBand,
+          lower_band: nbRes.lowerBand,
+          band_width_pct: nbRes.bandWidthPct,
+          vol_metric_pct: nbRes.volMetricPct,
+          band_position: nbRes.bandPosition,
+          dist_to_upper_pct: nbRes.distToUpperPct,
+          dist_to_lower_pct: nbRes.distToLowerPct,
+          expansion_pct: nbRes.expansionPct,
+          max_expansion_pct: nbRes.maxExpansionPct,
+          over_cap: isOverCap,
+          nb_state: nbRes.state,
+          lookback: nbRes.lookback,
+          multiplier: nbRes.multiplier,
+          vol_method: nbRes.volMethod,
+          mode: nbRes.mode,
+          timeframe: nbInterval,
+          description: isOverCap
+            ? `Noise Band over-cap (${nbRes.expansionPct.toFixed(0)}% > ${nbRes.maxExpansionPct}% cap)`
+            : sigFired
+              ? `Noise Band ${sideUpper} breakout: ${nbRes.evalPrice.toFixed(decimals)} ${sideUpper === 'LONG' ? '>' : '<'} ${targetBand.toFixed(decimals)} (±${nbRes.bandWidthPct.toFixed(2)}%)`
+              : `Inside Noise Band [${nbRes.lowerBand.toFixed(decimals)} – ${nbRes.upperBand.toFixed(decimals)}] (±${nbRes.bandWidthPct.toFixed(2)}%)`,
+        };
       } else if (!signalsMap[sigKey]) {
         const sigFired = scannerFired && Math.abs(item.momentum) >= thresh * 1.1;
         signalsMap[sigKey] = {
@@ -1006,6 +1330,127 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
       }
     }
 
+    const mtfRow = mtfRowBySymbol ? mtfRowBySymbol.get(item.symbol) : null;
+    if (mtfCandidateFilterEnabled && mtfRow) {
+      if (mtfSkipDivergent && mtfRow.syncState === 'divergent') {
+        continue;
+      }
+      if (Number(mtfRow.syncScore || 0) < mtfMinScore) {
+        continue;
+      }
+    }
+
+    let mtfBlockReason: string | null = null;
+    let candidateErValue: number | undefined;
+    const erFilterEnabled = Boolean(targetConfig.er_filter_enabled);
+    if (erFilterEnabled) {
+      const erFilterPeriod = Math.max(2, parseInt(String(targetConfig.er_filter_period ?? 10), 10) || 10);
+      const erFilterThreshold = Number(targetConfig.er_filter_min_threshold ?? 0.30);
+      const erFilterDirectional = Boolean(targetConfig.er_filter_directional ?? false);
+      const erFilterMode = targetConfig.er_filter_mode === 'live' ? 'live' : 'completed';
+      const scanIv = String(targetConfig.scan_interval || '5m');
+      const erFilterCandles = ohlc.length >= erFilterPeriod + 2
+        ? ohlc
+        : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[scanIv] ? scanIv : '5m', Math.max(36, erFilterPeriod + 8), nowTs, item.price).candles || ohlc);
+      const erRes = computeEfficiencyRatio(erFilterCandles, {
+        period: erFilterPeriod,
+        minThreshold: erFilterThreshold,
+        directional: erFilterDirectional,
+        mode: erFilterMode,
+      });
+      candidateErValue = erRes.sufficientData ? erRes.er : undefined;
+      const dirOk = !erFilterDirectional || erRes.direction === sideUpper;
+      const erPassed = erRes.sufficientData && erRes.er >= erRes.threshold && dirOk;
+      signalsMap.er_filter = {
+        label: 'ER Chop Filter',
+        metric: 'efficiency_ratio',
+        fired: erPassed,
+        rejected: erRes.sufficientData && !erPassed,
+        status: !erRes.sufficientData ? 'approaching' : erPassed ? 'fired' : 'blocked',
+        value: erRes.er,
+        threshold: erRes.threshold,
+        unit: 'ER',
+        er: erRes.er,
+        direction: erRes.direction,
+        regime: erRes.regime,
+        period: erRes.period,
+        directional: erFilterDirectional,
+        mode: erFilterMode,
+        is_filter: true,
+        timeframe: scanIv,
+        description: erPassed
+          ? `ER ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime})`
+          : !dirOk && erRes.er >= erRes.threshold
+            ? `ER ${erRes.er.toFixed(2)} direction ${erRes.direction} opposes ${sideUpper}`
+            : `Chop filter blocked: ER ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)}`,
+      };
+      if (!erPassed) {
+        signalsLogicPassed = false;
+        mtfBlockReason = signalsMap.er_filter.description;
+      }
+    } else {
+      const existingErKey = Object.keys(signalsMap).find((k) => k === 'efficiency_ratio' || k.startsWith('efficiency_ratio_'));
+      if (existingErKey && Number.isFinite(Number(signalsMap[existingErKey]?.er))) {
+        candidateErValue = Number(signalsMap[existingErKey].er);
+      }
+    }
+
+    if (mtfEntryGuardEnabled && mtfRow) {
+      const sState = String(mtfRow.syncState || 'divergent');
+      const aligned = isLong
+        ? (mtfEntryMode === 'full_sync' ? sState === 'bull_sync' : (sState === 'bull_sync' || sState === 'partial_bull'))
+        : (mtfEntryMode === 'full_sync' ? sState === 'bear_sync' : (sState === 'bear_sync' || sState === 'partial_bear'));
+      signalsMap.mtf_sync_guard = {
+        label: 'MTF 15m/1h/4h Sync',
+        fired: aligned,
+        value: Number(mtfRow.syncScore || 0),
+        threshold: mtfEntryMode === 'full_sync' ? 100 : 60,
+        unit: '%',
+        description: aligned
+          ? `MTF ${mtfRow.syncLabel} (${mtfRow.syncScore}%) aligned with ${sideUpper}`
+          : `MTF ${mtfRow.syncLabel} (${mtfRow.syncScore}%) does not match ${sideUpper} (${mtfEntryMode === 'full_sync' ? 'Full 3/3 required' : '2/3+ required'})`,
+      };
+      if (!aligned) {
+        signalsLogicPassed = false;
+        if (!mtfBlockReason) mtfBlockReason = signalsMap.mtf_sync_guard.description;
+      }
+    }
+
+    if (mtfCorrGuardEnabled && mtfPairMatrix && mtfPairIndex && activeSymbolsForCorr.length > 0) {
+      const idxA = mtfPairIndex.get(item.symbol);
+      let maxAbsR = 0;
+      let maxSignedR = 0;
+      let worstOpenSym: string | null = null;
+      if (idxA !== undefined) {
+        for (const openSym of activeSymbolsForCorr) {
+          if (openSym === item.symbol) continue;
+          const idxB = mtfPairIndex.get(openSym);
+          if (idxB === undefined) continue;
+          const rVal = Number(mtfPairMatrix?.[idxA]?.[idxB]);
+          if (Number.isFinite(rVal) && Math.abs(rVal) > maxAbsR) {
+            maxAbsR = Math.abs(rVal);
+            maxSignedR = rVal;
+            worstOpenSym = openSym;
+          }
+        }
+      }
+      const corrPassed = !worstOpenSym || maxAbsR < mtfCorrMaxOverlap;
+      signalsMap.mtf_corr_guard = {
+        label: 'Open Position Corr Guard',
+        fired: corrPassed,
+        value: Number(maxAbsR.toFixed(2)),
+        threshold: mtfCorrMaxOverlap,
+        unit: 'r',
+        description: corrPassed
+          ? (worstOpenSym ? `Max overlap |r|=${maxAbsR.toFixed(2)} vs ${worstOpenSym} (< ${mtfCorrMaxOverlap})` : 'No correlated open positions')
+          : `Blocked: r=${maxSignedR >= 0 ? '+' : ''}${maxSignedR.toFixed(2)} overlap with open ${worstOpenSym} (>= ${mtfCorrMaxOverlap})`,
+      };
+      if (!corrPassed) {
+        signalsLogicPassed = false;
+        if (!mtfBlockReason) mtfBlockReason = signalsMap.mtf_corr_guard.description;
+      }
+    }
+
     const slCalc = computeSlForCandidate(item.price, isLong, targetConfig, ohlc, decimals);
     const tpRatio = Number(targetConfig.tp_ratio ?? 2.0) || 2.0;
 
@@ -1015,9 +1460,15 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
       : 0;
 
     const macdBoost = macdPatternMatch ? Number(Math.min(35, macdPatternMatch.score * 0.35).toFixed(1)) : 0;
+    const mtfBoost = mtfCandidateFilterEnabled && mtfRow
+      ? Number(Math.min(12, Math.max(0, (Number(mtfRow.syncScore || 0) / 100) * 12)).toFixed(1))
+      : 0;
+    const erRankBoost = (targetConfig.er_ranking_boost_enabled !== false && candidateErValue !== undefined)
+      ? Number(Math.min(10, Math.max(0, candidateErValue * 10)).toFixed(1))
+      : 0;
     const finalScore = macdPatternMatch
-      ? Math.min(100, Math.max(Number(item.score || 0) + macdBoost, macdPatternMatch.score))
-      : item.score;
+      ? Math.min(100, Math.max(Number(item.score || 0) + macdBoost + mtfBoost + erRankBoost, macdPatternMatch.score))
+      : Math.min(100, Number(item.score || 0) + mtfBoost + erRankBoost);
 
     opps.push({
       symbol: item.symbol,
@@ -1031,6 +1482,7 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
       price: item.price,
       volume_rank: rank++,
       history: item.history,
+      ...(candidateErValue !== undefined ? { er_value: candidateErValue } : {}),
       sl_dist_pct: slCalc.slDistPct,
       raw_sl_dist_pct: slCalc.rawSlDistPct,
       sl_price: slCalc.slPrice,
@@ -1041,8 +1493,18 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
         trend: item.trend * 10,
         htf_ema_cross: htfBoost,
         ...(macdPatternMatch ? { macd_pattern: macdBoost } : {}),
+        ...(mtfBoost > 0 ? { mtf_sync: mtfBoost } : {}),
+        ...(erRankBoost > 0 ? { efficiency_ratio: erRankBoost } : {}),
       },
       ...(macdPatternMatch ? { macd_pattern: macdPatternMatch } : {}),
+      ...(mtfRow ? {
+        mtf_sync: {
+          syncState: mtfRow.syncState,
+          syncLabel: mtfRow.syncLabel,
+          syncScore: mtfRow.syncScore,
+          compositeScore: mtfRow.compositeScore,
+        },
+      } : {}),
       htf_ema_cross_perf: htfPerf,
       lastUpdate: Date.now(),
       signalResult: {
@@ -1051,6 +1513,8 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
         firedSignals: enabledSignals.length > 0 ? firedSignalsList : (scannerFired ? ['momentum_pct'] : []),
         reason: signalsLogicPassed
           ? 'All entry conditions satisfied'
+          : mtfBlockReason
+          ? mtfBlockReason
           : !scannerFired
           ? `Velocity ${Math.abs(item.momentum).toFixed(2)}% below ${thresh}% threshold`
           : `Awaiting signal confirmation (${firedSignalsList.length}/${enabledSignals.length} hit)`,
@@ -2444,7 +2908,7 @@ function saveSessionStateToDisk(sync = false) {
 
 const DEV_CONFIG_TAB_SECTION_DEFAULTS: Record<string, string[]> = {
   summary: ['summary_env', 'summary_scan', 'summary_entry', 'summary_exit', 'summary_risk'],
-  scan: ['scan_general', 'scan_htf_cross', 'scan_macd_ranking', 'scan_global', 'scan_watchlist', 'scan_exclusion'],
+  scan: ['scan_general', 'scan_htf_cross', 'scan_macd_ranking', 'scan_mtf_correlation', 'scan_global', 'scan_watchlist', 'scan_exclusion'],
   strategy: ['strategy_entry', 'strategy_params', 'strategy_exit', 'strategy_whipsaw', 'strategy_knife', 'strategy_timeframes'],
   risk: ['risk_guards', 'risk_martingale', 'risk_sl', 'risk_tp', 'risk_temporal'],
   env: ['adv_env', 'adv_capital'],
@@ -3089,6 +3553,16 @@ function computeSessionAnalytics(trades: any[], startingBal: number = 10000) {
       sharpeRatio: 0,
       sortinoRatio: 0,
       maxDrawdown: 0,
+      avgWin: 0,
+      avgLoss: 0,
+      avgWinLossRatio: 0,
+      avgRealizedR: 0,
+      totalRealizedR: 0,
+      avgWinR: 0,
+      avgLossR: 0,
+      rTradesCount: 0,
+      cumulativePnL: [],
+      timeOfDay: Array.from({ length: 24 }, (_, hour) => ({ hour, pnl: 0, wins: 0, total: 0, winRate: 0, avgR: 0, totalR: 0, rCount: 0 })),
       avgTradeDuration: '0m',
       dailyPnl: state.totalPnl,
       weeklyPnl: state.totalPnl,
@@ -3097,7 +3571,14 @@ function computeSessionAnalytics(trades: any[], startingBal: number = 10000) {
     };
   }
 
+  const ordered = [...trades].sort((a, b) => {
+    const ta = a.exit_ts_ms || (a.exit_ts ? new Date(a.exit_ts).getTime() : 0);
+    const tb = b.exit_ts_ms || (b.exit_ts ? new Date(b.exit_ts).getTime() : 0);
+    return ta - tb;
+  });
+
   let wins = 0;
+  let losses = 0;
   let grossProfit = 0;
   let grossLoss = 0;
   let sumReturnPct = 0;
@@ -3108,31 +3589,84 @@ function computeSessionAnalytics(trades: any[], startingBal: number = 10000) {
   let peakBalance = startingBal;
   let maxDrawdownPct = 0;
   let rollingBal = startingBal;
+  let cumPnl = 0;
+  let cumR = 0;
+  let sumR = 0;
+  let rTradesCount = 0;
+  let sumWinR = 0;
+  let winRCount = 0;
+  let sumLossR = 0;
+  let lossRCount = 0;
+  const cumulativePnL: { ts: string; pnl: number; cumR: number; r?: number }[] = [];
+  const tod = Array.from({ length: 24 }, (_, hour) => ({ hour, pnl: 0, wins: 0, total: 0, sumR: 0, rCount: 0 }));
 
-  for (const t of trades) {
+  for (const t of ordered) {
     const pnl = Number(t.pnl || 0);
     const notional = Number(t.notional || (t.entry_price && t.quantity ? t.entry_price * t.quantity : 0));
     totalVolumeUsdt += notional;
 
     const entryTs = t.entry_ts_ms || (t.entry_ts ? new Date(t.entry_ts).getTime() : 0);
-    const exitTs = t.exit_ts_ms || (t.exit_ts ? new Date(t.exit_ts).getTime() : 0);
+    const exitTs = t.exit_ts_ms || (t.exit_ts ? new Date(t.exit_ts).getTime() : Date.now());
     if (entryTs && exitTs && exitTs > entryTs) {
       totalDurationMs += (exitTs - entryTs);
     }
 
+    let tradeR: number | null = null;
+    if (t.exit_rr !== undefined && t.exit_rr !== null && t.exit_rr !== '') {
+      const parsed = Number(t.exit_rr);
+      if (Number.isFinite(parsed)) tradeR = parsed;
+    }
+    if (tradeR === null) {
+      const entryP = Number(t.entry_price || 0);
+      const exitP = Number(t.exit_price || 0);
+      const slP = Number(t.initial_sl || t.current_sl || 0);
+      const riskDist = Math.abs(entryP - slP);
+      if (entryP > 0 && exitP > 0 && riskDist > 0) {
+        const isShort = String(t.direction || '').toUpperCase() === 'SHORT';
+        const r = isShort ? (entryP - exitP) / riskDist : (exitP - entryP) / riskDist;
+        if (Number.isFinite(r)) tradeR = r;
+      }
+    }
+    if (tradeR !== null) {
+      cumR += tradeR;
+      sumR += tradeR;
+      rTradesCount++;
+      if (tradeR > 0) { sumWinR += tradeR; winRCount++; }
+      else if (tradeR < 0) { sumLossR += Math.abs(tradeR); lossRCount++; }
+    }
+
     const retPct = rollingBal > 0 ? (pnl / rollingBal) * 100 : 0;
     rollingBal += pnl;
+    cumPnl += pnl;
     if (rollingBal > peakBalance) peakBalance = rollingBal;
     const dd = peakBalance > 0 ? ((peakBalance - rollingBal) / peakBalance) * 100 : 0;
     if (dd > maxDrawdownPct) maxDrawdownPct = dd;
+
+    cumulativePnL.push({
+      ts: new Date(exitTs).toISOString(),
+      pnl: parseFloat(cumPnl.toFixed(2)),
+      cumR: parseFloat(cumR.toFixed(2)),
+      ...(tradeR !== null ? { r: parseFloat(tradeR.toFixed(2)) } : {}),
+    });
+
+    const hour = new Date(exitTs).getUTCHours();
+    const bucket = tod[hour];
+    bucket.pnl += pnl;
+    bucket.total += 1;
+    if (tradeR !== null) {
+      bucket.sumR += tradeR;
+      bucket.rCount += 1;
+    }
 
     sumReturnPct += retPct;
     sumSquaredReturnPct += retPct * retPct;
 
     if (pnl > 0) {
       wins++;
+      bucket.wins++;
       grossProfit += pnl;
     } else if (pnl < 0) {
+      losses++;
       grossLoss += Math.abs(pnl);
       downsideSumSquaredReturnPct += retPct * retPct;
     }
@@ -3140,6 +3674,9 @@ function computeSessionAnalytics(trades: any[], startingBal: number = 10000) {
 
   const meanReturn = sumReturnPct / total;
   const profitFactor = grossLoss > 0 ? parseFloat((grossProfit / grossLoss).toFixed(2)) : (grossProfit > 0 ? 100 : 0);
+  const avgWin = wins > 0 ? parseFloat((grossProfit / wins).toFixed(2)) : 0;
+  const avgLoss = losses > 0 ? parseFloat((grossLoss / losses).toFixed(2)) : 0;
+  const avgWinLossRatio = avgLoss > 0 ? parseFloat((avgWin / avgLoss).toFixed(2)) : 0;
 
   let sharpe = 0;
   let sortino = 0;
@@ -3156,6 +3693,7 @@ function computeSessionAnalytics(trades: any[], startingBal: number = 10000) {
 
   return {
     winRate: parseFloat(((wins / total) * 100).toFixed(1)),
+    overallWinRate: parseFloat(((wins / total) * 100).toFixed(1)),
     totalTrades: total,
     winningTrades: wins,
     losingTrades: total - wins,
@@ -3163,6 +3701,25 @@ function computeSessionAnalytics(trades: any[], startingBal: number = 10000) {
     sharpeRatio: sharpe,
     sortinoRatio: sortino,
     maxDrawdown: parseFloat(maxDrawdownPct.toFixed(1)),
+    avgWin,
+    avgLoss,
+    avgWinLossRatio,
+    avgRealizedR: rTradesCount > 0 ? parseFloat((sumR / rTradesCount).toFixed(2)) : 0,
+    totalRealizedR: parseFloat(sumR.toFixed(2)),
+    avgWinR: winRCount > 0 ? parseFloat((sumWinR / winRCount).toFixed(2)) : 0,
+    avgLossR: lossRCount > 0 ? parseFloat((sumLossR / lossRCount).toFixed(2)) : 0,
+    rTradesCount,
+    cumulativePnL,
+    timeOfDay: tod.map((b) => ({
+      hour: b.hour,
+      pnl: parseFloat(b.pnl.toFixed(2)),
+      wins: b.wins,
+      total: b.total,
+      winRate: b.total > 0 ? (b.wins / b.total) * 100 : 0,
+      avgR: b.rCount > 0 ? parseFloat((b.sumR / b.rCount).toFixed(2)) : 0,
+      totalR: parseFloat(b.sumR.toFixed(2)),
+      rCount: b.rCount,
+    })),
     avgTradeDuration,
     dailyPnl: state.totalPnl,
     weeklyPnl: state.totalPnl,
@@ -3612,6 +4169,42 @@ app.get('/session/macd-ranks', (req, res) => {
   });
 });
 
+app.get('/session/mtf-correlation', (req, res) => {
+  const lookbackRaw = req.query.lookback !== undefined && req.query.lookback !== '' ? Number(req.query.lookback) : 36;
+  if (!Number.isFinite(lookbackRaw) || lookbackRaw < 12 || lookbackRaw > 100) {
+    return res.status(400).json({ error: 'Invalid lookback parameter (must be 12..100)' });
+  }
+  const lookback = Math.floor(lookbackRaw);
+
+  const limitRaw = req.query.limit !== undefined && req.query.limit !== '' ? Number(req.query.limit) : 12;
+  if (!Number.isFinite(limitRaw) || limitRaw < 2) {
+    return res.status(400).json({ error: 'Invalid limit parameter (must be >= 2)' });
+  }
+  const limit = Math.min(25, Math.max(2, Math.floor(limitRaw)));
+
+  let candidateSymbols: string[] = [];
+  if (req.query.symbols !== undefined && String(req.query.symbols).trim() !== '') {
+    const parts = String(req.query.symbols)
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    if (parts.length > 25) {
+      return res.status(400).json({ error: 'Too many symbols requested (max 25)' });
+    }
+    for (const s of parts) {
+      if (!/^[A-Z0-9_-]{3,24}$/.test(s)) {
+        return res.status(400).json({ error: `Invalid symbol parameter: ${s}` });
+      }
+    }
+    candidateSymbols = Array.from(new Set(parts)).slice(0, limit);
+  } else {
+    candidateSymbols = Array.from(prices.keys()).slice(0, limit);
+  }
+
+  const payload = getCachedServerMtfMatrix(candidateSymbols, lookback, Math.min(10, candidateSymbols.length));
+  return res.json(payload);
+});
+
 function parseIntervalMs(interval: string): number {
   const m = /^(\d+)([mhdwM])$/.exec(String(interval || '5m'));
   if (!m) return 5 * 60_000;
@@ -3790,6 +4383,33 @@ async function executeLightweightBacktest(
   const feeRate = 0.0004;
   const adaptiveTracker = new AdaptiveRiskTracker({ ...cfg, risk_pct_per_trade: baseRiskPct });
 
+  const btEnabledSignals: string[] = Array.isArray(cfg.enabled_signals) ? cfg.enabled_signals : [];
+  const btExitSignals: string[] = Array.isArray(cfg.exit_signals) ? cfg.exit_signals : [];
+  const btSigParams: Record<string, any> = (cfg.signal_params && typeof cfg.signal_params === 'object') ? cfg.signal_params : {};
+  const btNoiseBandKey = btEnabledSignals.find((s) => s === 'noise_band' || s.startsWith('noise_band_'));
+  const btNoiseBandExitKey = btExitSignals.find((s) => s === 'noise_band' || s.startsWith('noise_band_'));
+  const btErSigKey = btEnabledSignals.find((s) => s === 'efficiency_ratio' || s.startsWith('efficiency_ratio_'));
+  const btErFilterEnabled = Boolean(cfg.er_filter_enabled);
+  const btErPeriod = Math.max(2, parseInt(String(
+    btErSigKey
+      ? (btSigParams[`${btErSigKey}_er_period`] ?? btSigParams.er_period ?? 10)
+      : (cfg.er_filter_period ?? 10)
+  ), 10) || 10);
+  const btErThreshold = Number(
+    btErSigKey
+      ? (btSigParams[`${btErSigKey}_er_min_threshold`] ?? btSigParams.er_min_threshold ?? 0.35)
+      : (cfg.er_filter_min_threshold ?? 0.30)
+  );
+  const btErDirectional = btErSigKey
+    ? (btSigParams[`${btErSigKey}_er_directional`] ?? btSigParams.er_directional ?? true) !== false
+    : Boolean(cfg.er_filter_directional ?? false);
+  const btNbAnchor = (btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_anchor`] ?? btSigParams.noise_band_anchor ?? 'day_open') as any;
+  const btNbLookback = Math.max(3, parseInt(String(btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_lookback`] ?? btSigParams.noise_band_lookback ?? 14), 10) || 14);
+  const btNbMult = Number(btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_multiplier`] ?? btSigParams.noise_band_multiplier ?? 1.0);
+  const btNbVolMethod = (btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_vol_method`] ?? btSigParams.noise_band_vol_method ?? 'avg_abs_move') as any;
+  const btNbMode = (btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_mode`] ?? btSigParams.noise_band_mode ?? 'close_break') as any;
+  const btNbMaxExp = Number(btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_max_expansion_pct`] ?? btSigParams.noise_band_max_expansion_pct ?? 0);
+
   const activePositions = new Map<string, any>();
   const closedTrades: any[] = [];
   const equityCurve: Array<{ timestamp: number; balance: number; equity: number; drawdown: number; drawdownPct: number }> = [];
@@ -3843,6 +4463,22 @@ async function executeLightweightBacktest(
             exitReason = 'TP_HIT';
           }
         }
+        if (!closed && btNoiseBandExitKey && i >= btNbLookback + 2) {
+          const nbExit = computeNoiseBand(candles.slice(Math.max(0, i - Math.max(btNbLookback + 8, 60)), i + 1), {
+            anchor: btNbAnchor,
+            lookback: btNbLookback,
+            multiplier: btNbMult,
+            volMethod: btNbVolMethod,
+            mode: btNbMode,
+            purpose: 'exit',
+            positionSide: pos.direction,
+          });
+          if (nbExit.fired) {
+            closed = true;
+            exitPrice = c.close;
+            exitReason = 'NOISE_BAND_EXIT';
+          }
+        }
 
         if (closed) {
           const gross = pos.direction === 'LONG' ? (exitPrice - pos.entryPrice) * pos.qty : (pos.entryPrice - exitPrice) * pos.qty;
@@ -3889,22 +4525,56 @@ async function executeLightweightBacktest(
           unrealized += pos.direction === 'LONG' ? (c.close - pos.entryPrice) * pos.qty : (pos.entryPrice - c.close) * pos.qty;
         }
       } else if (activePositions.size < maxOpen && i >= warmup) {
-        // Fast O(1) momentum + short-vs-long moving average crossover check
-        let fastSum = 0;
-        let slowSum = 0;
-        for (let k = i - 4; k <= i; k++) fastSum += candles[k].close;
-        for (let k = i - 14; k <= i; k++) slowSum += candles[k].close;
-        const fastMa = fastSum / 5;
-        const slowMa = slowSum / 15;
-        const prevFast = (fastSum - c.close + candles[i - 5].close) / 5;
-        const prevSlow = (slowSum - c.close + candles[i - 15].close) / 15;
-        const lookbackMovePct = Math.abs((c.close - candles[i - 3].close) / Math.max(1e-6, candles[i - 3].close)) * 100;
-        const gatePass = !useGlobalScanner || lookbackMovePct >= Math.min(1.5, (Number(cfg.scan_pct_threshold) || 1.2) * 0.35);
+        let triggerLong = false;
+        let triggerShort = false;
 
-        const crossUp = gatePass && prevFast <= prevSlow && fastMa > slowMa && (entrySide === 'both' || entrySide === 'long');
-        const crossDn = gatePass && prevFast >= prevSlow && fastMa < slowMa && (entrySide === 'both' || entrySide === 'short');
+        if (btNoiseBandKey && i >= btNbLookback + 2) {
+          const nbWindow = candles.slice(Math.max(0, i - Math.max(btNbLookback + 8, 96)), i + 1);
+          const nbRes = computeNoiseBand(nbWindow, {
+            anchor: btNbAnchor,
+            lookback: btNbLookback,
+            multiplier: btNbMult,
+            volMethod: btNbVolMethod,
+            mode: btNbMode,
+            maxExpansionPct: btNbMaxExp,
+            purpose: 'entry',
+          });
+          triggerLong = nbRes.fired && nbRes.side === 'LONG' && (entrySide === 'both' || entrySide === 'long');
+          triggerShort = nbRes.fired && nbRes.side === 'SHORT' && (entrySide === 'both' || entrySide === 'short');
+        } else {
+          // Fast O(1) momentum + short-vs-long moving average crossover check
+          let fastSum = 0;
+          let slowSum = 0;
+          for (let k = i - 4; k <= i; k++) fastSum += candles[k].close;
+          for (let k = i - 14; k <= i; k++) slowSum += candles[k].close;
+          const fastMa = fastSum / 5;
+          const slowMa = slowSum / 15;
+          const prevFast = (fastSum - c.close + candles[i - 5].close) / 5;
+          const prevSlow = (slowSum - c.close + candles[i - 15].close) / 15;
+          const lookbackMovePct = Math.abs((c.close - candles[i - 3].close) / Math.max(1e-6, candles[i - 3].close)) * 100;
+          const gatePass = !useGlobalScanner || lookbackMovePct >= Math.min(1.5, (Number(cfg.scan_pct_threshold) || 1.2) * 0.35);
 
-        if (crossUp || crossDn) {
+          triggerLong = gatePass && prevFast <= prevSlow && fastMa > slowMa && (entrySide === 'both' || entrySide === 'long');
+          triggerShort = gatePass && prevFast >= prevSlow && fastMa < slowMa && (entrySide === 'both' || entrySide === 'short');
+        }
+
+        // Apply Efficiency Ratio chop filter or standalone ER signal gate when enabled
+        if ((triggerLong || triggerShort) && (btErFilterEnabled || btErSigKey) && i >= btErPeriod + 2) {
+          const erRes = computeEfficiencyRatio(candles.slice(Math.max(0, i - btErPeriod - 3), i + 1), {
+            period: btErPeriod,
+            minThreshold: btErThreshold,
+            directional: btErDirectional,
+            mode: 'completed',
+          });
+          const intendedSide = triggerLong ? 'LONG' : 'SHORT';
+          const erOk = erRes.sufficientData && erRes.er >= erRes.threshold && (!btErDirectional || erRes.direction === intendedSide);
+          if (!erOk) {
+            triggerLong = false;
+            triggerShort = false;
+          }
+        }
+
+        if (triggerLong || triggerShort) {
           const decision = adaptiveTracker.getNextDecision();
           const riskUsdt = Math.max(1, balance * (decision.effectiveRiskPct / 100));
           let openSlRiskUsdt = 0;
@@ -3913,7 +4583,7 @@ async function executeLightweightBacktest(
           if (decision.effectiveMaxTotalRiskPct > 0 && totalRiskPctIfOpened > decision.effectiveMaxTotalRiskPct + 0.0001) {
             continue;
           }
-          const direction = crossUp ? 'LONG' : 'SHORT';
+          const direction = triggerLong ? 'LONG' : 'SHORT';
           const entryPrice = c.close;
           const slDist = Math.max(1e-6, entryPrice * slPct);
           const sl = Number((direction === 'LONG' ? entryPrice - slDist : entryPrice + slDist).toFixed(entryPrice >= 100 ? 2 : 4));

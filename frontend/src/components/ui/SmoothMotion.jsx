@@ -178,7 +178,6 @@ export const SmoothSwap = ({
       initial={skipInitialAnim ? false : { opacity: 0, y: effectiveY }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: effectiveDuration, ease: MOTION_EASE.outExpo }}
-      style={prefersReduced ? undefined : { willChange: 'transform, opacity' }}
       className={className}
     >
       {children}

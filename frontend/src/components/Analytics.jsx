@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import { motion, AnimatePresence } from 'framer-motion';
 import { fmtUSD, solveSmoothing, pnlClass } from '../lib/theme';
+import { extractTradeR, fmtR } from '../lib/analytics';
 import { formatDuration } from '../lib/formatters';
 import { cn, Tooltip } from '../components/ui/primitives';
 import { MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion';
@@ -23,6 +24,9 @@ export const EquityCurve = ({
   activePromotionEventId = null,
   onSelectPromotionEvent = null,
   onJumpToTimeline = null,
+  avgR = null,
+  totalR = null,
+  rCount = 0,
 }) => {
   const gradientId = useId().replace(/:/g, '')
   const glowId = `${gradientId}-glow`
@@ -32,6 +36,20 @@ export const EquityCurve = ({
   const [hoveredMarkerId, setHoveredMarkerId] = useState(null);
   const [showPromoMarkers, setShowPromoMarkers] = useState(true);
   const [showConfigMarkers, setShowConfigMarkers] = useState(true);
+  const [metricMode, setMetricMode] = useState('pnl'); // 'pnl' | 'r'
+
+  const hasRData = useMemo(() => {
+    if (!Array.isArray(data) || data.length < 2) return false;
+    for (let i = 0; i < data.length; i++) {
+      const d = data[i];
+      if (d && typeof d.cumR === 'number' && Number.isFinite(d.cumR) && (d.cumR !== 0 || (typeof d.r === 'number' && Number.isFinite(d.r)))) {
+        return true;
+      }
+    }
+    return false;
+  }, [data]);
+
+  const effectiveMode = metricMode === 'r' && hasRData ? 'r' : 'pnl';
 
   // BOLT OPTIMIZATION: Fused Single-Pass Downsampling, Extreme Tracking & Peak Path Generation
   // Consolidates downsampling, valid PnL filtering, scalar min/max tracking, and SVG peak/drawdown path construction
@@ -42,6 +60,9 @@ export const EquityCurve = ({
     const len = safeData.length;
     if (len < 2) return { points: [], viewMin: 0, viewMax: 0.1, viewRange: 0.1, peakPathD: '', drawdownPathD: '' };
 
+    const isRMode = effectiveMode === 'r';
+    const getVal = (pt) => (isRMode ? (typeof pt.cumR === 'number' && Number.isFinite(pt.cumR) ? pt.cumR : 0) : pt.pnl);
+
     const threshold = 100;
     const factor = len > threshold ? Math.floor(len / threshold) : 1;
     const downsampled = [];
@@ -51,9 +72,10 @@ export const EquityCurve = ({
     for (let i = 0; i < len; i += factor) {
       const d = safeData[i];
       if (d && typeof d.pnl === 'number' && !Number.isNaN(d.pnl)) {
+        const val = getVal(d);
         downsampled.push(d);
-        if (d.pnl < min) min = d.pnl;
-        if (d.pnl > max) max = d.pnl;
+        if (val < min) min = val;
+        if (val > max) max = val;
       }
     }
 
@@ -61,9 +83,10 @@ export const EquityCurve = ({
     const lastPoint = safeData[len - 1];
     if (lastPoint && typeof lastPoint.pnl === 'number' && !Number.isNaN(lastPoint.pnl)) {
       if (downsampled.length === 0 || downsampled[downsampled.length - 1] !== lastPoint) {
+        const val = getVal(lastPoint);
         downsampled.push(lastPoint);
-        if (lastPoint.pnl < min) min = lastPoint.pnl;
-        if (lastPoint.pnl > max) max = lastPoint.pnl;
+        if (val < min) min = val;
+        if (val > max) max = val;
       }
     }
 
@@ -84,11 +107,14 @@ export const EquityCurve = ({
 
     for (let i = 0; i < dsLen; i++) {
       const d = downsampled[i];
+      const val = getVal(d);
       const x = (i / (dsLen - 1)) * 100;
-      const y = 100 - ((d.pnl - vMin) / vRange) * 100;
-      pts[i] = { x, y, pnl: d.pnl, ts: d.ts, configChange: d.configChange };
+      const y = 100 - ((val - vMin) / vRange) * 100;
+      const cumRVal = typeof d.cumR === 'number' && Number.isFinite(d.cumR) ? d.cumR : null;
+      const tradeRVal = typeof d.r === 'number' && Number.isFinite(d.r) ? d.r : null;
+      pts[i] = { x, y, pnl: d.pnl, cumR: cumRVal, r: tradeRVal, val, ts: d.ts, configChange: d.configChange };
 
-      // Inverted Y: max PnL corresponds to minimum Y coordinate
+      // Inverted Y: max value corresponds to minimum Y coordinate
       if (y < currentMinY) {
         currentMinY = y;
       }
@@ -114,7 +140,7 @@ export const EquityCurve = ({
       peakPathD: peakD,
       drawdownPathD: ddPathD
     };
-  }, [data]);
+  }, [data, effectiveMode]);
 
   // Derived list of config change markers on timeline
   const changeMarkers = useMemo(() => {
@@ -251,7 +277,18 @@ export const EquityCurve = ({
   const handleMouseLeave = () => setHoverData(null);
 
   const safeData = Array.isArray(data) ? data : [];
-  const currentPnl = safeData[safeData.length - 1]?.pnl ?? 0;
+  const lastDatum = safeData[safeData.length - 1];
+  const currentPnl = lastDatum?.pnl ?? 0;
+  const currentCumR = typeof totalR === 'number' && Number.isFinite(totalR)
+    ? totalR
+    : (typeof lastDatum?.cumR === 'number' && Number.isFinite(lastDatum.cumR) ? lastDatum.cumR : null);
+  const displayAvgR = typeof avgR === 'number' && Number.isFinite(avgR) && (rCount > 0 || avgR !== 0)
+    ? avgR
+    : (hasRData && currentCumR !== null && safeData.length > 0 ? currentCumR / safeData.length : null);
+  const activePrimaryVal = effectiveMode === 'r'
+    ? (hoverData ? (hoverData.cumR ?? 0) : (currentCumR ?? 0))
+    : (hoverData ? hoverData.pnl : currentPnl);
+  const fmtPrimary = (v) => (effectiveMode === 'r' ? fmtR(v, 2) : fmtUSD(v));
 
   if (safeData.length < 2) {
     return (
@@ -266,7 +303,7 @@ export const EquityCurve = ({
       ref={containerRef}
       className={cn("relative group cursor-crosshair select-none touch-none w-full", hideAxes ? "h-full" : "h-auto")}
       role="img"
-      aria-label={`Cumulative profit and loss chart, latest value ${fmtUSD(currentPnl)}.`}
+      aria-label={`${effectiveMode === 'r' ? 'Cumulative R-multiple' : 'Cumulative profit and loss'} chart, latest value ${fmtPrimary(activePrimaryVal)}.`}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onTouchMove={handleTouchMove}
@@ -277,10 +314,54 @@ export const EquityCurve = ({
       {!hideAxes && (
         <div className="flex items-start justify-between gap-3 mb-6 min-h-[64px]">
           <div className="flex flex-col gap-0.5 min-w-0">
-            <span className="text-[10px] text-dim font-bold uppercase tracking-widest">Cumulative P&L</span>
-            <span className={cn("text-xl sm:text-2xl font-bold font-mono tracking-tighter tabular-nums truncate", currentPnl >= 0 ? "text-green" : "text-red")}>
-              {fmtUSD(hoverData ? hoverData.pnl : currentPnl)}
+            <span className="text-[10px] text-dim font-bold uppercase tracking-widest">
+              {effectiveMode === 'r' ? 'Cumulative R' : 'Cumulative P&L'}
             </span>
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <span className={cn("text-xl sm:text-2xl font-bold font-mono tracking-tighter tabular-nums truncate", activePrimaryVal >= 0 ? "text-green" : "text-red")}>
+                {fmtPrimary(activePrimaryVal)}
+              </span>
+              {hasRData && (
+                <span className="text-[11px] font-mono tabular-nums text-dim font-semibold whitespace-nowrap">
+                  {hoverData ? (
+                    effectiveMode === 'r' ? (
+                      <>
+                        {fmtUSD(hoverData.pnl)}
+                        {hoverData.r !== null && (
+                          <span className={cn("ml-1.5", hoverData.r >= 0 ? "text-green/90" : "text-red/90")}>
+                            ({fmtR(hoverData.r, 2)})
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className={cn((hoverData.cumR ?? 0) >= 0 ? "text-green/90" : "text-red/90")}>
+                          {fmtR(hoverData.cumR ?? 0, 2)}
+                        </span>
+                        {hoverData.r !== null && (
+                          <span className="ml-1 text-dim">({fmtR(hoverData.r, 2)})</span>
+                        )}
+                      </>
+                    )
+                  ) : (
+                    <>
+                      {displayAvgR !== null && (
+                        <span className={cn(displayAvgR >= 0 ? "text-green/90" : "text-red/90")}>
+                          Avg {fmtR(displayAvgR, 2)}
+                        </span>
+                      )}
+                      {effectiveMode === 'r' ? (
+                        <span className="ml-1.5 text-dim">· {fmtUSD(currentPnl)}</span>
+                      ) : (
+                        currentCumR !== null && (
+                          <span className="ml-1.5 text-dim">· {fmtR(currentCumR, 1)}</span>
+                        )
+                      )}
+                    </>
+                  )}
+                </span>
+              )}
+            </div>
             <div className="h-4"> {/* Fix CLS by pre-allocating space for date */}
               {hoverData?.ts && (
                 <span className="text-[9px] text-dim font-mono uppercase mt-1 truncate block">
@@ -290,15 +371,47 @@ export const EquityCurve = ({
             </div>
           </div>
 
-          {/* High/Low Markers + Optional Promotion Markers Toggle */}
+          {/* High/Low Markers + Metric Mode Switch ($ / R) + Optional Promotion Markers Toggle */}
           <div className="flex flex-col items-end gap-1.5 pt-1 shrink-0">
+            {hasRData && (
+              <div
+                className="inline-flex items-center bg-surface/60 border border-border/40 rounded-lg p-0.5 text-[10px] font-mono"
+                onClick={(e) => e.stopPropagation()}
+                onMouseMove={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  data-testid="equity-mode-pnl"
+                  aria-pressed={effectiveMode === 'pnl'}
+                  onClick={(e) => { e.stopPropagation(); setMetricMode('pnl'); }}
+                  className={cn(
+                    "px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer",
+                    effectiveMode === 'pnl' ? "bg-accent/20 text-accent" : "text-dim hover:text-text"
+                  )}
+                >
+                  $
+                </button>
+                <button
+                  type="button"
+                  data-testid="equity-mode-r"
+                  aria-pressed={effectiveMode === 'r'}
+                  onClick={(e) => { e.stopPropagation(); setMetricMode('r'); }}
+                  className={cn(
+                    "px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer",
+                    effectiveMode === 'r' ? "bg-accent/20 text-accent" : "text-dim hover:text-text"
+                  )}
+                >
+                  R
+                </button>
+              </div>
+            )}
             <div className="flex items-center gap-2">
                <span className="text-[9px] text-dim font-bold uppercase tracking-tight">High</span>
-               <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtUSD(viewMax)}</span>
+               <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtPrimary(viewMax)}</span>
             </div>
             <div className="flex items-center gap-2">
                <span className="text-[9px] text-dim font-bold uppercase tracking-tight">Low</span>
-               <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtUSD(viewMin)}</span>
+               <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtPrimary(viewMin)}</span>
             </div>
             {promotionMarkerCounts.total > 0 && (
               <div className="flex items-center gap-1 mt-0.5 flex-wrap justify-end">
@@ -509,7 +622,7 @@ export const EquityCurve = ({
             cx={points[points.length-1].x}
             cy={points[points.length-1].y}
             r="1"
-            fill={points[points.length-1].pnl >= 0 ? "var(--color-green)" : "var(--color-red)"}
+            fill={(points[points.length-1].val ?? points[points.length-1].pnl) >= 0 ? "var(--color-green)" : "var(--color-red)"}
             filter={`url(#${glowId})`}
           />
         )}
@@ -1545,6 +1658,7 @@ export const StrategyPerformanceOverlayChart = ({
   showPf = false,
   showSharpe = false,
   showSortino = false,
+  showAvgR = false,
   showStreaks = false,
   showConfigMarkers = true,
   totalConfigChangesCount = null,
@@ -1562,6 +1676,7 @@ export const StrategyPerformanceOverlayChart = ({
   const [focusedIndex, setFocusedIndex] = useState(null);
   const [activeConfigDiff, setActiveConfigDiff] = useState(null);
   const [localShowStreaks, setLocalShowStreaks] = useState(false);
+  const [localShowAvgR, setLocalShowAvgR] = useState(false);
 
   // Expanded UX & Controls
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -1575,6 +1690,7 @@ export const StrategyPerformanceOverlayChart = ({
   const [isPanningPlot, setIsPanningPlot] = useState(false);
 
   const effectiveShowStreaks = onToggleSeries ? Boolean(showStreaks) : (Boolean(showStreaks) || localShowStreaks);
+  const effectiveShowAvgR = onToggleSeries ? Boolean(showAvgR) : (Boolean(showAvgR) || localShowAvgR);
 
   // Drag state for brush slider
   const dragStateRef = useRef({
@@ -1721,11 +1837,11 @@ export const StrategyPerformanceOverlayChart = ({
   }, [groupingMode, filteredTradeItems.length]);
 
   // Compute performance points, grouped buckets, streaks, and curves over filtered trades
-  const { points, pnlMin, pnlMax, pnlRange, hrMin, hrMax, hrRange, maxRatio, adaptiveTicks, streakSummary } = useMemo(() => {
+  const { points, pnlMin, pnlMax, pnlRange, hrMin, hrMax, hrRange, maxRatio, avgRMin, avgRMax, hasRData, adaptiveTicks, streakSummary } = useMemo(() => {
     const rawItems = filteredTradeItems;
     if (rawItems.length < 2) {
       return {
-        points: [], pnlMin: 0, pnlMax: 10, pnlRange: 10, hrMin: 0, hrMax: 100, hrRange: 100, maxRatio: 3.0, adaptiveTicks: [],
+        points: [], pnlMin: 0, pnlMax: 10, pnlRange: 10, hrMin: 0, hrMax: 100, hrRange: 100, maxRatio: 3.0, avgRMin: -1, avgRMax: 1, hasRData: false, adaptiveTicks: [],
         streakSummary: { currentStreak: 0, maxWinStreak: 0, maxLossStreak: 0, avgWinStreak: 0, avgLossStreak: 0, maxAbsStreak: 1 }
       };
     }
@@ -1785,6 +1901,8 @@ export const StrategyPerformanceOverlayChart = ({
         let chunkPnl = 0;
         let chunkWins = 0;
         let chunkLosses = 0;
+        let chunkRSum = 0;
+        let chunkRCount = 0;
         let peakSignedStreak = 0;
         const symbolSet = new Set();
 
@@ -1794,6 +1912,11 @@ export const StrategyPerformanceOverlayChart = ({
           chunkPnl += p;
           if (p > 0) chunkWins++;
           else if (p < 0) chunkLosses++;
+          const rVal = extractTradeR(ci.trade);
+          if (rVal !== null) {
+            chunkRSum += rVal;
+            chunkRCount += 1;
+          }
           if (ci.trade?.symbol) symbolSet.add(ci.trade.symbol);
           const st = rawStreaks[idx];
           if (Math.abs(st) >= Math.abs(peakSignedStreak)) peakSignedStreak = st;
@@ -1813,6 +1936,8 @@ export const StrategyPerformanceOverlayChart = ({
           bucketWins: chunkWins,
           bucketLosses: chunkLosses,
           bucketPnl: chunkPnl,
+          bucketRSum: chunkRSum,
+          bucketRCount: chunkRCount,
           streakSigned: peakSignedStreak,
           endStreak: rawStreaks[endIdx - 1],
         });
@@ -1827,6 +1952,8 @@ export const StrategyPerformanceOverlayChart = ({
     }
 
     let cumPnl = 0;
+    let cumR = 0;
+    let cumRCount = 0;
     let totalWins = 0;
     let grossWin = 0;
     let grossLoss = 0;
@@ -1847,6 +1974,23 @@ export const StrategyPerformanceOverlayChart = ({
       const t = item.trade;
       const pnl = Number(t?.pnl || 0);
       cumPnl += pnl;
+
+      let itemR = null;
+      if (item.isBucket) {
+        if (item.bucketRCount > 0) {
+          cumR += item.bucketRSum;
+          cumRCount += item.bucketRCount;
+          itemR = item.bucketRSum / item.bucketRCount;
+        }
+      } else {
+        const rVal = extractTradeR(t);
+        if (rVal !== null) {
+          cumR += rVal;
+          cumRCount += 1;
+          itemR = rVal;
+        }
+      }
+      const avgRVal = cumRCount > 0 ? cumR / cumRCount : 0;
 
       const retPct = rollingBal > 0 ? (pnl / rollingBal) * 100 : 0;
       rollingBal = Math.max(1, rollingBal + pnl);
@@ -1899,6 +2043,10 @@ export const StrategyPerformanceOverlayChart = ({
         durationMs: durMs,
         pnl,
         cumPnl,
+        r: itemR,
+        cumR,
+        avgR: avgRVal,
+        rCount: cumRCount,
         hitRate,
         pf,
         sharpe,
@@ -1925,6 +2073,15 @@ export const StrategyPerformanceOverlayChart = ({
     const rawHrMin = Math.max(0, Math.min(...hrValues) - 5);
     const rawHrMax = Math.min(100, Math.max(...hrValues) + 5);
     const rangeHr = Math.max(10, rawHrMax - rawHrMin);
+
+    const avgRValues = series.map(s => s.avgR);
+    const rawAvgRMin = Math.min(0, ...avgRValues);
+    const rawAvgRMax = Math.max(0.2, ...avgRValues);
+    const rawAvgRSpan = Math.max(0.4, rawAvgRMax - rawAvgRMin);
+    const avgRPad = rawAvgRSpan * 0.15;
+    const minAvgR = rawAvgRMin - avgRPad;
+    const maxAvgR = rawAvgRMax + avgRPad;
+    const rangeAvgR = Math.max(0.2, maxAvgR - minAvgR);
 
     const ratioValues = [];
     series.forEach(s => {
@@ -1955,6 +2112,7 @@ export const StrategyPerformanceOverlayChart = ({
       const yPf = 100 - (Math.min(ratioScaleMax, Math.max(0, d.pf)) / ratioScaleMax) * 100;
       const ySharpe = 100 - (Math.min(ratioScaleMax, Math.max(0, d.sharpe)) / ratioScaleMax) * 100;
       const ySortino = 100 - (Math.min(ratioScaleMax, Math.max(0, d.sortino)) / ratioScaleMax) * 100;
+      const yAvgR = 100 - ((d.avgR - minAvgR) / rangeAvgR) * 100;
 
       return {
         x,
@@ -1963,7 +2121,12 @@ export const StrategyPerformanceOverlayChart = ({
         yPf,
         ySharpe,
         ySortino,
+        yAvgR,
         cumPnl: d.cumPnl,
+        r: d.r,
+        cumR: d.cumR,
+        avgR: d.avgR,
+        rCount: d.rCount,
         hitRate: d.hitRate,
         pf: d.pf,
         sharpe: d.sharpe,
@@ -2067,6 +2230,9 @@ export const StrategyPerformanceOverlayChart = ({
       hrMax: rawHrMax,
       hrRange: rangeHr,
       maxRatio: ratioScaleMax,
+      avgRMin: minAvgR,
+      avgRMax: maxAvgR,
+      hasRData: cumRCount > 0,
       adaptiveTicks: ticks,
       streakSummary: computedStreakSummary,
     };
@@ -2096,6 +2262,11 @@ export const StrategyPerformanceOverlayChart = ({
     if (!points.length) return '';
     return solveSmoothing(points.map(p => ({ x: p.x, y: p.ySortino })));
   }, [points]);
+
+  const avgRPathD = useMemo(() => {
+    if (!points.length || !hasRData) return '';
+    return solveSmoothing(points.map(p => ({ x: p.x, y: p.yAvgR })));
+  }, [points, hasRData]);
 
   const zeroPnlY = useMemo(() => {
     return 100 - ((0 - pnlMin) / pnlRange) * 100;
@@ -2283,7 +2454,7 @@ export const StrategyPerformanceOverlayChart = ({
 
   const isZoomed = rangeSpan[1] - rangeSpan[0] < 99.5;
   const zoomPct = Math.round(10000 / Math.max(2.5, rangeSpan[1] - rangeSpan[0]));
-  const hasRightAxis = showHitRate || showPf || showSharpe || showSortino;
+  const hasRightAxis = showHitRate || showPf || showSharpe || showSortino || (effectiveShowAvgR && hasRData);
 
   // Non-passive wheel listener for smooth cursor-anchored zoom & horizontal pan on chart
   useEffect(() => {
@@ -2589,6 +2760,21 @@ export const StrategyPerformanceOverlayChart = ({
                   </button>
                 </>
               )}
+              {hasRData && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSeries('showAvgR')}
+                  data-testid="perf-overlay-toggle-avgr"
+                  aria-label="Toggle Average R series"
+                  aria-pressed={effectiveShowAvgR}
+                  className={cn(
+                    "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    effectiveShowAvgR ? "bg-pink-500/10 border-pink-400/40 text-pink-400 font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                  )}
+                >
+                  <span className="w-2 h-0.5 bg-pink-400 rounded-full inline-block" /> Avg R
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onToggleSeries('showStreaks')}
@@ -2623,6 +2809,20 @@ export const StrategyPerformanceOverlayChart = ({
               {showPf && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-purple rounded-full inline-block" /> PF</span>}
               {showSharpe && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-amber rounded-full inline-block" /> Sh</span>}
               {showSortino && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-cyan-400 rounded-full inline-block" /> So</span>}
+              {hasRData && (
+                <button
+                  type="button"
+                  onClick={() => setLocalShowAvgR((v) => !v)}
+                  data-testid="perf-overlay-toggle-avgr"
+                  aria-pressed={effectiveShowAvgR}
+                  className={cn(
+                    "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
+                    effectiveShowAvgR ? "bg-pink-500/10 border-pink-400/40 text-pink-400 font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                  )}
+                >
+                  <span className="w-2 h-0.5 bg-pink-400 rounded-full inline-block" /> Avg R
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setLocalShowStreaks((v) => !v)}
@@ -2682,6 +2882,11 @@ export const StrategyPerformanceOverlayChart = ({
           {showSortino && (
             <span className="font-bold text-cyan-400 whitespace-nowrap">
               So: {Number(activePoint?.sortino || 0).toFixed(2)}
+            </span>
+          )}
+          {effectiveShowAvgR && hasRData && (
+            <span className="font-bold text-pink-400 whitespace-nowrap">
+              Avg R: {fmtR(activePoint?.avgR || 0, 2)} ({fmtR(activePoint?.cumR || 0, 1)})
             </span>
           )}
           {effectiveShowStreaks && (
@@ -2849,6 +3054,18 @@ export const StrategyPerformanceOverlayChart = ({
               />
             )}
 
+            {effectiveShowAvgR && avgRPathD && (
+              <path
+                d={avgRPathD}
+                fill="none"
+                stroke="#ec4899"
+                strokeWidth="0.55"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                filter={`url(#${chartId}-glow)`}
+              />
+            )}
+
             {/* Dedicated Bottom Streak Analysis Polarity Ribbon (when Streaks ON) */}
             {effectiveShowStreaks && (
               <g data-testid="perf-streak-bars">
@@ -2988,6 +3205,15 @@ export const StrategyPerformanceOverlayChart = ({
                   }}
                 />
               )}
+              {effectiveShowAvgR && hasRData && (
+                <div
+                  className="absolute w-2.5 h-2.5 -ml-1.25 -mt-1.25 rounded-full bg-pink-500 border border-surface shadow-md transition-all duration-75"
+                  style={{
+                    left: `${activePoint.x}%`,
+                    top: `${activePoint.yAvgR}%`
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -3017,6 +3243,12 @@ export const StrategyPerformanceOverlayChart = ({
                       <span className="text-dim text-[8.5px]">P&L: </span>
                       <span className={cn("font-bold", pnlClass(hoverData.pnl))}>{fmtUSD(hoverData.pnl)}</span>
                     </div>
+                    {hoverData.r !== null && (
+                      <div className="col-span-2">
+                        <span className="text-dim text-[8.5px]">Bucket Avg R: </span>
+                        <span className={cn("font-bold", hoverData.r >= 0 ? "text-green" : "text-red")}>{fmtR(hoverData.r, 2)}</span>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <>
@@ -3033,18 +3265,27 @@ export const StrategyPerformanceOverlayChart = ({
                       <span className={cn("font-bold", pnlClass(hoverData.pnl))}>{fmtUSD(hoverData.pnl)}</span>
                     </div>
                     <div>
-                      <span className="text-dim text-[8.5px]">Dur: </span>
-                      <span className="text-text font-bold">{hoverData.durationMs ? formatDuration(hoverData.durationMs) : '---'}</span>
+                      <span className="text-dim text-[8.5px]">{hoverData.r !== null ? 'R-Mult: ' : 'Dur: '}</span>
+                      {hoverData.r !== null ? (
+                        <span className={cn("font-bold", hoverData.r >= 0 ? "text-green" : "text-red")}>{fmtR(hoverData.r, 2)}</span>
+                      ) : (
+                        <span className="text-text font-bold">{hoverData.durationMs ? formatDuration(hoverData.durationMs) : '---'}</span>
+                      )}
                     </div>
                   </>
                 )}
               </div>
               <div className="border-t border-border/20 pt-1 text-[8.5px] text-dim flex items-center justify-between gap-2">
                 <span>
-                  Streak:{' '}
-                  <span className={cn("font-bold", hoverData.streakSigned > 0 ? "text-green" : hoverData.streakSigned < 0 ? "text-red" : "text-text")}>
-                    {fmtSignedStreakLabel(hoverData.streakSigned)}
-                  </span>
+                  {hoverData.rCount > 0 ? (
+                    <>Avg R: <span className="font-bold text-pink-400">{fmtR(hoverData.avgR, 2)}</span></>
+                  ) : (
+                    <>Streak:{' '}
+                      <span className={cn("font-bold", hoverData.streakSigned > 0 ? "text-green" : hoverData.streakSigned < 0 ? "text-red" : "text-text")}>
+                        {fmtSignedStreakLabel(hoverData.streakSigned)}
+                      </span>
+                    </>
+                  )}
                 </span>
                 <span>Cum: <span className={cn("font-bold", pnlClass(hoverData.cumPnl))}>{fmtUSD(hoverData.cumPnl)}</span></span>
               </div>
@@ -3056,11 +3297,27 @@ export const StrategyPerformanceOverlayChart = ({
         {hasRightAxis && (
           <div
             data-testid="perf-y-axis-right"
-            className="shrink-0 w-[28px] sm:w-[32px] pl-1.5 border-l border-border/25 flex flex-col justify-between text-left text-[8.5px] font-mono tabular-nums text-accent/90 leading-none pointer-events-none select-none py-0.5"
+            className="shrink-0 w-[30px] sm:w-[34px] pl-1.5 border-l border-border/25 flex flex-col justify-between text-left text-[8.5px] font-mono tabular-nums text-accent/90 leading-none pointer-events-none select-none py-0.5"
           >
-            <span>{showHitRate ? `${Math.round(hrMax)}%` : `${maxRatio.toFixed(1)}R`}</span>
-            <span>{showHitRate ? `${Math.round((hrMax + hrMin) / 2)}%` : `${(maxRatio / 2).toFixed(1)}R`}</span>
-            <span>{showHitRate ? `${Math.round(hrMin)}%` : '0.0R'}</span>
+            {showHitRate ? (
+              <>
+                <span>{Math.round(hrMax)}%</span>
+                <span>{Math.round((hrMax + hrMin) / 2)}%</span>
+                <span>{Math.round(hrMin)}%</span>
+              </>
+            ) : (effectiveShowAvgR && hasRData && !showPf && !showSharpe && !showSortino) ? (
+              <>
+                <span className="text-pink-400">{fmtR(avgRMax, 1)}</span>
+                <span className="text-pink-400">{fmtR((avgRMax + avgRMin) / 2, 1)}</span>
+                <span className="text-pink-400">{fmtR(avgRMin, 1)}</span>
+              </>
+            ) : (
+              <>
+                <span>{maxRatio.toFixed(1)}R</span>
+                <span>{(maxRatio / 2).toFixed(1)}R</span>
+                <span>0.0R</span>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -3426,46 +3683,60 @@ export const HitRateTrend = ({ trades = [], height = 180 }) => {
 export const TODPerformance = ({ data = [] }) => {
   const [hoverData, setHoverData] = useState(null);
   const [hoverHour, setHoverHour] = useState(null);
+  const [metricMode, setMetricMode] = useState('pnl'); // 'pnl' | 'avgR'
   const containerRef = useRef(null);
 
   // BOLT OPTIMIZATION: Single-pass loop-fused data aggregation for TODPerformance
-  // Consolidates filtering, max PnL lookup, and average positive/negative PnL calculations
+  // Consolidates filtering, max metric lookup, and average positive/negative calculations
   // into a single traversal, eliminating intermediate array allocations (.filter(), .map()).
-  const { validData, maxPnl, avgPos, avgNeg } = useMemo(() => {
+  const { validData, maxVal, avgPos, avgNeg, hasRData, effectiveMode } = useMemo(() => {
     const safeData = Array.isArray(data) ? data : [];
     const valid = [];
-    let max = 1;
-    let posSum = 0;
-    let posCount = 0;
-    let negSum = 0;
-    let negCount = 0;
+    let anyR = false;
 
     const len = safeData.length;
     for (let i = 0; i < len; i++) {
       const d = safeData[i];
       if (d && typeof d.pnl === 'number' && !isNaN(d.pnl)) {
         valid.push(d);
-        const absPnl = Math.abs(d.pnl);
-        if (absPnl > max) {
-          max = absPnl;
+        if (!anyR && typeof d.avgR === 'number' && Number.isFinite(d.avgR) && (d.rCount > 0 || d.totalR !== 0 || d.avgR !== 0)) {
+          anyR = true;
         }
-        if (d.pnl > 0) {
-          posSum += d.pnl;
-          posCount++;
-        } else if (d.pnl < 0) {
-          negSum += absPnl;
-          negCount++;
-        }
+      }
+    }
+
+    const mode = metricMode === 'avgR' && anyR ? 'avgR' : 'pnl';
+    let max = mode === 'avgR' ? 0.1 : 1;
+    let posSum = 0;
+    let posCount = 0;
+    let negSum = 0;
+    let negCount = 0;
+
+    for (let i = 0; i < valid.length; i++) {
+      const d = valid[i];
+      const val = mode === 'avgR' ? Number(d.avgR || 0) : d.pnl;
+      const absVal = Math.abs(val);
+      if (absVal > max) {
+        max = absVal;
+      }
+      if (val > 0) {
+        posSum += val;
+        posCount++;
+      } else if (val < 0) {
+        negSum += absVal;
+        negCount++;
       }
     }
 
     return {
       validData: valid,
-      maxPnl: max,
+      maxVal: max,
       avgPos: posCount > 0 ? posSum / posCount : 0,
-      avgNeg: negCount > 0 ? negSum / negCount : 0
+      avgNeg: negCount > 0 ? negSum / negCount : 0,
+      hasRData: anyR,
+      effectiveMode: mode,
     };
-  }, [data]);
+  }, [data, metricMode]);
 
   if (!data || data.length === 0) {
     return (
@@ -3475,8 +3746,9 @@ export const TODPerformance = ({ data = [] }) => {
     );
   }
 
-  const avgPosHeight = (Math.sqrt(avgPos) / Math.sqrt(maxPnl)) * 50;
-  const avgNegHeight = (Math.sqrt(avgNeg) / Math.sqrt(maxPnl)) * 50;
+  const fmtMetric = (v) => (effectiveMode === 'avgR' ? fmtR(v, 2) : fmtUSD(v));
+  const avgPosHeight = (Math.sqrt(avgPos) / Math.sqrt(maxVal)) * 50;
+  const avgNegHeight = (Math.sqrt(avgNeg) / Math.sqrt(maxVal)) * 50;
 
   const handleInteraction = (clientX) => {
     if (!containerRef.current || !validData.length) return;
@@ -3484,30 +3756,42 @@ export const TODPerformance = ({ data = [] }) => {
     const xPct = (clientX - rect.left) / rect.width;
     const hourIndex = Math.min(Math.floor(xPct * validData.length), validData.length - 1);
     const item = validData[hourIndex];
-    
+
     // Calculate y position for pointer (center of the bar)
-    const isPos = item.pnl >= 0;
-    const absPnl = Math.abs(item.pnl);
-    const scaleFactor = Math.sqrt(absPnl) / Math.sqrt(maxPnl);
-    const heightPct = absPnl === 0 ? 0 : Math.max(6, scaleFactor * 50);
+    const val = effectiveMode === 'avgR' ? Number(item.avgR || 0) : item.pnl;
+    const isPos = val >= 0;
+    const absVal = Math.abs(val);
+    const scaleFactor = Math.sqrt(absVal) / Math.sqrt(maxVal);
+    const heightPct = absVal === 0 ? 0 : Math.max(6, scaleFactor * 50);
     const yPct = isPos ? (50 - heightPct / 2) : (50 + heightPct / 2);
 
     setHoverHour(item);
     setHoverData({ x: (hourIndex + 0.5) * (100 / validData.length), y: yPct });
   };
 
-  const currentHourStats = hoverHour || validData.find(h => h.hour === new Date().getHours()) || validData[0] || { pnl: 0, hour: 0, winRate: 0, wins: 0, total: 0 };
+  const currentHourStats = hoverHour || validData.find(h => h.hour === new Date().getHours()) || validData[0] || { pnl: 0, hour: 0, winRate: 0, wins: 0, total: 0, avgR: 0, rCount: 0 };
+  const activeHourVal = effectiveMode === 'avgR' ? Number(currentHourStats?.avgR || 0) : Number(currentHourStats?.pnl || 0);
+  const hourHasR = typeof currentHourStats?.avgR === 'number' && Number.isFinite(currentHourStats.avgR) && (currentHourStats.rCount > 0 || currentHourStats.totalR !== 0);
 
   return (
     <div className="flex flex-col gap-5 sm:gap-6" role="region" aria-label="Time of day performance histogram">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4 min-h-[76px] sm:min-h-[64px]">
         <div className="flex flex-col gap-0.5 font-mono tabular-nums">
-          <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-widest">Time-of-Day Performance (Local)</span>
-          <div className="flex items-baseline gap-2.5 sm:gap-3">
-             <span className={cn("text-2xl font-bold tracking-tighter", (currentHourStats?.pnl || 0) >= 0 ? "text-green" : "text-red")}>
-                {fmtUSD(currentHourStats?.pnl || 0)}
+          <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-widest">
+            Time-of-Day Performance ({effectiveMode === 'avgR' ? 'Avg R' : 'Local'})
+          </span>
+          <div className="flex items-baseline gap-2.5 sm:gap-3 flex-wrap">
+             <span className={cn("text-2xl font-bold tracking-tighter", activeHourVal >= 0 ? "text-green" : "text-red")}>
+                {fmtMetric(activeHourVal)}
              </span>
              <span className="text-[11px] text-dim font-bold uppercase">{(currentHourStats?.hour || 0)}:00</span>
+             {hourHasR && (
+               <span className="text-[11px] text-dim font-semibold">
+                 {effectiveMode === 'avgR'
+                   ? fmtUSD(currentHourStats?.pnl || 0)
+                   : <>Avg <span className={cn((currentHourStats.avgR || 0) >= 0 ? "text-green/90" : "text-red/90")}>{fmtR(currentHourStats.avgR, 2)}</span></>}
+               </span>
+             )}
           </div>
           <div className="min-h-[16px]">
              {currentHourStats && (
@@ -3519,13 +3803,43 @@ export const TODPerformance = ({ data = [] }) => {
         </div>
 
         <div className="flex flex-row sm:flex-col items-center sm:items-end gap-3 sm:gap-1.5 pt-0.5">
-          <div className="flex items-center gap-1.5">
-             <div className="w-1.5 h-1.5 rounded-full bg-green" />
-             <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider">Profit</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-             <div className="w-1.5 h-1.5 rounded-full bg-red" />
-             <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider">Loss</span>
+          {hasRData && (
+            <div className="inline-flex items-center bg-surface/60 border border-border/40 rounded-lg p-0.5 text-[10px] font-mono">
+              <button
+                type="button"
+                data-testid="tod-mode-pnl"
+                aria-pressed={effectiveMode === 'pnl'}
+                onClick={() => setMetricMode('pnl')}
+                className={cn(
+                  "px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer",
+                  effectiveMode === 'pnl' ? "bg-accent/20 text-accent" : "text-dim hover:text-text"
+                )}
+              >
+                $
+              </button>
+              <button
+                type="button"
+                data-testid="tod-mode-avgr"
+                aria-pressed={effectiveMode === 'avgR'}
+                onClick={() => setMetricMode('avgR')}
+                className={cn(
+                  "px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer",
+                  effectiveMode === 'avgR' ? "bg-accent/20 text-accent" : "text-dim hover:text-text"
+                )}
+              >
+                Avg R
+              </button>
+            </div>
+          )}
+          <div className="flex items-center gap-3 sm:flex-col sm:items-end sm:gap-1">
+            <div className="flex items-center gap-1.5">
+               <div className="w-1.5 h-1.5 rounded-full bg-green" />
+               <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider">Profit</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+               <div className="w-1.5 h-1.5 rounded-full bg-red" />
+               <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider">Loss</span>
+            </div>
           </div>
         </div>
       </div>
@@ -3578,7 +3892,7 @@ export const TODPerformance = ({ data = [] }) => {
               className="absolute left-0 right-0 border-t border-green/25 z-20 pointer-events-none"
               style={{ bottom: `calc(50% + ${avgPosHeight}%)` }}
             >
-              <span className="absolute right-0 -top-4 text-[8.5px] font-mono tabular-nums text-green/80 bg-surface/90 px-1 rounded font-bold uppercase tracking-tight">Avg + {fmtUSD(avgPos)}</span>
+              <span className="absolute right-0 -top-4 text-[8.5px] font-mono tabular-nums text-green/80 bg-surface/90 px-1 rounded font-bold uppercase tracking-tight">Avg + {fmtMetric(avgPos)}</span>
             </div>
           )}
           {avgNeg > 0 && (
@@ -3586,22 +3900,23 @@ export const TODPerformance = ({ data = [] }) => {
               className="absolute left-0 right-0 border-b border-red/25 z-20 pointer-events-none"
               style={{ top: `calc(50% + ${avgNegHeight}%)` }}
             >
-              <span className="absolute right-0 -bottom-4 text-[8.5px] font-mono tabular-nums text-red/80 bg-surface/90 px-1 rounded font-bold uppercase tracking-tight">Avg - {fmtUSD(avgNeg)}</span>
+              <span className="absolute right-0 -bottom-4 text-[8.5px] font-mono tabular-nums text-red/80 bg-surface/90 px-1 rounded font-bold uppercase tracking-tight">Avg - {fmtMetric(effectiveMode === 'avgR' ? -avgNeg : avgNeg)}</span>
             </div>
           )}
 
           <div className="absolute inset-0 flex items-stretch justify-between gap-0.5">
             {validData.map((h) => {
-              const isPos = h.pnl >= 0;
-              const absPnl = Math.abs(h.pnl);
-              const scaleFactor = Math.sqrt(absPnl) / Math.sqrt(maxPnl);
-              const heightPct = absPnl === 0 ? 0 : Math.max(6, scaleFactor * 50);
+              const val = effectiveMode === 'avgR' ? Number(h.avgR || 0) : h.pnl;
+              const isPos = val >= 0;
+              const absVal = Math.abs(val);
+              const scaleFactor = Math.sqrt(absVal) / Math.sqrt(maxVal);
+              const heightPct = absVal === 0 ? 0 : Math.max(6, scaleFactor * 50);
 
               return (
                 <div key={h.hour} className="flex-1 relative group z-10">
                   <div
                     role="img"
-                    aria-label={`${h.hour}:00, ${isPos ? 'positive' : 'negative'} performance, ${fmtUSD(h.pnl)} PnL, ${Number(h.winRate || 0).toFixed(0)}% win rate`}
+                    aria-label={`${h.hour}:00, ${isPos ? 'positive' : 'negative'} performance, ${fmtMetric(val)}, ${Number(h.winRate || 0).toFixed(0)}% win rate`}
                     className={cn(
                       "absolute left-0 right-0 transition-all duration-300 opacity-60",
                       isPos

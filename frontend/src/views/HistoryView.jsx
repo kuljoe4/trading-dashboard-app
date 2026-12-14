@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { shallow } from 'zustand/shallow'
 import * as Dialog from '@radix-ui/react-dialog'
 import { fmtUSD, pnlColor, pnlClass, safeNum } from '../lib/theme'
-import { getExpectancyStatus, getSharpeStatus, getSortinoStatus, getRrRecommendationStatus, calculatePerformanceMetrics } from '../lib/analytics'
+import { getExpectancyStatus, getSharpeStatus, getSortinoStatus, getRrRecommendationStatus, calculatePerformanceMetrics, extractTradeR, fmtR } from '../lib/analytics'
 import { sessionAPI, presetsAPI } from '../api/client'
 import { useTradingStore, normalizeTrade } from '../store/trading'
 import { useSelectedEngine } from '../hooks/useSelectedEngine'
@@ -35,7 +35,7 @@ import { formatDuration } from '../lib/formatters'
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import { lazyWithRetry } from '../lib/lazy'
 import { motion, AnimatePresence } from 'framer-motion'
-import { History as HistoryIcon, ArrowLeftRight, TrendingUp, TrendingDown, Clock, ShieldCheck, LayoutDashboard, Settings as SettingsIcon, ChevronRight, ChevronDown, ChevronUp, Zap, BarChart3, LineChart, Target, Trash2, Search, XCircle, Info, AlertTriangle, Layers, Eye, EyeOff, Copy, CheckCircle2, X, Loader2, SlidersHorizontal, RotateCcw } from 'lucide-react'
+import { History as HistoryIcon, ArrowLeftRight, TrendingUp, TrendingDown, Clock, Shield, ShieldCheck, LayoutDashboard, Settings as SettingsIcon, ChevronRight, ChevronDown, ChevronUp, Zap, BarChart3, LineChart, Target, Trash2, Search, XCircle, Info, AlertTriangle, Layers, Eye, EyeOff, Copy, CheckCircle2, X, Loader2, SlidersHorizontal, RotateCcw, Activity, Calendar } from 'lucide-react'
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const SlSensitivityPanel = lazyWithRetry(() => import('../components/SlSensitivityPanel').then(m => ({ default: m.SlSensitivityPanel })))
@@ -52,11 +52,12 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
   // BOLT OPTIMIZATION: Loop-fused single-pass useMemo aggregates variant PnLs, active strategy labels,
   // knife trade count, and knife trade accumulated PnL in a single O(N) traversal over trades,
   // eliminating multiple array allocations (.map(), .filter(), Array.from(new Set())) and GC pressure.
-  const { variantPnls, variantFees, variantFunding, variantDurations, activeLabels, knifeCount, knifeAccPnl, winCount, lossCount, totalTrades, winRate, profitFactor, sessionFees, sessionFunding } = useMemo(() => {
+  const { variantPnls, variantFees, variantFunding, variantDurations, variantRStats, activeLabels, knifeCount, knifeAccPnl, winCount, lossCount, totalTrades, winRate, profitFactor, avgR, totalR, rCount, sessionFees, sessionFunding } = useMemo(() => {
     const map = new Map();
     const feesMap = new Map();
     const fundingMap = new Map();
     const durationsMap = new Map();
+    const rStatsMap = new Map();
     const labelsSet = new Set();
     let knifeCount = 0;
     let knifeAccPnl = 0;
@@ -65,6 +66,8 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
     let grossLosses = 0;
     let totalFees = 0;
     let totalFunding = 0;
+    let sumR = 0;
+    let validRCount = 0;
 
     if (trades && trades.length > 0) {
       for (let i = 0; i < trades.length; i++) {
@@ -73,11 +76,24 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
         const pnl = safeNum(t.pnl);
         const fee = safeNum(t.realized_fee || t.commission || 0);
         const funding = safeNum(t.funding_fee || 0);
+        const rVal = extractTradeR(t);
 
         map.set(label, (map.get(label) || 0) + pnl);
         feesMap.set(label, (feesMap.get(label) || 0) + fee);
         fundingMap.set(label, (fundingMap.get(label) || 0) + funding);
         labelsSet.add(label);
+
+        if (rVal !== null) {
+          sumR += rVal;
+          validRCount += 1;
+          let rEntry = rStatsMap.get(label);
+          if (rEntry === undefined) {
+            rEntry = { sumR: 0, count: 0 };
+            rStatsMap.set(label, rEntry);
+          }
+          rEntry.sumR += rVal;
+          rEntry.count += 1;
+        }
 
         let durEntry = durationsMap.get(label);
         if (durEntry === undefined) {
@@ -125,6 +141,7 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
       variantFees: feesMap,
       variantFunding: fundingMap,
       variantDurations: durationsMap,
+      variantRStats: rStatsMap,
       activeLabels: Array.from(labelsSet),
       knifeCount,
       knifeAccPnl,
@@ -133,6 +150,9 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
       totalTrades: total,
       winRate: wr,
       profitFactor: pf,
+      avgR: validRCount > 0 ? sumR / validRCount : 0,
+      totalR: sumR,
+      rCount: validRCount,
       sessionFees: totalFees,
       sessionFunding: totalFunding
     };
@@ -193,17 +213,26 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
 
                 {/* Body Content - Scrollable */}
                 <div className="flex-1 overflow-y-auto flex flex-col gap-4 pr-1 no-scrollbar">
-                  {/* Performance Summary Card (Win Rate & Profit Factor) */}
-                  <div className="bg-background/40 border border-border/40 rounded-xl p-3.5 sm:p-4 grid grid-cols-2 gap-4 font-mono tabular-nums">
-                    <div className="flex flex-col gap-0.5">
+                  {/* Performance Summary Card (Win Rate, Avg R & Profit Factor) */}
+                  <div className="bg-background/40 border border-border/40 rounded-xl p-3.5 sm:p-4 grid grid-cols-3 gap-3 font-mono tabular-nums">
+                    <div className="flex flex-col gap-0.5 min-w-0">
                       <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-wider">Win Rate</span>
-                      <span className="text-xs sm:text-sm font-black text-text">
-                        {winRate.toFixed(1)}% <span className="text-[10px] text-dim/75 font-normal">({winCount}W / {lossCount}L)</span>
+                      <span className="text-xs sm:text-sm font-black text-text truncate">
+                        {winRate.toFixed(1)}% <span className="text-[10px] text-dim/75 font-normal">({winCount}W/{lossCount}L)</span>
                       </span>
                     </div>
-                    <div className="flex flex-col gap-0.5 items-end text-right">
+                    <div className="flex flex-col gap-0.5 items-center text-center min-w-0">
+                      <Tooltip content={rCount > 0 ? `Mean realized R-multiple across ${rCount} trades (Cumulative ${fmtR(totalR)}). Normalizes performance to 1R initial risk for fair comparison.` : 'No R-multiple data recorded for this session.'}>
+                        <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-wider cursor-help">Avg R</span>
+                      </Tooltip>
+                      <span className={cn("text-xs sm:text-sm font-black truncate", rCount === 0 ? "text-dim" : avgR > 0 ? "text-green" : avgR < 0 ? "text-red" : "text-text")}>
+                        {rCount > 0 ? fmtR(avgR) : '---'}
+                        {rCount > 0 && <span className="text-[9.5px] text-dim/75 font-normal ml-1 hidden sm:inline">({fmtR(totalR, 1)})</span>}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-0.5 items-end text-right min-w-0">
                       <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-wider">Profit Factor</span>
-                      <span className={cn("text-xs sm:text-sm font-black", profitFactor >= 1.0 ? "text-green" : "text-amber")}>
+                      <span className={cn("text-xs sm:text-sm font-black truncate", profitFactor >= 1.0 ? "text-green" : "text-amber")}>
                         {profitFactor.toFixed(2)} PF
                       </span>
                     </div>
@@ -300,6 +329,8 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                         const feeVal = variantFees.get(l) || 0;
                         const fundingVal = variantFunding.get(l) || 0;
                         const durStats = variantDurations.get(l);
+                        const rStats = variantRStats.get(l);
+                        const variantAvgR = rStats && rStats.count > 0 ? rStats.sumR / rStats.count : null;
                         const tradeCount = durStats?.tradeCount || 0;
                         const avgDurMs = durStats && durStats.count > 0 ? durStats.totalMs / durStats.count : null;
                         const totalDurMs = durStats && durStats.count > 0 ? durStats.totalMs : null;
@@ -339,9 +370,16 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                                 </Tooltip>
                               </div>
                             </div>
-                            <span className={cn("text-xs font-black font-mono tracking-tight shrink-0", pnlClass(pnlVal))}>
-                              {fmtUSD(pnlVal)}
-                            </span>
+                            <div className="flex flex-col items-end shrink-0 text-right font-mono tabular-nums">
+                              <span className={cn("text-xs font-black tracking-tight", pnlClass(pnlVal))}>
+                                {fmtUSD(pnlVal)}
+                              </span>
+                              {variantAvgR !== null && (
+                                <span className={cn("text-[9.5px] font-semibold", variantAvgR > 0 ? "text-green" : variantAvgR < 0 ? "text-red" : "text-dim")}>
+                                  {fmtR(variantAvgR)} avg · {fmtR(rStats.sumR, 1)}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
@@ -395,29 +433,75 @@ const buildCurve = (trades = []) => {
   const len = safeTrades.length;
   const result = new Array(len);
   let pnl = 0;
+  let cumR = 0;
   for (let i = len - 1; i >= 0; i--) {
     const trade = safeTrades[i];
     pnl += safeNum(trade.pnl);
-    result[len - 1 - i] = { ts: trade.exit_ts || trade.entry_ts || trade.createdAt, pnl };
+    const rVal = extractTradeR(trade);
+    if (rVal !== null) cumR += rVal;
+    result[len - 1 - i] = {
+      ts: trade.exit_ts || trade.entry_ts || trade.createdAt,
+      pnl,
+      cumR: Number(cumR.toFixed(2)),
+      ...(rVal !== null ? { r: Number(rVal.toFixed(2)) } : {}),
+    };
   }
   return result;
 }
 
-// Modern TradeItem Component with outcome vertical strip and interactive hover effects
+const parseTradeTsMs = (val) => {
+  if (val === null || val === undefined || val === '') return 0;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val <= 0) return 0;
+    const ms = val < 1e11 ? val * 1000 : val;
+    return ms >= 946684800000 ? ms : 0; // >= 2000-01-01
+  }
+  const num = Number(val);
+  if (Number.isFinite(num) && num > 0) {
+    const ms = num < 1e11 ? num * 1000 : num;
+    return ms >= 946684800000 ? ms : 0;
+  }
+  const parsed = new Date(val).getTime();
+  return Number.isFinite(parsed) && parsed >= 946684800000 ? parsed : 0;
+};
+
+// Compact, aligned TradeItem card optimized for vertical density on mobile and desktop
 const TradeItem = React.memo(({ trade, session = {}, showStrategy = true, onInspectTrade }) => {
   const pnl = safeNum(trade.pnl)
-  const durationMs = trade.exit_ts_ms !== undefined && trade.entry_ts_ms !== undefined
-    ? trade.exit_ts_ms - trade.entry_ts_ms
-    : (trade.exit_ts && trade.entry_ts ? new Date(trade.exit_ts).getTime() - new Date(trade.entry_ts).getTime() : 0)
-  const durationStr = durationMs ? formatDuration(durationMs) : 'N/A'
+  const entryMs = parseTradeTsMs(trade.entry_ts_ms) || parseTradeTsMs(trade.entry_ts) || parseTradeTsMs(trade.createdAt)
+  const exitMs = parseTradeTsMs(trade.exit_ts_ms) || parseTradeTsMs(trade.exit_ts)
+  const displayTsMs = entryMs || exitMs
+  const durationMs = entryMs > 0 && exitMs >= entryMs ? (exitMs - entryMs) : 0
+  const durationStr = durationMs > 0 ? formatDuration(durationMs) : (exitMs ? '<1m' : '—')
+  const entryTimeLabel = displayTsMs
+    ? new Date(displayTsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : '—'
   const isLong = trade.direction?.toLowerCase() === 'long'
-
-  // Vertical outcome indicator strip style
-  const outcomeClass = pnl > 0
-    ? "bg-green/80 shadow-[0_0_8px_rgba(0,229,160,0.3)]"
-    : pnl < 0
-      ? "bg-red/80 shadow-[0_0_8px_rgba(255,68,102,0.3)]"
-      : "bg-dim/30"
+  const stratName = strategyLabel(trade)
+  const isBaseStrategy = stratName === 'Momentum Strategy' || stratName === (session?.config?.strategy_label || 'Momentum Strategy')
+  const totalFee = safeNum(trade.realized_fee) + safeNum(trade.funding_fee)
+  const qtyNum = Number(trade.qty || 0)
+  const qtyText = qtyNum > 0
+    ? qtyNum.toLocaleString(undefined, { maximumFractionDigits: qtyNum >= 100 ? 1 : qtyNum >= 1 ? 2 : 4 })
+    : '0'
+  const exitReasonText = (() => {
+    const type = trade.exit_signal_type?.replace(/_/g, ' ') || (trade.exit_reason || 'Manual');
+    const reason = trade.exit_signal_reason || '';
+    if (type === 'STOP LOSS' || type === 'SL HIT' || type === 'TRAILING STOP') {
+      if (reason.includes('INITIAL_SL')) return 'Initial SL';
+      if (reason.includes('RR_sequence_milestone_0')) return 'Breakeven';
+      if (reason.includes('RR_sequence_milestone')) {
+        const match = reason.match(/milestone_(\d+)/);
+        return match ? `Ratchet M${match[1]}` : 'Ratchet SL';
+      }
+      if (type === 'TRAILING STOP') return 'Trailing SL';
+      return 'Stop Loss';
+    }
+    if (type === 'EXCHANGE SYNC' || trade.exit_reason === 'EXCHANGE_SYNC' || trade.exit_reason === 'EXCHANGE_SYNC_RECOVERY' || trade.exit_reason === 'AUTO_RECONCILED_EXIT') return 'Exch Sync';
+    if (type === 'EXCHANGE MANUAL' || trade.exit_reason === 'EXCHANGE_SL_OR_MANUAL' || trade.exit_reason === 'EXCHANGE_MANUAL') return 'Exch Manual';
+    if (type === 'MANUAL' && (reason.toLowerCase().includes('exchange') || reason.toLowerCase().includes('external'))) return 'Exch Manual';
+    return type;
+  })();
 
   return (
     <div
@@ -440,159 +524,132 @@ const TradeItem = React.memo(({ trade, session = {}, showStrategy = true, onInsp
         }
       }}
       className={cn(
-        "flex gap-3 sm:gap-4 p-3 sm:p-4 bg-surface border border-border/40 rounded-xl hover:border-accent/30 hover:bg-white/[0.02] transition-colors group/trade shadow-sm relative overflow-hidden",
+        "flex flex-col gap-1.5 px-2.5 py-2 sm:px-3 sm:py-2.5 bg-surface border rounded-xl hover:border-accent/35 hover:bg-white/[0.02] transition-colors group/trade relative overflow-hidden",
+        pnl > 0 ? "border-green/20" : pnl < 0 ? "border-red/20" : "border-border/45",
         onInspectTrade && "cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
       )}
     >
-      {/* Visual left outcome strip */}
-      <div className={cn("w-1 self-stretch rounded-full shrink-0", outcomeClass)} />
-
-      <div className="flex-1 flex flex-col gap-2.5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex flex-col gap-1 min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-bold font-mono tracking-tight shrink-0">{trade.symbol}</span>
-              <span onClick={(e) => e.stopPropagation()}>
-                <CopyButton value={trade.symbol} tooltip="Copy Symbol" className="opacity-0 group-hover/trade:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 -ml-1 scale-75" />
-              </span>
-              <span className={cn("text-[8.5px] font-bold font-mono uppercase tracking-wider shrink-0", isLong ? "text-green" : "text-red")}>
-                {trade.direction}
-              </span>
-              {trade.is_knife && (
-                <>
-                  <span className="text-dim/40 text-[8.5px]">·</span>
-                  <span className="text-[8.5px] text-amber font-mono font-bold uppercase tracking-wider flex items-center gap-0.5 shrink-0 leading-none">
-                    🔪 KNIFE
-                  </span>
-                </>
-              )}
-              {trade.is_martingale && (
-                <>
-                  <span className="text-dim/40 text-[8.5px]">·</span>
-                  <span className="text-[8.5px] text-purple font-mono font-bold uppercase tracking-wider flex items-center gap-0.5 shrink-0 leading-none" title={`Martingale active: Step ${trade.martingale_step || 1}`}>
-                    🎲 MARTINGALE ({trade.martingale_multiplier}x)
-                  </span>
-                </>
-              )}
-              {trade.martingale_threshold_reset && (
-                <>
-                  <span className="text-dim/40 text-[8.5px]">·</span>
-                  <span className="text-[8.5px] text-red font-mono font-bold uppercase tracking-wider flex items-center gap-0.5 shrink-0 leading-none" title="Martingale limit reached, sequence reset or capped">
-                    ⚠️ MARTINGALE CAPPED
-                  </span>
-                </>
-              )}
-              {showStrategy && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-dim/40 text-[8.5px]">·</span>
-                  <a href={`#/history?session=${trade.sessionId || session?.id}`} onClick={(e) => e.stopPropagation()} className="text-[8.5px] font-bold font-mono text-dim hover:text-accent transition-colors uppercase truncate max-w-[120px]">
-                    {strategyLabel(trade)}
-                  </a>
-                  {(strategyLabel(trade) === 'Momentum Strategy' || strategyLabel(trade) === (session?.config?.strategy_label || 'Momentum Strategy')) ? (
-                    <span className="text-[7.5px] font-mono text-dim/60 uppercase shrink-0">
-                      (Base)
-                    </span>
-                  ) : (
-                    <span className="text-[7.5px] font-mono text-accent/80 uppercase shrink-0">
-                      (Variant)
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center gap-2 text-dim font-mono tabular-nums">
-              <span className="text-[10px] font-bold tracking-tight">{new Date(trade.entry_ts || trade.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-              <span className="text-[10px] opacity-25">|</span>
-              <Tooltip content={
-                <div className="flex flex-col gap-1 text-[10px]">
-                  <div>Entry: {new Date(trade.entry_ts || trade.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</div>
-                  <div>Exit: {trade.exit_ts ? new Date(trade.exit_ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Open'}</div>
-                </div>
-              }>
-                <span className="text-[10px] font-bold flex items-center gap-1 cursor-help">
-                  <Clock size={10} /> {durationStr}
-                </span>
-              </Tooltip>
-            </div>
-          </div>
-
-          <div className="flex flex-col items-end shrink-0 font-mono tabular-nums">
-            <div className="flex items-center gap-1.5 whitespace-nowrap">
-              <span className={cn("text-base font-black tracking-tighter", pnlClass(pnl))}>
-                {fmtUSD(pnl)}
-              </span>
-            </div>
-            {(trade.realized_fee > 0 || trade.funding_fee !== 0) && (
-              <Tooltip content={
-                <div className="flex flex-col gap-1 text-[10px]">
-                   <div className="flex justify-between gap-4"><span>Commission:</span> <span className="text-red/70">{fmtUSD(-(trade.realized_fee || 0))}</span></div>
-                   <div className="flex justify-between gap-4"><span>Funding:</span> <span className={trade.funding_fee > 0 ? 'text-red/70' : 'text-green/70'}>{fmtUSD(-(trade.funding_fee || 0))}</span></div>
-                </div>
-              }>
-                <span className="text-[9.5px] text-dim/60 font-bold cursor-help border-b border-dotted border-dim/20 mt-0.5">
-                  {fmtUSD(-(safeNum(trade.realized_fee) + safeNum(trade.funding_fee)))}
-                </span>
-              </Tooltip>
-            )}
-          </div>
+      {/* Row 1: Symbol + Direction + Flags | Net P&L + Fees */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <span className="text-[13px] font-bold font-mono tracking-tight text-text shrink-0">{trade.symbol}</span>
+          <span className={cn("text-[10px] font-bold font-mono uppercase tracking-wider shrink-0", isLong ? "text-green" : "text-red")}>
+            {trade.direction}
+          </span>
+          {trade.is_knife && (
+            <span className="text-[9.5px] text-amber font-mono font-bold uppercase shrink-0" title="Knife catch">
+              · Knife
+            </span>
+          )}
+          {trade.is_martingale && (
+            <span className="text-[9.5px] text-purple font-mono font-bold uppercase shrink-0" title={`Martingale active: Step ${trade.martingale_step || 1}`}>
+              · {trade.martingale_multiplier}x
+            </span>
+          )}
+          {trade.martingale_threshold_reset && (
+            <span className="text-[9.5px] text-red font-mono font-bold uppercase shrink-0" title="Martingale limit reached, sequence reset or capped">
+              · Cap
+            </span>
+          )}
+          <span onClick={(e) => e.stopPropagation()} className="hidden sm:inline-flex">
+            <CopyButton value={trade.symbol} tooltip="Copy Symbol" className="opacity-0 group-hover/trade:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 scale-75" />
+          </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-y-2.5 gap-x-3 pt-2.5 border-t border-border/15 font-mono tabular-nums">
-          <div className="flex flex-col items-start min-w-0 col-span-2 sm:col-span-2 lg:col-span-1">
-            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Execution</span>
-            <span className="text-[11px] font-bold text-text/85 truncate w-full">{price(trade.entry_price)} → {price(trade.exit_price)}</span>
-          </div>
-          <div className="flex flex-col items-start min-w-0">
-            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Quantity</span>
-            <span className="text-[11px] font-bold text-text/85 truncate w-full">{Number(trade.qty || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
-          </div>
-          <div className="flex flex-col items-start min-w-0">
-            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Peak</span>
-            <span className="text-[11px] font-bold text-accent truncate w-full">+{Number(trade.max_rr_achieved || 0).toFixed(2)}R</span>
-          </div>
-          <div className="flex flex-col items-start min-w-0">
-            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Exit RR</span>
-            <span className={cn("text-[11px] font-bold truncate w-full", pnlClass(trade.exit_rr))}>
-              {trade.exit_rr !== undefined && trade.exit_rr !== null ? `${trade.exit_rr >= 0 ? '+' : ''}${Number(trade.exit_rr).toFixed(2)}R` : '0.00R'}
-            </span>
-          </div>
-          <div className="flex flex-col items-start min-w-0">
-            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Min RR (MAE)</span>
-            <span className={cn("text-[11px] font-bold truncate w-full", (trade.min_rr_achieved || 0) < 0 ? "text-red" : "text-dim")}>
-              {trade.min_rr_achieved !== undefined && trade.min_rr_achieved !== null ? `${Number(trade.min_rr_achieved).toFixed(2)}R` : '0.00R'}
-            </span>
-          </div>
-          <div className="flex flex-col items-start min-w-0">
-            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Context</span>
-            <span className={cn("text-[11px] font-bold truncate w-full", pnlClass(trade.entry_daily_change_pct))}>
-              {(trade.entry_daily_change_pct || 0) > 0 ? '▲' : (trade.entry_daily_change_pct || 0) < 0 ? '▼' : ''} {Number(Math.abs(trade.entry_daily_change_pct || 0)).toFixed(2)}%
-            </span>
-          </div>
-          <div className="flex flex-col items-start min-w-0 col-span-2 sm:col-span-2 lg:col-span-1">
-            <span className="text-[9px] font-sans text-dim font-bold uppercase tracking-wider mb-0.5">Exit Reason</span>
-            <Tooltip content={trade.exit_signal_reason || 'No detailed reason provided'}>
-              <span className="text-[10px] font-sans font-bold text-text/80 uppercase truncate w-full leading-tight cursor-help border-b border-dotted border-dim/25">
-                {(() => {
-                  const type = trade.exit_signal_type?.replace(/_/g, ' ') || (trade.exit_reason || 'Manual');
-                  const reason = trade.exit_signal_reason || '';
-                  if (type === 'STOP LOSS' || type === 'SL HIT' || type === 'TRAILING STOP') {
-                    if (reason.includes('INITIAL_SL')) return 'Initial SL';
-                    if (reason.includes('RR_sequence_milestone_0')) return 'Breakeven';
-                    if (reason.includes('RR_sequence_milestone')) {
-                      const match = reason.match(/milestone_(\d+)/);
-                      return match ? `Ratchet M${match[1]}` : 'Ratchet SL';
-                    }
-                    if (type === 'TRAILING STOP') return 'Trailing Stop';
-                    return 'Stop Loss';
-                  }
-                  if (type === 'EXCHANGE SYNC' || trade.exit_reason === 'EXCHANGE_SYNC' || trade.exit_reason === 'EXCHANGE_SYNC_RECOVERY' || trade.exit_reason === 'AUTO_RECONCILED_EXIT') return 'Exchange Sync';
-                  if (type === 'EXCHANGE MANUAL' || trade.exit_reason === 'EXCHANGE_SL_OR_MANUAL' || trade.exit_reason === 'EXCHANGE_MANUAL') return 'Exchange Manual';
-                  if (type === 'MANUAL' && (reason.toLowerCase().includes('exchange') || reason.toLowerCase().includes('external'))) return 'Exchange Manual';
-                  return type;
-                })()}
+        <div className="flex items-baseline gap-1.5 shrink-0 font-mono tabular-nums">
+          {(trade.realized_fee > 0 || trade.funding_fee !== 0) && (
+            <Tooltip content={
+              <div className="flex flex-col gap-1 text-[10px]">
+                 <div className="flex justify-between gap-4"><span>Commission:</span> <span className="text-red/70">{fmtUSD(-(trade.realized_fee || 0))}</span></div>
+                 <div className="flex justify-between gap-4"><span>Funding:</span> <span className={trade.funding_fee > 0 ? 'text-red/70' : 'text-green/70'}>{fmtUSD(-(trade.funding_fee || 0))}</span></div>
+              </div>
+            }>
+              <span className="text-[9.5px] text-dim/70 cursor-help border-b border-dotted border-dim/25">
+                {fmtUSD(-totalFee)}
               </span>
             </Tooltip>
-          </div>
+          )}
+          <span className={cn("text-sm sm:text-[15px] font-bold tracking-tight", pnlClass(pnl))}>
+            {pnl > 0 ? `+${fmtUSD(pnl)}` : fmtUSD(pnl)}
+          </span>
+        </div>
+      </div>
+
+      {/* Row 2: Strategy · Entry Time · Duration | Exit Reason */}
+      <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums text-dim min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 truncate">
+          {showStrategy && (
+            <>
+              <a
+                href={`#/history?session=${trade.sessionId || session?.id}`}
+                onClick={(e) => e.stopPropagation()}
+                className="font-sans font-medium text-dim hover:text-accent transition-colors truncate max-w-[130px] sm:max-w-[160px]"
+              >
+                {stratName}
+              </a>
+              <span className={cn("text-[9.5px] shrink-0", isBaseStrategy ? "text-dim/60" : "text-accent/80")}>
+                {isBaseStrategy ? 'Base' : 'Var'}
+              </span>
+              <span aria-hidden="true" className="opacity-35 shrink-0">·</span>
+            </>
+          )}
+          <span className="shrink-0">{entryTimeLabel}</span>
+          <span aria-hidden="true" className="opacity-35 shrink-0">·</span>
+          <Tooltip content={
+            <div className="flex flex-col gap-1 text-[10px]">
+              <div>Entry: {entryMs ? new Date(entryMs).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Unknown'}</div>
+              <div>Exit: {exitMs ? new Date(exitMs).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Open'}</div>
+            </div>
+          }>
+            <span className="inline-flex items-center gap-0.5 cursor-help shrink-0">
+              <Clock size={9.5} className="shrink-0 opacity-75" />
+              {durationStr}
+            </span>
+          </Tooltip>
+        </div>
+
+        <Tooltip content={trade.exit_signal_reason || 'No detailed reason provided'}>
+          <span className="text-[10px] font-sans font-semibold text-text/80 uppercase truncate max-w-[100px] sm:max-w-[130px] shrink-0 cursor-help border-b border-dotted border-dim/25">
+            {exitReasonText}
+          </span>
+        </Tooltip>
+      </div>
+
+      {/* Row 3: Execution Entry -> Exit + Qty (compact single line) */}
+      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/15 text-[11px] font-mono tabular-nums min-w-0">
+        <span className="font-semibold text-text/90 truncate min-w-0">
+          {price(trade.entry_price)} <span className="text-dim/60">→</span> {price(trade.exit_price)}
+        </span>
+        <span className="text-[10px] text-dim shrink-0">
+          Qty <strong className="text-text/85 font-semibold">{qtyText}</strong>
+        </span>
+      </div>
+
+      {/* Row 4: 4-Column Aligned R-Multiple & Context Strip */}
+      <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-border/10 font-mono tabular-nums">
+        <div className="flex flex-col min-w-0">
+          <span className="text-[8.5px] font-sans text-dim uppercase tracking-wider leading-tight">Exit RR</span>
+          <span className={cn("text-[11px] font-semibold truncate", pnlClass(trade.exit_rr))}>
+            {trade.exit_rr !== undefined && trade.exit_rr !== null ? `${trade.exit_rr >= 0 ? '+' : ''}${Number(trade.exit_rr).toFixed(2)}R` : '0.00R'}
+          </span>
+        </div>
+        <div className="flex flex-col min-w-0">
+          <span className="text-[8.5px] font-sans text-dim uppercase tracking-wider leading-tight">Peak</span>
+          <span className="text-[11px] font-semibold text-accent truncate">
+            +{Number(trade.max_rr_achieved || 0).toFixed(2)}R
+          </span>
+        </div>
+        <div className="flex flex-col min-w-0">
+          <span className="text-[8.5px] font-sans text-dim uppercase tracking-wider leading-tight">MAE</span>
+          <span className={cn("text-[11px] font-semibold truncate", (trade.min_rr_achieved || 0) < 0 ? "text-red" : "text-dim")}>
+            {trade.min_rr_achieved !== undefined && trade.min_rr_achieved !== null ? `${Number(trade.min_rr_achieved).toFixed(2)}R` : '0.00R'}
+          </span>
+        </div>
+        <div className="flex flex-col items-end min-w-0 text-right">
+          <span className="text-[8.5px] font-sans text-dim uppercase tracking-wider leading-tight">24h</span>
+          <span className={cn("text-[11px] font-semibold truncate", pnlClass(trade.entry_daily_change_pct))}>
+            {(trade.entry_daily_change_pct || 0) > 0 ? '+' : (trade.entry_daily_change_pct || 0) < 0 ? '-' : ''}{Number(Math.abs(trade.entry_daily_change_pct || 0)).toFixed(2)}%
+          </span>
         </div>
       </div>
     </div>
@@ -1293,7 +1350,7 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
 RrWinRateCalculator.displayName = 'RrWinRateCalculator';
 
 // Premium Glassmorphic SessionGroup with Controlled Toggle, glows, and stacked win/loss distribution sparkline
-const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspectTrade, onInspectSlSensitivity }) => {
+const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspectTrade, onInspectSlSensitivity, isCurrent = false }) => {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [showAllTrades, setShowAllTrades] = useState(false);
   const [sessionStrategyFilter, setSessionStrategyFilter] = useState('ALL');
@@ -1301,6 +1358,10 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
   const [sessionFilterTab, setSessionFilterTab] = usePersistedFilter('history_session_filter_tab', 'strategy', ['strategy', 'symbol', 'combo']); // 'strategy' | 'symbol' | 'combo'
   const [sessionFilterQuery, setSessionFilterQuery] = useState('');
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
+  const [showSessionFilters, setShowSessionFilters] = useState(false);
+  const [showSessionEquity, setShowSessionEquity] = useState(false);
+  const [showSessionExtremes, setShowSessionExtremes] = useState(false);
+  const [showSessionRrCalc, setShowSessionRrCalc] = useState(false);
 
   const handleToggleClick = React.useCallback((e) => {
     if (shouldIgnoreTapClick(e)) {
@@ -1472,6 +1533,12 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
       let grossLoss = 0;
       let totalSessionFees = 0;
       let totalSessionFunding = 0;
+      let sumR = 0;
+      let rCount = 0;
+      let sumWinR = 0;
+      let winRCount = 0;
+      let sumLossR = 0;
+      let lossRCount = 0;
 
       for (let i = 0; i < filteredTrades.length; i++) {
         const t = filteredTrades[i];
@@ -1482,6 +1549,13 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
           grossProfit += p;
         } else if (p < 0) {
           grossLoss += Math.abs(p);
+        }
+        const rVal = extractTradeR(t);
+        if (rVal !== null) {
+          sumR += rVal;
+          rCount++;
+          if (rVal > 0) { sumWinR += rVal; winRCount++; }
+          else if (rVal < 0) { sumLossR += Math.abs(rVal); lossRCount++; }
         }
         totalSessionFees += safeNum(t.realized_fee || t.commission || 0);
         totalSessionFunding += safeNum(t.funding_fee || 0);
@@ -1503,6 +1577,11 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
         winLossRatioStr,
         pnlPct,
         totalPnl: totalPnlSum,
+        avgR: rCount > 0 ? sumR / rCount : 0,
+        totalR: sumR,
+        avgWinR: winRCount > 0 ? sumWinR / winRCount : 0,
+        avgLossR: lossRCount > 0 ? sumLossR / lossRCount : 0,
+        rCount,
         avgDuration: 0,
         totalSessionFees,
         totalSessionFunding,
@@ -1540,7 +1619,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
     };
   }, [filteredTrades, session.balance, session.totalPnl, expanded]);
 
-  const { wins, winRate, winLossRatioStr, totalPnl: pnl, avgDuration = 0, totalSessionFees, totalSessionFunding, curve } = metrics;
+  const { wins, winRate, winLossRatioStr, totalPnl: pnl, avgR = 0, totalR = 0, avgWinR = 0, avgLossR = 0, rCount = 0, avgDuration = 0, totalSessionFees, totalSessionFunding, curve } = metrics;
   const label = strategyLabel(session);
 
   // BOLT OPTIMIZATION: Loop-fused single-pass set population (no intermediate .map() array allocations)
@@ -1578,29 +1657,41 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
   const envLabel = session.paperMode ? 'PAPER' : (session.config?.trading_mode || 'LIVE').toUpperCase();
 
   return (
-    <div id={`session-${session.id}`} className="bg-surface border border-border/60 rounded-2xl overflow-hidden mb-3 lg:mb-3.5 transition-colors hover:border-accent/30 scroll-mt-8">
+    <div
+      id={`session-${session.id}`}
+      data-testid={isCurrent ? 'history-current-session-card' : undefined}
+      className={cn(
+        "bg-surface border rounded-2xl overflow-hidden mb-2.5 transition-colors hover:border-accent/35 scroll-mt-8",
+        isCurrent ? "border-accent/45" : "border-border/60"
+      )}
+    >
       <div
         onClick={handleToggleClick}
         onKeyDown={handleKeyDown}
         role="button"
         tabIndex={0}
         aria-expanded={expanded}
-        className="p-3.5 sm:p-5 flex flex-col gap-3.5 cursor-pointer select-none group focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset focus-visible:outline-none"
+        className="p-2.5 sm:p-3.5 flex flex-col gap-2 cursor-pointer select-none group focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset focus-visible:outline-none"
       >
         {/* Top Row: Chevron + Strategy Info + Info Trigger + Net P&L */}
-        <div className="flex items-start sm:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+        <div className="flex items-start sm:items-center justify-between gap-2">
+          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
             <div className={cn(
-              "w-9 h-9 rounded-xl flex items-center justify-center border shrink-0 transition-colors",
+              "w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl flex items-center justify-center border shrink-0 transition-colors",
               expanded ? "bg-accent/10 border-accent/30" : "bg-background/50 border-border/60 group-hover:border-accent/30"
             )}>
-              {expanded ? <ChevronUp size={16} className="text-accent" /> : <ChevronDown size={16} className="text-dim" />}
+              {expanded ? <ChevronUp size={14} className="text-accent" /> : <ChevronDown size={14} className="text-dim" />}
             </div>
-            <div className="flex flex-col gap-1 min-w-0 flex-1">
+            <div className="flex flex-col gap-0.5 min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <a href={`#/history?session=${session.id}`} onClick={(e) => e.stopPropagation()} className="text-sm sm:text-base font-bold tracking-tight text-text hover:text-accent transition-colors truncate">
+                <a href={`#/history?session=${session.id}`} onClick={(e) => e.stopPropagation()} className="text-[13.5px] sm:text-[15px] font-bold tracking-tight text-text hover:text-accent transition-colors truncate">
                   {label}
                 </a>
+                {isCurrent && (
+                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-green shrink-0">
+                    Active
+                  </span>
+                )}
                 <Tooltip content="View Session Technical Details">
                   <button
                     type="button"
@@ -1608,10 +1699,10 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                       e.stopPropagation();
                       setDetailsOpen(true);
                     }}
-                    className="min-w-[32px] min-h-[32px] -my-1 flex items-center justify-center hover:bg-white/5 text-dim hover:text-accent rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer shrink-0"
+                    className="min-w-[26px] min-h-[26px] -my-1 flex items-center justify-center hover:bg-white/5 text-dim hover:text-accent rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer shrink-0"
                     aria-label="View technical details"
                   >
-                    <Info size={13.5} />
+                    <Info size={13} />
                   </button>
                 </Tooltip>
               </div>
@@ -1621,6 +1712,8 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                 <span>{new Date(session.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                 <span aria-hidden="true" className="opacity-40">·</span>
                 <span className="text-text/80 font-medium">{duration}</span>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="inline-flex items-center gap-0.5 text-text/80"><Zap size={9.5} className="text-accent shrink-0" />{session.config?.scan_interval || '5m'}</span>
                 <span aria-hidden="true" className="opacity-40">·</span>
                 <span>{envLabel}</span>
                 {variantsCount > 0 && (
@@ -1634,8 +1727,8 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
           </div>
 
           <div className="flex flex-col items-end shrink-0 text-right tabular-nums">
-            <span className="text-[10px] text-dim font-medium uppercase tracking-wider leading-none mb-1">Net P&L</span>
-            <span className={cn("text-base sm:text-lg font-bold font-mono tracking-tight leading-none", pnlClass(pnl))}>
+            <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-none mb-0.5">Net P&L</span>
+            <span className={cn("text-sm sm:text-base font-bold font-mono tracking-tight leading-none", pnlClass(pnl))}>
               {pnl > 0 ? `+${fmtUSD(pnl)}` : fmtUSD(pnl)}
             </span>
           </div>
@@ -1648,27 +1741,29 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
           trades={trades}
         />
 
-        {/* Balanced 4-Column Metric Row (2x2 Mobile -> 4x1 Desktop) + Win/Loss Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-border/15 tabular-nums">
+        {/* Compact 4-Column Metric Row (tight 2x2 mobile -> 4x1 desktop) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5 pt-1.5 border-t border-border/15 tabular-nums">
           <div className="flex flex-col min-w-0">
-            <span className="text-[10px] text-dim font-medium uppercase tracking-wider mb-0.5">Win Rate</span>
+            <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight">Win Rate</span>
             <span className="text-xs font-semibold font-mono text-text truncate">
-              {winRate}% <span className="text-[10.5px] text-dim font-normal">({wins}/{filteredTrades.length})</span>
+              {winRate}% <span className="text-[10px] text-dim font-normal">({wins}/{filteredTrades.length})</span>
+            </span>
+          </div>
+          <div className="flex flex-col items-end sm:items-start text-right sm:text-left min-w-0">
+            <Tooltip content={rCount > 0 ? `Mean realized R across ${rCount} trades (Cumulative ${fmtR(totalR)} · Avg Win ${fmtR(avgWinR)} / Avg Loss -${avgLossR.toFixed(2)}R). Normalized to 1R initial risk for fair session comparison.` : 'No R-multiple data recorded for this session.'}>
+              <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight cursor-help">Avg R</span>
+            </Tooltip>
+            <span className={cn("text-xs font-semibold font-mono truncate", rCount === 0 ? "text-dim" : avgR > 0 ? "text-green" : avgR < 0 ? "text-red" : "text-text")}>
+              {rCount > 0 ? fmtR(avgR) : '---'}
+              {rCount > 0 && <span className="text-[10px] text-dim font-normal ml-1">({fmtR(totalR, 1)})</span>}
             </span>
           </div>
           <div className="flex flex-col min-w-0">
-            <span className="text-[10px] text-dim font-medium uppercase tracking-wider mb-0.5">W/L Ratio</span>
+            <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight">W/L Ratio</span>
             <span className="text-xs font-semibold font-mono text-accent truncate">{winLossRatioStr}</span>
           </div>
-          <div className="flex flex-col min-w-0">
-            <span className="text-[10px] text-dim font-medium uppercase tracking-wider mb-0.5">Interval</span>
-            <span className="text-xs font-semibold font-mono text-text flex items-center gap-1 truncate">
-              <Zap size={10} className="text-accent shrink-0" />
-              {session.config?.scan_interval || '5m'}
-            </span>
-          </div>
-          <div className="flex flex-col min-w-0">
-            <span className="text-[10px] text-dim font-medium uppercase tracking-wider mb-0.5">Fees / Funding</span>
+          <div className="flex flex-col items-end sm:items-start text-right sm:text-left min-w-0">
+            <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight">Fees / Funding</span>
             <span className="text-[11px] font-semibold font-mono text-red/85 truncate">
               {fmtUSD(-totalSessionFees)} / {fmtUSD(-totalSessionFunding)}
             </span>
@@ -1707,12 +1802,130 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
 
       <SmoothCollapse
         isOpen={expanded}
-        duration={0.26}
+        duration={0.24}
         className="border-t border-border/10"
       >
-            <div className="p-4 flex flex-col gap-4 bg-background/20">
-              {/* Mobile-First Session Trade Filter Panel (Strategy, Symbol, & Pairs) */}
-              {(availableSessionStrategies.length > 1 || availableSessionSymbols.length > 1 || availableSessionCombos.length > 1) && (() => {
+            <div className="p-2.5 sm:p-3.5 flex flex-col gap-2.5 bg-background/20">
+              {/* Single-Row Aligned On-Demand Session Tools Bar (Horizontal scroll on narrow mobile, single row on desktop) */}
+              {(() => {
+                const hasFilterOptions = availableSessionStrategies.length > 1 || availableSessionSymbols.length > 1 || availableSessionCombos.length > 1;
+                const hasSessionFilter = sessionStrategyFilter !== 'ALL' || sessionSymbolFilter !== 'ALL';
+                const hasExtremes = sessionTopWins.length > 0 || sessionTopLosses.length > 0;
+                const hasEquity = curve.length >= 2;
+                const hasTrades = filteredTrades && filteredTrades.length > 0;
+                if (!hasFilterOptions && !hasExtremes && !hasEquity && !hasTrades) return null;
+                return (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0 sm:flex-wrap -mx-0.5 px-0.5">
+                    {hasFilterOptions && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSessionFilters(v => !v)}
+                        aria-expanded={showSessionFilters}
+                        className={cn(
+                          "h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
+                          showSessionFilters || hasSessionFilter
+                            ? "bg-accent/15 border-accent/40 text-accent"
+                            : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
+                        )}
+                      >
+                        <Layers size={11} className="shrink-0" />
+                        <span>Filter</span>
+                        {hasSessionFilter && <span className="font-mono text-[10px] tabular-nums">({filteredTrades.length}/{trades.length})</span>}
+                        {showSessionFilters ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                      </button>
+                    )}
+                    {hasEquity && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSessionEquity(v => !v)}
+                        aria-expanded={showSessionEquity}
+                        className={cn(
+                          "h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
+                          showSessionEquity
+                            ? "bg-accent/15 border-accent/40 text-accent"
+                            : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
+                        )}
+                      >
+                        <Activity size={11} className="shrink-0" />
+                        <span>Equity</span>
+                        {showSessionEquity ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                      </button>
+                    )}
+                    {hasExtremes && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSessionExtremes(v => !v)}
+                        aria-expanded={showSessionExtremes}
+                        className={cn(
+                          "h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
+                          showSessionExtremes
+                            ? "bg-accent/15 border-accent/40 text-accent"
+                            : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
+                        )}
+                      >
+                        <TrendingUp size={11} className="shrink-0" />
+                        <span className="sm:hidden">Top W/L</span>
+                        <span className="hidden sm:inline">Top Wins/Losses</span>
+                        {showSessionExtremes ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                      </button>
+                    )}
+                    {hasTrades && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSessionRrCalc(v => !v)}
+                        aria-expanded={showSessionRrCalc}
+                        className={cn(
+                          "h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
+                          showSessionRrCalc
+                            ? "bg-accent/15 border-accent/40 text-accent"
+                            : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
+                        )}
+                      >
+                        <Target size={11} className="shrink-0" />
+                        <span>R:R</span>
+                        {showSessionRrCalc ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                      </button>
+                    )}
+                    {onInspectSlSensitivity && trades.length > 0 && (
+                      <Tooltip content={
+                        sessionStrategyFilter !== 'ALL'
+                          ? `Analyze SL Sensitivity & Duration vs. Profit Factor for this session (${sessionStrategyFilter})`
+                          : 'Analyze SL Sensitivity & Duration vs. Profit Factor for this session'
+                      }>
+                        <button
+                          type="button"
+                          onClick={() => onInspectSlSensitivity(session.id, sessionStrategyFilter)}
+                          className="h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold text-dim hover:text-accent hover:border-accent/35 bg-surface/60 border border-border/50 transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 sm:ml-auto"
+                          aria-label="Inspect SL sensitivity and duration for this session"
+                        >
+                          <SlidersHorizontal size={11} className="shrink-0" />
+                          <span className="sm:hidden">SL &amp; Dur</span>
+                          <span className="hidden sm:inline">SL &amp; Duration</span>
+                        </button>
+                      </Tooltip>
+                    )}
+                    {hasSessionFilter && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSessionStrategyFilter('ALL');
+                          setSessionSymbolFilter('ALL');
+                          setSessionFilterQuery('');
+                          setSessionSearchOpen(false);
+                        }}
+                        className="h-8 sm:h-7 px-2 rounded-lg text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        aria-label="Reset session filters"
+                      >
+                        <RotateCcw size={11} className="shrink-0" />
+                        <span>Reset</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Collapsible Session Trade Filter Drawer */}
+              {showSessionFilters && (availableSessionStrategies.length > 1 || availableSessionSymbols.length > 1 || availableSessionCombos.length > 1) && (() => {
                 const hasSessionFilter = sessionStrategyFilter !== 'ALL' || sessionSymbolFilter !== 'ALL';
                 const q = sessionFilterQuery.trim().toLowerCase();
                 const activeTabItemsCount = sessionFilterTab === 'strategy'
@@ -1731,75 +1944,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                   : availableSessionCombos;
 
                 return (
-                  <div className="bg-surface/50 border border-border/50 rounded-xl p-3 sm:p-4 flex flex-col gap-3">
-                    {/* Header Row: Title + Quick All/Reset Action */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Layers size={14} className="text-accent shrink-0" />
-                        <span className="text-xs font-semibold text-text truncate">Filter Session Trades</span>
-                        <span className="text-[11px] font-mono text-dim tabular-nums shrink-0">
-                          {filteredTrades.length}/{trades.length}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-end shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSessionStrategyFilter('ALL');
-                            setSessionSymbolFilter('ALL');
-                            setSessionFilterQuery('');
-                          }}
-                          aria-pressed={!hasSessionFilter}
-                          aria-label="Show all session trades without filter"
-                          className={cn(
-                            "flex-1 sm:flex-none min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none text-center",
-                            !hasSessionFilter
-                              ? "bg-accent/15 border-accent/45 text-accent"
-                              : "bg-background/60 border-border/60 text-dim hover:text-text hover:border-accent/40"
-                          )}
-                        >
-                          All ({trades.length})
-                        </button>
-                        {onInspectSlSensitivity && trades.length > 0 && (
-                          <Tooltip content={
-                            sessionStrategyFilter !== 'ALL'
-                              ? `Analyze SL Sensitivity & Duration vs. Profit Factor for this session (${sessionStrategyFilter})`
-                              : 'Analyze SL Sensitivity & Duration vs. Profit Factor for this session'
-                          }>
-                            <button
-                              type="button"
-                              onClick={() => onInspectSlSensitivity(session.id, sessionStrategyFilter)}
-                              className="flex-1 sm:flex-none min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-accent hover:bg-accent/10 border border-accent/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none inline-flex items-center justify-center gap-1"
-                              aria-label="Inspect SL sensitivity and duration for this session"
-                            >
-                              <SlidersHorizontal size={12} />
-                              <span>SL &amp; Duration</span>
-                            </button>
-                          </Tooltip>
-                        )}
-                        {hasSessionFilter && (
-                          <Tooltip content="Reset session filters">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSessionStrategyFilter('ALL');
-                                setSessionSymbolFilter('ALL');
-                                setSessionFilterQuery('');
-                                setSessionSearchOpen(false);
-                              }}
-                              className="min-h-[36px] min-w-[36px] sm:min-h-[30px] sm:min-w-0 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold text-red hover:bg-red/10 border border-red/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none inline-flex items-center justify-center gap-1"
-                              aria-label="Reset session filters"
-                            >
-                              <RotateCcw size={12} />
-                              <span className="hidden sm:inline">Reset</span>
-                            </button>
-                          </Tooltip>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Single-Row Mode Switcher (Strategy | Symbol | Pairs) + Inline Expandable Quick Search */}
+                  <div className="bg-surface/50 border border-border/50 rounded-xl p-3 flex flex-col gap-2.5">
                     {sessionSearchOpen && activeTabItemsCount > 5 ? (
                       <InlineSearchBar
                         size="sm"
@@ -1819,7 +1964,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                         doneTestId="session-filter-search-done-btn"
                       />
                     ) : (
-                      <div className="flex items-center gap-1.5 w-full">
+                      <div className="flex items-center gap-1.5 w-full flex-wrap">
                         <div className="flex-1 sm:flex-initial grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-background/70 border border-border/50 min-w-0">
                           <button
                             type="button"
@@ -1831,7 +1976,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                             aria-pressed={sessionFilterTab === 'strategy'}
                             aria-label="Filter session by strategy"
                             className={cn(
-                              "relative overflow-hidden min-h-[34px] sm:min-h-[30px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                              "relative overflow-hidden min-h-[32px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap",
                               sessionFilterTab === 'strategy' ? "text-white" : "text-dim hover:text-text"
                             )}
                           >
@@ -1853,7 +1998,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                             aria-pressed={sessionFilterTab === 'symbol'}
                             aria-label="Filter session by symbol"
                             className={cn(
-                              "relative overflow-hidden min-h-[34px] sm:min-h-[30px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                              "relative overflow-hidden min-h-[32px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap",
                               sessionFilterTab === 'symbol' ? "text-white" : "text-dim hover:text-text"
                             )}
                           >
@@ -1875,7 +2020,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                             aria-pressed={sessionFilterTab === 'combo'}
                             aria-label="Filter session by strategy and symbol together"
                             className={cn(
-                              "relative overflow-hidden min-h-[34px] sm:min-h-[30px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                              "relative overflow-hidden min-h-[32px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap",
                               sessionFilterTab === 'combo' ? "text-white" : "text-dim hover:text-text"
                             )}
                           >
@@ -1906,20 +2051,13 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                       </div>
                     )}
 
-                    {/* Active Filter Summary Line */}
                     {hasSessionFilter && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-accent/8 border border-accent/25 text-[11px] font-mono tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-accent/8 border border-accent/25 text-[11px] font-mono tabular-nums">
                         <div className="flex items-center gap-1.5 flex-wrap min-w-0 text-text">
                           <span className="text-dim">Active:</span>
-                          {sessionStrategyFilter !== 'ALL' && (
-                            <span className="font-semibold text-accent">{sessionStrategyFilter}</span>
-                          )}
-                          {sessionStrategyFilter !== 'ALL' && sessionSymbolFilter !== 'ALL' && (
-                            <span className="text-dim" aria-hidden="true">·</span>
-                          )}
-                          {sessionSymbolFilter !== 'ALL' && (
-                            <span className="font-semibold text-text">{sessionSymbolFilter}</span>
-                          )}
+                          {sessionStrategyFilter !== 'ALL' && <span className="font-semibold text-accent">{sessionStrategyFilter}</span>}
+                          {sessionStrategyFilter !== 'ALL' && sessionSymbolFilter !== 'ALL' && <span className="text-dim" aria-hidden="true">·</span>}
+                          {sessionSymbolFilter !== 'ALL' && <span className="font-semibold text-text">{sessionSymbolFilter}</span>}
                         </div>
                         <span className="text-dim shrink-0">
                           {filteredTrades.length} {filteredTrades.length === 1 ? 'trade' : 'trades'}
@@ -1928,10 +2066,9 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                       </div>
                     )}
 
-                    {/* Mobile-First Selectable Breakdown Cards Grid (zero horizontal clipping) */}
                     <div className={cn(
-                      "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2",
-                      activeTabItemsCount > 9 && "max-h-[256px] overflow-y-auto pr-0.5 touch-pan-y"
+                      "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5",
+                      activeTabItemsCount > 6 && "max-h-[210px] overflow-y-auto pr-0.5 touch-pan-y"
                     )}>
                       {sessionFilterTab === 'strategy' && (
                         filteredStrategyItems.length > 0 ? filteredStrategyItems.map(st => {
@@ -1950,22 +2087,17 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                                 }
                               }}
                               aria-pressed={isSelected}
-                              aria-label={`Filter session trades to strategy ${st.label}`}
-                              title={st.durationCount > 0 ? `Span: ${formatDuration(st.spanMs)} · Avg: ${formatDuration(st.avgDurationMs)} · Total: ${formatDuration(st.totalDurationMs)}` : undefined}
                               className={cn(
-                                "min-h-[46px] px-3 py-2 rounded-xl border text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none min-w-0",
+                                "min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
                                 isSelected
-                                  ? "bg-accent/12 border-accent text-text shadow-xs"
-                                  : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40 hover:bg-background/80"
+                                  ? "bg-accent/12 border-accent text-text"
+                                  : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40"
                               )}
                             >
-                              <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                                <span className={cn("text-xs font-semibold truncate", isSelected && "text-accent")}>
-                                  {st.label}
-                                </span>
-                                <span className="text-[11px] font-mono text-dim tabular-nums truncate">
+                              <div className="min-w-0 flex-1 flex flex-col">
+                                <span className={cn("text-xs font-semibold truncate", isSelected && "text-accent")}>{st.label}</span>
+                                <span className="text-[10.5px] font-mono text-dim tabular-nums truncate">
                                   {st.count} {st.count === 1 ? 'trade' : 'trades'}
-                                  {st.durationCount > 0 ? ` · Avg ${formatDuration(st.avgDurationMs)}` : ''}
                                 </span>
                               </div>
                               <span className={cn("text-xs font-mono font-bold tabular-nums shrink-0", pnlClass(st.pnl))}>
@@ -1974,9 +2106,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                             </button>
                           );
                         }) : (
-                          <div className="col-span-full py-4 text-center text-xs text-dim">
-                            No strategies matching "{sessionFilterQuery}"
-                          </div>
+                          <div className="col-span-full py-3 text-center text-xs text-dim">No strategies matching "{sessionFilterQuery}"</div>
                         )
                       )}
 
@@ -1997,21 +2127,16 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                                 }
                               }}
                               aria-pressed={isSelected}
-                              aria-label={`Filter session trades to symbol ${sym.symbol}`}
                               className={cn(
-                                "min-h-[46px] px-3 py-2 rounded-xl border text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none min-w-0",
+                                "min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
                                 isSelected
-                                  ? "bg-accent/12 border-accent text-text shadow-xs"
-                                  : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40 hover:bg-background/80"
+                                  ? "bg-accent/12 border-accent text-text"
+                                  : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40"
                               )}
                             >
-                              <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                                <span className={cn("text-xs font-mono font-semibold truncate", isSelected && "text-accent")}>
-                                  {sym.symbol}
-                                </span>
-                                <span className="text-[11px] font-mono text-dim tabular-nums truncate">
-                                  {sym.count} {sym.count === 1 ? 'trade' : 'trades'}
-                                </span>
+                              <div className="min-w-0 flex-1 flex flex-col">
+                                <span className={cn("text-xs font-mono font-semibold truncate", isSelected && "text-accent")}>{sym.symbol}</span>
+                                <span className="text-[10.5px] font-mono text-dim tabular-nums truncate">{sym.count} {sym.count === 1 ? 'trade' : 'trades'}</span>
                               </div>
                               <span className={cn("text-xs font-mono font-bold tabular-nums shrink-0", pnlClass(sym.pnl))}>
                                 {sym.pnl > 0 ? `+${fmtUSD(sym.pnl)}` : fmtUSD(sym.pnl)}
@@ -2019,9 +2144,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                             </button>
                           );
                         }) : (
-                          <div className="col-span-full py-4 text-center text-xs text-dim">
-                            No symbols matching "{sessionFilterQuery}"
-                          </div>
+                          <div className="col-span-full py-3 text-center text-xs text-dim">No symbols matching "{sessionFilterQuery}"</div>
                         )
                       )}
 
@@ -2042,21 +2165,16 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                                 }
                               }}
                               aria-pressed={isSelected}
-                              aria-label={`Filter session trades to ${cb.strategy} strategy on ${cb.symbol}`}
                               className={cn(
-                                "min-h-[46px] px-3 py-2 rounded-xl border text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none min-w-0",
+                                "min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 cursor-pointer min-w-0",
                                 isSelected
-                                  ? "bg-accent/12 border-accent text-text shadow-xs"
-                                  : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40 hover:bg-background/80"
+                                  ? "bg-accent/12 border-accent text-text"
+                                  : "bg-background/55 border-border/50 text-text/90 hover:border-accent/40"
                               )}
                             >
-                              <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                                <span className={cn("text-xs font-semibold truncate", isSelected && "text-accent")}>
-                                  {cb.symbol} · {cb.strategy}
-                                </span>
-                                <span className="text-[11px] font-mono text-dim tabular-nums truncate">
-                                  {cb.count} {cb.count === 1 ? 'trade' : 'trades'}
-                                </span>
+                              <div className="min-w-0 flex-1 flex flex-col">
+                                <span className={cn("text-xs font-semibold truncate", isSelected && "text-accent")}>{cb.symbol} · {cb.strategy}</span>
+                                <span className="text-[10.5px] font-mono text-dim tabular-nums truncate">{cb.count} {cb.count === 1 ? 'trade' : 'trades'}</span>
                               </div>
                               <span className={cn("text-xs font-mono font-bold tabular-nums shrink-0", pnlClass(cb.pnl))}>
                                 {cb.pnl > 0 ? `+${fmtUSD(cb.pnl)}` : fmtUSD(cb.pnl)}
@@ -2064,9 +2182,7 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                             </button>
                           );
                         }) : (
-                          <div className="col-span-full py-4 text-center text-xs text-dim">
-                            No pairs matching "{sessionFilterQuery}"
-                          </div>
+                          <div className="col-span-full py-3 text-center text-xs text-dim">No pairs matching "{sessionFilterQuery}"</div>
                         )
                       )}
                     </div>
@@ -2074,95 +2190,73 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                 );
               })()}
 
-              {/* Session Extremes: Top 5 Wins & Top 5 Losses */}
-              {(sessionTopWins.length > 0 || sessionTopLosses.length > 0) && (
-                <div className="bg-surface/40 border border-border/60 rounded-xl p-3.5 sm:p-4 flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2 border-b border-border/10 pb-2">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-text flex items-center gap-1.5">
-                      <TrendingUp size={13} className="text-accent" /> Session Extremes (Top Wins & Losses)
-                    </span>
-                    {(sessionStrategyFilter !== 'ALL' || sessionSymbolFilter !== 'ALL') && (
-                      <span className="text-[8px] font-black px-2 py-0.5 rounded border border-accent/20 bg-accent/5 text-accent uppercase flex items-center gap-1">
-                        {sessionStrategyFilter !== 'ALL' && <span>{sessionStrategyFilter}</span>}
-                        {sessionStrategyFilter !== 'ALL' && sessionSymbolFilter !== 'ALL' && <span>·</span>}
-                        {sessionSymbolFilter !== 'ALL' && <span>{sessionSymbolFilter}</span>}
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {/* Session Top Wins */}
-                    <div className="flex flex-col gap-2">
-                      <div className="text-[9px] font-black uppercase tracking-wider text-green flex items-center justify-between">
+              {/* Collapsible Session Equity Curve */}
+              {showSessionEquity && curve.length >= 2 && (
+                <div className="bg-surface/40 border border-border/30 rounded-xl p-3 sm:p-4 overflow-hidden">
+                  <EquityCurve data={curve} height={160} avgR={avgR} totalR={totalR} rCount={rCount} />
+                </div>
+              )}
+
+              {/* Collapsible Session Extremes: Top 5 Wins & Top 5 Losses */}
+              {showSessionExtremes && (sessionTopWins.length > 0 || sessionTopLosses.length > 0) && (
+                <div className="bg-surface/40 border border-border/50 rounded-xl p-3 flex flex-col gap-2.5">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="text-[9.5px] font-bold uppercase tracking-wider text-green flex items-center justify-between">
                         <span>Top Wins</span>
                         <span>PnL ($)</span>
                       </div>
                       {sessionTopWins.length === 0 ? (
-                        <div className="p-3 bg-background/20 rounded-lg text-center text-[10px] text-dim uppercase">No wins recorded</div>
+                        <div className="p-2.5 bg-background/20 rounded-lg text-center text-[10px] text-dim uppercase">No wins recorded</div>
                       ) : (
                         sessionTopWins.map((t, idx) => (
                           <button
                             key={t.id || `session-win-${idx}`}
                             type="button"
                             onClick={(e) => {
-                              if (shouldIgnoreTapClick(e)) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                return;
-                              }
+                              if (shouldIgnoreTapClick(e)) { e.preventDefault(); e.stopPropagation(); return; }
                               onInspectTrade?.(t);
                             }}
-                            className="w-full min-h-[52px] text-left p-2.5 bg-surface/60 hover:bg-surface/80 border border-green/20 hover:border-green/40 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                            className="w-full min-h-[44px] text-left px-2.5 py-2 bg-surface/60 hover:bg-surface/80 border border-green/20 hover:border-green/40 rounded-lg flex items-center justify-between gap-2 transition-colors cursor-pointer touch-manipulation"
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-5 h-5 rounded-full bg-green/10 text-green text-[9px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
+                              <span className="text-[10px] font-bold font-mono text-green tabular-nums shrink-0">#{idx + 1}</span>
                               <div className="flex flex-col min-w-0">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-xs font-black font-mono text-text truncate">{t.symbol}</span>
-                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-green/25 bg-green/5 text-green uppercase shrink-0">{t.direction}</span>
-                                </div>
+                                <span className="text-xs font-bold font-mono text-text truncate">{t.symbol} · {t.direction}</span>
                                 <span className="text-[10px] text-dim font-mono tabular-nums truncate">{strategyLabel(t)} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R</span>
                               </div>
                             </div>
-                            <span className={cn("text-xs sm:text-sm font-black font-mono tabular-nums shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
+                            <span className={cn("text-xs font-bold font-mono tabular-nums shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
                           </button>
                         ))
                       )}
                     </div>
-
-                    {/* Session Top Losses */}
-                    <div className="flex flex-col gap-2">
-                      <div className="text-[9.5px] font-black uppercase tracking-wider text-red flex items-center justify-between">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="text-[9.5px] font-bold uppercase tracking-wider text-red flex items-center justify-between">
                         <span>Top Losses</span>
                         <span>PnL ($)</span>
                       </div>
                       {sessionTopLosses.length === 0 ? (
-                        <div className="p-3 bg-background/20 rounded-lg text-center text-[10px] text-dim uppercase">No losses recorded</div>
+                        <div className="p-2.5 bg-background/20 rounded-lg text-center text-[10px] text-dim uppercase">No losses recorded</div>
                       ) : (
                         sessionTopLosses.map((t, idx) => (
                           <button
                             key={t.id || `session-loss-${idx}`}
                             type="button"
                             onClick={(e) => {
-                              if (shouldIgnoreTapClick(e)) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                return;
-                              }
+                              if (shouldIgnoreTapClick(e)) { e.preventDefault(); e.stopPropagation(); return; }
                               onInspectTrade?.(t);
                             }}
-                            className="w-full min-h-[52px] text-left p-2.5 bg-surface/60 hover:bg-surface/80 border border-red/20 hover:border-red/40 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                            className="w-full min-h-[44px] text-left px-2.5 py-2 bg-surface/60 hover:bg-surface/80 border border-red/20 hover:border-red/40 rounded-lg flex items-center justify-between gap-2 transition-colors cursor-pointer touch-manipulation"
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-5 h-5 rounded-full bg-red/10 text-red text-[9px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
+                              <span className="text-[10px] font-bold font-mono text-red tabular-nums shrink-0">#{idx + 1}</span>
                               <div className="flex flex-col min-w-0">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-xs font-black font-mono text-text truncate">{t.symbol}</span>
-                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-red/25 bg-red/5 text-red uppercase shrink-0">{t.direction}</span>
-                                </div>
+                                <span className="text-xs font-bold font-mono text-text truncate">{t.symbol} · {t.direction}</span>
                                 <span className="text-[10px] text-dim font-mono tabular-nums truncate">{strategyLabel(t)} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R</span>
                               </div>
                             </div>
-                            <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>
+                            <span className="text-xs font-bold font-mono tabular-nums text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>
                           </button>
                         ))
                       )}
@@ -2171,18 +2265,17 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
                 </div>
               )}
 
-              {filteredTrades && filteredTrades.length > 0 && (
+              {/* Collapsible Session R:R Calculator */}
+              {showSessionRrCalc && filteredTrades && filteredTrades.length > 0 && (
                 <RrWinRateCalculator trades={filteredTrades} startingBalance={session.balance || 10000} />
               )}
 
-              {curve.length >= 2 && (
-                <div className="bg-surface/40 border border-border/10 rounded-xl p-3.5 sm:p-5 mb-4 sm:mb-5 shadow-inner overflow-hidden">
-                  <EquityCurve data={curve} height={180} />
-                </div>
-              )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Trades List Surfaces Immediately */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {(!filteredTrades || filteredTrades.length === 0) ? (
-                  <div className="col-span-full py-12 text-center text-[10px] text-dim font-black uppercase tracking-[0.2em] opacity-40">No trades recorded for this strategy selection</div>
+                  <div className="col-span-full py-8 text-center text-[10.5px] text-dim font-semibold uppercase tracking-wider opacity-60">
+                    {isCurrent ? 'No closed trades in the current session yet' : 'No trades recorded for this selection'}
+                  </div>
                 ) : (
                   (showAllTrades ? filteredTrades : filteredTrades.slice(0, 20)).map((trade) => (
                     <TradeItem key={trade.id || `trade-${trade.entry_ts}-${trade.symbol || 'unknown'}`} trade={trade} session={session} showStrategy={true} onInspectTrade={onInspectTrade} />
@@ -2191,11 +2284,11 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
               </div>
 
               {filteredTrades && filteredTrades.length > 20 && !showAllTrades && (
-                <div className="flex justify-center pt-2">
+                <div className="flex justify-center pt-1">
                   <button
                     type="button"
                     onClick={() => setShowAllTrades(true)}
-                    className="w-full sm:w-auto min-h-[42px] sm:min-h-[36px] px-4 py-2 bg-surface/60 border border-border/40 hover:border-accent/30 text-accent text-[11px] font-bold uppercase tracking-wider rounded-xl transition-all hover:bg-accent/5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+                    className="w-full sm:w-auto min-h-[38px] sm:min-h-[34px] px-4 py-1.5 bg-surface/60 border border-border/40 hover:border-accent/30 text-accent text-[11px] font-bold uppercase tracking-wider rounded-xl transition-all hover:bg-accent/5 cursor-pointer"
                   >
                     Show All {filteredTrades.length} Trades (+{filteredTrades.length - 20} More)
                   </button>
@@ -2666,11 +2759,16 @@ export const HistoryView = () => {
   // Controlled expansion state for sessions
   const [expandedSessionIds, setExpandedSessionIds] = useState(new Set())
 
-  // Analytics panel collapsed-by-default toggle
+  // Analytics panel collapsed-by-default toggle + secondary deep-dive sub-drawers (all collapsed by default)
   const [analyticsExpanded, setAnalyticsExpanded] = useState(() => {
     const saved = localStorage.getItem('history_analytics_expanded');
     return saved ? saved === 'true' : false; // Default collapsed
   });
+  const [showAdaptiveRiskDrawer, setShowAdaptiveRiskDrawer] = useState(false);
+  const [showSlSensitivityDrawer, setShowSlSensitivityDrawer] = useState(false);
+  const [showCalendarDrawer, setShowCalendarDrawer] = useState(false);
+  const [showOutliersDrawer, setShowOutliersDrawer] = useState(false);
+  const [showDeepOptimizationDrawer, setShowDeepOptimizationDrawer] = useState(false);
 
   // Filter toolbar collapse/expand state
   const [filtersExpanded, setFiltersExpanded] = useState(() => {
@@ -2859,7 +2957,7 @@ export const HistoryView = () => {
   }, [sessionList, tradeHistory]);
 
 
-  const { sessionsToRender, filteredSessionsCount, hiddenEmptyCount, modeMatchedSessionsCount, eligibleSessions } = useMemo(() => {
+  const { currentSession, pastSessionsToRender, sessionsToRender, filteredSessionsCount, hiddenEmptyCount, modeMatchedSessionsCount, eligibleSessions } = useMemo(() => {
     const { visibleSessions: filteredVisible, modeMatchedSessions: matchedForMode, hiddenEmptyCount: emptyCount } = filterHistorySessions({
       sessions: allSessionsWithTrades,
       lifetimeMode,
@@ -2868,12 +2966,29 @@ export const HistoryView = () => {
       strategyLabelResolver: strategyLabel,
     });
 
-    let filtered = [...filteredVisible];
+    // Pin Current Session at the top even when sorting by P&L/winrate or hiding empty sessions
+    const trimmedSearch = search.trim().toLowerCase();
+    const matchesSearch = (s) => {
+      if (!trimmedSearch) return true;
+      const lbl = String(strategyLabel(s) || '').toLowerCase();
+      if (lbl.includes(trimmedSearch) || String(s.id || '').toLowerCase().includes(trimmedSearch)) return true;
+      return Array.isArray(s.trades) && s.trades.some(t =>
+        String(t.symbol || '').toLowerCase().includes(trimmedSearch) ||
+        String(strategyLabel(t) || '').toLowerCase().includes(trimmedSearch)
+      );
+    };
+
+    const pinnedCandidate =
+      (strategyId ? matchedForMode.find(s => s.id === strategyId) : null) ||
+      matchedForMode.find(s => s.status === 'active' || !s.endTime) ||
+      null;
+    const pinnedCurrent = pinnedCandidate && matchesSearch(pinnedCandidate) ? pinnedCandidate : null;
+
+    let filtered = filteredVisible.filter(s => !pinnedCurrent || s.id !== pinnedCurrent.id);
 
     if (sortBy === 'pnl') {
       filtered.sort((a, b) => Number(b.totalPnl || 0) - Number(a.totalPnl || 0));
     } else if (sortBy === 'winrate') {
-      // BOLT OPTIMIZATION: Use lightweight win rate calculator instead of heavy calculatePerformanceMetrics
       const calculateWinRate = (trades) => {
         const count = trades?.length || 0;
         if (count === 0) return 0;
@@ -2883,8 +2998,6 @@ export const HistoryView = () => {
         }
         return Math.round((wins / count) * 100);
       };
-
-      // BOLT OPTIMIZATION: Pre-calculate win rates to avoid expensive recalculation in the O(N log N) sorting loop (Schwartzian transform)
       const mapped = filtered.map(s => ({
         s,
         winRate: s.analytics?.overallWinRate || calculateWinRate(s.trades)
@@ -2896,15 +3009,19 @@ export const HistoryView = () => {
     const sessionCap = sessionLimit === 'AUTO' || sessionLimit === 'ALL'
       ? filtered.length
       : Math.min(filtered.length, Number(sessionLimit) || filtered.length);
+    const pastSlice = filtered.slice(0, Math.min(visibleSessions, sessionCap));
+    const combinedRender = pinnedCurrent ? [pinnedCurrent, ...pastSlice] : pastSlice;
 
     return {
-      sessionsToRender: filtered.slice(0, Math.min(visibleSessions, sessionCap)),
-      filteredSessionsCount: sessionCap,
+      currentSession: pinnedCurrent,
+      pastSessionsToRender: pastSlice,
+      sessionsToRender: combinedRender,
+      filteredSessionsCount: sessionCap + (pinnedCurrent ? 1 : 0),
       hiddenEmptyCount: emptyCount,
       modeMatchedSessionsCount: matchedForMode.length,
-      eligibleSessions: filtered,
+      eligibleSessions: pinnedCurrent ? [pinnedCurrent, ...filtered] : filtered,
     };
-  }, [allSessionsWithTrades, visibleSessions, sessionLimit, lifetimeMode, search, sortBy, hideEmptySessions]);
+  }, [allSessionsWithTrades, visibleSessions, sessionLimit, lifetimeMode, search, sortBy, hideEmptySessions, strategyId]);
 
   const strategyConfigsByLabel = useMemo(() => {
     const map = {};
@@ -2931,6 +3048,7 @@ export const HistoryView = () => {
   const handleInspectSessionSlSensitivity = React.useCallback((sid, stratLabel = 'ALL') => {
     setSlSessionId(sid || 'ALL');
     setSlStrategyLabel(stratLabel || 'ALL');
+    setShowSlSensitivityDrawer(true);
     if (!analyticsExpanded) {
       setAnalyticsExpanded(true);
       try {
@@ -3041,6 +3159,47 @@ export const HistoryView = () => {
   const lifetimeExpectancyStatus = useMemo(() => {
     return getExpectancyStatus(winRate / 100, currentAnalytics?.avgWinLossRatio || 0);
   }, [winRate, currentAnalytics?.avgWinLossRatio]);
+
+  // Fallback R aggregation from loaded modeTrades when remote analytics payload predates avgRealizedR fields
+  const fallbackLifetimeR = useMemo(() => {
+    if (currentAnalytics?.rTradesCount !== undefined) return null;
+    const m = calculatePerformanceMetrics(modeTrades);
+    return {
+      avgR: m.avgR,
+      totalR: m.totalR,
+      avgWinR: m.avgWinR,
+      avgLossR: m.avgLossR,
+      rCount: m.rCount,
+      curve: buildCurve(modeTrades),
+    };
+  }, [currentAnalytics?.rTradesCount, modeTrades]);
+
+  const lifetimeAvgR = currentAnalytics?.rTradesCount !== undefined ? safeNum(currentAnalytics.avgRealizedR) : (fallbackLifetimeR?.avgR || 0);
+  const lifetimeTotalR = currentAnalytics?.rTradesCount !== undefined ? safeNum(currentAnalytics.totalRealizedR) : (fallbackLifetimeR?.totalR || 0);
+  const lifetimeAvgWinR = currentAnalytics?.rTradesCount !== undefined ? safeNum(currentAnalytics.avgWinR) : (fallbackLifetimeR?.avgWinR || 0);
+  const lifetimeAvgLossR = currentAnalytics?.rTradesCount !== undefined ? safeNum(currentAnalytics.avgLossR) : (fallbackLifetimeR?.avgLossR || 0);
+  const lifetimeRCount = currentAnalytics?.rTradesCount !== undefined ? safeNum(currentAnalytics.rTradesCount) : (fallbackLifetimeR?.rCount || 0);
+
+  const lifetimeEquityCurveData = useMemo(() => {
+    const serverCurve = currentAnalytics?.cumulativePnL || [];
+    if (serverCurve.length > 0 && serverCurve.some(pt => typeof pt?.cumR === 'number')) {
+      return serverCurve;
+    }
+    if (fallbackLifetimeR?.curve?.length >= 2 && serverCurve.length === 0) {
+      return fallbackLifetimeR.curve;
+    }
+    // Enrich serverCurve with cumR from fallback curve by proportional index when server lacks cumR
+    if (serverCurve.length >= 2 && fallbackLifetimeR?.curve?.length >= 2) {
+      const fb = fallbackLifetimeR.curve;
+      const maxFb = fb.length - 1;
+      const maxSrv = serverCurve.length - 1;
+      return serverCurve.map((pt, i) => {
+        const fbPt = fb[Math.min(maxFb, Math.round((i / maxSrv) * maxFb))];
+        return { ...pt, cumR: fbPt?.cumR ?? 0, r: fbPt?.r };
+      });
+    }
+    return serverCurve;
+  }, [currentAnalytics?.cumulativePnL, fallbackLifetimeR]);
 
   const sharpeStatus = useMemo(() => getSharpeStatus(currentAnalytics?.sharpeRatio), [currentAnalytics?.sharpeRatio]);
   const sortinoStatus = useMemo(() => getSortinoStatus(currentAnalytics?.sortinoRatio), [currentAnalytics?.sortinoRatio]);
@@ -3266,7 +3425,7 @@ export const HistoryView = () => {
           };
 
           return (
-            <div id="history-filter-toolbar" className="bg-surface/50 border border-border/50 rounded-2xl p-2.5 sm:p-3 mb-5 flex flex-col gap-2.5 w-full">
+            <div id="history-filter-toolbar" className="bg-surface/50 border border-border/50 rounded-2xl p-2 sm:p-2.5 mb-3 flex flex-col gap-2 w-full">
               {/* Primary Single-Row Toolbar: Env Switcher, Inline Expandable Search & Icon-First Controls */}
               {searchOpen ? (
                 <InlineSearchBar
@@ -3584,42 +3743,304 @@ export const HistoryView = () => {
           );
         })()}
 
-        {/* Past 7 Days Strategy Promotion (2x Risk) & Lifecycle Timeline */}
-        <div ref={promotionPanelRef}>
-          <PastWeekPromotionPanel
-            trades={tradeHistory}
-            sessions={sessionList}
-            activeConfig={config}
-            presets={promotionPresets}
-            mode={lifetimeMode}
-            sessionActive={sessionActive}
-            promotingLabel={promotingLabel}
-            onPromoteStrategy={handlePromotePastWeekStrategy}
-            onRollbackEvent={handleRollbackTimelineEvent}
-            promotionEvents={promotionEvents}
-            promotionEventsLoading={promotionEventsLoading}
-            selectedEventId={selectedPromotionEventId}
-            onSelectEvent={setSelectedPromotionEventId}
-            timelineFocusRequest={timelineFocusRequest}
-            onJumpToChart={(eventId) => {
-              setSelectedPromotionEventId(eventId);
-              if (!analyticsExpanded) {
-                setAnalyticsExpanded(true);
-                try {
-                  localStorage.setItem('history_analytics_expanded', 'true');
-                } catch (_) {}
-              }
-              requestAnimationFrame(() => {
-                equityChartRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-              });
-            }}
-            storageKey="history_past_week_promotion_expanded"
-            className="mb-5"
-          />
+        {/* 1. CURRENT SESSION (Always Pinned at Top for Immediate Access) */}
+        {currentSession && !isEngineSwitching && (
+          <div className="mb-4" data-testid="history-current-session-section">
+            <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <SectionLabel className="mb-0">Current Session</SectionLabel>
+                <span className="text-[11px] font-mono tabular-nums text-dim truncate">
+                  {currentSession.trades?.length || 0} closed {currentSession.trades?.length === 1 ? 'trade' : 'trades'}
+                </span>
+              </div>
+              <a
+                href="#/session"
+                className="text-[11px] font-semibold text-accent hover:text-accent/80 transition-colors inline-flex items-center gap-1 shrink-0"
+              >
+                <span>Live Session</span>
+                <ChevronRight size={13} />
+              </a>
+            </div>
+            <SessionGroup
+              session={currentSession}
+              trades={currentSession.trades}
+              expanded={expandedSessionIds.has(currentSession.id)}
+              onToggle={handleToggleSession}
+              onInspectTrade={handleInspectTrade}
+              onInspectSlSensitivity={handleInspectSessionSlSensitivity}
+              isCurrent
+            />
+          </div>
+        )}
+
+        {/* 2. PAST SESSIONS / SESSION-CENTRIC RECORDS */}
+        <div className="mb-4">
+          <div className="flex flex-col gap-2 mb-3 pb-2 border-b border-border/15">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <SectionLabel className="mb-0">{currentSession ? 'Past Sessions' : 'Session-Centric Records'}</SectionLabel>
+                <span className="text-[11px] text-dim font-mono tabular-nums">
+                  {sessionsToRender.length} of {filteredSessionsCount} sessions
+                  {hiddenEmptyCount > 0 ? ` · ${hiddenEmptyCount} empty hidden` : ''}
+                  {' · '}
+                  {modeTrades.length} trades
+                </span>
+              </div>
+              {allSessionsWithTrades.length > 0 && (
+                <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 w-full sm:w-auto">
+                  {(hiddenEmptyCount > 0 || !hideEmptySessions) && (
+                    <button
+                      type="button"
+                      onClick={handleToggleHideEmptySessions}
+                      aria-pressed={!hideEmptySessions}
+                      className={cn(
+                        "min-h-[38px] sm:min-h-[30px] text-[11px] font-semibold px-2.5 py-1 rounded-xl border transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center justify-center gap-1.5",
+                        !hideEmptySessions
+                          ? "border-accent/40 bg-accent/15 text-accent"
+                          : "border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim"
+                      )}
+                    >
+                      {hideEmptySessions ? <Eye size={13} /> : <EyeOff size={13} />}
+                      <span>{hideEmptySessions ? `Show Empty (${hiddenEmptyCount})` : 'Hide Empty'}</span>
+                    </button>
+                  )}
+                  {hiddenEmptyCount > 0 && nextTradeStepInfo.canIncrease && (
+                    <button
+                      type="button"
+                      onClick={handleIncreaseAdaptiveTradeLimit}
+                      className="min-h-[38px] sm:min-h-[30px] text-[11px] font-semibold font-mono px-2.5 py-1 rounded-xl border border-accent/40 bg-accent/10 hover:bg-accent/20 text-accent transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center justify-center gap-1.5"
+                      title="Load more historical trades from the server to populate older sessions"
+                    >
+                      <span>
+                        {nextTradeStepInfo.isAll
+                          ? `Load All${nextTradeStepInfo.remainingTrades ? ` (+${nextTradeStepInfo.remainingTrades})` : ''}`
+                          : `+${nextTradeStepInfo.nextLimit} Trades`}
+                      </span>
+                    </button>
+                  )}
+                  {sessionsToRender.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleExpandAll}
+                        aria-label="Expand all trading session groups"
+                        className="min-h-[38px] sm:min-h-[30px] text-[11px] font-semibold px-2.5 py-1 rounded-xl border border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+                      >
+                        Expand All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCollapseAll}
+                        aria-label="Collapse all trading session groups"
+                        className="min-h-[38px] sm:min-h-[30px] text-[11px] font-semibold px-2.5 py-1 rounded-xl border border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+                      >
+                        Collapse All
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {isEngineSwitching ? (
+            <HistorySessionsSkeleton count={3} />
+          ) : allSessionsWithTrades.length === 0 && orphans.length === 0 ? (
+            loading || historyLoading || sessionsLoading ? (
+              <HistorySessionsSkeleton count={3} />
+            ) : (
+            <div className="bg-surface/20 border border-border border-dashed rounded-2xl p-10 sm:p-16 text-center">
+              <div className="text-sm font-bold text-dim uppercase tracking-widest flex flex-col items-center gap-3">
+                <ArrowLeftRight size={34} className="opacity-15" />
+                No trade records found in this database.
+              </div>
+            </div>
+            )
+          ) : (
+            <div className="flex flex-col gap-2">
+              <AnimatePresence initial={false}>
+                {pastSessionsToRender.length === 0 && !currentSession && hiddenEmptyCount > 0 ? (
+                  <motion.div
+                    key="history-empty-sessions-hidden"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.98 }}
+                    transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
+                    className="flex flex-col items-center justify-center py-10 px-4 text-center bg-surface/15 border border-border/40 border-dashed rounded-2xl gap-2.5"
+                  >
+                    <div className="text-xs font-bold text-text uppercase tracking-wider font-mono tabular-nums">
+                      {hiddenEmptyCount} {hiddenEmptyCount === 1 ? 'session has' : 'sessions have'} 0 trades in the current limit ({tradeLimit === 'AUTO' ? `Auto · ${resolvedTradeLimitInfo.limit}` : tradeLimit})
+                    </div>
+                    <p className="text-[11px] text-dim max-w-md leading-relaxed">
+                      Empty sessions are hidden by default to keep your history clean.
+                    </p>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2 w-full sm:w-auto mt-1">
+                      {nextTradeStepInfo.canIncrease && (
+                        <button
+                          type="button"
+                          onClick={handleIncreaseAdaptiveTradeLimit}
+                          className="min-h-[40px] px-4 py-2 bg-accent text-white rounded-xl text-xs font-bold font-mono uppercase tracking-wider hover:bg-accent/90 transition-colors cursor-pointer"
+                        >
+                          {nextTradeStepInfo.isAll
+                            ? `Load All Trades${nextTradeStepInfo.remainingTrades ? ` (${resolvedTradeLimitInfo.totalCount})` : ''}`
+                            : `Increase Trade Limit to ${nextTradeStepInfo.nextLimit}`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleToggleHideEmptySessions}
+                        className="min-h-[40px] px-4 py-2 bg-surface/60 border border-border/60 text-text hover:border-accent/40 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+                      >
+                        Show {hiddenEmptyCount} Empty {hiddenEmptyCount === 1 ? 'Session' : 'Sessions'}
+                      </button>
+                    </div>
+                  </motion.div>
+                ) : search && sessionsToRender.length === 0 ? (
+                  <motion.div
+                    key="history-no-results"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.98 }}
+                    transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
+                    className="flex flex-col items-center justify-center py-12 text-center bg-surface/10 border border-border/40 border-dashed rounded-2xl"
+                  >
+                    <div className="w-10 h-10 rounded-full bg-surface border border-border flex items-center justify-center mb-3 text-dim/30">
+                      <Search size={20} />
+                    </div>
+                    <div className="text-xs text-dim font-bold uppercase tracking-widest">No matching sessions found</div>
+                    <p className="text-[11px] text-dim/60 mt-1 mb-4">Try a different search term or clear the filter.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch('');
+                        searchInputRef.current?.focus();
+                      }}
+                      className="min-h-[36px] px-5 py-1.5 bg-accent/10 border border-accent/20 text-accent rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-accent/20 transition-colors cursor-pointer"
+                    >
+                      Clear Search
+                    </button>
+                  </motion.div>
+                ) : pastSessionsToRender.length === 0 && currentSession ? (
+                  <div className="py-5 px-4 text-center text-[11px] text-dim bg-surface/15 border border-border/30 rounded-xl">
+                    No past closed sessions in this view{hiddenEmptyCount > 0 ? ` (${hiddenEmptyCount} empty hidden)` : ''}.
+                  </div>
+                ) : (
+                  pastSessionsToRender.map((s, i) => (
+                    <motion.div
+                      key={s.id}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.2, delay: Math.min(i * 0.015, 0.08), ease: MOTION_EASE.outExpo }}
+                      className="[contain:layout_style]"
+                    >
+                      <SessionGroup
+                        session={s}
+                        trades={s.trades}
+                        expanded={expandedSessionIds.has(s.id)}
+                        onToggle={handleToggleSession}
+                        onInspectTrade={handleInspectTrade}
+                        onInspectSlSensitivity={handleInspectSessionSlSensitivity}
+                      />
+                    </motion.div>
+                  ))
+                )}
+
+                {(() => {
+                  const targetModeTotal = resolvedSessionLimitInfo.isKnown
+                    ? (sessionLimit === 'AUTO' || sessionLimit === 'ALL'
+                        ? (resolvedSessionLimitInfo.modeCount ?? filteredSessionsCount)
+                        : Math.min(Number(sessionLimit) || filteredSessionsCount, resolvedSessionLimitInfo.modeCount ?? Infinity))
+                    : filteredSessionsCount;
+                  const totalTargetSessions = search
+                    ? filteredSessionsCount
+                    : Math.max(filteredSessionsCount, targetModeTotal);
+                  const hasMoreLoaded = visibleSessions < filteredSessionsCount;
+                  const hasMoreOnServer = !search && (sessionListCounts?.total || 0) > sessionList.length && (resolvedSessionLimitInfo.isKnown ? filteredSessionsCount < targetModeTotal : sessionLimit === 'AUTO');
+                  if (!hasMoreLoaded && !hasMoreOnServer) return null;
+                  const remaining = Math.max(0, totalTargetSessions - sessionsToRender.length);
+                  return (
+                    <motion.div
+                      key="load-more-btn"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      className="py-4 flex justify-center"
+                    >
+                      <Btn
+                        variant="ghost"
+                        onClick={() => setVisibleSessions(v => v + PAGE_SIZE)}
+                        className="min-h-[40px] px-5 py-2 h-auto text-xs font-bold tracking-wider"
+                      >
+                        Load More Sessions{remaining > 0 ? ` (${remaining} remaining)` : ''}
+                      </Btn>
+                    </motion.div>
+                  );
+                })()}
+
+                {orphans.length > 0 && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
+                    className="mt-4 bg-surface/30 border border-border rounded-2xl overflow-hidden [contain:layout_style]"
+                  >
+                    <Tooltip content="Trades not associated with a specific session (e.g. manual trades or orphaned data)">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={orphansExpanded}
+                        aria-controls="orphans-list"
+                        onClick={(e) => {
+                          if (shouldIgnoreTapClick(e)) { e.preventDefault(); e.stopPropagation(); return; }
+                          setOrphansExpanded(!orphansExpanded);
+                        }}
+                        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setOrphansExpanded(!orphansExpanded))}
+                        className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-surface/50 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset group"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className={cn("w-8 h-8 rounded-xl flex items-center justify-center border transition-colors", orphansExpanded ? "bg-accent/10 border-accent/20" : "bg-surface border-border")}>
+                            {orphansExpanded ? <ChevronUp size={16} className="text-accent" /> : <ChevronDown size={16} className="text-dim" />}
+                          </div>
+                          <div>
+                            <div className="text-xs sm:text-sm font-bold tracking-tight uppercase">Standalone Records</div>
+                            <div className="text-[10px] text-dim font-mono flex items-center gap-1.5 mt-0.5">
+                              <ArrowLeftRight size={10} /> {orphans.length} trades without a valid session
+                            </div>
+                          </div>
+                        </div>
+                        <Btn
+                          variant="danger"
+                          onClick={(e) => { e.stopPropagation(); setShowDeleteConfirm(true); }}
+                          loading={deletingOrphans}
+                          className="px-3 py-1.5 h-auto text-[10px] tracking-widest"
+                          aria-label="Clear all standalone records"
+                        >
+                          <Trash2 size={12} />
+                          Clear All
+                        </Btn>
+                      </div>
+                    </Tooltip>
+
+                    <SmoothCollapse
+                      isOpen={orphansExpanded}
+                      id="orphans-list"
+                      duration={0.24}
+                      className="border-t border-border/40"
+                    >
+                      <div className="p-3 sm:p-4 flex flex-col gap-2.5 bg-background/30">
+                        {orphans.map((trade) => (
+                          <TradeItem key={trade.id || `trade-${trade.entry_ts}-${trade.symbol || 'unknown'}`} trade={trade} onInspectTrade={handleInspectTrade} />
+                        ))}
+                      </div>
+                    </SmoothCollapse>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
         </div>
 
-        {/* Modern Collapsible Analytics & Optimization Section */}
-        <div className="mb-8">
+        {/* 3. LIFETIME ANALYTICS & INSIGHTS (Collapsed by Default, Heavy Panels in Secondary Sub-Drawers) */}
+        <div className="mb-3.5">
           <div
             onClick={handleToggleAnalytics}
             onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), handleToggleAnalytics())}
@@ -3628,48 +4049,50 @@ export const HistoryView = () => {
             aria-expanded={analyticsExpanded}
             className="group w-full text-left focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none rounded-2xl"
           >
-            {/* Analytics Summary Bar (Visible when collapsed) */}
             <div className={cn(
-              "p-3.5 sm:p-4 md:p-5 min-h-[64px] bg-surface/35 backdrop-blur-md border rounded-2xl transition-colors shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 cursor-pointer select-none",
+              "p-3 sm:p-4 min-h-[56px] bg-surface/35 backdrop-blur-md border rounded-2xl transition-colors shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 cursor-pointer select-none",
               analyticsExpanded ? "border-border/50 bg-surface/10 rounded-b-none" : "border-border/40 hover:border-accent/20 hover:bg-surface/50"
             )}>
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div className={cn(
-                  "w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center border transition-colors shrink-0",
+                  "w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center border transition-colors shrink-0",
                   analyticsExpanded ? "bg-accent/10 border-accent/20" : "bg-surface border-border group-hover:border-accent/30"
                 )}>
-                  <BarChart3 size={18} className={cn(analyticsExpanded ? "text-accent" : "text-dim")} />
+                  <BarChart3 size={16} className={cn(analyticsExpanded ? "text-accent" : "text-dim")} />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-xs md:text-sm font-black tracking-tight uppercase text-text truncate">Lifetime Analytics & Insights</h3>
-                  <p className="text-[9px] text-dim font-bold uppercase tracking-widest mt-0.5 opacity-80 truncate">
-                    {analyticsExpanded ? "Click to collapse detailed performance stats & models" : "Click to expand detailed performance stats & models"}
+                  <h3 className="text-xs md:text-sm font-black tracking-tight uppercase text-text truncate">Lifetime Analytics &amp; Insights</h3>
+                  <p className="text-[9.5px] text-dim font-medium mt-0.5 opacity-80 truncate">
+                    {analyticsExpanded ? "Tap to collapse lifetime metrics & optimization models" : "Tap to expand lifetime equity, win rate & optimization models"}
                   </p>
                 </div>
               </div>
 
-              {/* High-level Micro-metrics summary */}
               {!analyticsExpanded && (
-                <div className="grid grid-cols-3 sm:flex items-center gap-3 sm:gap-6 w-full sm:w-auto sm:ml-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-border/20 min-h-[34px]">
+                <div className="grid grid-cols-2 sm:flex items-center gap-x-3 gap-y-2 sm:gap-5 w-full sm:w-auto sm:ml-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-border/20">
                   {isEngineSwitching || ((loading || analyticsLoading) && !currentAnalytics) ? (
                     <>
                       <div className="flex flex-col gap-1" aria-label="Loading lifetime analytics">
-                        <span className="text-[8px] text-dim font-black uppercase tracking-widest opacity-60">Net P&L</span>
-                        <SkeletonBlock className="h-4 w-16 rounded" />
+                        <span className="text-[8px] text-dim font-black uppercase tracking-widest opacity-60">Net P&amp;L</span>
+                        <SkeletonBlock className="h-3.5 w-14 rounded" />
                       </div>
                       <div className="flex flex-col gap-1">
                         <span className="text-[8px] text-dim font-black uppercase tracking-widest opacity-60">Win Rate</span>
-                        <SkeletonBlock className="h-4 w-14 rounded" />
+                        <SkeletonBlock className="h-3.5 w-12 rounded" />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[8px] text-dim font-black uppercase tracking-widest opacity-60">Avg R</span>
+                        <SkeletonBlock className="h-3.5 w-12 rounded" />
                       </div>
                       <div className="flex flex-col gap-1">
                         <span className="text-[8px] text-dim font-black uppercase tracking-widest opacity-60">Sharpe</span>
-                        <SkeletonBlock className="h-4 w-10 rounded" />
+                        <SkeletonBlock className="h-3.5 w-10 rounded" />
                       </div>
                     </>
                   ) : (
                     <>
                       <div className="flex flex-col min-w-0">
-                        <span className="text-[8px] text-dim font-black uppercase tracking-widest mb-0.5 opacity-60">Net P&L</span>
+                        <span className="text-[8px] text-dim font-black uppercase tracking-widest mb-0.5 opacity-60">Net P&amp;L</span>
                         <span className={cn("text-xs font-black font-mono tabular-nums tracking-tighter truncate", pnlClass(totalPnl))}>
                           {fmtUSD(totalPnl)}
                         </span>
@@ -3681,6 +4104,12 @@ export const HistoryView = () => {
                         </span>
                       </div>
                       <div className="flex flex-col min-w-0">
+                        <span className="text-[8px] text-dim font-black uppercase tracking-widest mb-0.5 opacity-60">Avg R</span>
+                        <span className={cn("text-xs font-black font-mono tabular-nums truncate", lifetimeRCount === 0 ? "text-dim" : lifetimeAvgR > 0 ? "text-green" : lifetimeAvgR < 0 ? "text-red" : "text-text")}>
+                          {lifetimeRCount > 0 ? fmtR(lifetimeAvgR) : '---'}
+                        </span>
+                      </div>
+                      <div className="flex flex-col min-w-0">
                         <span className="text-[8px] text-dim font-black uppercase tracking-widest mb-0.5 opacity-60">Sharpe</span>
                         <span className="text-xs font-black font-mono tabular-nums text-accent truncate">
                           {Number(currentAnalytics?.sharpeRatio || 0).toFixed(2)}
@@ -3688,15 +4117,15 @@ export const HistoryView = () => {
                       </div>
                     </>
                   )}
-                  <span className="text-accent bg-accent/5 hover:bg-accent/10 border border-accent/20 px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-colors hidden md:flex items-center gap-1 shrink-0">
-                    Expand Insights
+                  <span className="text-accent bg-accent/5 hover:bg-accent/10 border border-accent/20 px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest transition-colors hidden md:flex items-center gap-1 shrink-0">
+                    Expand
                     <ChevronRight size={12} />
                   </span>
                 </div>
               )}
 
               {analyticsExpanded && (
-                <span className="text-dim/60 group-hover:text-text hover:bg-white/5 p-1.5 rounded-lg transition-all ml-auto focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none">
+                <span className="text-dim/60 group-hover:text-text hover:bg-white/5 p-1 rounded-lg transition-all ml-auto">
                   <ChevronUp size={16} />
                 </span>
               )}
@@ -3705,16 +4134,16 @@ export const HistoryView = () => {
 
           <SmoothCollapse
             isOpen={analyticsExpanded}
-            duration={0.28}
+            duration={0.26}
             className="bg-surface/5 border-x border-b border-border/50 rounded-b-2xl"
-            innerClassName="p-3 sm:p-4 md:p-6 flex flex-col gap-5 md:gap-8"
+            innerClassName="p-3 sm:p-4 md:p-5 flex flex-col gap-4"
           >
-                {/* 1. Stat Cards Grid (Static card headers stay visible; only dynamic values shimmer while analytics load) */}
+                {/* 3.1 Core Lifetime KPIs */}
                 {(() => {
                   const isAnalyticsLoading = isEngineSwitching || ((loading || analyticsLoading) && !currentAnalytics);
                   return (
                 <>
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 auto-rows-fr items-stretch gap-3 md:gap-4 gap-y-4">
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 auto-rows-fr items-stretch gap-2.5 md:gap-3">
                   <StatCard
                     label="Total Performance"
                     value={fmtUSD(totalPnl)}
@@ -3781,8 +4210,16 @@ export const HistoryView = () => {
                   />
                 </div>
 
-                {/* 2. Secondary Analytics Grid */}
-                <div className="grid grid-cols-2 md:grid-cols-4 auto-rows-fr items-stretch gap-3 md:gap-4 gap-y-4">
+                <div className="grid grid-cols-2 md:grid-cols-5 auto-rows-fr items-stretch gap-2.5 md:gap-3">
+                  <StatCard
+                    label="Avg R"
+                    value={lifetimeRCount > 0 ? fmtR(lifetimeAvgR) : '---'}
+                    valueLoading={isAnalyticsLoading}
+                    subValueLoading={isAnalyticsLoading}
+                    color={lifetimeRCount === 0 ? "text-dim" : lifetimeAvgR > 0 ? "text-green" : lifetimeAvgR < 0 ? "text-red" : "text-text"}
+                    tooltipText={`Mean realized R-multiple across ${lifetimeRCount} closed trades (Cumulative ${fmtR(lifetimeTotalR)} · Avg Win ${fmtR(lifetimeAvgWinR)} / Avg Loss -${lifetimeAvgLossR.toFixed(2)}R). Normalizes trades to 1R initial risk for size-independent comparison.`}
+                    subValue={lifetimeRCount > 0 ? `Cum ${fmtR(lifetimeTotalR, 1)} · W ${fmtR(lifetimeAvgWinR, 1)} / L -${lifetimeAvgLossR.toFixed(1)}R` : 'Awaiting R data'}
+                  />
                   <StatCard
                     label="Sharpe Ratio"
                     value={Number(currentAnalytics?.sharpeRatio || 0).toFixed(2)}
@@ -3854,642 +4291,401 @@ export const HistoryView = () => {
                   );
                 })()}
 
-                {/* 3. Charts Area */}
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+                {/* 3.2 Primary Charts Area */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4">
                   <div
                     ref={equityChartRef}
-                    className="lg:col-span-2 bg-surface border border-border rounded-2xl p-3.5 sm:p-5 md:p-7 shadow-sm overflow-hidden relative"
+                    className="lg:col-span-2 bg-surface border border-border rounded-2xl p-3 sm:p-5 shadow-sm overflow-hidden relative"
                   >
-                    <React.Suspense fallback={<ChartSkeleton height={260} />}>
-                      <EquityCurve
-                        data={currentAnalytics?.cumulativePnL || []}
-                        promotionEvents={promotionEvents}
-                        activePromotionEventId={selectedPromotionEventId}
-                        onSelectPromotionEvent={setSelectedPromotionEventId}
-                        onJumpToTimeline={(eventId) => {
-                          setSelectedPromotionEventId(eventId);
-                          setTimelineFocusRequest({ id: eventId, nonce: Date.now() });
-                          requestAnimationFrame(() => {
-                            promotionPanelRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-                          });
-                        }}
-                      />
-                    </React.Suspense>
+                    {(loading || analyticsLoading) ? (
+                      <ChartSkeleton height={340} />
+                    ) : (
+                      <React.Suspense fallback={<ChartSkeleton height={340} />}>
+                        <EquityCurve
+                          data={lifetimeEquityCurveData}
+                          avgR={lifetimeAvgR}
+                          totalR={lifetimeTotalR}
+                          rCount={lifetimeRCount}
+                          promotionEvents={promotionEvents}
+                          activePromotionEventId={selectedPromotionEventId}
+                          onSelectPromotionEvent={setSelectedPromotionEventId}
+                          onJumpToTimeline={(eventId) => {
+                            setSelectedPromotionEventId(eventId);
+                            setTimelineFocusRequest({ id: eventId, nonce: Date.now() });
+                            requestAnimationFrame(() => {
+                              promotionPanelRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                            });
+                          }}
+                        />
+                      </React.Suspense>
+                    )}
                   </div>
-                  <div className="bg-surface border border-border rounded-2xl p-3.5 sm:p-5 md:p-6 shadow-sm">
-                    <React.Suspense fallback={<ChartSkeleton height={260} />}>
-                      <TODPerformance data={currentAnalytics?.timeOfDay || []} />
-                    </React.Suspense>
+                  <div className="bg-surface border border-border rounded-2xl p-3 sm:p-5 shadow-sm">
+                    {(loading || analyticsLoading) ? (
+                      <ChartSkeleton height={340} />
+                    ) : (
+                      <React.Suspense fallback={<ChartSkeleton height={340} />}>
+                        <TODPerformance data={currentAnalytics?.timeOfDay || []} />
+                      </React.Suspense>
+                    )}
                   </div>
                 </div>
 
-                {/* 3.35 Adaptive Risk Sizing & Rolling Regime Visualizer (pre-reserves geometry while loading to prevent CLS) */}
-                {Array.isArray(modeTrades) && modeTrades.length >= 2 ? (
-                  <React.Suspense fallback={<ChartSkeleton height={340} />}>
-                    <AdaptiveRiskVisualizer
-                      trades={modeTrades}
-                      startingBalance={
-                        lifetimeMode === 'live'
-                          ? (config?.live_starting_balance || 10000)
-                          : lifetimeMode === 'testnet'
-                            ? (config?.testnet_starting_balance || 10000)
-                            : (config?.paper_starting_balance || 10000)
-                      }
-                      initialConfig={config}
-                      contextLabel={`Trade History · ${String(lifetimeMode || 'paper').toUpperCase()}`}
-                      onApplySizing={(patch) => handleApplyBacktestConfig({ ...config, ...patch })}
-                    />
-                  </React.Suspense>
-                ) : (loading || analyticsLoading) ? (
-                  <ChartSkeleton height={340} />
-                ) : null}
-
-                {/* 3.4 SL Sensitivity & Hold Duration vs. Profit Factor (lazy-loaded on demand) */}
-                <div ref={slSensitivityRef}>
-                  <React.Suspense fallback={<ChartSkeleton height={240} />}>
-                    <SlSensitivityPanel
-                      trades={modeTrades}
-                      sessions={eligibleSessions}
-                      strategyConfig={config}
-                      strategyConfigsByLabel={strategyConfigsByLabel}
-                      selectedSessionId={slSessionId}
-                      onSelectedSessionChange={setSlSessionId}
-                      selectedStrategy={slStrategyLabel}
-                      onSelectedStrategyChange={setSlStrategyLabel}
-                      sessionLimit={sessionLimit}
-                      onSessionLimitChange={handleSessionLimitChange}
-                      onApplySlPatch={handleApplySlPatch}
-                    />
-                  </React.Suspense>
-                </div>
-
-                {/* 3.5 Strategy Calendar PnL */}
-                <div>
-                  <StrategyCalendarPnL trades={tradeHistory || []} />
-                </div>
-
-                {/* 3.6 Top 5 Biggest Wins & Top 5 Biggest Losses */}
-                <div className="bg-surface/30 border border-border/60 rounded-2xl p-3.5 sm:p-4 md:p-5 shadow-sm flex flex-col gap-4">
-                  <div className="flex items-center justify-between gap-3 border-b border-border/15 pb-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0">
-                        <TrendingUp size={16} />
+                {/* 3.3 Secondary Deep-Dive Drawers (Collapsed by default to keep mobile compact) */}
+                <div className="flex flex-col gap-2">
+                  {/* Drawer A: SL Sensitivity & Hold Duration */}
+                  <div ref={slSensitivityRef} className="bg-surface/40 border border-border/50 rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setShowSlSensitivityDrawer(v => !v)}
+                      aria-expanded={showSlSensitivityDrawer}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-surface/60 transition-colors cursor-pointer"
+                    >
+                      <span className="text-xs font-bold text-text flex items-center gap-2">
+                        <SlidersHorizontal size={14} className="text-accent" />
+                        <span>SL Sensitivity &amp; Hold Duration</span>
+                      </span>
+                      {showSlSensitivityDrawer ? <ChevronUp size={15} className="text-accent" /> : <ChevronDown size={15} className="text-dim" />}
+                    </button>
+                    {showSlSensitivityDrawer && (
+                      <div className="p-3 border-t border-border/30">
+                        <React.Suspense fallback={<ChartSkeleton height={220} />}>
+                          <SlSensitivityPanel
+                            trades={modeTrades}
+                            sessions={eligibleSessions}
+                            strategyConfig={config}
+                            strategyConfigsByLabel={strategyConfigsByLabel}
+                            selectedSessionId={slSessionId}
+                            onSelectedSessionChange={setSlSessionId}
+                            selectedStrategy={slStrategyLabel}
+                            onSelectedStrategyChange={setSlStrategyLabel}
+                            sessionLimit={sessionLimit}
+                            onSessionLimitChange={handleSessionLimitChange}
+                            onApplySlPatch={handleApplySlPatch}
+                          />
+                        </React.Suspense>
                       </div>
-                      <div className="min-w-0">
-                        <h4 className="text-xs font-black uppercase tracking-tight text-text truncate">Outliers &amp; Extremes</h4>
-                        <p className="text-[10px] text-dim font-medium mt-0.5 truncate">Top 5 Biggest Wins &amp; Top 5 Biggest Losses</p>
-                      </div>
-                    </div>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
-                    {/* Top 5 Wins */}
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-green">
-                        <span className="flex items-center gap-1.5"><TrendingUp size={13} /> Top 5 Biggest Wins</span>
-                        <span>PnL ($)</span>
-                      </div>
-                      {topWins.length === 0 ? (
-                        <div className="p-4 bg-background/20 rounded-xl text-center text-[10px] text-dim font-bold uppercase tracking-wider">No winning trades recorded</div>
-                      ) : (
-                        topWins.map((t, idx) => (
-                          <div
-                            key={t.id || `win-${idx}`}
-                            role="button"
-                            tabIndex={0}
-                            onClick={(e) => {
-                              if (shouldIgnoreTapClick(e)) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                return;
-                              }
-                              handleInspectTrade(t);
-                            }}
-                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleInspectTrade(t); } }}
-                            aria-label={`Inspect winning trade ${t.symbol}`}
-                            className="min-h-[56px] p-3 bg-surface/50 border border-green/20 rounded-xl flex items-center justify-between gap-2.5 sm:gap-3 hover:border-green/40 hover:bg-surface/70 transition-colors cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="w-5 h-5 rounded-full bg-green/10 text-green text-[9.5px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
-                              <div className="flex flex-col min-w-0 gap-0.5">
-                                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                                  <span className="text-xs font-black font-mono text-text truncate">{t.symbol}</span>
-                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-green/25 bg-green/5 text-green uppercase shrink-0">{t.direction}</span>
-                                  <span className="hidden sm:inline-block text-[9px] font-bold px-1.5 py-0.5 rounded border border-border/35 text-dim truncate max-w-[120px]">{strategyLabel(t)}</span>
-                                </div>
-                                <span className="text-[10px] text-dim font-mono tabular-nums font-medium truncate">
-                                  {new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R
-                                  <span className="sm:hidden"> · {strategyLabel(t)}</span>
-                                </span>
-                              </div>
-                            </div>
-                            <span className={cn("text-xs sm:text-sm font-black font-mono tabular-nums shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
+                  {/* Drawer B: Outliers & Extremes */}
+                  <div className="bg-surface/40 border border-border/50 rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setShowOutliersDrawer(v => !v)}
+                      aria-expanded={showOutliersDrawer}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-surface/60 transition-colors cursor-pointer"
+                    >
+                      <span className="text-xs font-bold text-text flex items-center gap-2">
+                        <TrendingUp size={14} className="text-accent" />
+                        <span>Outliers &amp; Extremes (Top 5 Wins / Losses)</span>
+                      </span>
+                      {showOutliersDrawer ? <ChevronUp size={15} className="text-accent" /> : <ChevronDown size={15} className="text-dim" />}
+                    </button>
+                    {showOutliersDrawer && (
+                      <div className="p-3 border-t border-border/30 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-green">
+                            <span className="flex items-center gap-1.5"><TrendingUp size={12} /> Top 5 Wins</span>
+                            <span>PnL ($)</span>
                           </div>
-                        ))
-                      )}
-                    </div>
-
-                    {/* Top 5 Losses */}
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-red">
-                        <span className="flex items-center gap-1.5"><TrendingDown size={13} /> Top 5 Biggest Losses</span>
-                        <span>PnL ($)</span>
-                      </div>
-                      {topLosses.length === 0 ? (
-                        <div className="p-4 bg-background/20 rounded-xl text-center text-[10px] text-dim font-bold uppercase tracking-wider">No losing trades recorded</div>
-                      ) : (
-                        topLosses.map((t, idx) => (
-                          <div
-                            key={t.id || `loss-${idx}`}
-                            role="button"
-                            tabIndex={0}
-                            onClick={(e) => {
-                              if (shouldIgnoreTapClick(e)) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                return;
-                              }
-                              handleInspectTrade(t);
-                            }}
-                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleInspectTrade(t); } }}
-                            aria-label={`Inspect losing trade ${t.symbol}`}
-                            className="min-h-[56px] p-3 bg-surface/50 border border-red/20 rounded-xl flex items-center justify-between gap-2.5 sm:gap-3 hover:border-red/40 hover:bg-surface/70 transition-colors cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="w-5 h-5 rounded-full bg-red/10 text-red text-[9.5px] font-black font-mono tabular-nums flex items-center justify-center shrink-0">#{idx + 1}</span>
-                              <div className="flex flex-col min-w-0 gap-0.5">
-                                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                                  <span className="text-xs font-black font-mono text-text truncate">{t.symbol}</span>
-                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-red/25 bg-red/5 text-red uppercase shrink-0">{t.direction}</span>
-                                  <span className="hidden sm:inline-block text-[9px] font-bold px-1.5 py-0.5 rounded border border-border/35 text-dim truncate max-w-[120px]">{strategyLabel(t)}</span>
+                          {topWins.length === 0 ? (
+                            <div className="p-3 bg-background/20 rounded-xl text-center text-[10px] text-dim font-bold uppercase">No winning trades recorded</div>
+                          ) : (
+                            topWins.map((t, idx) => (
+                              <div
+                                key={t.id || `win-${idx}`}
+                                role="button"
+                                tabIndex={0}
+                                onClick={(e) => {
+                                  if (shouldIgnoreTapClick(e)) { e.preventDefault(); e.stopPropagation(); return; }
+                                  handleInspectTrade(t);
+                                }}
+                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleInspectTrade(t); } }}
+                                className="min-h-[48px] px-3 py-2 bg-surface/50 border border-green/20 rounded-xl flex items-center justify-between gap-2 hover:border-green/40 transition-colors cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-[10px] font-bold font-mono text-green tabular-nums shrink-0">#{idx + 1}</span>
+                                  <div className="flex flex-col min-w-0">
+                                    <span className="text-xs font-bold font-mono text-text truncate">{t.symbol} · {t.direction}</span>
+                                    <span className="text-[10px] text-dim font-mono tabular-nums truncate">
+                                      {new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R · {strategyLabel(t)}
+                                    </span>
+                                  </div>
                                 </div>
-                                <span className="text-[10px] text-dim font-mono tabular-nums font-medium truncate">
-                                  {new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R
-                                  <span className="sm:hidden"> · {strategyLabel(t)}</span>
-                                </span>
+                                <span className={cn("text-xs font-bold font-mono tabular-nums shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
                               </div>
-                            </div>
-                            <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>
+                            ))
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-red">
+                            <span className="flex items-center gap-1.5"><TrendingDown size={12} /> Top 5 Losses</span>
+                            <span>PnL ($)</span>
                           </div>
-                        ))
-                      )}
-                    </div>
+                          {topLosses.length === 0 ? (
+                            <div className="p-3 bg-background/20 rounded-xl text-center text-[10px] text-dim font-bold uppercase">No losing trades recorded</div>
+                          ) : (
+                            topLosses.map((t, idx) => (
+                              <div
+                                key={t.id || `loss-${idx}`}
+                                role="button"
+                                tabIndex={0}
+                                onClick={(e) => {
+                                  if (shouldIgnoreTapClick(e)) { e.preventDefault(); e.stopPropagation(); return; }
+                                  handleInspectTrade(t);
+                                }}
+                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleInspectTrade(t); } }}
+                                className="min-h-[48px] px-3 py-2 bg-surface/50 border border-red/20 rounded-xl flex items-center justify-between gap-2 hover:border-red/40 transition-colors cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-[10px] font-bold font-mono text-red tabular-nums shrink-0">#{idx + 1}</span>
+                                  <div className="flex flex-col min-w-0">
+                                    <span className="text-xs font-bold font-mono text-text truncate">{t.symbol} · {t.direction}</span>
+                                    <span className="text-[10px] text-dim font-mono tabular-nums truncate">
+                                      {new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R · {strategyLabel(t)}
+                                    </span>
+                                  </div>
+                                </div>
+                                <span className="text-xs font-bold font-mono tabular-nums text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
 
-                {/* 4. RR Optimization */}
-                {currentAnalytics?.rrOptimization && (currentAnalytics.rrOptimization.status === 'OPTIMAL' || currentAnalytics.rrOptimization.status === 'PRELIMINARY') && (
-                  <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 sm:gap-6">
-                    <div className="lg:col-span-3 bg-surface border border-border rounded-2xl sm:rounded-3xl p-4 sm:p-6 md:p-8 shadow-sm overflow-hidden relative">
-                      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 lg:gap-8">
-                        <div className="lg:col-span-3">
-                          <React.Suspense fallback={<ChartSkeleton height={220} />}>
-                            <RrOptimizationChart
-                              data={currentAnalytics.rrOptimization.curve}
-                              recommendedRr={currentAnalytics.rrOptimization.recommendedRr}
+                  {/* Drawer C: Strategy Calendar PnL */}
+                  <div className="bg-surface/40 border border-border/50 rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setShowCalendarDrawer(v => !v)}
+                      aria-expanded={showCalendarDrawer}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-surface/60 transition-colors cursor-pointer"
+                    >
+                      <span className="text-xs font-bold text-text flex items-center gap-2">
+                        <Calendar size={14} className="text-accent" />
+                        <span>Strategy Calendar PnL</span>
+                      </span>
+                      {showCalendarDrawer ? <ChevronUp size={15} className="text-accent" /> : <ChevronDown size={15} className="text-dim" />}
+                    </button>
+                    {showCalendarDrawer && (
+                      <div className="p-3 border-t border-border/30">
+                        <StrategyCalendarPnL trades={tradeHistory || []} />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Drawer D: Adaptive Risk & Regime Replay */}
+                  {Array.isArray(modeTrades) && modeTrades.length >= 2 && (
+                    <div className="bg-surface/40 border border-border/50 rounded-xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setShowAdaptiveRiskDrawer(v => !v)}
+                        aria-expanded={showAdaptiveRiskDrawer}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-surface/60 transition-colors cursor-pointer"
+                      >
+                        <span className="text-xs font-bold text-text flex items-center gap-2">
+                          <Shield size={14} className="text-accent" />
+                          <span>Adaptive Risk Sizing &amp; Regime Replay</span>
+                        </span>
+                        {showAdaptiveRiskDrawer ? <ChevronUp size={15} className="text-accent" /> : <ChevronDown size={15} className="text-dim" />}
+                      </button>
+                      {showAdaptiveRiskDrawer && (
+                        <div className="p-3 border-t border-border/30">
+                          <React.Suspense fallback={<ChartSkeleton height={300} />}>
+                            <AdaptiveRiskVisualizer
+                              trades={modeTrades}
+                              startingBalance={
+                                lifetimeMode === 'live'
+                                  ? (config?.live_starting_balance || 10000)
+                                  : lifetimeMode === 'testnet'
+                                    ? (config?.testnet_starting_balance || 10000)
+                                    : (config?.paper_starting_balance || 10000)
+                              }
+                              initialConfig={config}
+                              contextLabel={`Trade History · ${String(lifetimeMode || 'paper').toUpperCase()}`}
+                              onApplySizing={(patch) => handleApplyBacktestConfig({ ...config, ...patch })}
                             />
                           </React.Suspense>
                         </div>
-                        <div className="lg:col-span-2 flex flex-col gap-4 pt-2 lg:pt-0">
-                          <div className="grid grid-cols-1 gap-2.5 sm:gap-3">
-                            {[
-                              { id: 'conservative', label: 'Conservative', rr: currentAnalytics.rrOptimization.conservativeRr, desc: 'High Probability' },
-                              { id: 'balanced', label: 'Balanced', rr: currentAnalytics.rrOptimization.balancedRr, desc: 'Optimal PF', active: true },
-                              { id: 'aggressive', label: 'Aggressive', rr: currentAnalytics.rrOptimization.aggressiveRr, desc: 'Max Expectancy' }
-                            ].map(tier => {
-                              const stats = currentAnalytics.rrOptimization.curve.find(c => c.threshold === tier.rr) || {};
-                              const status = getRrRecommendationStatus(tier.rr);
-                              return (
-                                <button
-                                  key={tier.id}
-                                  type="button"
-                                  aria-label={`Set target RR ratio to ${tier.label} (${Number(tier.rr || 0).toFixed(1)}R)`}
-                                  onClick={() => {
-                                    const config = useTradingStore.getState().config;
-                                    const patch = {};
-                                    if (config.tp_mode === 'fixed') patch.tp_ratio = tier.rr;
-                                    else {
-                                      const next = [...(config.exit_rr_sequence || [0, 1, 2])];
-                                      next[next.length - 1] = tier.rr;
-                                      patch.exit_rr_sequence = next;
-                                    }
-                                    useTradingStore.getState().updateConfig(patch);
-                                    updateStats({
-                                      alerts: [{
-                                        id: Math.random().toString(36).substring(2, 9),
-                                        level: 'success',
-                                        title: `${tier.label} RR Set`,
-                                        message: `Target ${Number(tier.rr || 0).toFixed(1)}R ready in draft.`
-                                      }]
-                                    });
-                                  }}
-                                  className={cn(
-                                    "min-h-[68px] flex items-center justify-between p-3.5 rounded-2xl border transition-colors text-left group/tier relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
-                                    tier.active ? "bg-accent/5 border-accent/25" : "bg-background/25 border-border/50 hover:border-accent/30 hover:bg-accent/5"
+                      )}
+                    </div>
+                  )}
+
+                  {/* Drawer E: R:R Optimization, Selectivity & Trade Activity */}
+                  {(currentAnalytics?.rrOptimization || modeTrades.length > 0) && (
+                    <div className="bg-surface/40 border border-border/50 rounded-xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setShowDeepOptimizationDrawer(v => !v)}
+                        aria-expanded={showDeepOptimizationDrawer}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-surface/60 transition-colors cursor-pointer"
+                      >
+                        <span className="text-xs font-bold text-text flex items-center gap-2">
+                          <Target size={14} className="text-accent" />
+                          <span>R:R Optimization, Selectivity &amp; Activity Charts</span>
+                        </span>
+                        {showDeepOptimizationDrawer ? <ChevronUp size={15} className="text-accent" /> : <ChevronDown size={15} className="text-dim" />}
+                      </button>
+                      {showDeepOptimizationDrawer && (
+                        <div className="p-3 border-t border-border/30 flex flex-col gap-4">
+                          {currentAnalytics?.rrOptimization && (currentAnalytics.rrOptimization.status === 'OPTIMAL' || currentAnalytics.rrOptimization.status === 'PRELIMINARY') && (
+                            <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+                              <div className="lg:col-span-3 bg-surface border border-border rounded-2xl p-4 sm:p-5 shadow-sm overflow-hidden relative">
+                                <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+                                  <div className="lg:col-span-3">
+                                    <React.Suspense fallback={<ChartSkeleton height={220} />}>
+                                      <RrOptimizationChart
+                                        data={currentAnalytics.rrOptimization.curve}
+                                        recommendedRr={currentAnalytics.rrOptimization.recommendedRr}
+                                      />
+                                    </React.Suspense>
+                                  </div>
+                                  <div className="lg:col-span-2 flex flex-col gap-2.5">
+                                    {[
+                                      { id: 'conservative', label: 'Conservative', rr: currentAnalytics.rrOptimization.conservativeRr, desc: 'High Probability' },
+                                      { id: 'balanced', label: 'Balanced', rr: currentAnalytics.rrOptimization.balancedRr, desc: 'Optimal PF', active: true },
+                                      { id: 'aggressive', label: 'Aggressive', rr: currentAnalytics.rrOptimization.aggressiveRr, desc: 'Max Expectancy' }
+                                    ].map(tier => {
+                                      const stats = currentAnalytics.rrOptimization.curve.find(c => c.threshold === tier.rr) || {};
+                                      const status = getRrRecommendationStatus(tier.rr);
+                                      return (
+                                        <button
+                                          key={tier.id}
+                                          type="button"
+                                          aria-label={`Set target RR ratio to ${tier.label} (${Number(tier.rr || 0).toFixed(1)}R)`}
+                                          onClick={() => {
+                                            const configState = useTradingStore.getState().config;
+                                            const patch = {};
+                                            if (configState.tp_mode === 'fixed') patch.tp_ratio = tier.rr;
+                                            else {
+                                              const next = [...(configState.exit_rr_sequence || [0, 1, 2])];
+                                              next[next.length - 1] = tier.rr;
+                                              patch.exit_rr_sequence = next;
+                                            }
+                                            useTradingStore.getState().updateConfig(patch);
+                                            updateStats({
+                                              alerts: [{
+                                                id: Math.random().toString(36).substring(2, 9),
+                                                level: 'success',
+                                                title: `${tier.label} RR Set`,
+                                                message: `Target ${Number(tier.rr || 0).toFixed(1)}R ready in draft.`
+                                              }]
+                                            });
+                                          }}
+                                          className={cn(
+                                            "min-h-[60px] flex items-center justify-between p-3 rounded-xl border transition-colors text-left relative overflow-hidden cursor-pointer",
+                                            tier.active ? "bg-accent/5 border-accent/25" : "bg-background/25 border-border/50 hover:border-accent/30"
+                                          )}
+                                        >
+                                          <div className="flex flex-col min-w-0">
+                                            <span className="text-[10px] text-dim font-bold uppercase tracking-wider">{tier.label}</span>
+                                            <span className="text-base font-black font-mono tabular-nums text-text leading-none mt-0.5">{Number(tier.rr || 0).toFixed(1)}R</span>
+                                            <span className="text-[9.5px] text-dim/75 font-semibold mt-0.5">{tier.desc}</span>
+                                          </div>
+                                          <div className="flex flex-col items-end text-right font-mono tabular-nums shrink-0">
+                                            <span className="text-xs font-bold text-accent">{Number(stats.profitFactor || 0).toFixed(2)} PF</span>
+                                            <span className="text-[11px] font-bold text-text">{Number(stats.winRate || 0).toFixed(0)}% WR</span>
+                                            <span className={cn("text-[9px] font-sans font-bold uppercase mt-0.5", status.color)}>{status.label}</span>
+                                          </div>
+                                        </button>
+                                      )
+                                    })}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="bg-surface border border-border rounded-2xl p-4 shadow-sm flex flex-col justify-between gap-3">
+                                <div>
+                                  <span className="text-[10px] text-dim font-black uppercase tracking-wider">Optimization Meta</span>
+                                  <p className="text-xs text-dim leading-relaxed mt-1.5">
+                                    Based on <span className="text-text font-bold font-mono tabular-nums">{currentAnalytics.rrOptimization.sampleSize}</span> trades using MFE sweep.
+                                  </p>
+                                  {currentAnalytics.rrOptimization.avgDurationToBreakevenMs !== undefined && (
+                                    <div className="mt-3 p-2.5 bg-background/50 rounded-xl border border-border/50 flex flex-col gap-1.5 font-mono tabular-nums text-[11px]">
+                                      <div className="flex items-center justify-between text-[10px] font-sans text-accent font-bold uppercase">
+                                        <span>Breakeven</span>
+                                        <span>{currentAnalytics.rrOptimization.breakevenEfficiencyRatio || 0}% BE</span>
+                                      </div>
+                                      <div className="grid grid-cols-3 gap-1 text-center">
+                                        <div><span className="block text-[8.5px] font-sans text-dim uppercase">BE</span>{(currentAnalytics.rrOptimization.avgDurationToBreakevenMs / 60000).toFixed(1)}m</div>
+                                        <div><span className="block text-[8.5px] font-sans text-dim uppercase">Peak</span>{((currentAnalytics.rrOptimization.avgDurationToPeakMs || 0) / 60000).toFixed(1)}m</div>
+                                        <div><span className="block text-[8.5px] font-sans text-dim uppercase">Loss</span>{((currentAnalytics.rrOptimization.avgDurationToLossMs || 0) / 60000).toFixed(1)}m</div>
+                                      </div>
+                                    </div>
                                   )}
-                                >
-                                  {tier.active && <div className="absolute top-0 right-0 px-2 py-0.5 bg-accent text-white text-[8.5px] font-bold uppercase tracking-wider rounded-bl-lg">Balanced Pick</div>}
-                                  <div className="flex flex-col min-w-0">
-                                    <span className="text-[10px] text-dim font-bold uppercase tracking-wider mb-0.5">{tier.label}</span>
-                                    <span className="text-lg font-black font-mono tabular-nums tracking-tighter text-text leading-none">{Number(tier.rr || 0).toFixed(1)}R</span>
-                                    <span className="text-[9.5px] text-dim/75 font-semibold uppercase mt-1">{tier.desc}</span>
-                                  </div>
-                                  <div className="flex flex-col items-end text-right font-mono tabular-nums shrink-0 pt-2 sm:pt-1">
-                                     <div className="flex items-center gap-1">
-                                       <span className="text-xs font-black text-accent">{Number(stats.profitFactor || 0).toFixed(2)}</span>
-                                       <span className="text-[9px] font-sans text-dim font-bold uppercase">PF</span>
-                                     </div>
-                                     <div className="flex items-center gap-1">
-                                       <span className="text-xs font-black text-text">{Number(stats.winRate || 0).toFixed(0)}%</span>
-                                       <span className="text-[9px] font-sans text-dim font-bold uppercase">WR</span>
-                                     </div>
-                                     <div className={cn("mt-1.5 px-1.5 py-0.5 rounded text-[8.5px] font-sans font-bold uppercase border", status.color.replace('text-', 'border-').concat('/25'), status.color)}>
-                                       {status.label}
-                                     </div>
-                                  </div>
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      </div>
-
-                    </div>
-
-                    <div className="bg-surface border border-border rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-sm flex flex-col justify-between gap-4">
-                      <div>
-                        <div className="flex items-center gap-2 mb-3 sm:mb-4">
-                          <div className="w-8 h-8 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0">
-                            <Target size={16} />
-                          </div>
-                          <span className="text-[10.5px] text-dim font-black uppercase tracking-wider">Optimization Meta</span>
-                        </div>
-                        <p className="text-xs text-dim leading-relaxed font-medium">
-                          Analysis based on <span className="text-text font-bold font-mono tabular-nums">{currentAnalytics.rrOptimization.sampleSize}</span> trades.
-                          Calculated using MFE (Maximum Favorable Excursion) sweep to identify statistical edge.
-                        </p>
-                        {currentAnalytics.rrOptimization.avgDurationToBreakevenMs !== undefined && (
-                          <div className="mt-4 p-3 bg-background/50 rounded-xl border border-border/50 flex flex-col gap-2 font-mono tabular-nums">
-                            <div className="flex items-center justify-between gap-2 text-[10px] font-sans text-accent font-bold uppercase">
-                              <span className="flex items-center gap-1.5 truncate"><Clock size={11} className="shrink-0" /> Breakeven Dynamics</span>
-                              <span className="font-mono shrink-0">{currentAnalytics.rrOptimization.breakevenEfficiencyRatio || 0}% BE</span>
-                            </div>
-                            <div className="grid grid-cols-3 gap-1.5 pt-1 text-center">
-                              <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
-                                <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider">BE Time</span>
-                                <span className="text-[11px] font-bold text-text">
-                                  {(currentAnalytics.rrOptimization.avgDurationToBreakevenMs / 60000).toFixed(1)}m
-                                </span>
-                              </div>
-                              <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
-                                <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider">Peak</span>
-                                <span className="text-[11px] font-bold text-text">
-                                  {((currentAnalytics.rrOptimization.avgDurationToPeakMs || 0) / 60000).toFixed(1)}m
-                                </span>
-                              </div>
-                              <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
-                                <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider">Loss</span>
-                                <span className="text-[11px] font-bold text-text">
-                                  {((currentAnalytics.rrOptimization.avgDurationToLossMs || 0) / 60000).toFixed(1)}m
-                                </span>
+                                </div>
+                                <span className="text-[9px] text-dim/55 font-bold uppercase tracking-wider">Implied historical model · No guarantees</span>
                               </div>
                             </div>
-                            {currentAnalytics.rrOptimization.ratchetOscillationRate !== undefined && (
-                              <div className="grid grid-cols-3 gap-1.5 pt-1 text-center">
-                                <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
-                                  <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider truncate">Oscillations</span>
-                                  <span className="text-[11px] font-bold text-accent">
-                                    {currentAnalytics.rrOptimization.ratchetOscillationRate}%
-                                  </span>
-                                </div>
-                                <div className="bg-surface/40 p-2 rounded-lg border border-border/30">
-                                  <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider truncate">Realization</span>
-                                  <span className="text-[11px] font-bold text-green">
-                                    {currentAnalytics.rrOptimization.ratchetProgressionEfficiency}%
-                                  </span>
-                                </div>
-                                <Tooltip content="Hit Rate Ratio (Recent Win Rate / Baseline Win Rate). Thresholds: Expansion >= 1.15 (+1 trade limit or -60m period), Contraction <= 0.85 (-1 trade limit or +60m period). Minimum trade period limit enforced: 1 trade.">
-                                  <div className="bg-surface/40 p-2 rounded-lg border border-border/30 cursor-help tab-focus-ring" tabIndex={0} role="region" aria-label="Frequency shaping hit rate ratio">
-                                    <span className="block text-[8.5px] font-sans text-dim font-bold uppercase tracking-wider truncate">Hit Ratio</span>
-                                    <span className="text-[11px] font-bold text-accent">
-                                      {currentAnalytics.rrOptimization.hitRateRatio || 1.0}x
-                                    </span>
-                                  </div>
-                                </Tooltip>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        <div className="mt-4 p-3 bg-background/50 rounded-xl border border-border/50">
-                          <div className="flex items-center gap-2 text-[10px] text-amber/90 font-bold uppercase mb-1">
-                            <AlertTriangle size={11} />
-                            <span>Breakeven Note</span>
-                          </div>
-                          <p className="text-[10px] text-dim/85 leading-snug">
-                            Scratches (PnL near 0) are excluded from the win-rate numerator to ensure conservative estimates.
-                          </p>
+                          )}
+
+                          {currentAnalytics?.rrOptimization && (currentAnalytics.rrOptimization.status === 'OPTIMAL' || currentAnalytics.rrOptimization.status === 'PRELIMINARY') && (
+                            <MultiRVerdictCard
+                              rrOptimization={currentAnalytics.rrOptimization}
+                              onApplyPatch={handleApplyMultiRPatch}
+                              onOpenGuide={handleOpenGuideBook}
+                            />
+                          )}
+
+                          {modeTrades.length >= 5 && (
+                            <TradeSelectivityCard
+                              trades={modeTrades}
+                              hitRateRatio={currentAnalytics?.rrOptimization?.hitRateRatio}
+                              onApplyPatch={handleApplySelectivityPatch}
+                            />
+                          )}
+
+                          {modeTrades.length > 0 && (
+                            <React.Suspense fallback={<ChartSkeleton height={220} />}>
+                              <TradeActivityConfigChart
+                                trades={modeTrades}
+                                promotionEvents={promotionEvents}
+                                mode={lifetimeMode}
+                              />
+                            </React.Suspense>
+                          )}
                         </div>
-                      </div>
-                      <div className="pt-3 border-t border-border/15">
-                        <span className="text-[9px] text-dim/55 font-bold uppercase tracking-wider">Implied historical model · No guarantees</span>
-                      </div>
+                      )}
                     </div>
-                  </div>
-                )}
-
-                {currentAnalytics?.rrOptimization && (currentAnalytics.rrOptimization.status === 'OPTIMAL' || currentAnalytics.rrOptimization.status === 'PRELIMINARY') && (
-                  <MultiRVerdictCard
-                    rrOptimization={currentAnalytics.rrOptimization}
-                    onApplyPatch={handleApplyMultiRPatch}
-                    onOpenGuide={handleOpenGuideBook}
-                  />
-                )}
-
-                {modeTrades.length >= 5 && (
-                  <TradeSelectivityCard
-                    trades={modeTrades}
-                    hitRateRatio={currentAnalytics?.rrOptimization?.hitRateRatio}
-                    onApplyPatch={handleApplySelectivityPatch}
-                  />
-                )}
-
-                {modeTrades.length > 0 && (
-                  <React.Suspense fallback={<ChartSkeleton height={220} />}>
-                    <TradeActivityConfigChart
-                      trades={modeTrades}
-                      promotionEvents={promotionEvents}
-                      mode={lifetimeMode}
-                    />
-                  </React.Suspense>
-                )}
+                  )}
+                </div>
           </SmoothCollapse>
         </div>
 
-
-        <div>
-          {/* Modern Records Toolbar with Expand / Collapse All & Adaptive Empty-Session Controls */}
-          <div className="flex flex-col gap-2.5 mb-4 pb-2.5 border-b border-border/15">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2 flex-wrap">
-                <SectionLabel className="mb-0">Session-Centric Records</SectionLabel>
-                <span className="text-[11px] text-dim font-mono tabular-nums">
-                  {sessionsToRender.length} of {filteredSessionsCount} sessions with stats
-                  {hiddenEmptyCount > 0 ? ` · ${hiddenEmptyCount} empty hidden` : ''}
-                  {' · '}
-                  {modeTrades.length} trades
-                </span>
-              </div>
-              {allSessionsWithTrades.length > 0 && (
-                <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
-                  {(hiddenEmptyCount > 0 || !hideEmptySessions) && (
-                    <button
-                      type="button"
-                      onClick={handleToggleHideEmptySessions}
-                      aria-pressed={!hideEmptySessions}
-                      className={cn(
-                        "min-h-[42px] sm:min-h-[32px] text-[11px] font-semibold px-3 py-1.5 rounded-xl border transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center justify-center gap-1.5",
-                        !hideEmptySessions
-                          ? "border-accent/40 bg-accent/15 text-accent"
-                          : "border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim"
-                      )}
-                    >
-                      {hideEmptySessions ? <Eye size={13} /> : <EyeOff size={13} />}
-                      <span>{hideEmptySessions ? `Show Empty (${hiddenEmptyCount})` : 'Hide Empty'}</span>
-                    </button>
-                  )}
-                  {hiddenEmptyCount > 0 && nextTradeStepInfo.canIncrease && (
-                    <button
-                      type="button"
-                      onClick={handleIncreaseAdaptiveTradeLimit}
-                      className="min-h-[42px] sm:min-h-[32px] text-[11px] font-semibold font-mono px-3 py-1.5 rounded-xl border border-accent/40 bg-accent/10 hover:bg-accent/20 text-accent transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center justify-center gap-1.5"
-                      title="Load more historical trades from the server to populate older sessions"
-                    >
-                      <span>
-                        {nextTradeStepInfo.isAll
-                          ? `Load All${nextTradeStepInfo.remainingTrades ? ` (+${nextTradeStepInfo.remainingTrades})` : ''}`
-                          : `+${nextTradeStepInfo.nextLimit} Trades`}
-                      </span>
-                    </button>
-                  )}
-                  {sessionsToRender.length > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleExpandAll}
-                        aria-label="Expand all trading session groups"
-                        className="min-h-[42px] sm:min-h-[32px] text-[11px] font-semibold px-3 py-1.5 rounded-xl border border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
-                      >
-                        Expand All
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCollapseAll}
-                        aria-label="Collapse all trading session groups"
-                        className="min-h-[42px] sm:min-h-[32px] text-[11px] font-semibold px-3 py-1.5 rounded-xl border border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
-                      >
-                        Collapse All
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {isEngineSwitching ? (
-            <HistorySessionsSkeleton count={3} />
-          ) : allSessionsWithTrades.length === 0 && orphans.length === 0 ? (
-            loading || historyLoading || sessionsLoading ? (
-              <HistorySessionsSkeleton count={3} />
-            ) : (
-            <div className="bg-surface/20 border border-border border-dashed rounded-2xl p-12 sm:p-20 text-center">
-              <div className="text-sm font-bold text-dim uppercase tracking-widest flex flex-col items-center gap-4">
-                <ArrowLeftRight size={40} className="opacity-10" />
-                No trade records found in this database.
-              </div>
-            </div>
-            )
-          ) : (
-            <div className="flex flex-col gap-3">
-              <AnimatePresence initial={false}>
-                {sessionsToRender.length === 0 && hiddenEmptyCount > 0 ? (
-                  <motion.div
-                    key="history-empty-sessions-hidden"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.98 }}
-                    transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
-                    className="flex flex-col items-center justify-center py-12 px-4 text-center bg-surface/15 border border-border/40 border-dashed rounded-2xl gap-3"
-                  >
-                    <div className="text-xs font-bold text-text uppercase tracking-wider font-mono tabular-nums">
-                      {hiddenEmptyCount} {hiddenEmptyCount === 1 ? 'session has' : 'sessions have'} 0 trades in the current limit ({tradeLimit === 'AUTO' ? `Auto · ${resolvedTradeLimitInfo.limit}` : tradeLimit})
-                    </div>
-                    <p className="text-[11px] text-dim max-w-md leading-relaxed">
-                      Sessions without closed trades in the current fetch window are hidden by default to keep your history clean. Increase the trade limit to load older closed trades or reveal empty sessions.
-                    </p>
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 w-full sm:w-auto mt-1">
-                      {nextTradeStepInfo.canIncrease && (
-                        <button
-                          type="button"
-                          onClick={handleIncreaseAdaptiveTradeLimit}
-                          className="min-h-[44px] px-5 py-2.5 bg-accent text-white rounded-xl text-xs font-bold font-mono uppercase tracking-wider hover:bg-accent/90 transition-colors cursor-pointer"
-                        >
-                          {nextTradeStepInfo.isAll
-                            ? `Load All Trades${nextTradeStepInfo.remainingTrades ? ` (${resolvedTradeLimitInfo.totalCount})` : ''}`
-                            : `Increase Trade Limit to ${nextTradeStepInfo.nextLimit}`}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleToggleHideEmptySessions}
-                        className="min-h-[44px] px-5 py-2.5 bg-surface/60 border border-border/60 text-text hover:border-accent/40 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
-                      >
-                        Show {hiddenEmptyCount} Empty {hiddenEmptyCount === 1 ? 'Session' : 'Sessions'}
-                      </button>
-                    </div>
-                  </motion.div>
-                ) : search && sessionsToRender.length === 0 ? (
-                  <motion.div
-                    key="history-no-results"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.98 }}
-                    transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
-                    className="flex flex-col items-center justify-center py-16 text-center bg-surface/10 border border-border/40 border-dashed rounded-2xl"
-                  >
-                    <div className="w-12 h-12 rounded-full bg-surface border border-border flex items-center justify-center mb-4 text-dim/20">
-                      <Search size={24} />
-                    </div>
-                    <div className="text-[13px] text-dim font-bold uppercase tracking-widest">No matching sessions found</div>
-                    <p className="text-[11px] text-dim/60 mt-1 mb-6">Try a different search term or clear the filter.</p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearch('');
-                        searchInputRef.current?.focus();
-                      }}
-                      className="min-h-[40px] px-6 py-2 bg-accent/10 border border-accent/20 text-accent rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-accent/20 transition-colors active:scale-95 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
-                    >
-                      Clear Search
-                    </button>
-                  </motion.div>
-                ) : (
-                  sessionsToRender.map((s, i) => (
-                    <motion.div
-                      key={s.id}
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.22, delay: Math.min(i * 0.015, 0.1), ease: MOTION_EASE.outExpo }}
-                      className="[contain:layout_style]"
-                    >
-                      <SessionGroup
-                        session={s}
-                        trades={s.trades}
-                        expanded={expandedSessionIds.has(s.id)}
-                        onToggle={handleToggleSession}
-                        onInspectTrade={handleInspectTrade}
-                        onInspectSlSensitivity={handleInspectSessionSlSensitivity}
-                      />
-                    </motion.div>
-                  ))
-                )}
-
-                {(() => {
-                  const targetModeTotal = resolvedSessionLimitInfo.isKnown
-                    ? (sessionLimit === 'AUTO' || sessionLimit === 'ALL'
-                        ? (resolvedSessionLimitInfo.modeCount ?? filteredSessionsCount)
-                        : Math.min(Number(sessionLimit) || filteredSessionsCount, resolvedSessionLimitInfo.modeCount ?? Infinity))
-                    : filteredSessionsCount;
-                  const totalTargetSessions = search
-                    ? filteredSessionsCount
-                    : Math.max(filteredSessionsCount, targetModeTotal);
-                  const hasMoreLoaded = visibleSessions < filteredSessionsCount;
-                  const hasMoreOnServer = !search && (sessionListCounts?.total || 0) > sessionList.length && (resolvedSessionLimitInfo.isKnown ? filteredSessionsCount < targetModeTotal : sessionLimit === 'AUTO');
-                  if (!hasMoreLoaded && !hasMoreOnServer) return null;
-                  const remaining = Math.max(0, totalTargetSessions - sessionsToRender.length);
-                  return (
-                    <motion.div
-                      key="load-more-btn"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      className="py-6 flex justify-center"
-                    >
-                      <Btn
-                        variant="ghost"
-                        onClick={() => setVisibleSessions(v => v + PAGE_SIZE)}
-                        className="min-h-[44px] px-6 py-2.5 h-auto text-xs font-bold tracking-wider"
-                      >
-                        Load More Sessions{remaining > 0 ? ` (${remaining} remaining)` : ''}
-                      </Btn>
-                    </motion.div>
-                  );
-                })()}
-
-                {orphans.length > 0 && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.22, ease: MOTION_EASE.outExpo }}
-                    className="mt-12 bg-surface/30 border border-border rounded-2xl overflow-hidden [contain:layout_style]"
-                  >
-                    <Tooltip content="Trades not associated with a specific session (e.g. manual trades or orphaned data)">
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        aria-expanded={orphansExpanded}
-                        aria-controls="orphans-list"
-                        onClick={(e) => {
-                          if (shouldIgnoreTapClick(e)) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            return;
-                          }
-                          setOrphansExpanded(!orphansExpanded);
-                        }}
-                        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setOrphansExpanded(!orphansExpanded))}
-                        className="p-5 flex items-center justify-between cursor-pointer hover:bg-surface/50 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset group"
-                      >
-                        <div className="flex items-center gap-4">
-                          <div className={cn("w-10 h-10 rounded-xl flex items-center justify-center border transition-colors group-focus-visible:border-accent/30", orphansExpanded ? "bg-accent/10 border-accent/20" : "bg-surface border-border")}>
-                            {orphansExpanded ? <ChevronUp size={20} className="text-accent" /> : <ChevronDown size={20} className="text-dim" />}
-                          </div>
-                          <div>
-                            <div className="text-sm font-bold tracking-tight uppercase">Standalone Records</div>
-                            <div className="text-[10px] text-dim font-bold uppercase tracking-widest flex items-center gap-2 mt-1">
-                              <ArrowLeftRight size={10} /> {orphans.length} trades without a valid session
-                            </div>
-                          </div>
-                        </div>
-                        <Btn
-                          variant="danger"
-                          onClick={(e) => { e.stopPropagation(); setShowDeleteConfirm(true); }}
-                          loading={deletingOrphans}
-                          className="px-4 py-2 h-auto text-[10px] tracking-widest"
-                          aria-label="Clear all standalone records"
-                        >
-                          <Trash2 size={12} />
-                          Clear All
-                        </Btn>
-                      </div>
-                    </Tooltip>
-
-                    <SmoothCollapse
-                      isOpen={orphansExpanded}
-                      id="orphans-list"
-                      duration={0.26}
-                      className="border-t border-border/40"
-                    >
-                      <div className="p-4 flex flex-col gap-3 bg-background/30">
-                        {orphans.map((trade) => (
-                          <TradeItem key={trade.id || `trade-${trade.entry_ts}-${trade.symbol || 'unknown'}`} trade={trade} onInspectTrade={handleInspectTrade} />
-                        ))}
-                      </div>
-                    </SmoothCollapse>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          )}
+        {/* 4. PAST 7 DAYS PROMOTION & LIFECYCLE TIMELINE (Secondary — Bottom, Collapsed by Default) */}
+        <div ref={promotionPanelRef}>
+          <PastWeekPromotionPanel
+            trades={tradeHistory}
+            sessions={sessionList}
+            activeConfig={config}
+            presets={promotionPresets}
+            mode={lifetimeMode}
+            sessionActive={sessionActive}
+            promotingLabel={promotingLabel}
+            onPromoteStrategy={handlePromotePastWeekStrategy}
+            onRollbackEvent={handleRollbackTimelineEvent}
+            promotionEvents={promotionEvents}
+            promotionEventsLoading={promotionEventsLoading}
+            selectedEventId={selectedPromotionEventId}
+            onSelectEvent={setSelectedPromotionEventId}
+            timelineFocusRequest={timelineFocusRequest}
+            onJumpToChart={(eventId) => {
+              setSelectedPromotionEventId(eventId);
+              if (!analyticsExpanded) {
+                setAnalyticsExpanded(true);
+                try {
+                  localStorage.setItem('history_analytics_expanded', 'true');
+                } catch (_) {}
+              }
+              requestAnimationFrame(() => {
+                equityChartRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+              });
+            }}
+            storageKey="history_past_week_promotion_expanded"
+            className="mb-4"
+          />
         </div>
         </div>
         )}

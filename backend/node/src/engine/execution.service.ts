@@ -21,6 +21,11 @@ import { MarketFeedService } from './market_feed.service';
 import { v4 as uuid } from 'uuid';
 import { roundTo, roundEight } from '../lib/math';
 import { ExecutionStatus } from '../models/ExecutionResult';
+import {
+  evaluateSymbolMtfSync,
+  computeBlendedPairCorrelation,
+  MTF_INTERVALS,
+} from './mtf-correlation.util';
 
 @Injectable()
 export class ExecutionService {
@@ -722,6 +727,76 @@ export class ExecutionService {
              this.emitEntrySkipLog(opp.symbol, currentStrategyLabel, 'after_opp', `previous candle did not match ±${threshold}% threshold for after_opportunity timing`);
              continue;
            }
+        }
+
+        // Optional MTF 15m/1h/4h Entry Sync Alignment Guard (RAM-only, 0 REST weight)
+        if (resolvedConfig.mtf_sync_entry_guard_enabled) {
+          const candlesByInterval: Record<string, any[]> = {};
+          let readyTfs = 0;
+          for (const tf of MTF_INTERVALS) {
+            const tfCandles = this.klineStore.getRawCandles(opp.symbol, tf);
+            candlesByInterval[tf] = tfCandles;
+            if (tfCandles.length >= 12) readyTfs++;
+          }
+          if (readyTfs >= 2) {
+            const mtfEval = evaluateSymbolMtfSync({
+              symbol: opp.symbol,
+              price: opp.price,
+              candlesByInterval,
+            });
+            const isLong = opp.direction.toUpperCase() === 'LONG';
+            const entryMode = resolvedConfig.mtf_sync_entry_mode === 'full_sync' ? 'full_sync' : 'partial_or_full';
+            const aligned = isLong
+              ? (entryMode === 'full_sync'
+                ? mtfEval.syncState === 'bull_sync'
+                : (mtfEval.syncState === 'bull_sync' || mtfEval.syncState === 'partial_bull'))
+              : (entryMode === 'full_sync'
+                ? mtfEval.syncState === 'bear_sync'
+                : (mtfEval.syncState === 'bear_sync' || mtfEval.syncState === 'partial_bear'));
+            if (!aligned) {
+              this.emitEntrySkipLog(
+                opp.symbol,
+                currentStrategyLabel,
+                'mtf_sync_guard',
+                `MTF ${mtfEval.syncLabel} (${mtfEval.syncScore}%) does not match ${opp.direction.toUpperCase()} (${entryMode === 'full_sync' ? '3/3 full sync required' : '2/3+ required'})`,
+              );
+              continue;
+            }
+          }
+        }
+
+        // Optional Open-Position Correlation Overlap Guard (RAM-only, 0 REST weight)
+        if (resolvedConfig.mtf_corr_risk_guard_enabled) {
+          const activeOpenTrades = this.positionTracker.activeList();
+          if (activeOpenTrades.length > 0) {
+            const maxOverlap = Math.min(0.98, Math.max(0.3, Number(resolvedConfig.mtf_corr_max_overlap ?? 0.75)));
+            const candByTf: Record<string, any[]> = {};
+            for (const tf of MTF_INTERVALS) {
+              candByTf[tf] = this.klineStore.getRawCandles(opp.symbol, tf);
+            }
+            let blockedBy: { symbol: string; r: number } | null = null;
+            for (const openTrade of activeOpenTrades) {
+              if (!openTrade?.symbol || openTrade.symbol === opp.symbol) continue;
+              const openByTf: Record<string, any[]> = {};
+              for (const tf of MTF_INTERVALS) {
+                openByTf[tf] = this.klineStore.getRawCandles(openTrade.symbol, tf);
+              }
+              const corrRes = computeBlendedPairCorrelation(candByTf, openByTf, 36);
+              if (corrRes.blended !== null && Math.abs(corrRes.blended) >= maxOverlap) {
+                blockedBy = { symbol: openTrade.symbol, r: corrRes.blended };
+                break;
+              }
+            }
+            if (blockedBy) {
+              this.emitEntrySkipLog(
+                opp.symbol,
+                currentStrategyLabel,
+                'mtf_corr_guard',
+                `Correlation overlap r=${blockedBy.r >= 0 ? '+' : ''}${blockedBy.r.toFixed(2)} with open ${blockedBy.symbol} (>= ${maxOverlap.toFixed(2)} cap)`,
+              );
+              continue;
+            }
+          }
         }
 
         // BOLT OPTIMIZATION: Enable minimal mode (6th arg) to trigger early-return in signal engine.

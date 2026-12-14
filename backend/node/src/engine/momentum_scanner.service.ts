@@ -11,6 +11,7 @@ import {
   MacdDivConvMode,
   MacdPatternResult,
 } from './macd_divergence';
+import { evaluateSymbolMtfSync, MTF_INTERVALS } from './mtf-correlation.util';
 
 export interface Opportunity {
   symbol: string;
@@ -45,6 +46,13 @@ export interface Opportunity {
     trend: number;
     htf_ema_cross?: number;
     macd_pattern?: number;
+    mtf_sync?: number;
+  };
+  mtf_sync?: {
+    syncState: string;
+    syncLabel: string;
+    syncScore: number;
+    compositeScore: number;
   };
   macd_pattern?: {
     pattern: string;
@@ -103,7 +111,7 @@ export class MomentumScannerService {
   // Bounded O(1) diagnostic map recording why a symbol was dropped during the latest scan pass
   private readonly lastPreFilterReasons = new Map<string, {
     reason: string;
-    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none';
+    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none' | 'mtf_divergent' | 'mtf_sync_low';
     pct?: number;
     slDistPct?: number;
     ts: number;
@@ -115,7 +123,7 @@ export class MomentumScannerService {
 
   private recordPreFilterReason(
     symbol: string,
-    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none',
+    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none' | 'mtf_divergent' | 'mtf_sync_low',
     reason: string,
     pct?: number,
     slDistPct?: number,
@@ -660,8 +668,49 @@ export class MomentumScannerService {
       ? Number(Math.min(35, macdPatternEval!.result.score * 0.35).toFixed(1))
       : 0;
 
+    // 2b. Optional MTF 15m/1h/4h Sync Candidate Filter & Score Boost (RAM-only, 0 REST weight)
+    let mtfSyncEval: ReturnType<typeof evaluateSymbolMtfSync> | null = null;
+    let mtfSyncBoost = 0;
+    if (config.mtf_sync_candidate_filter_enabled) {
+      const candlesByInterval: Record<string, Candle[]> = {};
+      let readyTfs = 0;
+      for (const tf of MTF_INTERVALS) {
+        const tfCandles = this.klineStore.getRawCandles(symbol, tf);
+        candlesByInterval[tf] = tfCandles;
+        if (tfCandles.length >= 12) readyTfs++;
+      }
+      if (readyTfs >= 2) {
+        mtfSyncEval = evaluateSymbolMtfSync({ symbol, price: displayPrice, candlesByInterval });
+        const skipDivergent = config.mtf_sync_skip_divergent !== false;
+        const minSyncScore = Math.min(100, Math.max(0, Number(config.mtf_sync_min_score ?? 50)));
+        if (!isExplicitSymbol && skipDivergent && mtfSyncEval.syncState === 'divergent') {
+          this.recordPreFilterReason(
+            symbol,
+            'mtf_divergent',
+            `15m/1h/4h momentum divergent (sync ${mtfSyncEval.syncScore}%)`,
+            momentumPct,
+            slCheck.slDistPct,
+            config.strategy_label,
+          );
+          return null;
+        }
+        if (!isExplicitSymbol && mtfSyncEval.syncScore < minSyncScore) {
+          this.recordPreFilterReason(
+            symbol,
+            'mtf_sync_low',
+            `MTF sync score ${mtfSyncEval.syncScore}% < ${minSyncScore}% minimum`,
+            momentumPct,
+            slCheck.slDistPct,
+            config.strategy_label,
+          );
+          return null;
+        }
+        mtfSyncBoost = Number(Math.min(12, Math.max(0, (mtfSyncEval.syncScore / 100) * 12)).toFixed(1));
+      }
+    }
+
     // Calculate opportunity score (0-100)
-    // Based on: momentum magnitude, volume, volatility, plus HTF 4H EMA cross & MACD pattern ranking boost
+    // Based on: momentum magnitude, volume, volatility, plus HTF 4H EMA cross, MACD pattern, and optional MTF sync boost
     const { score: baseScore, breakdown } = this.calculateScore(
       candles,
       momentumPct,
@@ -669,8 +718,8 @@ export class MomentumScannerService {
       htfPerfResult?.scoreBoost || 0
     );
     const score = hasQualifyingMacdPattern
-      ? Math.min(100, Math.max(baseScore + macdPatternBoost, macdPatternEval!.result.score))
-      : baseScore;
+      ? Math.min(100, Math.max(baseScore + macdPatternBoost + mtfSyncBoost, macdPatternEval!.result.score))
+      : Math.min(100, baseScore + mtfSyncBoost);
 
     const tpMode = config.tp_mode || 'fixed';
     const isDynamicRrMode = tpMode === 'exp_rr_seq' || tpMode === 'exp_rr_seq_switch' || (tpMode as string) === 'none';
@@ -705,7 +754,16 @@ export class MomentumScannerService {
           ...breakdown,
           htf_ema_cross: htfPerfResult?.scoreBoost || 0,
           ...(hasQualifyingMacdPattern ? { macd_pattern: macdPatternBoost } : {}),
+          ...(mtfSyncBoost > 0 ? { mtf_sync: mtfSyncBoost } : {}),
         },
+        ...(mtfSyncEval ? {
+          mtf_sync: {
+            syncState: mtfSyncEval.syncState,
+            syncLabel: mtfSyncEval.syncLabel,
+            syncScore: mtfSyncEval.syncScore,
+            compositeScore: mtfSyncEval.compositeScore,
+          },
+        } : {}),
         ...(hasQualifyingMacdPattern ? {
           macd_pattern: {
             pattern: macdPatternEval!.result.pattern,

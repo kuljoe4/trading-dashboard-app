@@ -226,9 +226,15 @@
             <div style="height:56px;border-radius:12px;background:#0d121f;border:1px solid #1c2436;"></div>
           </div>
           <div style="height:176px;border-radius:12px;background:#0d121f;border:1px solid #1c2436;"></div>
+          <div id="boot-recovery" style="display:none;margin-top:20px;text-align:center;">
+            <p id="boot-recovery-msg" style="font-size:12px;color:#94a3b8;margin:0 0 10px 0;">Taking longer than usual to load…</p>
+            <button type="button" onclick="window.location.reload()" style="padding:8px 16px;border-radius:10px;background:#5b6fff;color:#ffffff;border:none;font-size:12px;font-weight:600;cursor:pointer;">Reload App</button>
+          </div>
         </div>
       </div>
       <style>
+        @keyframes bootPulse{0%,100%{opacity:1}50%{opacity:.55}}
+        #boot-shell .boot-h1,#boot-shell .boot-h2,#boot-shell .boot-kpis>div{animation:bootPulse 1.8s ease-in-out infinite}
         .boot-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
         @media(min-width:640px){.boot-main{padding:13px 16px 0 16px!important}.boot-h1{height:47px!important}.boot-h2{height:28px!important}.boot-engine-switch{margin-bottom:8px!important}}
         @media(min-width:768px){.boot-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
@@ -247,6 +253,12 @@
               var es = root.querySelector('.boot-engine-switch');
               if (es) es.style.display = 'block';
             }
+            setTimeout(function(){
+              var rec = document.getElementById('boot-recovery');
+              if (rec && document.getElementById('boot-shell')) {
+                rec.style.display = 'block';
+              }
+            }, 12000);
           } catch (e) {}
         })();
       </script>

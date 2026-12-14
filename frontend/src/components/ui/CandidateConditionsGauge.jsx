@@ -1300,7 +1300,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
             <span
               key={idx}
               className={cn(
-                'flex-1 min-w-[3px] max-w-3 h-6 rounded-t-sm origin-bottom transition-transform duration-200 will-change-transform',
+                'flex-1 min-w-[3px] max-w-3 h-6 rounded-t-sm origin-bottom transition-transform duration-200',
                 n >= 0 ? 'bg-green/75' : 'bg-red/75',
                 eligible && 'ring-1 ring-accent ring-offset-1 ring-offset-bg'
               )}
@@ -1477,7 +1477,7 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
           </div>
           <div className="h-1.5 w-full rounded-full bg-surface/80 overflow-hidden">
             <div
-              className={cn('h-full w-full origin-left transition-transform duration-200 will-change-transform', capBarClass)}
+              className={cn('h-full w-full origin-left transition-transform duration-200', capBarClass)}
               style={{ transform: `scaleX(${(isOverCap ? 1 : capFillFrac).toFixed(3)})` }}
             />
           </div>
@@ -1522,7 +1522,7 @@ export const MacdDivConvStrip = React.memo(function MacdDivConvStrip({ divConv }
       </div>
       <div className="h-1.5 w-full rounded-full bg-surface/80 overflow-hidden">
         <div
-          className={cn('h-full w-full origin-left transition-transform duration-200 will-change-transform', barClass)}
+          className={cn('h-full w-full origin-left transition-transform duration-200', barClass)}
           style={{ transform: `scaleX(${fillFrac.toFixed(3)})` }}
         />
       </div>
@@ -1546,7 +1546,7 @@ export const KnifeCatchStrip = React.memo(function KnifeCatchStrip({ knifeCatch 
         </div>
         <div className="h-1.5 w-full rounded-full bg-surface/80 overflow-hidden">
           <div
-            className={cn('h-full w-full origin-left transition-transform duration-200 will-change-transform', knifeCatch.rocPassed ? 'bg-green' : 'bg-accent')}
+            className={cn('h-full w-full origin-left transition-transform duration-200', knifeCatch.rocPassed ? 'bg-green' : 'bg-accent')}
             style={{ transform: `scaleX(${rocFrac.toFixed(3)})` }}
           />
         </div>
@@ -1560,7 +1560,7 @@ export const KnifeCatchStrip = React.memo(function KnifeCatchStrip({ knifeCatch 
         </div>
         <div className="h-1.5 w-full rounded-full bg-surface/80 overflow-hidden">
           <div
-            className={cn('h-full w-full origin-left transition-transform duration-200 will-change-transform', knifeCatch.wickPassed ? 'bg-green' : 'bg-amber')}
+            className={cn('h-full w-full origin-left transition-transform duration-200', knifeCatch.wickPassed ? 'bg-green' : 'bg-amber')}
             style={{ transform: `scaleX(${wickFrac.toFixed(3)})` }}
           />
         </div>
@@ -1592,6 +1592,111 @@ export const SupertrendStatusStrip = React.memo(function SupertrendStatusStrip({
           'Closed bar'
         )}
       </span>
+    </div>
+  );
+});
+
+/** Compact Kaufman Efficiency Ratio (0..1) bar with threshold tick & regime tag. */
+export const EfficiencyRatioStrip = React.memo(function EfficiencyRatioStrip({ erMeta }) {
+  if (!erMeta) return null;
+  const erPct = Math.max(0, Math.min(100, Math.round(erMeta.er * 100)));
+  const thrPct = Math.max(5, Math.min(95, Math.round(erMeta.threshold * 100)));
+  const barTone = erMeta.rejected
+    ? 'bg-red/80'
+    : erMeta.fired
+      ? 'bg-green'
+      : erMeta.regime === 'MODERATE'
+        ? 'bg-amber'
+        : 'bg-dim/60';
+  const regimeTone = erMeta.rejected
+    ? 'text-red'
+    : erMeta.fired
+      ? 'text-green'
+      : erMeta.regime === 'MODERATE'
+        ? 'text-amber'
+        : 'text-dim';
+  return (
+    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="efficiency-ratio-strip">
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <span className="text-dim truncate min-w-0">
+          ER({erMeta.period}) <strong className={regimeTone}>{erMeta.er.toFixed(2)}</strong>
+          <span className="text-dim/70"> / {erMeta.threshold.toFixed(2)}</span>
+        </span>
+        <span className={cn('font-bold uppercase shrink-0', regimeTone)}>
+          {erMeta.regime}{erMeta.directional && erMeta.direction !== 'NEUTRAL' ? ` · ${erMeta.direction}` : ''}
+        </span>
+      </div>
+      <div className="relative h-1.5 rounded-full bg-surface/80 border border-border/40 overflow-hidden">
+        <div
+          className={cn('h-full rounded-full transition-all duration-300', barTone)}
+          style={{ width: `${erPct}%` }}
+        />
+        <div
+          className="absolute top-0 bottom-0 w-[1.5px] bg-accent"
+          style={{ left: `${thrPct}%` }}
+          title={`Threshold ${erMeta.threshold.toFixed(2)}`}
+        />
+      </div>
+    </div>
+  );
+});
+
+/** Compact spatial Lower — Anchor — Upper Noise Band channel strip with live price marker. */
+export const NoiseBandStrip = React.memo(function NoiseBandStrip({ noiseBandMeta }) {
+  if (!noiseBandMeta) return null;
+  // Map bandPosition (-1 at lower, 0 at anchor, +1 at upper) onto 0..100% track where 20%=lower, 50%=anchor, 80%=upper
+  const clampedPos = Math.max(-1.65, Math.min(1.65, Number(noiseBandMeta.bandPosition) || 0));
+  const markerPct = Math.max(3, Math.min(97, Math.round(50 + clampedPos * 30)));
+  const stateLabel = noiseBandMeta.overCap
+    ? `OVER CAP (${Math.round(noiseBandMeta.expansionPct)}%)`
+    : noiseBandMeta.state === 'BREAKOUT_LONG'
+      ? 'UPPER BREAK'
+      : noiseBandMeta.state === 'BREAKOUT_SHORT'
+        ? 'LOWER BREAK'
+        : noiseBandMeta.state === 'EXIT_TRIGGERED'
+          ? 'ANCHOR EXIT'
+          : 'INSIDE NOISE';
+  const stateTone = noiseBandMeta.overCap
+    ? 'text-red'
+    : noiseBandMeta.fired
+      ? 'text-green'
+      : 'text-dim';
+  const anchorLabel = noiseBandMeta.anchorType === 'rolling_open'
+    ? 'Roll'
+    : noiseBandMeta.anchorType === 'prev_close'
+      ? 'PrevC'
+      : 'DayO';
+  return (
+    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="noise-band-strip">
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <span className="text-dim truncate min-w-0">
+          {anchorLabel} {noiseBandMeta.bandWidthPct !== null ? `±${noiseBandMeta.bandWidthPct.toFixed(2)}%` : ''}
+        </span>
+        <span className={cn('font-bold uppercase shrink-0', stateTone)}>
+          {stateLabel}
+        </span>
+      </div>
+      <div className="relative h-1.5 rounded-full bg-surface/80 border border-border/40">
+        {/* Shaded inner noise zone between Lower (20%) and Upper (80%) */}
+        <div className="absolute top-0 bottom-0 left-[20%] right-[20%] bg-accent/15 border-x border-accent/45" />
+        {/* Center Anchor tick */}
+        <div className="absolute top-0 bottom-0 left-1/2 w-[1px] bg-dim/60" />
+        {/* Live Price dot */}
+        <div
+          className={cn(
+            'absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-bg transition-all duration-300',
+            noiseBandMeta.overCap ? 'bg-red' : noiseBandMeta.fired ? 'bg-green' : 'bg-accent'
+          )}
+          style={{ left: `${markerPct}%` }}
+        />
+      </div>
+      {noiseBandMeta.lowerBand !== null && noiseBandMeta.upperBand !== null && (
+        <div className="flex items-center justify-between gap-1 text-[8px] text-dim/80">
+          <span className="truncate">L {fmtPrice(noiseBandMeta.lowerBand)}</span>
+          {noiseBandMeta.anchor !== null && <span className="truncate text-dim/60">A {fmtPrice(noiseBandMeta.anchor)}</span>}
+          <span className="truncate">U {fmtPrice(noiseBandMeta.upperBand)}</span>
+        </div>
+      )}
     </div>
   );
 });
@@ -2497,7 +2602,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                   <div
                     key={c.key}
                     className={cn(
-                      'relative overflow-hidden rounded-xl border border-border/55 bg-bg/55 p-2 sm:p-2.5 flex flex-col justify-between h-full gap-1.5 transition-colors duration-200 hover:border-border/80 [content-visibility:auto] [contain-intrinsic-size:210px]',
+                      'relative overflow-hidden rounded-xl border border-border/55 bg-bg/55 p-2 sm:p-2.5 flex flex-col justify-between h-full gap-1.5 transition-colors duration-200 hover:border-border/80',
                       changeInfo?.stateChanged && 'animate-event-arrive',
                       isLadder && 'sm:col-span-2'
                     )}
@@ -2626,6 +2731,12 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                           )}
                           {c.supertrendMeta && (
                             <SupertrendStatusStrip supertrendMeta={c.supertrendMeta} />
+                          )}
+                          {c.erMeta && (
+                            <EfficiencyRatioStrip erMeta={c.erMeta} />
+                          )}
+                          {c.noiseBandMeta && (
+                            <NoiseBandStrip noiseBandMeta={c.noiseBandMeta} />
                           )}
                           {c.triggerCandle && (
                             <TriggerCandleStrip triggerCandle={c.triggerCandle} />

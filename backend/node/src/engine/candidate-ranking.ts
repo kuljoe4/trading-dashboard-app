@@ -28,6 +28,9 @@ export interface CandidateRankSummary {
   trough_headroom?: number;
   entry_readiness_pct?: number;
   entry_signal_state?: EntrySignalReadinessState;
+  er_value?: number;
+  er_blocked?: boolean;
+  noise_band_dist_pct?: number;
 }
 
 export interface RankableCandidate {
@@ -38,6 +41,7 @@ export interface RankableCandidate {
   momentum?: number;
   price?: number;
   score: number;
+  er_value?: number;
   sl_dist_pct?: number;
   raw_sl_dist_pct?: number;
   sl_max_pct?: number;
@@ -427,6 +431,37 @@ function scoreSingleEntrySignal(
     }
   }
 
+  // 4b. Kaufman Efficiency Ratio (standalone signal or strategy chop filter)
+  if (baseType === 'efficiency_ratio' || sigKey === 'er_filter' || detail.metric === 'efficiency_ratio') {
+    const er = Number(detail.er ?? detail.value);
+    const thr = Math.max(0.05, Number(detail.threshold ?? 0.35));
+    if (!Number.isFinite(er)) {
+      return { pct: 0, blockedOrLate: false, hasSignalData: false };
+    }
+    const pct = Math.max(0, Math.min(98, Math.round((er / thr) * 100)));
+    return { pct, blockedOrLate: false, hasSignalData: true };
+  }
+
+  // 4c. Volatility Noise Band breakout proximity
+  if (baseType === 'noise_band' || detail.metric === 'noise_band') {
+    if (detail.over_cap || detail.nb_state === 'OVER_CAP') {
+      return { pct: 0, blockedOrLate: true, hasSignalData: true };
+    }
+    const distRaw = isLong ? detail.dist_to_upper_pct : detail.dist_to_lower_pct;
+    const distPct = Number(distRaw);
+    if (Number.isFinite(distPct)) {
+      const clampedDist = Math.max(0, distPct);
+      const prox = Math.round(97 / (1 + 0.45 * clampedDist));
+      return { pct: Math.max(5, Math.min(97, prox)), blockedOrLate: false, hasSignalData: true };
+    }
+    const bandPos = Number(detail.band_position);
+    if (Number.isFinite(bandPos)) {
+      const alignedPos = isLong ? bandPos : -bandPos;
+      const prox = Math.max(5, Math.min(97, Math.round(50 + alignedPos * 47)));
+      return { pct: prox, blockedOrLate: false, hasSignalData: true };
+    }
+  }
+
   // 5. Wait-close confirmation (EMA close / dual close / Supertrend close)
   if (detail.candle_confirm_state === 'wait_close' || detail.candle_confirm_state === 'wicked_only') {
     return { pct: 92, blockedOrLate: false, hasSignalData: true };
@@ -557,7 +592,17 @@ function evaluateEntrySignalReadiness(
     }
   }
 
+  const erFilterDetail = details['er_filter'];
+  const erFilterBlocked = Boolean(
+    erFilterDetail &&
+    !erFilterDetail.insufficientData &&
+    (erFilterDetail.fired === false || erFilterDetail.rejected === true || erFilterDetail.status === 'blocked')
+  );
+
   if (!anyData || countAll === 0) {
+    if (erFilterBlocked) {
+      return { readinessPct: 0, state: 'blocked_or_late', hasSignalData: true };
+    }
     return { state: 'neutral', hasSignalData: false };
   }
 
@@ -577,6 +622,12 @@ function evaluateEntrySignalReadiness(
     const mean = sumAll / countAll;
     readiness = minAll + (mean - minAll) * 0.12;
     blockedOrLate = anyBlockedAll;
+  }
+
+  if (erFilterBlocked) {
+    blockedOrLate = true;
+    const erScore = scoreSingleEntrySignal('er_filter', { ...erFilterDetail, rejected: false, status: 'approaching' }, isLong, candidate).pct;
+    readiness = Math.min(readiness, erScore);
   }
 
   const clampedPct = Math.max(0, Math.min(99, Math.round(readiness)));
@@ -671,12 +722,47 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
   opportunities: T[],
   config: SessionConfig,
 ): Array<T & { candidate_rank: CandidateRankSummary }> {
+  const erRankingBoostEnabled = (config as any)?.er_ranking_boost_enabled !== false;
+
   const enriched = opportunities.map((opp) => {
     const slEval = evaluateSlRank(opp, config);
     const pbEval = evaluatePullbackRank(opp);
     const sigEval = evaluateEntrySignalReadiness(opp, config);
     const allFired = Boolean(opp.signalResult?.allFired);
     const tier = computeTier(allFired, slEval.status, pbEval.status, opp.breakout_rank, sigEval.state);
+
+    // Extract Efficiency Ratio & Noise Band telemetry for ranking tie-breakers without extra compute
+    const details = opp.signalResult?.details || opp.signalResult?.signals || {};
+    const dirRaw = String(opp.direction || opp.dir || '').toLowerCase();
+    const isLong = dirRaw ? dirRaw !== 'short' : (Number(opp.momentum ?? opp.pct ?? 0) >= 0);
+
+    let erValue: number | undefined = Number.isFinite(Number(opp.er_value)) ? Number(opp.er_value) : undefined;
+    let erBlocked = false;
+    let noiseBandDistPct: number | undefined;
+
+    if (details && typeof details === 'object') {
+      const erFilter = details['er_filter'];
+      if (erFilter && !erFilter.insufficientData) {
+        const v = Number(erFilter.er ?? erFilter.value);
+        if (Number.isFinite(v)) erValue = v;
+        if (erFilter.fired === false || erFilter.rejected === true || erFilter.status === 'blocked') {
+          erBlocked = true;
+        }
+      }
+      for (const k of Object.keys(details)) {
+        const d = details[k];
+        if (!d || d.insufficientData) continue;
+        const base = getBaseSignalName(k);
+        if (erValue === undefined && (base === 'efficiency_ratio' || d.metric === 'efficiency_ratio')) {
+          const v = Number(d.er ?? d.value);
+          if (Number.isFinite(v)) erValue = v;
+        }
+        if (noiseBandDistPct === undefined && (base === 'noise_band' || d.metric === 'noise_band')) {
+          const dist = Number(isLong ? d.dist_to_upper_pct : d.dist_to_lower_pct);
+          if (Number.isFinite(dist)) noiseBandDistPct = Math.max(0, dist);
+        }
+      }
+    }
 
     const candidateRank: CandidateRankSummary = {
       tier,
@@ -697,6 +783,9 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
             entry_signal_state: sigEval.state,
           }
         : {}),
+      ...(erValue !== undefined ? { er_value: Number(erValue.toFixed(4)) } : {}),
+      ...(erBlocked ? { er_blocked: true } : {}),
+      ...(noiseBandDistPct !== undefined ? { noise_band_dist_pct: Number(noiseBandDistPct.toFixed(4)) } : {}),
     };
 
     return {
@@ -738,6 +827,12 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
       if (Math.abs(readinessDiff) >= 1) return readinessDiff;
     }
 
+    // 5b. Efficiency Ratio trend-cleanliness tie-breaker (when ER telemetry is present and enabled)
+    if (erRankingBoostEnabled && ar.er_value !== undefined && br.er_value !== undefined) {
+      const erDiff = br.er_value - ar.er_value;
+      if (Math.abs(erDiff) >= 0.05) return erDiff;
+    }
+
     // 6. Lookback SL cap ranking: higher remaining room below sl_max_pct (or tighter clamped excess) first
     if (ar.sl_cap_room_pct !== undefined && br.sl_cap_room_pct !== undefined) {
       const roomDiff = br.sl_cap_room_pct - ar.sl_cap_room_pct;
@@ -748,6 +843,12 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
     if (a.breakout_rank && b.breakout_rank) {
       const distDiff = a.breakout_rank.distance_to_target_pct - b.breakout_rank.distance_to_target_pct;
       if (Math.abs(distDiff) > 1e-9) return distDiff;
+    }
+
+    // 7b. Noise Band breakout proximity if both have noise_band_dist_pct
+    if (ar.noise_band_dist_pct !== undefined && br.noise_band_dist_pct !== undefined) {
+      const nbDistDiff = ar.noise_band_dist_pct - br.noise_band_dist_pct;
+      if (Math.abs(nbDistDiff) > 1e-4) return nbDistDiff;
     }
 
     // 8. More trough headroom remaining (when both verified)

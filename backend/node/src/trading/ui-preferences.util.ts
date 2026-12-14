@@ -1,6 +1,6 @@
 export const CONFIG_TAB_SECTION_DEFAULTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   summary: Object.freeze(['summary_env', 'summary_scan', 'summary_entry', 'summary_exit', 'summary_risk']),
-  scan: Object.freeze(['scan_general', 'scan_htf_cross', 'scan_macd_ranking', 'scan_global', 'scan_watchlist', 'scan_exclusion']),
+  scan: Object.freeze(['scan_general', 'scan_htf_cross', 'scan_macd_ranking', 'scan_mtf_correlation', 'scan_global', 'scan_watchlist', 'scan_exclusion']),
   strategy: Object.freeze(['strategy_entry', 'strategy_params', 'strategy_exit', 'strategy_whipsaw', 'strategy_knife', 'strategy_timeframes']),
   risk: Object.freeze(['risk_guards', 'risk_martingale', 'risk_sl', 'risk_tp', 'risk_temporal']),
   env: Object.freeze(['adv_env', 'adv_capital']),

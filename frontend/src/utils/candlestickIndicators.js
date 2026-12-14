@@ -679,7 +679,19 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
         continue;
       }
 
-      // 10. MACD family (impulse, fade, pbc, divergence, convergence)
+      // 10. Momentum Pullback & EMA Slope overlays
+      if (base === 'momentum_pullback') {
+        const mpEma = Number(p('mp_ema_period', 20)) || 20;
+        addEmaPeriod(mpEma);
+        continue;
+      }
+      if (base === 'ema_slope') {
+        const slopeEma = Number(p('ema_slope_period', 50)) || 50;
+        addEmaPeriod(slopeEma);
+        continue;
+      }
+
+      // 11. MACD family (impulse, fade, pbc, divergence, convergence)
       if (base.startsWith('macd')) {
         wantsMacdOscillator = true;
         macdFast = Number(p('macd_fast', macdFast)) || macdFast;
@@ -725,13 +737,20 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
   }
 
   // Optional single oscillator sub-pane (only when explicitly used by strategy)
+  const erHystEnabled = Boolean(cfg.er_hysteresis_enabled);
+  const erDisableThr = Math.max(0.01, Math.min(0.90, Number(cfg.er_hysteresis_disable_threshold ?? 0.25)));
+  const clampedErThr = Math.max(0.05, Math.min(0.95, erThreshold));
   const erSpec = wantsErOscillator
     ? {
         id: `er-${erPeriod}`,
         type: 'efficiency_ratio',
         period: erPeriod,
-        threshold: Math.max(0.05, Math.min(0.95, erThreshold)),
-        label: `ER (${erPeriod}) ≥${Math.max(0.05, Math.min(0.95, erThreshold)).toFixed(2)}`,
+        threshold: clampedErThr,
+        hysteresisEnabled: erHystEnabled,
+        disableThreshold: Math.min(erDisableThr, clampedErThr - 0.01),
+        label: erHystEnabled
+          ? `ER (${erPeriod}) ${Math.min(erDisableThr, clampedErThr - 0.01).toFixed(2)}–${clampedErThr.toFixed(2)}`
+          : `ER (${erPeriod}) ≥${clampedErThr.toFixed(2)}`,
       }
     : null;
 

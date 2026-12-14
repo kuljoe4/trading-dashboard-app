@@ -11,6 +11,7 @@ import { SessionStateService } from './session_state.service';
 import { roundEight } from '../lib/math';
 import { ENGINE_EVENTS } from './events';
 import { CONFIG_LIMITS, EXIT_REASONS } from '../models/constants';
+import { evaluateMfeTimeStop, intervalStringToMs } from './regime-pullback.util';
 
 const EMPTY_ARRAY: string[] = Object.freeze([]) as unknown as string[];
 
@@ -1662,6 +1663,39 @@ export class PositionTrackerService {
 
     if (await this.handleExitSignalOverrideIfNeeded(trade, config)) {
       return;
+    }
+
+    // Optional MFE-Conditional Time Stop (exits stagnant trades after N candles if MFE < min R)
+    if (activeConfig.time_stop_enabled === true && !this.closingSymbols.has(symbol)) {
+      const entryTsMs = trade.entry_ts instanceof Date
+        ? trade.entry_ts.getTime()
+        : Number(new Date(trade.entry_ts || 0).getTime()) || 0;
+      const riskForMfe = Math.abs(Number(trade.entry_price) - Number(trade.initial_sl));
+      const rewardForMfe = trade.direction === 'LONG'
+        ? currentPrice - Number(trade.entry_price)
+        : Number(trade.entry_price) - currentPrice;
+      const liveRrForMfe = riskForMfe > 0 ? rewardForMfe / riskForMfe : 0;
+      const mfeCheck = evaluateMfeTimeStop({
+        entryTsMs,
+        nowMs: Date.now(),
+        intervalMs: intervalStringToMs(activeConfig.scan_interval || '5m'),
+        maxRrAchieved: Number(trade.max_rr_achieved || 0),
+        currentRr: liveRrForMfe,
+        timeStopCandles: Number(activeConfig.time_stop_candles ?? 12),
+        minMfeR: Number(activeConfig.time_stop_min_mfe_r ?? 0.5),
+      });
+      if (mfeCheck.triggered) {
+        this.logger.log(
+          `[TimeStop] ${symbol} reached ${mfeCheck.elapsedCandles}/${mfeCheck.timeStopCandles} candles with MFE ${mfeCheck.peakR.toFixed(2)}R < ${mfeCheck.minMfeR.toFixed(2)}R. Triggering MFE time stop exit.`
+        );
+        this.eventEmitter.emit(ENGINE_EVENTS.EXCHANGE_CLOSE, {
+          symbol,
+          exitPrice: currentPrice,
+          reason: EXIT_REASONS.TIME_STOP_MFE,
+          needsMarketClose: true,
+        });
+        return;
+      }
     }
 
     const trailingEnabled: boolean = activeConfig.trailing_stop_enabled === true || activeConfig.sl_type === 'trailing';

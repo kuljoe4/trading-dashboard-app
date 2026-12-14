@@ -69,6 +69,21 @@ export function formatStopLossDescriptor(cfg = {}) {
     };
   }
 
+  if (slType === 'atr_swing') {
+    const atrP = cfg?.sl_atr_period ?? 14;
+    const buf = fmtNum(cfg?.sl_atr_buffer_mult ?? 0.2);
+    const minA = fmtNum(cfg?.sl_min_atr ?? 1.2);
+    const maxA = fmtNum(cfg?.sl_max_atr ?? 2.5);
+    return {
+      type: slType,
+      shortLabel: 'ATR Swing',
+      fullLabel: 'ATR Pullback Swing',
+      valueText: `${minA}–${maxA} ATR`,
+      compactText: `ATR ${minA}–${maxA}x`,
+      fullText: `ATR(${atrP}) Swing +${buf}x (${minA}–${maxA} ATR)`,
+    };
+  }
+
   if (slType === 'trailing') {
     const dist = cfg?.trailing_stop_type === 'rr'
       ? `${fmtNum(cfg?.trailing_stop_rr ?? 1)}R`
@@ -148,13 +163,16 @@ export function formatTakeProfitDescriptor(cfg = {}) {
   }
 
   const ratio = fmtNum(cfg?.tp_ratio ?? 2.0);
+  const tsSuffix = cfg?.time_stop_enabled
+    ? ` · TS ${cfg?.time_stop_candles ?? 12}b/<${fmtNum(cfg?.time_stop_min_mfe_r ?? 0.5)}R`
+    : '';
   return {
     mode: 'fixed',
     shortLabel: trailingOn ? 'TP+Trail' : 'Fixed TP',
     fullLabel: 'Fixed Ratio',
     valueText: `${ratio}R${shortTrail}`,
-    compactText: `Fixed ${ratio}R${shortTrail}`,
-    fullText: `Fixed ${ratio}R${trailSuffix}`,
+    compactText: `Fixed ${ratio}R${shortTrail}${cfg?.time_stop_enabled ? ' +TS' : ''}`,
+    fullText: `Fixed ${ratio}R${trailSuffix}${tsSuffix}`,
     trailingOn,
   };
 }

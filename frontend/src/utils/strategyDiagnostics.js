@@ -26,6 +26,13 @@ export const SIGNAL_LABELS = {
   efficiency_ratio: 'Efficiency Ratio',
   er_filter: 'ER Chop Filter',
   noise_band: 'Noise Band',
+  momentum_pullback: 'Momentum Pullback',
+  adx: 'ADX Trend Strength',
+  choppiness: 'Choppiness Index',
+  ema_slope: 'EMA Slope',
+  atr_percentile: 'ATR Percentile',
+  relative_volume: 'Relative Volume',
+  vwap_filter: 'VWAP Filter',
 };
 
 export function getBaseSignalType(signalType) {
@@ -176,7 +183,12 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
     const period = isFilter ? (config.er_filter_period ?? 10) : p('er_period', 10);
     const thr = isFilter ? (config.er_filter_min_threshold ?? 0.30) : p('er_min_threshold', 0.35);
     const dir = isFilter ? Boolean(config.er_filter_directional) : (p('er_directional', true) !== false && p('er_directional', true) !== 'false');
-    tokens.push(`ER(${period}) ≥${Number(thr).toFixed(2)}`);
+    if (isFilter && config.er_hysteresis_enabled) {
+      const offThr = Number(config.er_hysteresis_disable_threshold ?? 0.25);
+      tokens.push(`ER(${period}) on ≥${Number(thr).toFixed(2)} / off ≤${offThr.toFixed(2)}`);
+    } else {
+      tokens.push(`ER(${period}) ≥${Number(thr).toFixed(2)}`);
+    }
     if (dir) tokens.push('Dir');
   } else if (baseType === 'noise_band') {
     const lb = p('noise_band_lookback', 14);
@@ -186,6 +198,43 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
     const anchorLbl = anchor === 'rolling_open' ? 'RollOpen' : anchor === 'prev_close' ? 'PrevClose' : 'DayOpen';
     tokens.push(`NB(${lb})×${mult} · ${anchorLbl}`);
     if (maxExp > 0) tokens.push(`Cap ${maxExp}%`);
+  } else if (baseType === 'momentum_pullback') {
+    const imp = p('mp_impulse_lookback', 20);
+    const emaP = p('mp_ema_period', 20);
+    const minB = p('mp_pullback_min_bars', 2);
+    const maxB = p('mp_pullback_max_bars', 8);
+    const capAtr = p('mp_max_ema_atr_dist', 2.0);
+    tokens.push(`Imp(${imp}) → PB(${minB}–${maxB}b) → EMA(${emaP}) · ≤${capAtr} ATR`);
+  } else if (baseType === 'adx') {
+    const per = p('adx_period', 14);
+    const thr = p('adx_min_threshold', 23);
+    const dir = p('adx_directional', false);
+    tokens.push(`ADX(${per}) ≥${thr}${dir === true || dir === 'true' ? ' · ±DI' : ''}`);
+  } else if (baseType === 'choppiness') {
+    const per = p('chop_period', 14);
+    const maxT = p('chop_max_threshold', 45);
+    tokens.push(`CHOP(${per}) ≤${maxT}`);
+  } else if (baseType === 'ema_slope') {
+    const per = p('ema_slope_period', 50);
+    const lb = p('ema_slope_lookback', 3);
+    const minP = p('ema_slope_min_pct', 0.05);
+    tokens.push(`EMA(${per}) ${lb}b slope ≥${minP}%`);
+  } else if (baseType === 'atr_percentile') {
+    const per = p('atr_pct_period', 14);
+    const lb = p('atr_pct_lookback', 100);
+    const lo = p('atr_pct_min', 30);
+    const hi = p('atr_pct_max', 90);
+    tokens.push(`ATR(${per})/${lb}b [${lo}–${hi}%]`);
+  } else if (baseType === 'relative_volume') {
+    const per = p('rvol_period', 20);
+    const mult = p('rvol_min_multiplier', 1.3);
+    tokens.push(`RVOL(${per}) ≥${mult}×`);
+  } else if (baseType === 'vwap_filter') {
+    const anchor = p('vwap_anchor', 'utc_day') === 'rolling' ? `Roll(${p('vwap_rolling_period', 50)})` : 'UTC Day';
+    const mode = p('vwap_mode', 'trend_side');
+    const modeLbl = mode === 'band_pullback' ? 'Pullback' : mode === 'reclaim' ? 'Reclaim' : 'Trend Side';
+    const cap = Number(p('vwap_max_dist_pct', mode === 'band_pullback' ? 1.5 : 0));
+    tokens.push(`VWAP ${anchor} · ${modeLbl}${cap > 0 ? ` ≤${cap}%` : ''}`);
   } else if (baseType === 'htf_breakout' || baseType === 'prev_day_breakout') {
     const refTf = p('htf_breakout_ref_timeframe', config.htf_breakout_ref_timeframe || '1d');
     const trigRaw = p('htf_breakout_trigger_timeframe', config.htf_breakout_trigger_timeframe || '1h');
@@ -394,6 +443,28 @@ export function getStrategyRulesDiagnostics({
     });
   }
 
+  // Optional Phase 3 Weighted 100-Point Signal Score Gate
+  if (strategyConfig.signal_scoring_enabled) {
+    const minScore = Number(strategyConfig.signal_min_entry_score ?? 75);
+    const ws = focusedOpp?.weighted_score || focusedOpp?.candidate_rank?.weighted_score || null;
+    const wsStatus = !hasCandidate || !ws ? 'waiting' : (ws.passed ? 'allowed' : 'rejected');
+    entryRules.push({
+      key: '_weighted_score',
+      label: 'Weighted Signal Score',
+      role: 'Gate',
+      timeframe: scanTf,
+      paramsText: `100-pt composite · Min ${minScore}/100`,
+      liveText: ws ? `${ws.total}/100` : '---',
+      thresholdText: `≥${minScore}`,
+      status: wsStatus,
+      reasonText: !ws
+        ? `Ranks qualifying setups across HTF, Regime, Pullback, Volume, Momentum & Liquidity`
+        : ws.passed
+          ? `Score ${ws.total}/100 passed ≥${minScore} quality threshold`
+          : `Blocked: Score ${ws.total}/100 below ${minScore}/100 minimum`,
+    });
+  }
+
   // 2. Exit Rules & Take Profit
   const exitRules = [];
   const rawExits = [...(strategyConfig.exit_signals || [])];
@@ -490,6 +561,32 @@ export function getStrategyRulesDiagnostics({
       : 'SL ratchets automatically at each R milestone',
   });
 
+  // Optional MFE-Conditional Time Stop Exit Rule
+  if (strategyConfig.time_stop_enabled) {
+    const tsCandles = Number(strategyConfig.time_stop_candles ?? 12);
+    const tsMinR = Number(strategyConfig.time_stop_min_mfe_r ?? 0.5);
+    const tsProg = activeTrade?.time_stop_progress || null;
+    const tsPeak = tsProg ? tsProg.peakR : Number(activeTrade?.max_rr ?? activeTrade?.max_rr_achieved ?? 0);
+    const tsSafe = activeTrade ? tsPeak >= tsMinR : false;
+    exitRules.push({
+      key: '_time_stop_mfe',
+      label: 'MFE Time Stop',
+      role: 'Guard',
+      timeframe: scanTf,
+      paramsText: `Exit at ${tsCandles}b if peak MFE < ${tsMinR}R`,
+      liveText: activeTrade
+        ? (tsProg ? `${tsProg.elapsedCandles}/${tsCandles}b · ${tsPeak.toFixed(2)}R` : `Peak ${tsPeak.toFixed(2)}R`)
+        : `${tsCandles}b / <${tsMinR}R`,
+      thresholdText: `≥${tsMinR}R`,
+      status: !activeTrade ? 'configured' : tsSafe ? 'allowed' : 'waiting',
+      reasonText: !activeTrade
+        ? `Closes stagnant trades after ${tsCandles} ${scanTf} candles if MFE stays below ${tsMinR}R`
+        : tsSafe
+          ? `Disarmed — trade reached ${tsPeak.toFixed(2)}R (≥${tsMinR}R)`
+          : `Monitoring stagnation (${tsProg ? `${tsProg.remainingCandles}b left` : `limit ${tsCandles}b`})`,
+    });
+  }
+
   // 3. Risk, SL & Gating Checks
   const riskChecks = [];
 
@@ -512,7 +609,9 @@ export function getStrategyRulesDiagnostics({
   let slStatus = 'allowed';
   let slReason = slType === 'pct'
     ? `Fixed SL placed at ${Number(strategyConfig.sl_distance_pct ?? 0.8)}%`
-    : `Out-of-bounds action: ${slOobAction.toUpperCase()}`;
+    : slType === 'atr_swing'
+      ? `ATR(${strategyConfig.sl_atr_period ?? 14}) Pullback Swing +${strategyConfig.sl_atr_buffer_mult ?? 0.2}× ATR [${strategyConfig.sl_min_atr ?? 1.2}–${strategyConfig.sl_max_atr ?? 2.5} ATR] · ${slOobAction.toUpperCase()}`
+      : `Out-of-bounds action: ${slOobAction.toUpperCase()}`;
   if (candSlDist !== null) {
     const slTag = activeTrade && Number(activeTrade.initial_sl) > 0 ? 'Initial SL' : 'Prospective SL';
     if (candSlDist > slMaxPct) {
@@ -682,6 +781,10 @@ export function getStrategyRulesDiagnostics({
       todOn ? `TOD WinRate ≥ ${strategyConfig.tod_min_winrate ?? 40}%` : null,
       guardUsdt > 0 ? `Session SL Guard $${guardUsdt}` : null,
       maxFeeDragPct > 0 ? `Fee Drag ≤ ${maxFeeDragPct}% of 1R` : 'Fee Drag Gate Off',
+      Number(strategyConfig.watchlist_removal_buffer_rank || 0) > 0 ? `Watchlist Buffer ≤#${strategyConfig.watchlist_removal_buffer_rank}` : null,
+      Number(strategyConfig.scan_max_spread_pct || 0) > 0 ? `Spread ≤${strategyConfig.scan_max_spread_pct}%` : null,
+      Number(strategyConfig.scan_min_listing_age_days || 0) > 0 ? `Age ≥${strategyConfig.scan_min_listing_age_days}d` : null,
+      strategyConfig.anti_whipsaw_sl_only ? 'SL-Only Cooldown' : null,
       martOn ? `Martingale ×${strategyConfig.martingale_multiplier ?? 2} (max ${strategyConfig.martingale_max_steps ?? 3})` : null,
     ].filter(Boolean).join(' · '),
     liveText: isStrategyPaused

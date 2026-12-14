@@ -96,6 +96,7 @@ export const EXIT_REASONS = {
   // Engine/Signal-driven events
   SIGNAL: 'SIGNAL',
   TRAILING_STOP: 'TRAILING_STOP',
+  TIME_STOP_MFE: 'TIME_STOP_MFE',
 
   // Lifecycle events
   MANUAL_CLOSE: 'MANUAL_CLOSE',

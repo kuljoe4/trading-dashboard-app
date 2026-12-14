@@ -2216,6 +2216,49 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
               </button>
             )}
           </div>
+          {(trade.strategy_config?.time_stop_enabled || trade.time_stop_progress) && (() => {
+            const tsp = trade.time_stop_progress;
+            const maxCandles = Math.max(1, Number(tsp?.timeStopCandles ?? tsp?.maxCandles ?? tsp?.max_candles ?? trade.strategy_config?.time_stop_candles ?? 12));
+            const minMfeR = Number(tsp?.minMfeR ?? tsp?.min_mfe_r ?? trade.strategy_config?.time_stop_min_mfe_r ?? 0.5);
+            let elapsedBars = Number(tsp?.elapsedCandles ?? tsp?.elapsedBars ?? tsp?.elapsed_candles);
+            if (!Number.isFinite(elapsedBars)) {
+              const tfStr = String(trade.strategy_config?.time_stop_interval || trade.strategy_config?.scan_interval || '5m').toLowerCase();
+              const tfMap = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000, '1d': 86400000 };
+              const tfMs = tfMap[tfStr] || 300000;
+              const entryMs = trade.entry_time ? new Date(trade.entry_time).getTime() : 0;
+              elapsedBars = entryMs > 0 ? Math.max(0, Math.floor((Date.now() - entryMs) / tfMs)) : 0;
+            }
+            const observedMfe = Number.isFinite(Number(tsp?.peakR ?? tsp?.peak_r))
+              ? Number(tsp?.peakR ?? tsp?.peak_r)
+              : Math.max(0, toSafeNum(trade.max_rr ?? trade.max_rr_achieved ?? trade.rr, 0));
+            const disarmed = Boolean(tsp?.safe || tsp?.disarmed || observedMfe >= minMfeR);
+            const nearLimit = !disarmed && elapsedBars >= Math.ceil(maxCandles * 0.65);
+            return (
+              <Tooltip
+                content={
+                  disarmed
+                    ? `MFE Time Stop disarmed: Peak MFE (+${observedMfe.toFixed(2)}R) exceeded +${minMfeR.toFixed(2)}R.`
+                    : `MFE Time Stop: ${elapsedBars}/${maxCandles} candles elapsed. Position exits if Peak MFE (+${observedMfe.toFixed(2)}R) stays below +${minMfeR.toFixed(2)}R.`
+                }
+              >
+                <div
+                  data-testid="trade-detail-time-stop-pill"
+                  className={cn(
+                    'px-2 py-0.5 rounded border text-[8.5px] font-mono font-bold uppercase tracking-tight cursor-help whitespace-nowrap self-center',
+                    disarmed
+                      ? 'text-green bg-green/10 border-green/30'
+                      : nearLimit
+                        ? 'text-amber bg-amber/10 border-amber/35'
+                        : 'text-dim bg-surface/70 border-border/50'
+                  )}
+                >
+                  {disarmed
+                    ? `Time Stop Safe (≥${minMfeR.toFixed(1)}R)`
+                    : `Time Stop ${elapsedBars}/${maxCandles}b · MFE ${observedMfe.toFixed(2)}/${minMfeR.toFixed(1)}R`}
+                </div>
+              </Tooltip>
+            );
+          })()}
           <div className="flex flex-col items-end gap-0.5">
             <span className="text-[8px] md:text-[9px] font-black text-green uppercase tracking-widest flex items-center gap-1">
               TP <Zap size={8} fill="currentColor" />

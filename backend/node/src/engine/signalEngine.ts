@@ -27,6 +27,16 @@ import {
   NoiseBandVolMethod,
   NoiseBandMode,
 } from './efficiency-noise.util';
+import {
+  evaluateErHysteresis,
+  computeADX,
+  computeChoppinessIndex,
+  computeEmaSlope,
+  computeAtrPercentile,
+  computeRelativeVolume,
+  computeMomentumPullback,
+  computeVwapFilter,
+} from './regime-pullback.util';
 
 export interface ExtendedHistoryProvider {
   /**
@@ -114,9 +124,11 @@ export class SignalEngineService {
   private readonly emaCrossAnchorCache = new Map<string, ReturnType<typeof findLatestEmaDualCross>>();
   private static readonly EMA_CROSS_ANCHOR_CACHE_MAX = 500;
 
-  // BOLT OPTIMIZATION: Bounded FIFO caches for O(N) Efficiency Ratio & Volatility Noise Band
+  // BOLT OPTIMIZATION: Bounded FIFO caches for O(N) Efficiency Ratio, Volatility Noise Band, & Anti-Chop/Pullback Regime Suite
   private readonly erCache = new BoundedIndicatorCache<EfficiencyRatioResult>(1000);
   private readonly noiseBandCache = new BoundedIndicatorCache<NoiseBandResult>(1000);
+  private readonly erHysteresisCache = new BoundedIndicatorCache<boolean>(500);
+  private readonly regimeIndicatorCache = new BoundedIndicatorCache<any>(1500);
 
   // BOLT OPTIMIZATION: Cache resolved base signal types and handlers to eliminate redundant string manipulation
   private readonly handlerResolutionCache = new Map<string, { baseType: string; handler: Function | null }>();
@@ -150,6 +162,13 @@ export class SignalEngineService {
     entry_candle_boundary: this.triggerCandleExitSignal.bind(this),
     efficiency_ratio: this.efficiencyRatioSignal.bind(this),
     noise_band: this.noiseBandSignal.bind(this),
+    adx: this.adxSignal.bind(this),
+    choppiness: this.choppinessSignal.bind(this),
+    ema_slope: this.emaSlopeSignal.bind(this),
+    atr_percentile: this.atrPercentileSignal.bind(this),
+    relative_volume: this.relativeVolumeSignal.bind(this),
+    momentum_pullback: this.momentumPullbackSignal.bind(this),
+    vwap_filter: this.vwapFilterSignal.bind(this),
   };
 
   constructor(private readonly klineStore: KlineStoreService) {}
@@ -339,6 +358,32 @@ export class SignalEngineService {
         const lookbackVal = resolveParam(signalType, baseType, 'noise_band_lookback', 14);
         const lookback = Math.max(3, parseInt(String(lookbackVal), 10) || 14);
         maxReq = Math.max(maxReq, lookback + 2);
+      } else if (baseType === 'adx') {
+        const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'adx_period', 14)), 10) || 14);
+        maxReq = Math.max(maxReq, p * 2 + 2);
+      } else if (baseType === 'choppiness') {
+        const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'chop_period', 14)), 10) || 14);
+        maxReq = Math.max(maxReq, p + 2);
+      } else if (baseType === 'ema_slope') {
+        const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'ema_slope_period', 50)), 10) || 50);
+        const lb = Math.max(1, parseInt(String(resolveParam(signalType, baseType, 'ema_slope_lookback', 3)), 10) || 3);
+        maxReq = Math.max(maxReq, p + lb + 2);
+      } else if (baseType === 'atr_percentile') {
+        const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'atr_pct_period', 14)), 10) || 14);
+        const lb = Math.max(10, parseInt(String(resolveParam(signalType, baseType, 'atr_pct_lookback', 100)), 10) || 100);
+        maxReq = Math.max(maxReq, p + Math.min(20, lb) + 2);
+      } else if (baseType === 'relative_volume') {
+        const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'rvol_period', 20)), 10) || 20);
+        maxReq = Math.max(maxReq, p + 2);
+      } else if (baseType === 'momentum_pullback') {
+        const imp = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'mp_impulse_lookback', 20)), 10) || 20);
+        const emaP = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'mp_ema_period', 20)), 10) || 20);
+        const maxPb = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'mp_pullback_max_bars', 8)), 10) || 8);
+        maxReq = Math.max(maxReq, Math.max(imp + maxPb + 3, emaP + 3));
+      } else if (baseType === 'vwap_filter') {
+        const anchor = String(resolveParam(signalType, baseType, 'vwap_anchor', 'utc_day'));
+        const rp = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'vwap_rolling_period', 50)), 10) || 50);
+        maxReq = Math.max(maxReq, anchor === 'rolling' ? Math.min(rp, 25) + 2 : 5);
       }
     };
 
@@ -464,6 +509,32 @@ export class SignalEngineService {
     } else if (baseType === 'noise_band') {
       const lookback = Math.max(3, parseInt(String(resolveParam(signalType, baseType, 'noise_band_lookback', 14)), 10) || 14);
       return lookback + 2;
+    } else if (baseType === 'adx') {
+      const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'adx_period', 14)), 10) || 14);
+      return p * 2 + 2;
+    } else if (baseType === 'choppiness') {
+      const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'chop_period', 14)), 10) || 14);
+      return p + 2;
+    } else if (baseType === 'ema_slope') {
+      const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'ema_slope_period', 50)), 10) || 50);
+      const lb = Math.max(1, parseInt(String(resolveParam(signalType, baseType, 'ema_slope_lookback', 3)), 10) || 3);
+      return p + lb + 2;
+    } else if (baseType === 'atr_percentile') {
+      const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'atr_pct_period', 14)), 10) || 14);
+      const lb = Math.max(10, parseInt(String(resolveParam(signalType, baseType, 'atr_pct_lookback', 100)), 10) || 100);
+      return p + Math.min(20, lb) + 2;
+    } else if (baseType === 'relative_volume') {
+      const p = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'rvol_period', 20)), 10) || 20);
+      return p + 2;
+    } else if (baseType === 'momentum_pullback') {
+      const imp = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'mp_impulse_lookback', 20)), 10) || 20);
+      const emaP = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'mp_ema_period', 20)), 10) || 20);
+      const maxPb = Math.max(2, parseInt(String(resolveParam(signalType, baseType, 'mp_pullback_max_bars', 8)), 10) || 8);
+      return Math.max(imp + maxPb + 3, emaP + 3);
+    } else if (baseType === 'vwap_filter') {
+      const anchor = String(resolveParam(signalType, baseType, 'vwap_anchor', 'utc_day'));
+      const rp = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'vwap_rolling_period', 50)), 10) || 50);
+      return anchor === 'rolling' ? Math.min(rp, 25) + 2 : 5;
     }
     return Math.max((config.scan_lookback || 3) + 1, 2);
   }
@@ -631,6 +702,8 @@ export class SignalEngineService {
       const erThreshold = Number((config as any).er_filter_min_threshold ?? 0.30);
       const erDirectional = Boolean((config as any).er_filter_directional ?? false);
       const erMode: EfficiencyRatioMode = (config as any).er_filter_mode === 'live' ? 'live' : 'completed';
+      const erHystEnabled = Boolean((config as any).er_hysteresis_enabled ?? false);
+      const erHystDisable = Number((config as any).er_hysteresis_disable_threshold ?? 0.25);
       const isBt = Boolean(candlesByInterval || (config as any)._bt_candles_by_interval);
       const erRes = this.getCachedEfficiencyRatio(symbol, interval, candles, {
         period: erPeriod,
@@ -639,8 +712,26 @@ export class SignalEngineService {
         mode: erMode,
       }, isBt);
 
+      let erRegimeAllowed = erRes.sufficientData && erRes.er >= erRes.threshold;
+      let hystState: string | undefined;
+      let effDisableThreshold: number | undefined;
+      if (erHystEnabled) {
+        const hystKey = `${isBt ? '__bt__:' : ''}${symbol}:${interval}:${config.strategy_label || 'base'}`;
+        const prevEnabled = this.erHysteresisCache.get(hystKey);
+        const hyst = evaluateErHysteresis(erRes, prevEnabled, {
+          enableThreshold: erThreshold,
+          disableThreshold: erHystDisable,
+        });
+        if (erRes.sufficientData) {
+          this.erHysteresisCache.set(hystKey, hyst.enabled);
+        }
+        erRegimeAllowed = erRes.sufficientData && hyst.enabled;
+        hystState = hyst.state;
+        effDisableThreshold = hyst.disableThreshold;
+      }
+
       const dirOk = !erDirectional || !side || erRes.direction === side;
-      const passed = erRes.sufficientData && erRes.er >= erRes.threshold && dirOk;
+      const passed = erRegimeAllowed && dirOk;
 
       if (minimal && !passed) {
         return { allFired: false, firedSignals: [], reason: 'minimal' };
@@ -665,10 +756,14 @@ export class SignalEngineService {
             description: !erRes.sufficientData
               ? `ER chop filter warming up (${candles.length}/${erPeriod + 2} bars on ${interval})`
               : passed
-                ? `ER ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime}${erDirectional ? ` · ${erRes.direction}` : ''})`
-                : !dirOk && erRes.er >= erRes.threshold
+                ? erHystEnabled
+                  ? `ER ${erRes.er.toFixed(2)} ${hystState === 'HOLD_ON' ? `held ON (>${effDisableThreshold?.toFixed(2)})` : `>= ${erRes.threshold.toFixed(2)}`} (${erRes.regime}${erDirectional ? ` · ${erRes.direction}` : ''})`
+                  : `ER ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime}${erDirectional ? ` · ${erRes.direction}` : ''})`
+                : !dirOk && erRegimeAllowed
                   ? `ER ${erRes.er.toFixed(2)} direction ${erRes.direction} opposes ${side}`
-                  : `Chop filter blocked: ER ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)}`,
+                  : erHystEnabled
+                    ? `Chop filter (${hystState}): ER ${erRes.er.toFixed(2)} (on >= ${erRes.threshold.toFixed(2)}, off <= ${effDisableThreshold?.toFixed(2)})`
+                    : `Chop filter blocked: ER ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)}`,
             insufficientData: !erRes.sufficientData,
             er: erRes.er,
             direction: erRes.direction,
@@ -676,6 +771,9 @@ export class SignalEngineService {
             period: erRes.period,
             directional: erDirectional,
             mode: erMode,
+            hysteresis_enabled: erHystEnabled,
+            hysteresis_state: hystState,
+            hysteresis_disable_threshold: effDisableThreshold,
             is_filter: true,
             timeframe: interval,
             evaluated_at_ms: evaluatedAtMs,
@@ -5294,6 +5392,508 @@ export class SignalEngineService {
     };
   }
 
+  private getCachedRegimeResult<T>(
+    kind: string,
+    symbol: string,
+    interval: string,
+    candles: Candle[],
+    paramTag: string,
+    mode: 'completed' | 'live',
+    isBacktest: boolean,
+    computeFn: () => T,
+  ): T {
+    const len = candles.length;
+    const tipIdx = mode === 'live' ? len - 1 : Math.max(0, len - 2);
+    const tip = len > 0 ? candles[tipIdx] : undefined;
+    const tipTs = tip ? ((tip as any).openTime ?? tip.time ?? 0) : 0;
+    const tipClose = tip ? tip.close : 0;
+    const cacheKey = `${isBacktest ? '__bt__:' : ''}${symbol}:${interval}:${kind}:${len}:${tipTs}:${tipClose}:${paramTag}`;
+    const cached = this.regimeIndicatorCache.get(cacheKey);
+    if (cached !== undefined) return cached as T;
+    const computed = computeFn();
+    this.regimeIndicatorCache.set(cacheKey, computed);
+    return computed;
+  }
+
+  private adxSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    side?: 'LONG' | 'SHORT',
+    purpose: 'entry' | 'exit' = 'entry',
+    passedCandles?: Candle[],
+    minimal: boolean = false,
+    signalType: string = 'adx',
+  ): boolean | SignalDetail {
+    const params: any = config.signal_params || {};
+    const period = Math.max(2, parseInt(String(this.resolveSignalParam(params, signalType, 'adx', 'adx_period', 14)), 10) || 14);
+    const minThreshold = Number(this.resolveSignalParam(params, signalType, 'adx', 'adx_min_threshold', 23));
+    const rawDir = this.resolveSignalParam(params, signalType, 'adx', 'adx_directional', false);
+    const directional = rawDir === true || rawDir === 'true';
+    const mode: 'completed' | 'live' = String(this.resolveSignalParam(params, signalType, 'adx', 'adx_mode', 'completed')) === 'live' ? 'live' : 'completed';
+    const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+    const isBt = Boolean(config._bt_candles_by_interval);
+
+    const res = this.getCachedRegimeResult(
+      'adx', symbol, interval, candles, `${period}:${minThreshold}:${directional ? 1 : 0}:${mode}`, mode, isBt,
+      () => computeADX(candles, { period, minThreshold, directional, mode }),
+    );
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false, status: 'approaching', value: 0, threshold: res.threshold, unit: 'ADX', metric: 'adx',
+        description: `ADX(${period}) warming up (${candles.length}/${period * 2 + 2} bars on ${interval})`,
+        insufficientData: true, adx: 0, plus_di: 0, minus_di: 0, period, directional, timeframe: interval,
+      };
+    }
+
+    let fired = false;
+    let dirBlocked = false;
+    if (purpose === 'exit') {
+      fired = res.adx < res.threshold || Boolean(directional && side && res.direction !== 'NEUTRAL' && res.direction !== side);
+    } else {
+      const dirOk = !directional || !side || res.direction === side;
+      dirBlocked = Boolean(directional && side && res.direction !== side);
+      fired = res.adx >= res.threshold && dirOk;
+    }
+    if (minimal) return fired;
+
+    return {
+      fired,
+      status: fired ? 'fired' : dirBlocked ? 'blocked' : 'approaching',
+      rejected: !fired && dirBlocked,
+      value: res.adx,
+      threshold: res.threshold,
+      unit: 'ADX',
+      metric: 'adx',
+      adx: res.adx,
+      plus_di: res.plusDi,
+      minus_di: res.minusDi,
+      direction: res.direction,
+      regime: res.regime,
+      period,
+      directional,
+      timeframe: interval,
+      description: purpose === 'exit'
+        ? (fired ? `ADX(${period}) trend weakened: ${res.adx.toFixed(1)} < ${res.threshold}` : `ADX(${period}) ${res.adx.toFixed(1)} >= ${res.threshold}`)
+        : fired
+          ? `ADX(${period}) ${res.adx.toFixed(1)} >= ${res.threshold} (+DI ${res.plusDi.toFixed(0)} / -DI ${res.minusDi.toFixed(0)})`
+          : dirBlocked
+            ? `ADX(${period}) ${res.adx.toFixed(1)} DI opposes ${side} (+DI ${res.plusDi.toFixed(0)} / -DI ${res.minusDi.toFixed(0)})`
+            : `ADX(${period}) ${res.adx.toFixed(1)} < ${res.threshold} (${res.regime})`,
+    };
+  }
+
+  private choppinessSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    _side?: 'LONG' | 'SHORT',
+    purpose: 'entry' | 'exit' = 'entry',
+    passedCandles?: Candle[],
+    minimal: boolean = false,
+    signalType: string = 'choppiness',
+  ): boolean | SignalDetail {
+    const params: any = config.signal_params || {};
+    const period = Math.max(2, parseInt(String(this.resolveSignalParam(params, signalType, 'choppiness', 'chop_period', 14)), 10) || 14);
+    const maxThreshold = Number(this.resolveSignalParam(params, signalType, 'choppiness', 'chop_max_threshold', 45));
+    const mode: 'completed' | 'live' = String(this.resolveSignalParam(params, signalType, 'choppiness', 'chop_mode', 'completed')) === 'live' ? 'live' : 'completed';
+    const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+    const isBt = Boolean(config._bt_candles_by_interval);
+
+    const res = this.getCachedRegimeResult(
+      'chop', symbol, interval, candles, `${period}:${maxThreshold}:${mode}`, mode, isBt,
+      () => computeChoppinessIndex(candles, { period, maxThreshold, mode }),
+    );
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false, status: 'approaching', value: 50, threshold: res.threshold, unit: 'CHOP', metric: 'choppiness',
+        description: `Choppiness(${period}) warming up (${candles.length}/${period + 2} bars on ${interval})`,
+        insufficientData: true, chop: 50, period, timeframe: interval,
+      };
+    }
+
+    const fired = purpose === 'exit' ? res.chop > res.threshold : res.chop <= res.threshold;
+    if (minimal) return fired;
+
+    return {
+      fired,
+      status: fired ? 'fired' : res.chop >= 61.8 ? 'blocked' : 'approaching',
+      rejected: purpose === 'entry' && res.chop >= 61.8,
+      value: res.chop,
+      threshold: res.threshold,
+      unit: 'CHOP',
+      metric: 'choppiness',
+      chop: res.chop,
+      regime: res.regime,
+      period,
+      timeframe: interval,
+      description: purpose === 'exit'
+        ? (fired ? `Choppiness(${period}) entered chop: ${res.chop.toFixed(1)} > ${res.threshold}` : `Choppiness(${period}) trending: ${res.chop.toFixed(1)} <= ${res.threshold}`)
+        : fired
+          ? `Choppiness(${period}) ${res.chop.toFixed(1)} <= ${res.threshold} (${res.regime})`
+          : `Choppiness(${period}) ${res.chop.toFixed(1)} > ${res.threshold} (${res.regime})`,
+    };
+  }
+
+  private emaSlopeSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    side?: 'LONG' | 'SHORT',
+    purpose: 'entry' | 'exit' = 'entry',
+    passedCandles?: Candle[],
+    minimal: boolean = false,
+    signalType: string = 'ema_slope',
+  ): boolean | SignalDetail {
+    const params: any = config.signal_params || {};
+    const period = Math.max(2, parseInt(String(this.resolveSignalParam(params, signalType, 'ema_slope', 'ema_slope_period', 50)), 10) || 50);
+    const lookback = Math.max(1, parseInt(String(this.resolveSignalParam(params, signalType, 'ema_slope_lookback', 'ema_slope_lookback', 3)), 10) || 3);
+    const lookbackVal = Math.max(1, parseInt(String(this.resolveSignalParam(params, signalType, 'ema_slope', 'ema_slope_lookback', lookback)), 10) || 3);
+    const minSlopePct = Number(this.resolveSignalParam(params, signalType, 'ema_slope', 'ema_slope_min_pct', 0.05));
+    const mode: 'completed' | 'live' = String(this.resolveSignalParam(params, signalType, 'ema_slope', 'ema_slope_mode', 'completed')) === 'live' ? 'live' : 'completed';
+    const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+    const isBt = Boolean(config._bt_candles_by_interval);
+
+    const res = this.getCachedRegimeResult(
+      'ema_slope', symbol, interval, candles, `${period}:${lookbackVal}:${minSlopePct}:${mode}`, mode, isBt,
+      () => computeEmaSlope(candles, { period, lookback: lookbackVal, minSlopePct, mode }),
+    );
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false, status: 'approaching', value: 0, threshold: res.minSlopePct, unit: '%', metric: 'ema_slope',
+        description: `EMA(${period}) slope warming up (${candles.length}/${period + lookbackVal + 2} bars on ${interval})`,
+        insufficientData: true, slope_pct: 0, ema: 0, period, lookback: lookbackVal, direction: 'FLAT', timeframe: interval,
+      };
+    }
+
+    let fired = false;
+    let dirBlocked = false;
+    if (purpose === 'exit') {
+      fired = Boolean(side && res.direction !== 'FLAT' && res.direction !== side);
+    } else {
+      const dirOk = !side ? res.direction !== 'FLAT' : res.direction === side;
+      dirBlocked = Boolean(side && res.direction !== 'FLAT' && res.direction !== side);
+      fired = dirOk;
+    }
+    if (minimal) return fired;
+
+    const signStr = res.slopePct >= 0 ? `+${res.slopePct.toFixed(3)}%` : `${res.slopePct.toFixed(3)}%`;
+    return {
+      fired,
+      status: fired ? 'fired' : dirBlocked ? 'blocked' : 'approaching',
+      rejected: !fired && dirBlocked,
+      value: res.slopePct,
+      threshold: res.minSlopePct,
+      unit: '%',
+      metric: 'ema_slope',
+      slope_pct: res.slopePct,
+      ema: res.ema,
+      prev_ema: res.prevEma,
+      direction: res.direction,
+      period,
+      lookback: lookbackVal,
+      timeframe: interval,
+      description: fired
+        ? `EMA(${period}) slope ${signStr} over ${lookbackVal}b aligned ${res.direction}`
+        : dirBlocked
+          ? `EMA(${period}) slope ${signStr} (${res.direction}) opposes ${side}`
+          : `EMA(${period}) slope ${signStr} below ±${res.minSlopePct}%`,
+    };
+  }
+
+  private atrPercentileSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    _side?: 'LONG' | 'SHORT',
+    purpose: 'entry' | 'exit' = 'entry',
+    passedCandles?: Candle[],
+    minimal: boolean = false,
+    signalType: string = 'atr_percentile',
+  ): boolean | SignalDetail {
+    const params: any = config.signal_params || {};
+    const period = Math.max(2, parseInt(String(this.resolveSignalParam(params, signalType, 'atr_percentile', 'atr_pct_period', 14)), 10) || 14);
+    const lookback = Math.max(10, parseInt(String(this.resolveSignalParam(params, signalType, 'atr_percentile', 'atr_pct_lookback', 100)), 10) || 100);
+    const minPct = Number(this.resolveSignalParam(params, signalType, 'atr_percentile', 'atr_pct_min', 30));
+    const maxPct = Number(this.resolveSignalParam(params, signalType, 'atr_percentile', 'atr_pct_max', 90));
+    const mode: 'completed' | 'live' = String(this.resolveSignalParam(params, signalType, 'atr_percentile', 'atr_pct_mode', 'completed')) === 'live' ? 'live' : 'completed';
+    const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+    const isBt = Boolean(config._bt_candles_by_interval);
+
+    const res = this.getCachedRegimeResult(
+      'atr_pct', symbol, interval, candles, `${period}:${lookback}:${minPct}:${maxPct}:${mode}`, mode, isBt,
+      () => computeAtrPercentile(candles, { period, lookback, minPct, maxPct, mode }),
+    );
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false, status: 'approaching', value: 50, threshold: minPct, unit: 'pctl', metric: 'atr_percentile',
+        description: `ATR Percentile warming up (${candles.length}/${period + Math.min(20, lookback) + 2} bars on ${interval})`,
+        insufficientData: true, atr_percentile: 50, atr_pct_min: minPct, atr_pct_max: maxPct, period, lookback, timeframe: interval,
+      };
+    }
+
+    const fired = purpose === 'exit' ? !res.inBand : res.inBand;
+    if (minimal) return fired;
+
+    return {
+      fired,
+      status: fired ? 'fired' : res.state === 'EXTREME_VOL' ? 'blocked' : 'approaching',
+      rejected: purpose === 'entry' && !res.inBand && res.state === 'EXTREME_VOL',
+      value: res.percentile,
+      threshold: res.minPct,
+      unit: 'pctl',
+      metric: 'atr_percentile',
+      atr_percentile: res.percentile,
+      atr_pct_min: res.minPct,
+      atr_pct_max: res.maxPct,
+      atr: res.atr,
+      atr_pct_of_price: res.atrPctOfPrice,
+      vol_state: res.state,
+      period,
+      lookback: res.lookback,
+      timeframe: interval,
+      description: fired
+        ? `ATR(${period}) at ${res.percentile.toFixed(0)}th pctl inside [${res.minPct}–${res.maxPct}] (${res.atrPctOfPrice.toFixed(2)}% px)`
+        : `ATR(${period}) at ${res.percentile.toFixed(0)}th pctl (${res.state === 'LOW_VOL' ? 'too quiet' : 'extreme vol'} vs [${res.minPct}–${res.maxPct}])`,
+    };
+  }
+
+  private relativeVolumeSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    _side?: 'LONG' | 'SHORT',
+    purpose: 'entry' | 'exit' = 'entry',
+    passedCandles?: Candle[],
+    minimal: boolean = false,
+    signalType: string = 'relative_volume',
+  ): boolean | SignalDetail {
+    const params: any = config.signal_params || {};
+    const period = Math.max(2, parseInt(String(this.resolveSignalParam(params, signalType, 'relative_volume', 'rvol_period', 20)), 10) || 20);
+    const minMultiplier = Number(this.resolveSignalParam(params, signalType, 'relative_volume', 'rvol_min_multiplier', 1.3));
+    const mode: 'completed' | 'live' = String(this.resolveSignalParam(params, signalType, 'relative_volume', 'rvol_mode', 'completed')) === 'live' ? 'live' : 'completed';
+    const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+    const isBt = Boolean(config._bt_candles_by_interval);
+
+    const res = this.getCachedRegimeResult(
+      'rvol', symbol, interval, candles, `${period}:${minMultiplier}:${mode}`, mode, isBt,
+      () => computeRelativeVolume(candles, { period, minMultiplier, mode }),
+    );
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false, status: 'approaching', value: 0, threshold: res.threshold, unit: 'x', metric: 'relative_volume',
+        description: `RVOL(${period}) warming up (${candles.length}/${period + 2} bars on ${interval})`,
+        insufficientData: true, rvol: 0, period, timeframe: interval,
+      };
+    }
+
+    const fired = purpose === 'exit' ? res.rvol < res.threshold : res.fired;
+    if (minimal) return fired;
+
+    return {
+      fired,
+      status: fired ? 'fired' : 'approaching',
+      value: res.rvol,
+      threshold: res.threshold,
+      unit: 'x',
+      metric: 'relative_volume',
+      rvol: res.rvol,
+      rvol_state: res.state,
+      period,
+      timeframe: interval,
+      description: fired
+        ? `RVOL(${period}) ${res.rvol.toFixed(2)}x >= ${res.threshold.toFixed(2)}x (${res.state})`
+        : `RVOL(${period}) ${res.rvol.toFixed(2)}x < ${res.threshold.toFixed(2)}x`,
+    };
+  }
+
+  private momentumPullbackSignal(
+    symbol: string,
+    config: any,
+    interval: string,
+    side?: 'LONG' | 'SHORT',
+    _purpose: 'entry' | 'exit' = 'entry',
+    passedCandles?: Candle[],
+    minimal: boolean = false,
+    signalType: string = 'momentum_pullback',
+  ): boolean | SignalDetail {
+    const params: any = config.signal_params || {};
+    const impulseLookback = Math.max(5, parseInt(String(this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_impulse_lookback', 20)), 10) || 20);
+    const emaPeriod = Math.max(5, parseInt(String(this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_ema_period', 20)), 10) || 20);
+    const pullbackMinBars = Math.max(1, parseInt(String(this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_pullback_min_bars', 2)), 10) || 2);
+    const pullbackMaxBars = Math.max(pullbackMinBars, parseInt(String(this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_pullback_max_bars', 8)), 10) || 8);
+    const rawVolC = this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_require_vol_contraction', true);
+    const requireVolContraction = rawVolC !== false && rawVolC !== 'false';
+    const rawVolE = this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_require_trigger_vol_expansion', true);
+    const requireTriggerVolExpansion = rawVolE !== false && rawVolE !== 'false';
+    const maxEmaAtrDist = Number(this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_max_ema_atr_dist', 2.0));
+    const atrPeriod = Math.max(5, parseInt(String(this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_atr_period', 14)), 10) || 14);
+    const mode: 'completed' | 'live' = String(this.resolveSignalParam(params, signalType, 'momentum_pullback', 'mp_mode', 'completed')) === 'live' ? 'live' : 'completed';
+    const candles = passedCandles || this.klineStore.getRawCandles(symbol, interval);
+    const isBt = Boolean(config._bt_candles_by_interval);
+
+    const paramTag = `${impulseLookback}:${emaPeriod}:${pullbackMinBars}:${pullbackMaxBars}:${requireVolContraction ? 1 : 0}:${requireTriggerVolExpansion ? 1 : 0}:${maxEmaAtrDist}:${atrPeriod}:${mode}:${side || 'ANY'}`;
+    const res = this.getCachedRegimeResult(
+      'mp', symbol, interval, candles, paramTag, mode, isBt,
+      () => computeMomentumPullback(candles, {
+        impulseLookback,
+        emaPeriod,
+        pullbackMinBars,
+        pullbackMaxBars,
+        requireVolContraction,
+        requireTriggerVolExpansion,
+        maxEmaAtrDist,
+        atrPeriod,
+        mode,
+        preferredSide: side,
+      }),
+    );
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false, status: 'approaching', value: 0, threshold: 3, unit: 'stage', metric: 'momentum_pullback',
+        description: `Momentum Pullback warming up (${candles.length}/${Math.max(impulseLookback + pullbackMaxBars + 2, emaPeriod + 2)} bars on ${interval})`,
+        insufficientData: true, mp_stage: 0, mp_stage_label: 'SCANNING', timeframe: interval,
+      };
+    }
+
+    const fired = res.fired && (!side || res.side === side);
+    if (minimal) return fired;
+
+    const status: SignalDetail['status'] = res.overExtended && res.triggerPassed
+      ? 'blocked'
+      : fired
+        ? 'fired'
+        : 'approaching';
+
+    const desc = fired
+      ? `Pullback Continuation ${res.side}: Impulse(${impulseLookback}) -> ${res.pullbackBars}b PB -> Trigger (${res.emaDistAtr} ATR from EMA${emaPeriod})`
+      : res.overExtended && res.triggerPassed
+        ? `Over-extended: ${res.emaDistAtr} ATR > ${maxEmaAtrDist} ATR cap from EMA${emaPeriod}`
+        : res.stage === 2
+          ? `Stage 2/3 Pullback (${res.pullbackBars}/${pullbackMaxBars}b near EMA${emaPeriod}) — awaiting break of ${this.formatAdaptiveNumber(res.triggerLevel)}`
+          : res.stage === 1
+            ? `Stage 1/3 Impulse detected (${res.impulseBarAgo}b ago) — awaiting pullback to EMA${emaPeriod}`
+            : `Scanning for ${impulseLookback}-bar breakout impulse on ${interval}`;
+
+    return {
+      fired,
+      status,
+      rejected: Boolean(res.overExtended && res.triggerPassed),
+      value: res.evalClose,
+      threshold: res.triggerLevel,
+      threshold_is_price: true,
+      unit: 'USDT',
+      metric: 'momentum_pullback',
+      description: desc,
+      mp_stage: res.stage,
+      mp_stage_label: res.stageLabel,
+      impulse_passed: res.impulsePassed,
+      impulse_bar_ago: res.impulseBarAgo,
+      impulse_level: res.impulseLevel,
+      pullback_passed: res.pullbackPassed,
+      pullback_bars: res.pullbackBars,
+      pullback_min_bars: res.pullbackMinBars,
+      pullback_max_bars: res.pullbackMaxBars,
+      vol_contracted: res.volContracted,
+      trigger_passed: res.triggerPassed,
+      trigger_vol_expanded: res.triggerVolExpanded,
+      ema: res.ema,
+      ema_period: res.emaPeriod,
+      atr: res.atr,
+      ema_dist_atr: res.emaDistAtr,
+      max_ema_atr_dist: res.maxEmaAtrDist,
+      over_extended: res.overExtended,
+      pattern_low: res.patternLow,
+      pattern_high: res.patternHigh,
+      impulse_lookback: res.impulseLookback,
+      timeframe: interval,
+    };
+  }
+
+  public vwapFilterSignal(
+    symbol: string,
+    config: SessionConfig,
+    interval: string,
+    direction: 'LONG' | 'SHORT',
+    purpose: 'entry' | 'exit' = 'entry',
+    candlesOverride?: Candle[],
+    minimal = false,
+    signalType: string = 'vwap_filter',
+  ): SignalResult | boolean {
+    const params: any = config.signal_params || {};
+    const anchor = String(this.resolveSignalParam(params, signalType, 'vwap_filter', 'vwap_anchor', 'utc_day')) === 'rolling'
+      ? 'rolling'
+      : 'utc_day';
+    const rollingPeriod = Math.max(5, parseInt(String(this.resolveSignalParam(params, signalType, 'vwap_filter', 'vwap_rolling_period', 50)), 10) || 50);
+    const rawFilterMode = String(this.resolveSignalParam(params, signalType, 'vwap_filter', 'vwap_mode', 'trend_side'));
+    const filterMode = rawFilterMode === 'band_pullback' || rawFilterMode === 'reclaim' ? rawFilterMode : 'trend_side';
+    const maxDistPct = Math.max(0, Number(this.resolveSignalParam(params, signalType, 'vwap_filter', 'vwap_max_dist_pct', filterMode === 'band_pullback' ? 1.5 : 0)));
+    const mode: 'completed' | 'live' = String(this.resolveSignalParam(params, signalType, 'vwap_filter', 'vwap_eval_mode', 'completed')) === 'live' ? 'live' : 'completed';
+
+    const candles = candlesOverride || this.klineStore.getRawCandles(symbol, interval);
+    const evalDir: 'LONG' | 'SHORT' = purpose === 'exit' ? (direction === 'LONG' ? 'SHORT' : 'LONG') : direction;
+    const last = candles.length > 0 ? candles[candles.length - 1] : null;
+    const cacheKey = last
+      ? `vwap:${symbol}:${interval}:${evalDir}:${anchor}:${rollingPeriod}:${filterMode}:${maxDistPct}:${mode}:${candles.length}:${last.time}:${mode === 'live' ? last.close : ''}`
+      : '';
+    let res = cacheKey ? this.regimeIndicatorCache.get(cacheKey) : undefined;
+    if (!res) {
+      res = computeVwapFilter(candles, evalDir, { anchor, rollingPeriod, filterMode, maxDistPct, mode });
+      if (cacheKey) this.regimeIndicatorCache.set(cacheKey, res);
+    }
+
+    if (!res.sufficientData) {
+      if (minimal) return false;
+      return {
+        fired: false,
+        status: 'approaching',
+        value: 0,
+        threshold: 0,
+        threshold_is_price: true,
+        unit: 'USDT',
+        metric: 'vwap_filter',
+        insufficientData: true,
+        description: res.reason,
+      };
+    }
+
+    const fired = Boolean(res.fired);
+    if (minimal) return fired;
+
+    return {
+      fired,
+      status: fired ? 'fired' : res.rejected ? 'blocked' : 'approaching',
+      rejected: Boolean(res.rejected),
+      value: res.price,
+      threshold: res.vwap,
+      threshold_is_price: true,
+      unit: 'USDT',
+      metric: 'vwap_filter',
+      description: res.reason,
+      vwap: res.vwap,
+      vwap_dist_pct: res.distPct,
+      vwap_abs_dist_pct: res.absDistPct,
+      vwap_anchor: res.anchor,
+      vwap_mode: res.filterMode,
+      vwap_max_dist_pct: res.maxDistPct,
+      vwap_on_trend_side: res.onTrendSide,
+      vwap_reclaimed: res.reclaimed,
+      timeframe: interval,
+    };
+  }
+
   /**
    * Prunes indicator caches for symbols that are no longer in the active watchlist or open trades.
    * Also enforces bounds on warningCache and array-heavy MACD/Supertrend caches.
@@ -5326,6 +5926,8 @@ export class SignalEngineService {
     pruneMapBySymbolPrefix(this.supertrendCache);
     this.erCache.pruneByActiveSymbols(activeSymbols);
     this.noiseBandCache.pruneByActiveSymbols(activeSymbols);
+    this.erHysteresisCache.pruneByActiveSymbols(activeSymbols);
+    this.regimeIndicatorCache.pruneByActiveSymbols(activeSymbols);
   }
 
   /**
@@ -5343,6 +5945,8 @@ export class SignalEngineService {
     this.supertrendCache.clear();
     this.erCache.clear();
     this.noiseBandCache.clear();
+    this.erHysteresisCache.clear();
+    this.regimeIndicatorCache.clear();
   }
 
   /**
@@ -5366,5 +5970,7 @@ export class SignalEngineService {
     purgeBacktestKeys(this.supertrendCache);
     this.erCache.deleteByPrefix('__bt__:');
     this.noiseBandCache.deleteByPrefix('__bt__:');
+    this.erHysteresisCache.deleteByPrefix('__bt__:');
+    this.regimeIndicatorCache.deleteByPrefix('__bt__:');
   }
 }

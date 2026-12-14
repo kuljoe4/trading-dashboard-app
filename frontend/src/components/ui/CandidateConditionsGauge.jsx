@@ -1596,11 +1596,13 @@ export const SupertrendStatusStrip = React.memo(function SupertrendStatusStrip({
   );
 });
 
-/** Compact Kaufman Efficiency Ratio (0..1) bar with threshold tick & regime tag. */
+/** Compact Kaufman Efficiency Ratio (0..1) bar with optional hysteresis deadband & regime tag. */
 export const EfficiencyRatioStrip = React.memo(function EfficiencyRatioStrip({ erMeta }) {
   if (!erMeta) return null;
   const erPct = Math.max(0, Math.min(100, Math.round(erMeta.er * 100)));
   const thrPct = Math.max(5, Math.min(95, Math.round(erMeta.threshold * 100)));
+  const hasHyst = Boolean(erMeta.hysteresisEnabled && Number.isFinite(erMeta.disableThreshold) && erMeta.disableThreshold < erMeta.threshold);
+  const disablePct = hasHyst ? Math.max(2, Math.min(thrPct - 2, Math.round(erMeta.disableThreshold * 100))) : 0;
   const barTone = erMeta.rejected
     ? 'bg-red/80'
     : erMeta.fired
@@ -1620,22 +1622,216 @@ export const EfficiencyRatioStrip = React.memo(function EfficiencyRatioStrip({ e
       <div className="flex items-center justify-between gap-2 min-w-0">
         <span className="text-dim truncate min-w-0">
           ER({erMeta.period}) <strong className={regimeTone}>{erMeta.er.toFixed(2)}</strong>
-          <span className="text-dim/70"> / {erMeta.threshold.toFixed(2)}</span>
+          <span className="text-dim/70">
+            {hasHyst ? ` / ${erMeta.disableThreshold.toFixed(2)}–${erMeta.threshold.toFixed(2)}` : ` / ${erMeta.threshold.toFixed(2)}`}
+          </span>
         </span>
         <span className={cn('font-bold uppercase shrink-0', regimeTone)}>
-          {erMeta.regime}{erMeta.directional && erMeta.direction !== 'NEUTRAL' ? ` · ${erMeta.direction}` : ''}
+          {hasHyst ? `HYST ${erMeta.hysteresisState}` : erMeta.regime}
+          {erMeta.directional && erMeta.direction !== 'NEUTRAL' ? ` · ${erMeta.direction}` : ''}
         </span>
       </div>
       <div className="relative h-1.5 rounded-full bg-surface/80 border border-border/40 overflow-hidden">
+        {hasHyst && (
+          <div
+            className="absolute top-0 bottom-0 bg-amber/20"
+            style={{ left: `${disablePct}%`, width: `${Math.max(1, thrPct - disablePct)}%` }}
+            title={`Hysteresis deadband ${erMeta.disableThreshold.toFixed(2)}–${erMeta.threshold.toFixed(2)}`}
+          />
+        )}
         <div
           className={cn('h-full rounded-full transition-all duration-300', barTone)}
           style={{ width: `${erPct}%` }}
         />
+        {hasHyst && (
+          <div
+            className="absolute top-0 bottom-0 w-[1.5px] bg-amber"
+            style={{ left: `${disablePct}%` }}
+            title={`Disable threshold ${erMeta.disableThreshold.toFixed(2)}`}
+          />
+        )}
         <div
           className="absolute top-0 bottom-0 w-[1.5px] bg-accent"
           style={{ left: `${thrPct}%` }}
-          title={`Threshold ${erMeta.threshold.toFixed(2)}`}
+          title={`Enable threshold ${erMeta.threshold.toFixed(2)}`}
         />
+      </div>
+    </div>
+  );
+});
+
+/** Compact 3-stage stepper for 5m Momentum Pullback continuation + EMA ATR extension cap. */
+export const MomentumPullbackStrip = React.memo(function MomentumPullbackStrip({ pbMeta }) {
+  if (!pbMeta) return null;
+  const steps = [
+    { id: 1, label: 'Impulse' },
+    { id: 2, label: pbMeta.pullbackCandles > 0 ? `PB ${pbMeta.pullbackCandles}b` : 'Pullback' },
+    { id: 3, label: 'Trigger' },
+  ];
+  const distTone = pbMeta.overExtended ? 'text-red' : pbMeta.fired ? 'text-green' : 'text-dim';
+  return (
+    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="momentum-pullback-strip">
+      <div className="flex items-center justify-between gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 min-w-0">
+          {steps.map((st) => {
+            const done = pbMeta.stage >= st.id;
+            const active = pbMeta.stage === st.id - 1 && !pbMeta.rejected;
+            return (
+              <span
+                key={st.id}
+                className={cn(
+                  'px-1 py-0.2 rounded border text-[8px] font-bold uppercase whitespace-nowrap',
+                  done
+                    ? 'bg-green/15 border-green/40 text-green'
+                    : active
+                      ? 'bg-accent/15 border-accent/40 text-accent'
+                      : 'bg-surface/60 border-border/40 text-dim/70'
+                )}
+              >
+                {st.id}.{st.label}
+              </span>
+            );
+          })}
+        </div>
+        {pbMeta.emaDistAtr !== null && (
+          <span className={cn('font-bold shrink-0 whitespace-nowrap', distTone)} title="Distance from Pullback EMA in ATR multiples">
+            {pbMeta.emaDistAtr.toFixed(1)}/{pbMeta.maxEmaDistAtr.toFixed(1)} ATR
+          </span>
+        )}
+      </div>
+      {(pbMeta.volContracted || pbMeta.overExtended || pbMeta.triggerVolRatio !== null) && (
+        <div className="flex items-center justify-between gap-2 text-[8px] text-dim/85">
+          <span>{pbMeta.volContracted ? 'PB Vol ↓ contracted' : 'Awaiting vol contraction'}</span>
+          {pbMeta.overExtended ? (
+            <span className="text-red font-bold">OVER-EXTENDED</span>
+          ) : pbMeta.triggerVolRatio !== null ? (
+            <span className="text-accent font-semibold">Trig Vol {pbMeta.triggerVolRatio.toFixed(2)}x</span>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/** Compact telemetry strip for ADX, Choppiness, ATR Percentile band, RVOL, EMA Slope, and VWAP Filter. */
+export const RegimeIndicatorStrip = React.memo(function RegimeIndicatorStrip({ regimeMeta }) {
+  if (!regimeMeta) return null;
+  const toneClass = regimeMeta.rejected
+    ? 'text-red'
+    : regimeMeta.fired
+      ? 'text-green'
+      : 'text-amber';
+  const fillClass = regimeMeta.rejected
+    ? 'bg-red/80'
+    : regimeMeta.fired
+      ? 'bg-green'
+      : 'bg-amber/80';
+  const isBand = regimeMeta.type === 'atr_percentile' && Number.isFinite(regimeMeta.bandMinPct) && Number.isFinite(regimeMeta.bandMaxPct);
+  return (
+    <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid={`regime-strip-${regimeMeta.type}`}>
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <span className="text-dim truncate min-w-0">
+          {regimeMeta.label} <strong className={toneClass}>{regimeMeta.valueText}</strong>
+          <span className="text-dim/70"> ({regimeMeta.targetText})</span>
+        </span>
+        <span className={cn('font-bold uppercase shrink-0', toneClass)}>
+          {regimeMeta.badge}
+        </span>
+      </div>
+      <div className="relative h-1.5 rounded-full bg-surface/80 border border-border/40 overflow-hidden">
+        {isBand ? (
+          <>
+            <div
+              className="absolute top-0 bottom-0 bg-green/20 border-x border-green/50"
+              style={{ left: `${regimeMeta.bandMinPct}%`, width: `${Math.max(2, regimeMeta.bandMaxPct - regimeMeta.bandMinPct)}%` }}
+            />
+            <div
+              className={cn('absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-bg', fillClass)}
+              style={{ left: `${Math.max(3, Math.min(97, regimeMeta.pct))}%` }}
+            />
+          </>
+        ) : (
+          <>
+            <div
+              className={cn('h-full rounded-full transition-all duration-300', fillClass)}
+              style={{ width: `${Math.max(2, Math.min(100, regimeMeta.pct))}%` }}
+            />
+            {Number.isFinite(regimeMeta.thrPct) && (
+              <div
+                className="absolute top-0 bottom-0 w-[1.5px] bg-accent"
+                style={{ left: `${regimeMeta.thrPct}%` }}
+              />
+            )}
+          </>
+        )}
+      </div>
+      {regimeMeta.detailText && (
+        <div className="text-[8px] text-dim/75 truncate">{regimeMeta.detailText}</div>
+      )}
+    </div>
+  );
+});
+
+/** Optional 100-point Weighted Signal Quality Score strip shown when signal scoring is active. */
+export const WeightedScoreStrip = React.memo(function WeightedScoreStrip({ weightedScore }) {
+  if (!weightedScore || !Number.isFinite(Number(weightedScore.total))) return null;
+  const total = Math.round(Number(weightedScore.total));
+  const minScore = Number.isFinite(Number(weightedScore.min_score ?? weightedScore.minScore))
+    ? Math.round(Number(weightedScore.min_score ?? weightedScore.minScore))
+    : 75;
+  const passed = weightedScore.passed !== undefined ? Boolean(weightedScore.passed) : total >= minScore;
+  const breakdown = weightedScore.breakdown || weightedScore.components || {};
+  const pillars = [
+    { key: 'htf_trend', label: 'HTF', max: 25 },
+    { key: 'regime_quality', label: 'Regime', max: 25 },
+    { key: 'pullback_quality', label: 'Pullback', max: 20 },
+    { key: 'volume_confirm', altKey: 'volume_confirmation', label: 'Vol', max: 15 },
+    { key: 'relative_momentum', label: 'Mom', max: 10 },
+    { key: 'liquidity_quality', label: 'Liq', max: 5 },
+  ];
+  return (
+    <div
+      data-testid="weighted-score-strip"
+      className={cn(
+        'rounded-lg border px-2.5 py-2 flex flex-col gap-1.5 font-mono text-[10px] tabular-nums',
+        passed ? 'border-green/35 bg-green/5' : 'border-amber/35 bg-amber/5'
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-dim uppercase tracking-wider text-[9px] font-bold">
+          Signal Quality Score
+        </span>
+        <div className="flex items-center gap-1.5">
+          <strong className={cn('text-[11px]', passed ? 'text-green' : 'text-amber')}>
+            {total}/100
+          </strong>
+          <span className="text-dim/70 text-[9px]">(min {minScore})</span>
+          <span className={cn('px-1.5 py-0.5 rounded text-[8.5px] font-bold uppercase', passed ? 'bg-green/15 text-green' : 'bg-amber/15 text-amber')}>
+            {passed ? 'PASS' : 'BELOW MIN'}
+          </span>
+        </div>
+      </div>
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+        {pillars.map((p) => {
+          const item = breakdown[p.key] ?? (p.altKey ? breakdown[p.altKey] : undefined);
+          const pts = Number(typeof item === 'object' ? (item?.score ?? item?.points ?? 0) : (item ?? 0)) || 0;
+          const maxPts = Number(typeof item === 'object' ? (item?.max ?? p.max) : p.max) || p.max;
+          const pct = Math.max(0, Math.min(100, Math.round((pts / Math.max(1, maxPts)) * 100)));
+          return (
+            <div key={p.key} className="flex flex-col gap-0.5 min-w-0">
+              <div className="flex items-center justify-between text-[8px] text-dim">
+                <span className="truncate">{p.label}</span>
+                <span className="font-semibold text-text/90">{Math.round(pts)}/{maxPts}</span>
+              </div>
+              <div className="h-1 rounded-full bg-surface/80 overflow-hidden">
+                <div
+                  className={cn('h-full rounded-full', pct >= 70 ? 'bg-green' : pct >= 40 ? 'bg-amber' : 'bg-dim/60')}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -2738,6 +2934,12 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                           {c.noiseBandMeta && (
                             <NoiseBandStrip noiseBandMeta={c.noiseBandMeta} />
                           )}
+                          {c.momentumPullbackMeta && (
+                            <MomentumPullbackStrip pbMeta={c.momentumPullbackMeta} />
+                          )}
+                          {c.regimeMeta && (
+                            <RegimeIndicatorStrip regimeMeta={c.regimeMeta} />
+                          )}
                           {c.triggerCandle && (
                             <TriggerCandleStrip triggerCandle={c.triggerCandle} />
                           )}
@@ -2835,6 +3037,11 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 </div>
               )}
             </div>
+          )}
+
+          {/* Optional 100-Point Weighted Signal Score Breakdown (only when signal scoring is active) */}
+          {!showingExitView && model.weightedScore && (
+            <WeightedScoreStrip weightedScore={model.weightedScore} />
           )}
 
           {/* Explicit Anti-Whipsaw Live Lock Callout (when focused candidate is blocked from re-entry) */}

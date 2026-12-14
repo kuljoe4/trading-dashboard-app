@@ -504,6 +504,13 @@ const SIGNALS = [
   ['trigger_candle_exit', 'Trigger Candle Exit', 'Exit when candle closes beyond trigger candle low (long) or high (short), or ±N surrounding candles.'],
   ['efficiency_ratio', 'Efficiency Ratio (ER)', 'Kaufman trend-efficiency filter/signal (0 = chop, 1 = clean directional move). Zero extra API weight.'],
   ['noise_band', 'Noise Band Breakout', 'Volatility-adjusted intraday noise channel breakout above/below anchor (day open, rolling open, or prev close).'],
+  ['momentum_pullback', 'Momentum Pullback', '3-stage continuation entry: N-bar impulse breakout -> pullback toward EMA -> trigger close with volume expansion.'],
+  ['adx', 'ADX Trend Strength', 'Wilder ADX (14) trend strength filter (>23 trending) with optional +DI/-DI directional alignment.'],
+  ['choppiness', 'Choppiness Index', 'Anti-chop regime gauge (0–100; lower = trendier, <=45 trending, >=61.8 choppy).'],
+  ['ema_slope', 'EMA Slope Alignment', 'Higher-timeframe EMA slope gate confirming upward/downward directional tilt.'],
+  ['atr_percentile', 'ATR Percentile Band', 'Volatility window filter passing only when current ATR percentile sits inside [min–max] (e.g. 30–90).'],
+  ['relative_volume', 'Relative Volume (RVOL)', 'Entry volume confirmation requiring current candle volume >= multiplier x rolling average (e.g. 1.3x).'],
+  ['vwap_filter', 'VWAP Trend / Pullback Filter', 'Institutional fair-value filter: require price on VWAP trend side, within pullback band, or fresh VWAP reclaim.'],
 ]
 
 const getBaseSignalType = (signalType) => {
@@ -733,6 +740,84 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
     addParam('noise_band_max_expansion_pct', 'number', 0, null, { min: 0, max: 500, step: 5 }, 'Max Over-Ext Cap (% Band)');
   }
 
+  if (baseType === 'momentum_pullback') {
+    addParam('mp_impulse_lookback', 'number', 20, null, { min: 5, max: 100, step: 1 }, 'Impulse Breakout Bars');
+    addParam('mp_ema_period', 'number', 20, null, { min: 5, max: 100, step: 1 }, 'Pullback EMA Period');
+    addParam('mp_pullback_min_bars', 'number', 2, null, { min: 1, max: 15, step: 1 }, 'Min Pullback Bars');
+    addParam('mp_pullback_max_bars', 'number', 8, null, { min: 2, max: 25, step: 1 }, 'Max Pullback Bars');
+    addParam('mp_require_vol_contraction', 'boolean', true, null, {}, 'Declining Pullback Vol');
+    addParam('mp_require_trigger_vol_expansion', 'boolean', true, null, {}, 'Expanding Trigger Vol');
+    addParam('mp_max_ema_atr_dist', 'number', 2.0, null, { min: 0, max: 10, step: 0.1 }, 'Max Dist From EMA (ATR)');
+    addParam('mp_atr_period', 'number', 14, null, { min: 5, max: 50, step: 1 }, 'ATR Period');
+  }
+
+  if (baseType === 'adx') {
+    addParam('adx_period', 'number', 14, null, { min: 2, max: 100, step: 1 }, 'ADX Period');
+    addParam('adx_min_threshold', 'number', 23, null, { min: 5, max: 80, step: 1 }, 'Min ADX Threshold');
+    addParam('adx_directional', 'boolean', false, null, {}, 'Require +DI/-DI Alignment');
+    addParam('adx_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
+  if (baseType === 'choppiness') {
+    addParam('chop_period', 'number', 14, null, { min: 2, max: 100, step: 1 }, 'Choppiness Period');
+    addParam('chop_max_threshold', 'number', 45, null, { min: 10, max: 90, step: 1 }, 'Max Choppiness (<= Passes)');
+    addParam('chop_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
+  if (baseType === 'ema_slope') {
+    addParam('ema_slope_period', 'number', 50, null, { min: 2, max: 300, step: 1 }, 'EMA Period');
+    addParam('ema_slope_lookback', 'number', 3, null, { min: 1, max: 50, step: 1 }, 'Slope Lookback (Bars)');
+    addParam('ema_slope_min_pct', 'number', 0.05, null, { min: 0, max: 10, step: 0.01 }, 'Min Slope (%)');
+    addParam('ema_slope_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
+  if (baseType === 'atr_percentile') {
+    addParam('atr_pct_period', 'number', 14, null, { min: 2, max: 100, step: 1 }, 'ATR Period');
+    addParam('atr_pct_lookback', 'number', 100, null, { min: 10, max: 500, step: 5 }, 'Percentile Window (Bars)');
+    addParam('atr_pct_min', 'number', 30, null, { min: 0, max: 99, step: 1 }, 'Min Percentile (0–99)');
+    addParam('atr_pct_max', 'number', 90, null, { min: 1, max: 100, step: 1 }, 'Max Percentile (1–100)');
+    addParam('atr_pct_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
+  if (baseType === 'relative_volume') {
+    addParam('rvol_period', 'number', 20, null, { min: 2, max: 200, step: 1 }, 'Avg Volume Period');
+    addParam('rvol_min_multiplier', 'number', 1.3, null, { min: 0.2, max: 10, step: 0.1 }, 'Min RVOL Multiplier (x)');
+    addParam('rvol_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
+  if (baseType === 'vwap_filter') {
+    addParam('vwap_anchor', 'text', 'utc_day', [
+      { value: 'utc_day', label: 'UTC Session Day' },
+      { value: 'rolling', label: 'Rolling Window' },
+    ], {}, 'VWAP Anchor');
+    addParam('vwap_rolling_period', 'number', 50, null, { min: 5, max: 500, step: 5 }, 'Rolling Bars (if Rolling)');
+    addParam('vwap_mode', 'text', 'trend_side', [
+      { value: 'trend_side', label: 'Trend Side (Close vs VWAP)' },
+      { value: 'band_pullback', label: 'Pullback Band (Near VWAP)' },
+      { value: 'reclaim', label: 'Fresh VWAP Reclaim Cross' },
+    ], {}, 'Filter Mode');
+    addParam('vwap_max_dist_pct', 'number', 1.5, null, { min: 0, max: 20, step: 0.1 }, 'Max Distance % (0=Off)');
+    addParam('vwap_eval_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
   return schema;
 };
 
@@ -794,6 +879,38 @@ const TOOLTIPS = {
   noise_band_vol_method: "Avg Abs Move blends candle body and range noise (Zarattini style); ATR Envelope uses Average True Range.",
   noise_band_mode: "Closed Candle Break requires a closed bar beyond the band; Closed + Live Confirmed requires live price to stay beyond; Live Price Break triggers intra-bar.",
   noise_band_max_expansion_pct: "Optional anti-chase cap expressed as % of half-band width beyond the breakout edge (0 = disabled). Rejects parabolic late entries.",
+  mp_impulse_lookback: "Number of prior candles whose high (LONG) or low (SHORT) must be broken by the initial momentum impulse candle (default 20).",
+  mp_ema_period: "Pullback mean-reversion EMA target (default EMA 20). Price must pull back toward this EMA before continuation.",
+  mp_pullback_min_bars: "Minimum number of pullback candles required between the impulse bar and continuation trigger (default 2).",
+  mp_pullback_max_bars: "Maximum pullback duration in candles before the impulse setup expires (default 8).",
+  mp_require_vol_contraction: "Requires average volume during the pullback to be lower than the impulse candle's volume.",
+  mp_require_trigger_vol_expansion: "Requires the continuation breakout candle's volume to exceed the pullback average volume.",
+  mp_max_ema_atr_dist: "Rejects over-extended entries further than N × ATR from the pullback EMA (0 = disabled; 2.0 ATR recommended).",
+  mp_atr_period: "Wilder ATR period used for EMA proximity and over-extension checks (default 14).",
+  vwap_anchor: "UTC Session Day resets VWAP at 00:00 UTC (standard crypto institutional benchmark). Rolling Window computes a trailing N-bar volume-weighted average.",
+  vwap_rolling_period: "Number of trailing candles used when VWAP Anchor is set to Rolling Window (default 50).",
+  vwap_mode: "Trend Side requires Close > VWAP for LONG (Close < VWAP for SHORT). Pullback Band also caps max extension away from VWAP. Reclaim fires on a fresh cross back across VWAP.",
+  vwap_max_dist_pct: "Maximum allowed % distance away from VWAP (0 = disabled). Blocks chasing moves already over-extended far from fair value.",
+  vwap_eval_mode: "Completed Candle evaluates on the latest closed bar to avoid intrabar flicker; Live Forming Candle checks real-time price.",
+  adx_period: "Wilder smoothing period for ADX trend strength (default 14). Pair with 15m timeframe for anti-chop.",
+  adx_min_threshold: "Minimum ADX value required to confirm an active trend (e.g. 23 blocks weak/ranging markets).",
+  adx_directional: "When enabled, also requires +DI > -DI for LONG or -DI > +DI for SHORT.",
+  adx_mode: "Completed Candle prevents intrabar whipsaws; Live Forming Candle updates mid-bar.",
+  chop_period: "Lookback bars for the Choppiness Index (default 14). Lower values indicate directional trends.",
+  chop_max_threshold: "Maximum allowed Choppiness Index (0–100). Values <= threshold pass (<=45 trending, >=61.8 choppy).",
+  chop_mode: "Completed Candle evaluates on last closed bar; Live Forming Candle updates mid-bar.",
+  ema_slope_period: "EMA period whose slope direction is measured (e.g. EMA 50 on 15m).",
+  ema_slope_lookback: "Number of bars over which EMA change % is calculated (default 3).",
+  ema_slope_min_pct: "Minimum absolute EMA % change required to confirm a sloped trend rather than a flat EMA.",
+  ema_slope_mode: "Completed Candle evaluates on last closed bar; Live Forming Candle updates mid-bar.",
+  atr_pct_period: "Wilder ATR period for volatility measurement (default 14).",
+  atr_pct_lookback: "Number of historical ATR values used to rank the current volatility percentile (default 100).",
+  atr_pct_min: "Lower percentile floor (e.g. 30 filters out dead/illiquid low-volatility drift).",
+  atr_pct_max: "Upper percentile ceiling (e.g. 90 filters out extreme liquidation spikes).",
+  atr_pct_mode: "Completed Candle evaluates on last closed bar; Live Forming Candle updates mid-bar.",
+  rvol_period: "Lookback bars for baseline average volume (default 20).",
+  rvol_min_multiplier: "Minimum volume multiple relative to average required at entry (e.g. 1.3x).",
+  rvol_mode: "Completed Candle evaluates on last closed bar; Live Forming Candle updates mid-bar.",
 };
 
 const SectionHeader = React.memo(({ icon: Icon, title, subtitle, className }) => {
@@ -2649,6 +2766,71 @@ const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigToSave, o
             <StatCard label="Sharpe Ratio" value={`${result.sharpeRatio}`} subValue={`Fees: $${result.totalFees}`} color="text-text" />
           </div>
 
+          {(() => {
+            const pfNum = Number(result.profitFactor || 0);
+            const avgWinNum = Math.abs(Number(result.avgWin || 0));
+            const avgLossNum = Math.abs(Number(result.avgLoss || 0));
+            const realizedRr = avgLossNum > 0 ? avgWinNum / avgLossNum : (Number(result.avgRr || 0));
+            const ddNum = Math.abs(Number(result.maxDrawdownPct || 0));
+            const totalTradesNum = Number(result.totalTrades || 0);
+            const checks = [
+              {
+                label: 'Net Profit Factor',
+                value: pfNum.toFixed(2),
+                target: '≥ 1.50 (Pref 2.0+)',
+                tier: pfNum >= 2.0 ? 'strong' : pfNum >= 1.5 ? 'pass' : 'fail',
+              },
+              {
+                label: 'Realized Avg R:R',
+                value: `${realizedRr.toFixed(2)}R`,
+                target: '≥ 2.0R',
+                tier: realizedRr >= 2.0 ? 'strong' : realizedRr >= 1.5 ? 'pass' : 'fail',
+              },
+              {
+                label: 'Max Drawdown',
+                value: `${ddNum.toFixed(1)}%`,
+                target: '< 10%',
+                tier: ddNum < 10 ? 'strong' : ddNum <= 15 ? 'pass' : 'fail',
+              },
+              {
+                label: 'Sample Depth',
+                value: `${totalTradesNum}`,
+                target: '≥ 500 trades',
+                tier: totalTradesNum >= 500 ? 'strong' : totalTradesNum >= 100 ? 'pass' : 'fail',
+              },
+            ];
+            const passedCount = checks.filter((c) => c.tier !== 'fail').length;
+            return (
+              <div className="p-3 bg-background/50 border border-border/60 rounded-2xl flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-dim">Deployment Acceptance Benchmarks</span>
+                  <span className={cn(
+                    "text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border",
+                    passedCount === 4 ? "bg-green/10 border-green/30 text-green" : passedCount >= 2 ? "bg-amber/10 border-amber/30 text-amber" : "bg-red/10 border-red/30 text-red"
+                  )}>
+                    {passedCount}/4 Criteria Met
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {checks.map((chk) => (
+                    <div key={chk.label} className="px-2.5 py-2 rounded-xl bg-surface/60 border border-border/40 flex flex-col gap-0.5">
+                      <span className="text-[9px] font-bold uppercase tracking-wider text-dim">{chk.label}</span>
+                      <div className="flex items-baseline justify-between gap-1">
+                        <span className={cn(
+                          "text-xs font-mono font-black",
+                          chk.tier === 'strong' ? "text-green" : chk.tier === 'pass' ? "text-amber" : "text-red"
+                        )}>
+                          {chk.value}
+                        </span>
+                        <span className="text-[9px] font-mono text-muted">{chk.target}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           {result.equityCurve && result.equityCurve.length > 0 && (
             <div className="p-4 bg-background/50 border border-border/60 rounded-2xl flex flex-col gap-2">
               <div className="flex items-center justify-between">
@@ -3715,6 +3897,27 @@ const flattenConfig = (config) => {
       er_filter_directional: !!config.er_filter_directional,
       er_filter_mode: config.er_filter_mode === 'live' ? 'live' : 'completed',
       er_ranking_boost_enabled: config.er_ranking_boost_enabled !== false,
+      er_hysteresis_enabled: !!config.er_hysteresis_enabled,
+      er_hysteresis_disable_threshold: config.er_hysteresis_disable_threshold !== undefined ? Number(config.er_hysteresis_disable_threshold) : 0.25,
+      sl_atr_period: config.sl_atr_period !== undefined ? Number(config.sl_atr_period) : 14,
+      sl_atr_buffer_mult: config.sl_atr_buffer_mult !== undefined ? Number(config.sl_atr_buffer_mult) : 0.2,
+      sl_min_atr: config.sl_min_atr !== undefined ? Number(config.sl_min_atr) : 1.2,
+      sl_max_atr: config.sl_max_atr !== undefined ? Number(config.sl_max_atr) : 2.5,
+      time_stop_enabled: !!config.time_stop_enabled,
+      time_stop_candles: config.time_stop_candles !== undefined ? Number(config.time_stop_candles) : 12,
+      time_stop_min_mfe_r: config.time_stop_min_mfe_r !== undefined ? Number(config.time_stop_min_mfe_r) : 0.5,
+      watchlist_removal_buffer_rank: config.watchlist_removal_buffer_rank !== undefined ? Number(config.watchlist_removal_buffer_rank) : 0,
+      scan_max_spread_pct: config.scan_max_spread_pct !== undefined ? Number(config.scan_max_spread_pct) : 0,
+      scan_min_listing_age_days: config.scan_min_listing_age_days !== undefined ? Number(config.scan_min_listing_age_days) : 0,
+      signal_scoring_enabled: !!config.signal_scoring_enabled,
+      signal_min_entry_score: config.signal_min_entry_score !== undefined ? Number(config.signal_min_entry_score) : 75,
+      signal_score_w_htf: config.signal_score_weights?.htf_trend !== undefined ? Number(config.signal_score_weights.htf_trend) : 25,
+      signal_score_w_regime: config.signal_score_weights?.regime_quality !== undefined ? Number(config.signal_score_weights.regime_quality) : 25,
+      signal_score_w_pullback: config.signal_score_weights?.pullback_quality !== undefined ? Number(config.signal_score_weights.pullback_quality) : 20,
+      signal_score_w_volume: config.signal_score_weights?.volume_confirm !== undefined ? Number(config.signal_score_weights.volume_confirm) : 15,
+      signal_score_w_momentum: config.signal_score_weights?.relative_momentum !== undefined ? Number(config.signal_score_weights.relative_momentum) : 10,
+      signal_score_w_liquidity: config.signal_score_weights?.liquidity_quality !== undefined ? Number(config.signal_score_weights.liquidity_quality) : 5,
+      anti_whipsaw_sl_only: !!config.anti_whipsaw_sl_only,
     };
 
     // Dynamically map params without overwriting live UI edits on already-flattened configs
@@ -3787,7 +3990,7 @@ const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
         'ma_period', 'ema_period', 'entry_ema_period', 'exit_ema_period',
         'entry_ema_fast', 'entry_ema_slow', 'exit_ema_fast', 'exit_ema_slow',
         'ema_dual_', 'engulfing_', 'macd_', 'supertrend_', 'htf_breakout_', 'trigger_candle_exit_',
-        'er_', 'noise_band_',
+        'er_', 'noise_band_', 'adx_', 'chop_', 'ema_slope_', 'atr_pct_', 'rvol_', 'mp_', 'vwap_',
       ];
       return schemaRoots.some(prefix => paramKey === prefix || paramKey.startsWith(prefix));
     };
@@ -5254,7 +5457,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         'ma_period', 'ema_period', 'entry_ema_period', 'exit_ema_period',
         'entry_ema_fast', 'entry_ema_slow', 'exit_ema_fast', 'exit_ema_slow',
         'ema_dual_', 'engulfing_', 'macd_', 'supertrend_', 'htf_breakout_', 'trigger_candle_exit_',
-        'er_', 'noise_band_',
+        'er_', 'noise_band_', 'adx_', 'chop_', 'ema_slope_', 'atr_pct_', 'rvol_', 'mp_', 'vwap_',
       ];
       return schemaRoots.some(prefix => paramKey === prefix || paramKey.startsWith(prefix));
     };
@@ -5338,7 +5541,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       'regime_window_trades', 'regime_pf_boost_threshold', 'regime_pf_cut_threshold',
       'regime_wr_boost_pct', 'regime_boost_multiplier', 'regime_throttle_multiplier', 'regime_max_risk_pct',
       'macd_watchlist_min_score', 'macd_watchlist_pivot_window',
-      'er_filter_period', 'er_filter_min_threshold',
+      'er_filter_period', 'er_filter_min_threshold', 'er_hysteresis_disable_threshold',
+      'sl_atr_period', 'sl_atr_buffer_mult', 'sl_min_atr', 'sl_max_atr',
+      'time_stop_candles', 'time_stop_min_mfe_r',
+      'watchlist_removal_buffer_rank', 'scan_max_spread_pct', 'scan_min_listing_age_days',
+      'signal_min_entry_score',
       'rate_limit_warning_interval_min', 'log_retention_days', 'trade_retention_days',
     ];
 
@@ -5386,6 +5593,35 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     c.er_filter_directional = !!c.er_filter_directional;
     c.er_filter_mode = c.er_filter_mode === 'live' ? 'live' : 'completed';
     c.er_ranking_boost_enabled = c.er_ranking_boost_enabled !== false;
+    c.er_hysteresis_enabled = !!c.er_hysteresis_enabled;
+    c.er_hysteresis_disable_threshold = Math.min(0.90, Math.max(0.01, Number(c.er_hysteresis_disable_threshold ?? 0.25) || 0.25));
+    c.sl_atr_period = Math.min(100, Math.max(2, Math.round(Number(c.sl_atr_period ?? 14) || 14)));
+    c.sl_atr_buffer_mult = Math.min(3, Math.max(0, Number(c.sl_atr_buffer_mult ?? 0.2)));
+    c.sl_min_atr = Math.min(10, Math.max(0.1, Number(c.sl_min_atr ?? 1.2) || 1.2));
+    c.sl_max_atr = Math.min(20, Math.max(c.sl_min_atr, Number(c.sl_max_atr ?? 2.5) || 2.5));
+    c.time_stop_enabled = !!c.time_stop_enabled;
+    c.time_stop_candles = Math.min(200, Math.max(1, Math.round(Number(c.time_stop_candles ?? 12) || 12)));
+    c.time_stop_min_mfe_r = Math.min(5, Math.max(0, Number(c.time_stop_min_mfe_r ?? 0.5)));
+    c.watchlist_removal_buffer_rank = Math.min(200, Math.max(0, Math.round(Number(c.watchlist_removal_buffer_rank ?? 0) || 0)));
+    c.scan_max_spread_pct = Math.min(5, Math.max(0, Number(c.scan_max_spread_pct ?? 0) || 0));
+    c.scan_min_listing_age_days = Math.min(3650, Math.max(0, Math.round(Number(c.scan_min_listing_age_days ?? 0) || 0)));
+    c.signal_scoring_enabled = !!c.signal_scoring_enabled;
+    c.signal_min_entry_score = Math.min(100, Math.max(0, Math.round(Number(c.signal_min_entry_score ?? 75))));
+    c.signal_score_weights = {
+      htf_trend: Math.max(0, Number(cfg.signal_score_w_htf ?? 25)),
+      regime_quality: Math.max(0, Number(cfg.signal_score_w_regime ?? 25)),
+      pullback_quality: Math.max(0, Number(cfg.signal_score_w_pullback ?? 20)),
+      volume_confirm: Math.max(0, Number(cfg.signal_score_w_volume ?? 15)),
+      relative_momentum: Math.max(0, Number(cfg.signal_score_w_momentum ?? 10)),
+      liquidity_quality: Math.max(0, Number(cfg.signal_score_w_liquidity ?? 5)),
+    };
+    delete c.signal_score_w_htf;
+    delete c.signal_score_w_regime;
+    delete c.signal_score_w_pullback;
+    delete c.signal_score_w_volume;
+    delete c.signal_score_w_momentum;
+    delete c.signal_score_w_liquidity;
+    c.anti_whipsaw_sl_only = !!c.anti_whipsaw_sl_only;
 
     c.scanner_weights = {
       momentum: Number(cfg.scanner_weights_momentum || 0) / 100,
@@ -7626,6 +7862,26 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                         onChange={(v) => setField('er_filter_directional', v)}
                       />
                     </div>
+                    <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border/30">
+                      <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-surface/60 border border-border/40">
+                        <div className="min-w-0">
+                          <span className="text-[11px] font-semibold text-text block">Regime Hysteresis (Deadband)</span>
+                          <span className="text-[10px] text-muted block">Hold previous regime between disable & enable ER</span>
+                        </div>
+                        <Toggle
+                          value={!!cfg.er_hysteresis_enabled}
+                          onChange={(v) => setField('er_hysteresis_enabled', v)}
+                        />
+                      </div>
+                      <div className={cn(!cfg.er_hysteresis_enabled && "opacity-45 pointer-events-none")}>
+                        {renderField('Disable Threshold (0.01–0.90)', 'er_hysteresis_disable_threshold', 'number', null, {
+                          min: 0.01,
+                          max: 0.90,
+                          step: 0.05,
+                          helpText: 'Below this ER value new trend entries turn OFF. Between Disable and Min ER thresholds, the prior regime state is retained to prevent whipsaw flipping.',
+                        })}
+                      </div>
+                    </div>
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/30">
                     <div className="min-w-0">
@@ -7636,6 +7892,37 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                       value={cfg.er_ranking_boost_enabled !== false}
                       onChange={(v) => setField('er_ranking_boost_enabled', v)}
                     />
+                  </div>
+                </div>
+
+                {/* Optional Phase 3 Weighted 100-Point Multi-Factor Signal Scoring */}
+                <div className="p-3.5 bg-background/50 border border-border/60 rounded-2xl flex flex-col gap-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <CollapsibleHelpTitle
+                      title="Weighted 100-Point Signal Scoring"
+                      titleClassName="text-[11px] font-black uppercase tracking-wider text-text"
+                      helpText="Optional quality ranking & entry gate across qualifying setups (HTF Trend 25, Regime 25, Pullback 20, Volume 15, Momentum 10, Liquidity 5). Blocks entries below the minimum score while mandatory regime, risk, and liquidity filters still apply independently. Computed in O(1) from live telemetry with zero extra API calls."
+                    />
+                    <Toggle
+                      value={!!cfg.signal_scoring_enabled}
+                      onChange={(v) => setField('signal_scoring_enabled', v)}
+                    />
+                  </div>
+                  <div className={cn("flex flex-col gap-2.5", !cfg.signal_scoring_enabled && "opacity-45 pointer-events-none")}>
+                    {renderField('Minimum Entry Score (0–100)', 'signal_min_entry_score', 'number', null, {
+                      min: 0,
+                      max: 100,
+                      step: 1,
+                      helpText: 'Minimum composite score required to execute an entry (75/100 recommended).',
+                    })}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {renderField('HTF Trend Wt', 'signal_score_w_htf', 'number', null, { min: 0, max: 100, step: 1 })}
+                      {renderField('Regime Wt', 'signal_score_w_regime', 'number', null, { min: 0, max: 100, step: 1 })}
+                      {renderField('Pullback Wt', 'signal_score_w_pullback', 'number', null, { min: 0, max: 100, step: 1 })}
+                      {renderField('Volume Wt', 'signal_score_w_volume', 'number', null, { min: 0, max: 100, step: 1 })}
+                      {renderField('Momentum Wt', 'signal_score_w_momentum', 'number', null, { min: 0, max: 100, step: 1 })}
+                      {renderField('Liquidity Wt', 'signal_score_w_liquidity', 'number', null, { min: 0, max: 100, step: 1 })}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -7954,6 +8241,35 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                         })}
                       </div>
                     </div>
+
+                    {/* Optional Phase 2 Dynamic Scanner Hygiene (0 extra REST calls) */}
+                    <div className="pt-2.5 mt-1 border-t border-border/40 flex flex-col gap-2.5">
+                      <CollapsibleHelpTitle
+                        title="Scanner Hygiene & Removal Hysteresis (Optional)"
+                        titleClassName="text-[10px] font-black uppercase tracking-widest text-dim"
+                        helpText="Leave any field at 0 to disable. Removal Buffer keeps symbols already on your dynamic watchlist until they drop below that rank (e.g. Top 25 with Buffer 35 prevents churn). Max Spread & Min Listing Age use cached exchange/ticker metadata with zero extra API weight."
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        {renderField('Removal Buffer Rank (0=Off)', 'watchlist_removal_buffer_rank', 'number', null, {
+                          min: 0,
+                          max: 200,
+                          step: 1,
+                          helpText: 'Example: 35 for a Top 25 watchlist — symbols stay until falling below rank 35.',
+                        })}
+                        {renderField('Max Spread % (0=Off)', 'scan_max_spread_pct', 'number', null, {
+                          min: 0,
+                          max: 5,
+                          step: 0.01,
+                          helpText: 'Skips illiquid pairs whose live bid-ask spread exceeds this % (e.g. 0.05%).',
+                        })}
+                        {renderField('Min Listing Age Days (0=Off)', 'scan_min_listing_age_days', 'number', null, {
+                          min: 0,
+                          max: 3650,
+                          step: 1,
+                          helpText: 'Skips newly listed futures contracts younger than N days (e.g. 30d).',
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </div>
 
@@ -8120,7 +8436,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               <SignalListWithCollapse
                 signals={SIGNALS}
                 activeSet={new Set(cfg.enabled_signals || [])}
-                commonSet={new Set(['momentum_pct', 'ema_dual_cross', 'supertrend', 'engulfing', 'htf_breakout', 'efficiency_ratio', 'noise_band'])}
+                commonSet={new Set(['momentum_pct', 'momentum_pullback', 'ema_dual_cross', 'supertrend', 'engulfing', 'htf_breakout', 'efficiency_ratio', 'noise_band', 'adx', 'choppiness', 'ema_slope', 'atr_percentile', 'relative_volume', 'vwap_filter'])}
                 renderCard={(signal) => (
                   <EntrySignalCard
                     key={signal[0]}
@@ -8441,6 +8757,14 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                       helpText={'When enabled (default), anti-whipsaw cooldowns apply strictly within this strategy or variant so one strategy never blocks another. Signals above Max Timeframe (e.g. 1d macro) are excluded; Knife Catch trades can bypass via "Allow Knife Re-entry".'}
                     />
                     <Toggle value={cfg.anti_whipsaw_per_strategy !== false} onChange={(v) => setField('anti_whipsaw_per_strategy', v)} />
+                  </div>
+                  <div className="flex items-start justify-between gap-3 pt-2 border-t border-border/20">
+                    <CollapsibleHelpTitle
+                      title="Trigger Cooldown After Stop-Loss Only"
+                      titleClassName="text-[10px] font-black text-text uppercase tracking-widest"
+                      helpText="Optional: when enabled, the candle re-entry cooldown (e.g. 6 candles) activates only after a Stop-Loss exit, allowing immediate re-entry after Take-Profit exits."
+                    />
+                    <Toggle value={!!cfg.anti_whipsaw_sl_only} onChange={(v) => setField('anti_whipsaw_sl_only', v)} />
                   </div>
                 </div>
               </div>
@@ -9378,6 +9702,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 {renderField('Strategy Type', 'sl_type', 'text', [
                   { value: 'pct', label: 'Fixed Percentage' },
                   { value: 'lookback_low/high', label: 'High/Low Stop' },
+                  { value: 'atr_swing', label: 'ATR Pullback Swing' },
                   { value: 'streak_extreme', label: 'Streak Extreme' },
                   { value: 'supertrend', label: 'Supertrend Line' }
                 ])}
@@ -9390,7 +9715,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     <CollapsibleHelpTitle
                       title="Reject Entry If SL Exceeds Max"
                       titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
-                      helpText="Pre-filter scanner opportunities where calculated prospective SL exceeds sl_max_pct, rejecting wide high-risk moves to free up slots for better setups."
+                      helpText="Pre-filter scanner opportunities where calculated prospective SL exceeds the max stop ceiling, rejecting wide high-risk moves to free up slots for better setups."
                     />
                     <Toggle
                       value={cfg.reject_entry_if_sl_exceeds_max !== false}
@@ -9400,6 +9725,32 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 )}
                 {cfg.sl_type === 'pct' ? (
                   renderField('Distance %', 'sl_distance_pct', 'number', null, { min: CONFIG_LIMITS.SL_DISTANCE_MIN, max: CONFIG_LIMITS.SL_DISTANCE_MAX, step: 0.1 })
+                ) : cfg.sl_type === 'atr_swing' ? (
+                  <div className="flex flex-col gap-4">
+                    <div className="grid grid-cols-2 gap-4">
+                      {renderField('ATR Period', 'sl_atr_period', 'number', null, {
+                        min: 2,
+                        max: 100,
+                        step: 1,
+                        helpText: "Wilder ATR period used for swing buffer and min/max stop distance bounds (default 14)."
+                      })}
+                      {renderField('Swing Buffer (ATR)', 'sl_atr_buffer_mult', 'number', null, {
+                        min: 0,
+                        max: 3,
+                        step: 0.05,
+                        helpText: "Extra ATR cushion placed beyond pullback swing low/high (e.g. 0.2 ATR)."
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      {renderField('Fallback Swing Bars', 'sl_lookback_period', 'number', null, {
+                        min: 2,
+                        max: 50,
+                        step: 1,
+                        helpText: "Lookback bars used for swing low/high when signal does not supply a pullback swing."
+                      })}
+                      {renderField('ATR Timeframe', 'sl_lookback_timeframe', 'text', ['1m', '5m', '15m', '1h', '4h', '1d'])}
+                    </div>
+                  </div>
                 ) : (
                   <div className="flex flex-col gap-4">
                     <div className="grid grid-cols-2 gap-4">
@@ -9422,7 +9773,22 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     </div>
                   </div>
                 )}
-                {cfg.sl_type !== 'pct' && (
+                {cfg.sl_type === 'atr_swing' ? (
+                  <div className="grid grid-cols-2 gap-4">
+                    {renderField('Min Stop (ATR)', 'sl_min_atr', 'number', null, {
+                      min: 0.1,
+                      max: 10,
+                      step: 0.1,
+                      helpText: "Minimum allowed stop distance in ATR multiples (default 1.2 ATR). Clamps or rejects tighter stops."
+                    })}
+                    {renderField('Max Stop (ATR)', 'sl_max_atr', 'number', null, {
+                      min: 0.2,
+                      max: 20,
+                      step: 0.1,
+                      helpText: "Maximum allowed stop distance in ATR multiples (default 2.5 ATR). Clamps or rejects wider stops."
+                    })}
+                  </div>
+                ) : cfg.sl_type !== 'pct' && (
                   <div className="grid grid-cols-2 gap-4">
                     {renderField('Floor Min %', 'sl_min_pct', 'number', null, {
                       min: 0.05,
@@ -9553,6 +9919,36 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                        <OptimizationPanel analytics={lifetimeAnalytics} cfg={cfg} setField={setField} type="trailing" />
                     </motion.div>
                  )}
+
+                 {/* Optional MFE-Conditional Time Stop */}
+                 <div className="p-3.5 bg-background/50 rounded-2xl border border-border/50 flex flex-col gap-3 hover:border-accent/30 transition-colors">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-full bg-amber/10 flex items-center justify-center text-amber shrink-0"><Clock size={16} /></div>
+                        <div className="min-w-0">
+                          <span className="text-xs font-bold block truncate">MFE-Conditional Time Stop</span>
+                          <span className="text-[10px] text-muted block truncate">Exit stagnant trades if peak excursion stays below min R after N bars</span>
+                        </div>
+                      </div>
+                      <Toggle value={cfg.time_stop_enabled === true} onChange={(v) => setField('time_stop_enabled', v)} />
+                    </div>
+                    {cfg.time_stop_enabled && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-border/40">
+                        {renderField('Max Stagnant Candles', 'time_stop_candles', 'number', null, {
+                          min: 1,
+                          max: 200,
+                          step: 1,
+                          helpText: 'Close trade if this many scan-interval candles pass without reaching the minimum MFE R target (e.g. 12 bars = 1h on 5m).'
+                        })}
+                        {renderField('Safe MFE Threshold (R)', 'time_stop_min_mfe_r', 'number', null, {
+                          min: 0,
+                          max: 5,
+                          step: 0.1,
+                          helpText: 'Once peak Maximum Favourable Excursion reaches this R multiple (e.g. 0.5R), the time stop disarms and lets the trade run.'
+                        })}
+                      </div>
+                    )}
+                 </div>
               </div>
             </CollapsibleSection>
             ),

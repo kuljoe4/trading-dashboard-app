@@ -12,6 +12,7 @@ import {
   MacdPatternResult,
 } from './macd_divergence';
 import { evaluateSymbolMtfSync, MTF_INTERVALS } from './mtf-correlation.util';
+import { applyWatchlistRemovalBuffer } from './regime-pullback.util';
 
 export interface Opportunity {
   symbol: string;
@@ -108,10 +109,13 @@ export class MomentumScannerService {
     result: MacdPatternResult | null;
   }>();
 
+  // Bounded O(1) per-strategy previous dynamic watchlist for optional removal-buffer hysteresis (max 50 strategies)
+  private readonly previousDynamicWatchlists = new Map<string, Set<string>>();
+
   // Bounded O(1) diagnostic map recording why a symbol was dropped during the latest scan pass
   private readonly lastPreFilterReasons = new Map<string, {
     reason: string;
-    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none' | 'mtf_divergent' | 'mtf_sync_low';
+    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none' | 'mtf_divergent' | 'mtf_sync_low' | 'spread_cap' | 'listing_age';
     pct?: number;
     slDistPct?: number;
     ts: number;
@@ -123,7 +127,7 @@ export class MomentumScannerService {
 
   private recordPreFilterReason(
     symbol: string,
-    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none' | 'mtf_divergent' | 'mtf_sync_low',
+    code: 'sl_bounds' | 'entry_side' | 'momentum_below' | 'insufficient_candles' | 'invalid_price' | 'missing_filters' | 'macd_pattern_none' | 'mtf_divergent' | 'mtf_sync_low' | 'spread_cap' | 'listing_age',
     reason: string,
     pct?: number,
     slDistPct?: number,
@@ -329,14 +333,35 @@ export class MomentumScannerService {
               }
             }
           } else {
-            const topSymbols = discoveryMode === 'change_pct' ? this.tickerCache.topByChangePct(watchlistSize + offset, combinedExcluded)
-              : discoveryMode === 'loss_pct' ? this.tickerCache.topByLossPct(watchlistSize + offset, combinedExcluded)
-                : discoveryMode === 'abs_change_pct' ? this.tickerCache.topByAbsChangePct(watchlistSize + offset, combinedExcluded)
-                  : this.tickerCache.topByVolume(watchlistSize + offset, combinedExcluded);
-            for (let i = offset; i < topSymbols.length; i++) {
-              const t = topSymbols[i];
+            const removalBufferRank = Math.max(0, Math.floor(Number((config as any).watchlist_removal_buffer_rank ?? 0)));
+            const fetchCount = removalBufferRank > watchlistSize ? (removalBufferRank + offset) : (watchlistSize + offset);
+            const rawTopSymbols = discoveryMode === 'change_pct' ? this.tickerCache.topByChangePct(fetchCount, combinedExcluded)
+              : discoveryMode === 'loss_pct' ? this.tickerCache.topByLossPct(fetchCount, combinedExcluded)
+                : discoveryMode === 'abs_change_pct' ? this.tickerCache.topByAbsChangePct(fetchCount, combinedExcluded)
+                  : this.tickerCache.topByVolume(fetchCount, combinedExcluded);
+            const slicedUniverse = offset > 0 ? rawTopSymbols.slice(offset) : rawTopSymbols;
+            const stratKey = config.strategy_label || '__default__';
+            const selectedTop = removalBufferRank > watchlistSize
+              ? applyWatchlistRemovalBuffer(
+                  slicedUniverse,
+                  this.previousDynamicWatchlists.get(stratKey),
+                  watchlistSize,
+                  removalBufferRank,
+                )
+              : slicedUniverse.slice(0, watchlistSize);
+
+            if (removalBufferRank > watchlistSize) {
+              if (this.previousDynamicWatchlists.size >= 50 && !this.previousDynamicWatchlists.has(stratKey)) {
+                const oldest = this.previousDynamicWatchlists.keys().next().value;
+                if (oldest) this.previousDynamicWatchlists.delete(oldest);
+              }
+              this.previousDynamicWatchlists.set(stratKey, new Set(selectedTop.map((t) => t.symbol)));
+            }
+
+            for (let i = 0; i < selectedTop.length; i++) {
+              const t = selectedTop[i];
               if (t && t.symbol && t.symbol.toUpperCase().endsWith('USDT') && !activeExcluded.has(t.symbol)) {
-                tasks.set(t.symbol, { config, volume_rank: i + 1 });
+                tasks.set(t.symbol, { config, volume_rank: offset + i + 1 });
               }
             }
           }
@@ -462,6 +487,44 @@ export class MomentumScannerService {
       }
       this.recordPreFilterReason(symbol, 'missing_filters', `missing exchange symbol filters`, undefined, undefined, config.strategy_label);
       return null;
+    }
+
+    // Optional Phase 2 Scanner Hygiene: Minimum listing age (uses cached exchangeInfo.onboardDate, 0 REST calls)
+    const minListingAgeDays = Math.max(0, Number((config as any).scan_min_listing_age_days ?? 0));
+    if (!isExplicitSymbol && minListingAgeDays > 0) {
+      const onboardDate = Number((filters as any)?.onboardDate || 0);
+      if (onboardDate > 0) {
+        const ageDays = (Date.now() - onboardDate) / 86_400_000;
+        if (ageDays < minListingAgeDays) {
+          this.recordPreFilterReason(
+            symbol,
+            'listing_age',
+            `listing age ${ageDays.toFixed(1)}d < ${minListingAgeDays}d minimum`,
+            undefined,
+            undefined,
+            config.strategy_label,
+          );
+          return null;
+        }
+      }
+    }
+
+    // Optional Phase 2 Scanner Hygiene: Maximum bid-ask spread % (uses cached ticker spread_pct when present, 0 REST calls)
+    const maxSpreadPct = Math.max(0, Number((config as any).scan_max_spread_pct ?? 0));
+    if (!isExplicitSymbol && maxSpreadPct > 0 && typeof (this.tickerCache as any)?.getTicker === 'function') {
+      const cachedTicker = this.tickerCache.getTicker(symbol);
+      const spreadPct = Number(cachedTicker?.spread_pct ?? NaN);
+      if (Number.isFinite(spreadPct) && spreadPct > maxSpreadPct) {
+        this.recordPreFilterReason(
+          symbol,
+          'spread_cap',
+          `bid-ask spread ${spreadPct.toFixed(3)}% > ${maxSpreadPct}% cap`,
+          undefined,
+          undefined,
+          config.strategy_label,
+        );
+        return null;
+      }
     }
 
     // Get recent candles for momentum calculation

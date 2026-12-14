@@ -8,6 +8,9 @@ export interface Ticker {
   mark_price?: number;
   volume_24h: number;
   open_24h?: number;
+  bid_price?: number;
+  ask_price?: number;
+  spread_pct?: number;
   updated_at_ms?: number;
 }
 
@@ -45,11 +48,13 @@ export class TickerCacheService {
       const t = tickers[i];
       const symbol = t.s || t.symbol;
       if (symbol) {
-        // Handle both WS (!miniTicker) and REST (ticker/24hr) field names
+        // Handle both WS (!miniTicker / !ticker / bookTicker) and REST (ticker/24hr) field names
         const price = t.c || t.lastPrice || t.price;
         const volume = t.q || t.quoteVolume || t.v || t.volume_24h;
         const open = t.o || t.openPrice;
-        this.updateTicker(symbol, price, volume, open);
+        const bid = t.b || t.bidPrice || t.bid_price;
+        const ask = t.a || t.askPrice || t.ask_price;
+        this.updateTicker(symbol, price, volume, open, undefined, bid, ask);
       }
     }
   }
@@ -58,7 +63,15 @@ export class TickerCacheService {
    * BOLT OPTIMIZATION: Zero-allocation update for a single ticker.
    * Directly updates the Map to avoid temporary object/array allocations.
    */
-  updateTicker(symbol: string, price?: string | number, volume?: string | number, open?: string | number, markPrice?: string | number) {
+  updateTicker(
+    symbol: string,
+    price?: string | number,
+    volume?: string | number,
+    open?: string | number,
+    markPrice?: string | number,
+    bidPrice?: string | number,
+    askPrice?: string | number,
+  ) {
     if (!symbol) return;
 
     if (!this.hasReceivedFirstData) {
@@ -72,6 +85,10 @@ export class TickerCacheService {
     const v = typeof volume === 'string' ? parseFloat(volume) : volume;
     const o = typeof open === 'string' ? parseFloat(open) : open;
     const mp = typeof markPrice === 'string' ? parseFloat(markPrice) : markPrice;
+    const bp = typeof bidPrice === 'string' ? parseFloat(bidPrice) : bidPrice;
+    const ap = typeof askPrice === 'string' ? parseFloat(askPrice) : askPrice;
+    const hasSpread = bp !== undefined && ap !== undefined && !Number.isNaN(bp) && !Number.isNaN(ap) && bp > 0 && ap >= bp;
+    const spreadPct = hasSpread ? Number((((ap - bp) / ((ap + bp) * 0.5)) * 100).toFixed(4)) : undefined;
 
     if (existing) {
       // Mutate existing object to avoid new allocations
@@ -84,6 +101,11 @@ export class TickerCacheService {
         // BOLT: Ensure price is initialized if we only have mark_price
         if (existing.price === 0) existing.price = mp;
       }
+      if (hasSpread) {
+        existing.bid_price = bp;
+        existing.ask_price = ap;
+        existing.spread_pct = spreadPct;
+      }
       existing.updated_at_ms = Date.now();
     } else {
       this.tickers.set(symbol, {
@@ -92,6 +114,7 @@ export class TickerCacheService {
         mark_price: (mp !== undefined && !Number.isNaN(mp) && mp > 0) ? mp : undefined,
         volume_24h: (v !== undefined && !Number.isNaN(v)) ? v : 0,
         open_24h: (o !== undefined && !Number.isNaN(o) && o > 0) ? o : undefined,
+        ...(hasSpread ? { bid_price: bp, ask_price: ap, spread_pct: spreadPct } : {}),
         updated_at_ms: Date.now(),
       });
       this.latestTickersCache = null; // Invalidate cache on new symbol addition

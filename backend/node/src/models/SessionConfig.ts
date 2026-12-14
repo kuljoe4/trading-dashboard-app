@@ -471,9 +471,9 @@ export class SessionConfig {
   trigger_candle_exit_buffer_pct?: number = 0;
 
   // Stop Loss Configuration
-  @IsEnum(['pct', 'lookback_low/high', 'engulfing_boundary', 'streak_extreme', 'trailing', 'supertrend'])
+  @IsEnum(['pct', 'lookback_low/high', 'engulfing_boundary', 'streak_extreme', 'trailing', 'supertrend', 'atr_swing'])
   @IsOptional()
-  sl_type?: 'pct' | 'lookback_low/high' | 'engulfing_boundary' | 'streak_extreme' | 'trailing' | 'supertrend' = "pct";
+  sl_type?: 'pct' | 'lookback_low/high' | 'engulfing_boundary' | 'streak_extreme' | 'trailing' | 'supertrend' | 'atr_swing' = "pct";
 
   @IsNumber()
   @Min(CONFIG_LIMITS.SL_DISTANCE_MIN)
@@ -518,6 +518,48 @@ export class SessionConfig {
   @IsBoolean()
   @IsOptional()
   reject_entry_if_sl_exceeds_max?: boolean = true;
+
+  // Optional ATR-Based Pullback Swing Stop Loss Parameters (used when sl_type === 'atr_swing')
+  @IsNumber()
+  @Min(2)
+  @Max(100)
+  @IsOptional()
+  sl_atr_period?: number = 14;
+
+  @IsNumber()
+  @Min(0)
+  @Max(3)
+  @IsOptional()
+  sl_atr_buffer_mult?: number = 0.2;
+
+  @IsNumber()
+  @Min(0.1)
+  @Max(10)
+  @IsOptional()
+  sl_min_atr?: number = 1.2;
+
+  @IsNumber()
+  @Min(0.2)
+  @Max(20)
+  @IsOptional()
+  sl_max_atr?: number = 2.5;
+
+  // Optional MFE-Conditional Time Stop (disabled by default)
+  @IsBoolean()
+  @IsOptional()
+  time_stop_enabled?: boolean = false;
+
+  @IsNumber()
+  @Min(1)
+  @Max(200)
+  @IsOptional()
+  time_stop_candles?: number = 12;
+
+  @IsNumber()
+  @Min(0)
+  @Max(5)
+  @IsOptional()
+  time_stop_min_mfe_r?: number = 0.5;
 
   @IsBoolean()
   @IsOptional()
@@ -1173,6 +1215,63 @@ export class SessionConfig {
   @IsBoolean()
   @IsOptional()
   er_ranking_boost_enabled?: boolean = true;
+
+  // Optional ER Regime Hysteresis (deadband between disable & enable thresholds)
+  @IsBoolean()
+  @IsOptional()
+  er_hysteresis_enabled?: boolean = false;
+
+  @IsNumber()
+  @Min(0.01)
+  @Max(0.90)
+  @IsOptional()
+  er_hysteresis_disable_threshold?: number = 0.25;
+
+  // Optional Phase 2: Dynamic Scanner Hygiene Filters (default OFF / 0)
+  @IsNumber()
+  @Min(0)
+  @Max(200)
+  @IsOptional()
+  watchlist_removal_buffer_rank?: number = 0;
+
+  @IsNumber()
+  @Min(0)
+  @Max(5)
+  @IsOptional()
+  scan_max_spread_pct?: number = 0;
+
+  @IsNumber()
+  @Min(0)
+  @Max(3650)
+  @IsOptional()
+  scan_min_listing_age_days?: number = 0;
+
+  // Optional Phase 3: Weighted 100-Point Multi-Factor Signal Scoring & Min Entry Score Gate (default OFF)
+  @IsBoolean()
+  @IsOptional()
+  signal_scoring_enabled?: boolean = false;
+
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  @IsOptional()
+  signal_min_entry_score?: number = 75;
+
+  @IsObject()
+  @IsOptional()
+  signal_score_weights?: {
+    htf_trend?: number;
+    regime_quality?: number;
+    pullback_quality?: number;
+    volume_confirm?: number;
+    relative_momentum?: number;
+    liquidity_quality?: number;
+  };
+
+  // Optional SL-Only Re-entry Cooldown (apply anti_whipsaw_candle_delay only after Stop-Loss exits)
+  @IsBoolean()
+  @IsOptional()
+  anti_whipsaw_sl_only?: boolean = false;
 
   @IsObject()
   @IsOptional()

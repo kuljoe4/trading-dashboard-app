@@ -1,5 +1,6 @@
 import type { SessionConfig } from '../models/SessionConfig';
 import type { BreakoutRank } from './breakout-ranking';
+import { computeWeightedSignalScore, WeightedSignalScoreResult } from './regime-pullback.util';
 
 export type SlCapRankStatus = 'within_cap' | 'clamped' | 'rejected' | 'fixed';
 
@@ -31,6 +32,7 @@ export interface CandidateRankSummary {
   er_value?: number;
   er_blocked?: boolean;
   noise_band_dist_pct?: number;
+  weighted_score?: WeightedSignalScoreResult;
 }
 
 export interface RankableCandidate {
@@ -462,6 +464,92 @@ function scoreSingleEntrySignal(
     }
   }
 
+  // 4d. Momentum Pullback Continuation (3-stage readiness: Impulse -> Pullback -> Trigger)
+  if (baseType === 'momentum_pullback' || detail.metric === 'momentum_pullback') {
+    if (detail.over_extended) {
+      return { pct: 0, blockedOrLate: true, hasSignalData: true };
+    }
+    const stage = Number(detail.mp_stage ?? 0);
+    if (stage >= 3) return { pct: 96, blockedOrLate: false, hasSignalData: true };
+    if (stage === 2) {
+      const pbBars = Number(detail.pullback_bars ?? 0);
+      const minBars = Math.max(1, Number(detail.pullback_min_bars ?? 2));
+      const ratio = Math.min(1, pbBars / minBars);
+      return { pct: Math.round(68 + ratio * 24), blockedOrLate: false, hasSignalData: true };
+    }
+    if (stage === 1) return { pct: 42, blockedOrLate: false, hasSignalData: true };
+    return { pct: 12, blockedOrLate: false, hasSignalData: true };
+  }
+
+  // 4e. ADX Trend Strength
+  if (baseType === 'adx' || detail.metric === 'adx') {
+    const adxVal = Number(detail.adx ?? detail.value);
+    const thr = Math.max(5, Number(detail.threshold ?? 23));
+    if (Number.isFinite(adxVal)) {
+      return { pct: Math.max(0, Math.min(98, Math.round((adxVal / thr) * 100))), blockedOrLate: false, hasSignalData: true };
+    }
+  }
+
+  // 4f. Choppiness Index (inverted: lower is trendier; <= threshold fires)
+  if (baseType === 'choppiness' || detail.metric === 'choppiness') {
+    const chop = Number(detail.chop ?? detail.value);
+    const thr = Math.max(10, Number(detail.threshold ?? 45));
+    if (Number.isFinite(chop)) {
+      const dist = Math.max(0, chop - thr);
+      const pct = Math.max(5, Math.min(98, Math.round(98 - dist * 2.2)));
+      return { pct, blockedOrLate: false, hasSignalData: true };
+    }
+  }
+
+  // 4g. ATR Percentile Volatility Band
+  if (baseType === 'atr_percentile' || detail.metric === 'atr_percentile') {
+    const pctVal = Number(detail.atr_percentile ?? detail.value);
+    const minP = Number(detail.atr_pct_min ?? 30);
+    const maxP = Number(detail.atr_pct_max ?? 90);
+    if (Number.isFinite(pctVal)) {
+      if (pctVal >= minP && pctVal <= maxP) return { pct: 100, blockedOrLate: false, hasSignalData: true };
+      const dist = pctVal < minP ? (minP - pctVal) : (pctVal - maxP);
+      return { pct: Math.max(5, Math.min(92, Math.round(92 - dist * 2.0))), blockedOrLate: false, hasSignalData: true };
+    }
+  }
+
+  // 4h. Relative Volume (RVOL)
+  if (baseType === 'relative_volume' || detail.metric === 'relative_volume') {
+    const rvol = Number(detail.rvol ?? detail.value);
+    const thr = Math.max(0.2, Number(detail.threshold ?? 1.3));
+    if (Number.isFinite(rvol)) {
+      return { pct: Math.max(0, Math.min(98, Math.round((rvol / thr) * 100))), blockedOrLate: false, hasSignalData: true };
+    }
+  }
+
+  // 4i. EMA Slope Alignment
+  if (baseType === 'ema_slope' || detail.metric === 'ema_slope') {
+    const slope = Number(detail.slope_pct ?? detail.value);
+    const minSlope = Math.max(0.005, Number(detail.threshold ?? 0.05));
+    if (Number.isFinite(slope)) {
+      const signedAligned = isLong ? slope : -slope;
+      if (signedAligned <= 0) return { pct: 10, blockedOrLate: false, hasSignalData: true };
+      return { pct: Math.max(15, Math.min(98, Math.round((signedAligned / minSlope) * 100))), blockedOrLate: false, hasSignalData: true };
+    }
+  }
+
+  // 4j. VWAP Trend / Pullback / Reclaim Filter
+  if (baseType === 'vwap_filter' || detail.metric === 'vwap_filter') {
+    const distPct = Number(detail.vwap_dist_pct);
+    const maxDist = Number(detail.vwap_max_dist_pct ?? 0);
+    if (Number.isFinite(distPct)) {
+      const alignedDist = isLong ? distPct : -distPct;
+      if (maxDist > 0 && alignedDist > maxDist) {
+        return { pct: 0, blockedOrLate: true, hasSignalData: true };
+      }
+      if (alignedDist >= 0) {
+        return { pct: 95, blockedOrLate: false, hasSignalData: true };
+      }
+      const prox = Math.round(95 / (1 + 2.2 * Math.abs(alignedDist)));
+      return { pct: Math.max(5, Math.min(94, prox)), blockedOrLate: false, hasSignalData: true };
+    }
+  }
+
   // 5. Wait-close confirmation (EMA close / dual close / Supertrend close)
   if (detail.candle_confirm_state === 'wait_close' || detail.candle_confirm_state === 'wicked_only') {
     return { pct: 92, blockedOrLate: false, hasSignalData: true };
@@ -723,18 +811,42 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
   config: SessionConfig,
 ): Array<T & { candidate_rank: CandidateRankSummary }> {
   const erRankingBoostEnabled = (config as any)?.er_ranking_boost_enabled !== false;
+  const weightedScoringEnabled = Boolean((config as any)?.signal_scoring_enabled);
+  const weightedMinScore = Number((config as any)?.signal_min_entry_score ?? 75);
+  const weightedWeights = (config as any)?.signal_score_weights;
 
   const enriched = opportunities.map((opp) => {
     const slEval = evaluateSlRank(opp, config);
     const pbEval = evaluatePullbackRank(opp);
     const sigEval = evaluateEntrySignalReadiness(opp, config);
     const allFired = Boolean(opp.signalResult?.allFired);
-    const tier = computeTier(allFired, slEval.status, pbEval.status, opp.breakout_rank, sigEval.state);
 
     // Extract Efficiency Ratio & Noise Band telemetry for ranking tie-breakers without extra compute
     const details = opp.signalResult?.details || opp.signalResult?.signals || {};
     const dirRaw = String(opp.direction || opp.dir || '').toLowerCase();
     const isLong = dirRaw ? dirRaw !== 'short' : (Number(opp.momentum ?? opp.pct ?? 0) >= 0);
+
+    const weightedScore = weightedScoringEnabled
+      ? computeWeightedSignalScore({
+          details,
+          direction: isLong ? 'LONG' : 'SHORT',
+          pctMove: Number(opp.momentum ?? opp.pct ?? 0),
+          scanPctThreshold: Number(config?.scan_pct_threshold ?? 2.0),
+          volume24h: Number((opp as any).volume_24h ?? 0),
+          minVolumeUsdt: Number(config?.scan_min_volume_usdt ?? 20_000_000),
+          spreadPct: Number.isFinite(Number((opp as any).spread_pct)) ? Number((opp as any).spread_pct) : undefined,
+          maxSpreadPct: Number((config as any)?.scan_max_spread_pct ?? 0.05),
+          entryReadinessPct: sigEval.readinessPct,
+          mtfSyncScore: Number((opp as any).mtf_sync?.syncScore ?? 0),
+          minScore: weightedMinScore,
+          weights: weightedWeights,
+        })
+      : undefined;
+
+    let tier = computeTier(allFired, slEval.status, pbEval.status, opp.breakout_rank, sigEval.state);
+    if (weightedScore && allFired && !weightedScore.passed) {
+      tier = 0;
+    }
 
     let erValue: number | undefined = Number.isFinite(Number(opp.er_value)) ? Number(opp.er_value) : undefined;
     let erBlocked = false;
@@ -786,6 +898,7 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
       ...(erValue !== undefined ? { er_value: Number(erValue.toFixed(4)) } : {}),
       ...(erBlocked ? { er_blocked: true } : {}),
       ...(noiseBandDistPct !== undefined ? { noise_band_dist_pct: Number(noiseBandDistPct.toFixed(4)) } : {}),
+      ...(weightedScore ? { weighted_score: weightedScore } : {}),
     };
 
     return {
@@ -818,6 +931,12 @@ export function rankCandidatesWithLookbackAndPullbacks<T extends RankableCandida
     // 4. Preserve breakout cap group if present
     const boDiff = breakoutGroupScore(b.breakout_rank) - breakoutGroupScore(a.breakout_rank);
     if (boDiff !== 0) return boDiff;
+
+    // 4b. When optional 100-point weighted signal scoring is enabled, rank by weighted score first within tier
+    if (weightedScoringEnabled && ar.weighted_score && br.weighted_score) {
+      const wsDiff = br.weighted_score.total - ar.weighted_score.total;
+      if (Math.abs(wsDiff) >= 1) return wsDiff;
+    }
 
     // 5. True entry-condition proximity when live signal telemetry is present
     // (When both candidates have real signal readiness telemetry, truly nearest candidates bubble up first

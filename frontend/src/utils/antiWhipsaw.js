@@ -95,6 +95,7 @@ function buildAwMetadata(strategyConfig = {}, explicitMode = null) {
   const candleDelay = Math.max(0, Number(strategyConfig.anti_whipsaw_candle_delay ?? 1));
   const tfDelayMin = Math.max(0, Number(strategyConfig.anti_whipsaw_tf_delay_min ?? 0));
   const perStrategy = strategyConfig.anti_whipsaw_per_strategy !== false;
+  const slOnly = Boolean(strategyConfig.anti_whipsaw_sl_only);
   const allowKnife = !!strategyConfig.anti_whipsaw_allow_knife;
   const strategyLabel = strategyConfig.strategy_label || 'Momentum Strategy';
   const explicit = parseExplicitAntiWhipsawTimeframes(strategyConfig);
@@ -111,7 +112,7 @@ function buildAwMetadata(strategyConfig = {}, explicitMode = null) {
   const hasSlowLockoutRisk = !disabled && candleDelay > 0 && !explicitTimeframes
     && timeframeToMs(scanTf) <= 15 * 60 * 1000
     && maxResolvedTfMs >= 60 * 60 * 1000;
-  const scopeLabel = perStrategy ? 'Per-strategy' : 'Account-wide';
+  const scopeLabel = `${perStrategy ? 'Per-strategy' : 'Account-wide'}${slOnly ? ' · SL-only' : ''}`;
   const tradingMode = resolveTradingMode(strategyConfig, explicitMode);
   const tradingModeLabel = formatTradingModeLabel(tradingMode);
 
@@ -119,6 +120,7 @@ function buildAwMetadata(strategyConfig = {}, explicitMode = null) {
     candleDelay,
     tfDelayMin,
     perStrategy,
+    slOnly,
     allowKnife,
     strategyLabel,
     explicitTimeframes,
@@ -223,6 +225,11 @@ export function evaluateAntiWhipsawStatus(symbol, strategyConfig = {}, closedTra
     if (status === 'ENTRY_FAILED' || status === 'CANCELLED' || status === 'REJECTED' || t.is_reconciliation) continue;
     if (!tradeMatchesMode(t, tradingMode)) continue;
     if (perStrategy && t.strategy_label && t.strategy_label !== strategyLabel) continue;
+    if (meta.slOnly) {
+      const exitR = String(t.exit_reason || '').toUpperCase();
+      const isSlExit = exitR.includes('SL') || exitR.includes('STOP') || (Number(t.pnl ?? 0) < 0 && !exitR.includes('TP') && !exitR.includes('TAKE_PROFIT'));
+      if (!isSlExit) continue;
+    }
 
     const entryTs = toMs(t.entry_ts || t.opened_at || t.created_at);
     const exitTs = toMs(t.exit_ts || t.closed_at);

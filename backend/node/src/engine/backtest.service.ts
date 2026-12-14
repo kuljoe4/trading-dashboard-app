@@ -799,7 +799,10 @@ export class BacktestService {
           ) {
             // Check per-symbol anti-whipsaw cooldown and min_trade_interval_min
             const candleDelayBars = Math.max(0, Number(symCfg.anti_whipsaw_candle_delay ?? 1));
-            const antiWhipsawMs = candleDelayBars * intervalMs;
+            const slOnlyCooldown = Boolean((symCfg as any).anti_whipsaw_sl_only);
+            const lastClosedForSym = trades.length > 0 ? trades.slice().reverse().find((t: any) => t.symbol === symbol) : null;
+            const lastWasSl = !slOnlyCooldown || !lastClosedForSym || String(lastClosedForSym.exit_reason || '').toUpperCase().includes('SL') || String(lastClosedForSym.exit_reason || '').toUpperCase().includes('STOP');
+            const antiWhipsawMs = lastWasSl ? candleDelayBars * intervalMs : 0;
             const minTradeIntervalMs = Math.max(antiWhipsawMs, (symCfg.min_trade_interval_min || 0) * 60 * 1000);
             const lastExit = lastExitTsMap.get(symbol) || 0;
             if (currentTs >= lastExit + minTradeIntervalMs) {

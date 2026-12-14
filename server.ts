@@ -13,7 +13,32 @@ import { applyConfigPatch } from './frontend/src/utils/configPatch.js';
 import { computeMACD, detectMacdDivConvPattern } from './frontend/src/utils/candlestickIndicators.js';
 import { buildMtfCorrelationMatrix, MTF_INTERVALS } from './frontend/src/utils/mtfCorrelation.js';
 import { AdaptiveRiskTracker, evaluateAdaptiveRiskFromHistory } from './backend/node/src/engine/adaptive-risk.util';
-import { computeEfficiencyRatio, computeNoiseBand } from './backend/node/src/engine/efficiency-noise.util';
+import { computeEfficiencyRatio, computeNoiseBand, BoundedIndicatorCache } from './backend/node/src/engine/efficiency-noise.util';
+import {
+  evaluateErHysteresis,
+  computeADX,
+  computeChoppinessIndex,
+  computeEmaSlope,
+  computeAtrPercentile,
+  computeRelativeVolume,
+  computeMomentumPullback,
+  computeAtrSwingStop,
+  evaluateMfeTimeStop,
+  intervalStringToMs,
+  computeVwapFilter,
+  computeWeightedSignalScore,
+} from './backend/node/src/engine/regime-pullback.util';
+
+const serverErHysteresisCache = new BoundedIndicatorCache<boolean>(500);
+const serverRegimeCache = new BoundedIndicatorCache<any>(1500);
+
+function getServerCachedRegime<T>(key: string, computeFn: () => T): T {
+  const hit = serverRegimeCache.get(key);
+  if (hit !== undefined) return hit as T;
+  const val = computeFn();
+  serverRegimeCache.set(key, val);
+  return val;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,6 +78,14 @@ const server = http.createServer(app);
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+
+// Support dual-engine /paper-engine prefix seamlessly in dev/preview mode
+app.use((req, _res, next) => {
+  if (req.url && (req.url === '/paper-engine' || req.url.startsWith('/paper-engine/'))) {
+    req.url = req.url.slice('/paper-engine'.length) || '/';
+  }
+  next();
+});
 
 // Security headers
 app.use((req, res, next) => {
@@ -1300,6 +1333,289 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
               ? `Noise Band ${sideUpper} breakout: ${nbRes.evalPrice.toFixed(decimals)} ${sideUpper === 'LONG' ? '>' : '<'} ${targetBand.toFixed(decimals)} (±${nbRes.bandWidthPct.toFixed(2)}%)`
               : `Inside Noise Band [${nbRes.lowerBand.toFixed(decimals)} – ${nbRes.upperBand.toFixed(decimals)}] (±${nbRes.bandWidthPct.toFixed(2)}%)`,
         };
+      } else if (baseType === 'adx') {
+        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'adx_period', 14)), 10) || 14);
+        const minThr = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'adx_min_threshold', 23));
+        const rawDir = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'adx_directional', false);
+        const directional = rawDir === true || rawDir === 'true';
+        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'adx_mode', 'completed')) === 'live' ? 'live' : 'completed';
+        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '15m');
+        const cArr = ohlc.length >= period * 2 + 2
+          ? ohlc
+          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '15m', Math.max(60, period * 2 + 12), nowTs, item.price).candles || ohlc);
+        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
+        const adxRes = getServerCachedRegime(
+          `${item.symbol}:${iv}:adx:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${period}:${minThr}:${directional ? 1 : 0}:${mode}`,
+          () => computeADX(cArr, { period, minThreshold: minThr, directional, mode }),
+        );
+        const dirOk = !directional || adxRes.direction === sideUpper;
+        const dirBlocked = directional && adxRes.direction !== sideUpper;
+        const sigFired = adxRes.sufficientData && adxRes.adx >= adxRes.threshold && dirOk;
+        signalsMap[sigKey] = {
+          label: 'ADX Trend',
+          metric: 'adx',
+          fired: sigFired,
+          rejected: adxRes.sufficientData && !sigFired && dirBlocked,
+          status: sigFired ? 'fired' : dirBlocked ? 'blocked' : 'approaching',
+          value: adxRes.adx,
+          threshold: adxRes.threshold,
+          unit: 'ADX',
+          adx: adxRes.adx,
+          plus_di: adxRes.plusDi,
+          minus_di: adxRes.minusDi,
+          direction: adxRes.direction,
+          regime: adxRes.regime,
+          period,
+          directional,
+          timeframe: iv,
+          description: sigFired
+            ? `ADX(${period}) ${adxRes.adx.toFixed(1)} >= ${adxRes.threshold} (+DI ${adxRes.plusDi.toFixed(0)} / -DI ${adxRes.minusDi.toFixed(0)})`
+            : dirBlocked
+              ? `ADX(${period}) ${adxRes.adx.toFixed(1)} DI opposes ${sideUpper}`
+              : `ADX(${period}) ${adxRes.adx.toFixed(1)} < ${adxRes.threshold} (${adxRes.regime})`,
+        };
+      } else if (baseType === 'choppiness') {
+        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'chop_period', 14)), 10) || 14);
+        const maxThr = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'chop_max_threshold', 45));
+        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'chop_mode', 'completed')) === 'live' ? 'live' : 'completed';
+        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '15m');
+        const cArr = ohlc.length >= period + 2
+          ? ohlc
+          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '15m', Math.max(40, period + 12), nowTs, item.price).candles || ohlc);
+        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
+        const chopRes = getServerCachedRegime(
+          `${item.symbol}:${iv}:chop:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${period}:${maxThr}:${mode}`,
+          () => computeChoppinessIndex(cArr, { period, maxThreshold: maxThr, mode }),
+        );
+        const sigFired = chopRes.sufficientData && chopRes.fired;
+        signalsMap[sigKey] = {
+          label: 'Choppiness Index',
+          metric: 'choppiness',
+          fired: sigFired,
+          rejected: chopRes.sufficientData && chopRes.chop >= 61.8,
+          status: sigFired ? 'fired' : chopRes.chop >= 61.8 ? 'blocked' : 'approaching',
+          value: chopRes.chop,
+          threshold: chopRes.threshold,
+          unit: 'CHOP',
+          chop: chopRes.chop,
+          regime: chopRes.regime,
+          period,
+          timeframe: iv,
+          description: sigFired
+            ? `Choppiness(${period}) ${chopRes.chop.toFixed(1)} <= ${chopRes.threshold} (${chopRes.regime})`
+            : `Choppiness(${period}) ${chopRes.chop.toFixed(1)} > ${chopRes.threshold} (${chopRes.regime})`,
+        };
+      } else if (baseType === 'ema_slope') {
+        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slope_period', 50)), 10) || 50);
+        const lookback = Math.max(1, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slope_lookback', 3)), 10) || 3);
+        const minSlopePct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slope_min_pct', 0.05));
+        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slope_mode', 'completed')) === 'live' ? 'live' : 'completed';
+        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '15m');
+        const cArr = ohlc.length >= period + lookback + 2
+          ? ohlc
+          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '15m', Math.max(80, period + lookback + 12), nowTs, item.price).candles || ohlc);
+        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
+        const slopeRes = getServerCachedRegime(
+          `${item.symbol}:${iv}:ema_slope:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${period}:${lookback}:${minSlopePct}:${mode}`,
+          () => computeEmaSlope(cArr, { period, lookback, minSlopePct, mode }),
+        );
+        const sigFired = slopeRes.sufficientData && slopeRes.direction === sideUpper;
+        const dirBlocked = slopeRes.sufficientData && slopeRes.direction !== 'FLAT' && slopeRes.direction !== sideUpper;
+        const signStr = slopeRes.slopePct >= 0 ? `+${slopeRes.slopePct.toFixed(3)}%` : `${slopeRes.slopePct.toFixed(3)}%`;
+        signalsMap[sigKey] = {
+          label: `EMA(${period}) Slope`,
+          metric: 'ema_slope',
+          fired: sigFired,
+          rejected: dirBlocked,
+          status: sigFired ? 'fired' : dirBlocked ? 'blocked' : 'approaching',
+          value: slopeRes.slopePct,
+          threshold: slopeRes.minSlopePct,
+          unit: '%',
+          slope_pct: slopeRes.slopePct,
+          ema: slopeRes.ema,
+          direction: slopeRes.direction,
+          period,
+          lookback,
+          timeframe: iv,
+          description: sigFired
+            ? `EMA(${period}) slope ${signStr} aligned ${slopeRes.direction}`
+            : dirBlocked
+              ? `EMA(${period}) slope ${signStr} (${slopeRes.direction}) opposes ${sideUpper}`
+              : `EMA(${period}) slope ${signStr} below ±${slopeRes.minSlopePct}%`,
+        };
+      } else if (baseType === 'atr_percentile') {
+        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_period', 14)), 10) || 14);
+        const lookback = Math.max(10, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_lookback', 100)), 10) || 100);
+        const minPct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_min', 30));
+        const maxPct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_max', 90));
+        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_mode', 'completed')) === 'live' ? 'live' : 'completed';
+        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
+        const cArr = ohlc.length >= period + Math.min(20, lookback) + 2
+          ? ohlc
+          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '5m', Math.max(120, period + lookback + 10), nowTs, item.price).candles || ohlc);
+        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
+        const atrRes = getServerCachedRegime(
+          `${item.symbol}:${iv}:atr_pct:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${period}:${lookback}:${minPct}:${maxPct}:${mode}`,
+          () => computeAtrPercentile(cArr, { period, lookback, minPct, maxPct, mode }),
+        );
+        const sigFired = atrRes.sufficientData && atrRes.inBand;
+        signalsMap[sigKey] = {
+          label: 'ATR Percentile',
+          metric: 'atr_percentile',
+          fired: sigFired,
+          rejected: atrRes.sufficientData && atrRes.state === 'EXTREME_VOL',
+          status: sigFired ? 'fired' : atrRes.state === 'EXTREME_VOL' ? 'blocked' : 'approaching',
+          value: atrRes.percentile,
+          threshold: atrRes.minPct,
+          unit: 'pctl',
+          atr_percentile: atrRes.percentile,
+          atr_pct_min: atrRes.minPct,
+          atr_pct_max: atrRes.maxPct,
+          atr: atrRes.atr,
+          atr_pct_of_price: atrRes.atrPctOfPrice,
+          vol_state: atrRes.state,
+          period,
+          lookback: atrRes.lookback,
+          timeframe: iv,
+          description: sigFired
+            ? `ATR(${period}) at ${atrRes.percentile.toFixed(0)}th pctl inside [${atrRes.minPct}–${atrRes.maxPct}]`
+            : `ATR(${period}) at ${atrRes.percentile.toFixed(0)}th pctl (${atrRes.state} vs [${atrRes.minPct}–${atrRes.maxPct}])`,
+        };
+      } else if (baseType === 'relative_volume') {
+        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'rvol_period', 20)), 10) || 20);
+        const minMult = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'rvol_min_multiplier', 1.3));
+        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'rvol_mode', 'completed')) === 'live' ? 'live' : 'completed';
+        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
+        const cArr = ohlc.length >= period + 2
+          ? ohlc
+          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '5m', Math.max(40, period + 10), nowTs, item.price).candles || ohlc);
+        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
+        const rvRes = getServerCachedRegime(
+          `${item.symbol}:${iv}:rvol:${cArr.length}:${tip?.time || 0}:${tip?.volume || 0}:${period}:${minMult}:${mode}`,
+          () => computeRelativeVolume(cArr, { period, minMultiplier: minMult, mode }),
+        );
+        const sigFired = rvRes.sufficientData && rvRes.fired;
+        signalsMap[sigKey] = {
+          label: 'Relative Volume',
+          metric: 'relative_volume',
+          fired: sigFired,
+          status: sigFired ? 'fired' : 'approaching',
+          value: rvRes.rvol,
+          threshold: rvRes.threshold,
+          unit: 'x',
+          rvol: rvRes.rvol,
+          rvol_state: rvRes.state,
+          period,
+          timeframe: iv,
+          description: sigFired
+            ? `RVOL(${period}) ${rvRes.rvol.toFixed(2)}x >= ${rvRes.threshold.toFixed(2)}x (${rvRes.state})`
+            : `RVOL(${period}) ${rvRes.rvol.toFixed(2)}x < ${rvRes.threshold.toFixed(2)}x`,
+        };
+      } else if (baseType === 'momentum_pullback') {
+        const impLb = Math.max(5, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_impulse_lookback', 20)), 10) || 20);
+        const emaP = Math.max(5, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_ema_period', 20)), 10) || 20);
+        const pbMin = Math.max(1, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_pullback_min_bars', 2)), 10) || 2);
+        const pbMax = Math.max(pbMin, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_pullback_max_bars', 8)), 10) || 8);
+        const rawVolC = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_require_vol_contraction', true);
+        const reqVolC = rawVolC !== false && rawVolC !== 'false';
+        const rawVolE = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_require_trigger_vol_expansion', true);
+        const reqVolE = rawVolE !== false && rawVolE !== 'false';
+        const maxDist = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_max_ema_atr_dist', 2.0));
+        const atrP = Math.max(5, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_atr_period', 14)), 10) || 14);
+        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_mode', 'completed')) === 'live' ? 'live' : 'completed';
+        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
+        const cArr = ohlc.length >= Math.max(impLb + pbMax + 4, emaP + 4)
+          ? ohlc
+          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '5m', Math.max(70, impLb + pbMax + 15), nowTs, item.price).candles || ohlc);
+        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
+        const mpRes = getServerCachedRegime(
+          `${item.symbol}:${iv}:mp:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${impLb}:${emaP}:${pbMin}:${pbMax}:${reqVolC ? 1 : 0}:${reqVolE ? 1 : 0}:${maxDist}:${atrP}:${mode}:${sideUpper}`,
+          () => computeMomentumPullback(cArr, {
+            impulseLookback: impLb, emaPeriod: emaP, pullbackMinBars: pbMin, pullbackMaxBars: pbMax,
+            requireVolContraction: reqVolC, requireTriggerVolExpansion: reqVolE, maxEmaAtrDist: maxDist,
+            atrPeriod: atrP, mode, preferredSide: sideUpper as 'LONG' | 'SHORT',
+          }),
+        );
+        const sigFired = mpRes.sufficientData && mpRes.fired && mpRes.side === sideUpper;
+        signalsMap[sigKey] = {
+          label: 'Momentum Pullback',
+          metric: 'momentum_pullback',
+          fired: sigFired,
+          rejected: Boolean(mpRes.overExtended && mpRes.triggerPassed),
+          status: (mpRes.overExtended && mpRes.triggerPassed) ? 'blocked' : sigFired ? 'fired' : 'approaching',
+          value: mpRes.evalClose,
+          threshold: mpRes.triggerLevel,
+          threshold_is_price: true,
+          unit: 'USDT',
+          mp_stage: mpRes.stage,
+          mp_stage_label: mpRes.stageLabel,
+          impulse_passed: mpRes.impulsePassed,
+          impulse_bar_ago: mpRes.impulseBarAgo,
+          impulse_level: mpRes.impulseLevel,
+          pullback_passed: mpRes.pullbackPassed,
+          pullback_bars: mpRes.pullbackBars,
+          pullback_min_bars: mpRes.pullbackMinBars,
+          pullback_max_bars: mpRes.pullbackMaxBars,
+          vol_contracted: mpRes.volContracted,
+          trigger_passed: mpRes.triggerPassed,
+          trigger_vol_expanded: mpRes.triggerVolExpanded,
+          ema: mpRes.ema,
+          ema_period: mpRes.emaPeriod,
+          atr: mpRes.atr,
+          ema_dist_atr: mpRes.emaDistAtr,
+          max_ema_atr_dist: mpRes.maxEmaAtrDist,
+          over_extended: mpRes.overExtended,
+          pattern_low: mpRes.patternLow,
+          pattern_high: mpRes.patternHigh,
+          impulse_lookback: mpRes.impulseLookback,
+          timeframe: iv,
+          description: sigFired
+            ? `Pullback Continuation ${sideUpper}: ${mpRes.pullbackBars}b PB -> Trigger (${mpRes.emaDistAtr} ATR from EMA${emaP})`
+            : (mpRes.overExtended && mpRes.triggerPassed)
+              ? `Over-extended: ${mpRes.emaDistAtr} ATR > ${maxDist} ATR cap from EMA${emaP}`
+              : mpRes.stage === 2
+                ? `Stage 2/3 Pullback (${mpRes.pullbackBars}/${pbMax}b near EMA${emaP}) — awaiting ${mpRes.triggerLevel.toFixed(decimals)}`
+                : mpRes.stage === 1
+                  ? `Stage 1/3 Impulse (${mpRes.impulseBarAgo}b ago) — awaiting pullback to EMA${emaP}`
+                  : `Scanning for ${impLb}-bar breakout impulse`,
+        };
+      } else if (baseType === 'vwap_filter') {
+        const anchor = String(sigParams[`${sigKey}_vwap_anchor`] ?? sigParams.vwap_anchor ?? 'utc_day') === 'rolling' ? 'rolling' : 'utc_day';
+        const rp = Math.max(5, parseInt(String(sigParams[`${sigKey}_vwap_rolling_period`] ?? sigParams.vwap_rolling_period ?? 50), 10) || 50);
+        const rawMode = String(sigParams[`${sigKey}_vwap_mode`] ?? sigParams.vwap_mode ?? 'trend_side');
+        const filterMode = rawMode === 'band_pullback' || rawMode === 'reclaim' ? rawMode : 'trend_side';
+        const maxDist = Math.max(0, Number(sigParams[`${sigKey}_vwap_max_dist_pct`] ?? sigParams.vwap_max_dist_pct ?? (filterMode === 'band_pullback' ? 1.5 : 0)));
+        const evalMode = String(sigParams[`${sigKey}_vwap_eval_mode`] ?? sigParams.vwap_eval_mode ?? 'completed') === 'live' ? 'live' : 'completed';
+        const iv = resolveSigIv();
+        const cArr = getRegimeCandles(iv, anchor === 'rolling' ? rp + 10 : 60);
+        const lastC = cArr[cArr.length - 1];
+        const vRes = getServerCachedRegime(
+          `vwap:${item.symbol}:${iv}:${sideUpper}:${anchor}:${rp}:${filterMode}:${maxDist}:${evalMode}:${cArr.length}:${lastC?.time || 0}:${evalMode === 'live' ? lastC?.close : ''}`,
+          () => computeVwapFilter(cArr, sideUpper, { anchor, rollingPeriod: rp, filterMode, maxDistPct: maxDist, mode: evalMode }),
+        );
+        const sigFired = Boolean(vRes.sufficientData && vRes.fired);
+        signalsMap[sigKey] = {
+          label: 'VWAP Filter',
+          metric: 'vwap_filter',
+          fired: sigFired,
+          rejected: Boolean(vRes.rejected),
+          status: !vRes.sufficientData ? 'approaching' : sigFired ? 'fired' : vRes.rejected ? 'blocked' : 'approaching',
+          insufficientData: !vRes.sufficientData,
+          value: vRes.price,
+          threshold: vRes.vwap,
+          threshold_is_price: true,
+          unit: 'USDT',
+          vwap: vRes.vwap,
+          vwap_dist_pct: vRes.distPct,
+          vwap_abs_dist_pct: vRes.absDistPct,
+          vwap_anchor: vRes.anchor,
+          vwap_mode: vRes.filterMode,
+          vwap_max_dist_pct: vRes.maxDistPct,
+          vwap_on_trend_side: vRes.onTrendSide,
+          vwap_reclaimed: vRes.reclaimed,
+          timeframe: iv,
+          description: vRes.reason,
+        };
       } else if (!signalsMap[sigKey]) {
         const sigFired = scannerFired && Math.abs(item.momentum) >= thresh * 1.1;
         signalsMap[sigKey] = {
@@ -1348,6 +1664,8 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
       const erFilterThreshold = Number(targetConfig.er_filter_min_threshold ?? 0.30);
       const erFilterDirectional = Boolean(targetConfig.er_filter_directional ?? false);
       const erFilterMode = targetConfig.er_filter_mode === 'live' ? 'live' : 'completed';
+      const erHystEnabled = Boolean(targetConfig.er_hysteresis_enabled ?? false);
+      const erHystDisable = Number(targetConfig.er_hysteresis_disable_threshold ?? 0.25);
       const scanIv = String(targetConfig.scan_interval || '5m');
       const erFilterCandles = ohlc.length >= erFilterPeriod + 2
         ? ohlc
@@ -1359,8 +1677,23 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
         mode: erFilterMode,
       });
       candidateErValue = erRes.sufficientData ? erRes.er : undefined;
+      let erRegimeAllowed = erRes.sufficientData && erRes.er >= erRes.threshold;
+      let hystState: string | undefined;
+      let effDisableThr: number | undefined;
+      if (erHystEnabled) {
+        const hystKey = `${item.symbol}:${scanIv}:${targetConfig.strategy_label || 'base'}`;
+        const prevEn = serverErHysteresisCache.get(hystKey);
+        const hyst = evaluateErHysteresis(erRes, prevEn, {
+          enableThreshold: erFilterThreshold,
+          disableThreshold: erHystDisable,
+        });
+        if (erRes.sufficientData) serverErHysteresisCache.set(hystKey, hyst.enabled);
+        erRegimeAllowed = erRes.sufficientData && hyst.enabled;
+        hystState = hyst.state;
+        effDisableThr = hyst.disableThreshold;
+      }
       const dirOk = !erFilterDirectional || erRes.direction === sideUpper;
-      const erPassed = erRes.sufficientData && erRes.er >= erRes.threshold && dirOk;
+      const erPassed = erRegimeAllowed && dirOk;
       signalsMap.er_filter = {
         label: 'ER Chop Filter',
         metric: 'efficiency_ratio',
@@ -1376,13 +1709,20 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
         period: erRes.period,
         directional: erFilterDirectional,
         mode: erFilterMode,
+        hysteresis_enabled: erHystEnabled,
+        hysteresis_state: hystState,
+        hysteresis_disable_threshold: effDisableThr,
         is_filter: true,
         timeframe: scanIv,
         description: erPassed
-          ? `ER ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime})`
-          : !dirOk && erRes.er >= erRes.threshold
+          ? erHystEnabled
+            ? `ER ${erRes.er.toFixed(2)} ${hystState === 'HOLD_ON' ? `held ON (>${effDisableThr?.toFixed(2)})` : `>= ${erRes.threshold.toFixed(2)}`} (${erRes.regime})`
+            : `ER ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime})`
+          : !dirOk && erRegimeAllowed
             ? `ER ${erRes.er.toFixed(2)} direction ${erRes.direction} opposes ${sideUpper}`
-            : `Chop filter blocked: ER ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)}`,
+            : erHystEnabled
+              ? `Chop filter (${hystState}): ER ${erRes.er.toFixed(2)} (on >= ${erRes.threshold.toFixed(2)}, off <= ${effDisableThr?.toFixed(2)})`
+              : `Chop filter blocked: ER ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)}`,
       };
       if (!erPassed) {
         signalsLogicPassed = false;
@@ -1451,7 +1791,9 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
       }
     }
 
-    const slCalc = computeSlForCandidate(item.price, isLong, targetConfig, ohlc, decimals);
+    const mpSigKey = Object.keys(signalsMap).find((k) => k === 'momentum_pullback' || k.startsWith('momentum_pullback_'));
+    const mpSigDetail = mpSigKey ? signalsMap[mpSigKey] : undefined;
+    const slCalc = computeSlForCandidate(item.price, isLong, targetConfig, ohlc, decimals, mpSigDetail?.pattern_low, mpSigDetail?.pattern_high);
     const tpRatio = Number(targetConfig.tp_ratio ?? 2.0) || 2.0;
 
     const htfPerf = getCachedServerHtfCross(item.symbol, targetConfig);
@@ -1466,9 +1808,35 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
     const erRankBoost = (targetConfig.er_ranking_boost_enabled !== false && candidateErValue !== undefined)
       ? Number(Math.min(10, Math.max(0, candidateErValue * 10)).toFixed(1))
       : 0;
-    const finalScore = macdPatternMatch
-      ? Math.min(100, Math.max(Number(item.score || 0) + macdBoost + mtfBoost + erRankBoost, macdPatternMatch.score))
-      : Math.min(100, Number(item.score || 0) + mtfBoost + erRankBoost);
+    const weightedScoringEnabled = Boolean(targetConfig.signal_scoring_enabled);
+    const weightedScore = weightedScoringEnabled
+      ? computeWeightedSignalScore({
+          details: signalsMap,
+          direction: sideUpper,
+          pctMove: Number(item.momentum || 0),
+          scanPctThreshold: Number(targetConfig.scan_pct_threshold ?? 2.0),
+          volume24h: Number(item.volume24h || 0),
+          minVolumeUsdt: Number(targetConfig.scan_min_volume_usdt ?? 20_000_000),
+          spreadPct: undefined,
+          maxSpreadPct: Number(targetConfig.scan_max_spread_pct ?? 0.05),
+          mtfSyncScore: Number(mtfRow?.syncScore || 0),
+          minScore: Number(targetConfig.signal_min_entry_score ?? 75),
+          weights: targetConfig.signal_score_weights,
+        })
+      : undefined;
+
+    if (weightedScore && !weightedScore.passed) {
+      signalsLogicPassed = false;
+      if (!mtfBlockReason) {
+        mtfBlockReason = `Weighted score ${weightedScore.total}/100 < ${weightedScore.minScore}/100 minimum`;
+      }
+    }
+
+    const finalScore = weightedScore
+      ? weightedScore.total
+      : macdPatternMatch
+        ? Math.min(100, Math.max(Number(item.score || 0) + macdBoost + mtfBoost + erRankBoost, macdPatternMatch.score))
+        : Math.min(100, Number(item.score || 0) + mtfBoost + erRankBoost);
 
     opps.push({
       symbol: item.symbol,
@@ -1483,6 +1851,7 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
       volume_rank: rank++,
       history: item.history,
       ...(candidateErValue !== undefined ? { er_value: candidateErValue } : {}),
+      ...(weightedScore ? { weighted_score: weightedScore } : {}),
       sl_dist_pct: slCalc.slDistPct,
       raw_sl_dist_pct: slCalc.rawSlDistPct,
       sl_price: slCalc.slPrice,
@@ -1544,7 +1913,7 @@ function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>)
   return opps;
 }
 
-function computeSlForCandidate(entryPrice: number, isLong: boolean, cfg: any, ohlc: any[], decimals = 4) {
+function computeSlForCandidate(entryPrice: number, isLong: boolean, cfg: any, ohlc: any[], decimals = 4, patternLow?: number, patternHigh?: number) {
   const slType = String(cfg?.sl_type || 'pct');
   const slDistCfg = Number(cfg?.sl_distance_pct ?? 0.8) || 0.8;
   const priceDec = Math.max(decimals, 6);
@@ -1552,6 +1921,27 @@ function computeSlForCandidate(entryPrice: number, isLong: boolean, cfg: any, oh
   if (slType === 'pct' || !entryPrice || entryPrice <= 0) {
     const slPrice = parseFloat((isLong ? entryPrice * (1 - slDistCfg / 100) : entryPrice * (1 + slDistCfg / 100)).toFixed(priceDec));
     return { slDistPct: Number(slDistCfg.toFixed(2)), rawSlDistPct: Number(slDistCfg.toFixed(2)), slPrice, rejected: false };
+  }
+
+  if (slType === 'atr_swing' && Array.isArray(ohlc) && ohlc.length > 0) {
+    const atrStop = computeAtrSwingStop(entryPrice, isLong ? 'LONG' : 'SHORT', ohlc, {
+      atrPeriod: Number(cfg?.sl_atr_period ?? 14),
+      swingLookback: Number(cfg?.sl_lookback_period ?? 8),
+      bufferAtr: Number(cfg?.sl_atr_buffer_mult ?? 0.2),
+      minAtr: Number(cfg?.sl_min_atr ?? 1.2),
+      maxAtr: Number(cfg?.sl_max_atr ?? 2.5),
+      outOfBoundsAction: String(cfg?.sl_out_of_bounds_action || 'clamp').toLowerCase() === 'reject' ? 'reject' : 'clamp',
+      patternLow,
+      patternHigh,
+      fallbackPct: slDistCfg,
+    });
+    return {
+      slDistPct: atrStop.finalDistPct,
+      rawSlDistPct: atrStop.rawDistPct,
+      slPrice: parseFloat(atrStop.slPrice.toFixed(priceDec)),
+      rejected: atrStop.rejected,
+      atrDist: atrStop.finalDistAtr,
+    };
   }
 
   const hasMin = cfg?.sl_min_pct !== undefined && cfg?.sl_min_pct !== null && cfg?.sl_min_pct !== '' && Number.isFinite(Number(cfg?.sl_min_pct));
@@ -1976,6 +2366,26 @@ setInterval(() => {
         trade.closed_at = ts;
         closedIndices.push(idx);
         addLog(`Take-Profit reached for ${trade.symbol} at ${trade.tp_price}`, 'info');
+      } else if (tCfg.time_stop_enabled === true) {
+        const entryTsMs = Number(trade.timestamp || (trade.entry_ts ? new Date(trade.entry_ts).getTime() : 0)) || ts;
+        const mfeCheck = evaluateMfeTimeStop({
+          entryTsMs,
+          nowMs: ts,
+          intervalMs: intervalStringToMs(tCfg.scan_interval || '5m'),
+          maxRrAchieved: Number(trade.max_rr_achieved ?? trade.max_rr ?? 0),
+          currentRr: Number(trade.rr ?? 0),
+          timeStopCandles: Number(tCfg.time_stop_candles ?? 12),
+          minMfeR: Number(tCfg.time_stop_min_mfe_r ?? 0.5),
+        });
+        trade.time_stop_progress = mfeCheck;
+        if (mfeCheck.triggered) {
+          trade.exit_price = pInfo.price;
+          trade.status = 'CLOSED';
+          trade.exit_reason = 'TIME_STOP_MFE';
+          trade.closed_at = ts;
+          closedIndices.push(idx);
+          addLog(`MFE Time Stop closed ${trade.symbol} after ${mfeCheck.elapsedCandles}/${mfeCheck.timeStopCandles} bars (MFE ${mfeCheck.peakR.toFixed(2)}R < ${mfeCheck.minMfeR.toFixed(2)}R)`, 'warn');
+        }
       }
     });
 
@@ -2104,7 +2514,7 @@ const wss = new WebSocketServer({
 server.on('upgrade', (req, socket, head) => {
   try {
     const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
-    if (url.pathname === '/session/ws') {
+    if (url.pathname === '/session/ws' || url.pathname === '/paper-engine/session/ws') {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
@@ -4389,7 +4799,18 @@ async function executeLightweightBacktest(
   const btNoiseBandKey = btEnabledSignals.find((s) => s === 'noise_band' || s.startsWith('noise_band_'));
   const btNoiseBandExitKey = btExitSignals.find((s) => s === 'noise_band' || s.startsWith('noise_band_'));
   const btErSigKey = btEnabledSignals.find((s) => s === 'efficiency_ratio' || s.startsWith('efficiency_ratio_'));
+  const btMpKey = btEnabledSignals.find((s) => s === 'momentum_pullback' || s.startsWith('momentum_pullback_'));
+  const btAdxKey = btEnabledSignals.find((s) => s === 'adx' || s.startsWith('adx_'));
+  const btChopKey = btEnabledSignals.find((s) => s === 'choppiness' || s.startsWith('choppiness_'));
+  const btSlopeKey = btEnabledSignals.find((s) => s === 'ema_slope' || s.startsWith('ema_slope_'));
+  const btAtrPctKey = btEnabledSignals.find((s) => s === 'atr_percentile' || s.startsWith('atr_percentile_'));
+  const btRvolKey = btEnabledSignals.find((s) => s === 'relative_volume' || s.startsWith('relative_volume_'));
+  const btVwapKey = btEnabledSignals.find((s) => s === 'vwap_filter' || s.startsWith('vwap_filter_'));
+
   const btErFilterEnabled = Boolean(cfg.er_filter_enabled);
+  const btErHystEnabled = Boolean(cfg.er_hysteresis_enabled);
+  const btErHystDisable = Number(cfg.er_hysteresis_disable_threshold ?? 0.25);
+  const btErHystMap = new Map<string, boolean>();
   const btErPeriod = Math.max(2, parseInt(String(
     btErSigKey
       ? (btSigParams[`${btErSigKey}_er_period`] ?? btSigParams.er_period ?? 10)
@@ -4409,6 +4830,11 @@ async function executeLightweightBacktest(
   const btNbVolMethod = (btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_vol_method`] ?? btSigParams.noise_band_vol_method ?? 'avg_abs_move') as any;
   const btNbMode = (btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_mode`] ?? btSigParams.noise_band_mode ?? 'close_break') as any;
   const btNbMaxExp = Number(btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_max_expansion_pct`] ?? btSigParams.noise_band_max_expansion_pct ?? 0);
+
+  const btTimeStopEnabled = Boolean(cfg.time_stop_enabled);
+  const btTimeStopCandles = Math.max(1, Number(cfg.time_stop_candles ?? 12));
+  const btTimeStopMinMfeR = Math.max(0, Number(cfg.time_stop_min_mfe_r ?? 0.5));
+  const btUseAtrSwingSl = String(cfg.sl_type || 'pct') === 'atr_swing';
 
   const activePositions = new Map<string, any>();
   const closedTrades: any[] = [];
@@ -4439,6 +4865,12 @@ async function executeLightweightBacktest(
       const pos = activePositions.get(sym);
 
       if (pos) {
+        // Track peak favorable excursion (MFE in R) for MFE Time Stop
+        const riskDist = Math.max(1e-8, Math.abs(pos.entryPrice - pos.sl));
+        const barFavDist = pos.direction === 'LONG' ? (c.high - pos.entryPrice) : (pos.entryPrice - c.low);
+        const barMfeR = barFavDist / riskDist;
+        if (barMfeR > (pos.maxMfeR ?? 0)) pos.maxMfeR = barMfeR;
+
         let closed = false;
         let exitPrice = c.close;
         let exitReason = '';
@@ -4462,6 +4894,11 @@ async function executeLightweightBacktest(
             exitPrice = pos.tp;
             exitReason = 'TP_HIT';
           }
+        }
+        if (!closed && btTimeStopEnabled && (i - pos.entryIndex) >= btTimeStopCandles && (pos.maxMfeR ?? 0) < btTimeStopMinMfeR) {
+          closed = true;
+          exitPrice = c.close;
+          exitReason = 'TIME_STOP_MFE';
         }
         if (!closed && btNoiseBandExitKey && i >= btNbLookback + 2) {
           const nbExit = computeNoiseBand(candles.slice(Math.max(0, i - Math.max(btNbLookback + 8, 60)), i + 1), {
@@ -4509,6 +4946,7 @@ async function executeLightweightBacktest(
             pnl_pct: Number(pnlPct.toFixed(2)),
             realized_fee: Number(fee.toFixed(4)),
             rr: Number(rr.toFixed(2)),
+            max_rr: Number((pos.maxMfeR ?? 0).toFixed(2)),
             exit_reason: exitReason,
             risk_scaling_mode: pos.riskScalingMode,
             risk_multiplier: pos.riskMultiplier,
@@ -4527,8 +4965,26 @@ async function executeLightweightBacktest(
       } else if (activePositions.size < maxOpen && i >= warmup) {
         let triggerLong = false;
         let triggerShort = false;
+        let mpPatternLow: number | undefined;
+        let mpPatternHigh: number | undefined;
 
-        if (btNoiseBandKey && i >= btNbLookback + 2) {
+        if (btMpKey) {
+          const mpRes = computeMomentumPullback(candles, {
+            impulseLookback: Number(btSigParams[`${btMpKey}_mp_impulse_lookback`] ?? btSigParams.mp_impulse_lookback ?? 20),
+            emaPeriod: Number(btSigParams[`${btMpKey}_mp_ema_period`] ?? btSigParams.mp_ema_period ?? 20),
+            pullbackMinBars: Number(btSigParams[`${btMpKey}_mp_pullback_min_bars`] ?? btSigParams.mp_pullback_min_bars ?? 2),
+            pullbackMaxBars: Number(btSigParams[`${btMpKey}_mp_pullback_max_bars`] ?? btSigParams.mp_pullback_max_bars ?? 8),
+            requireVolContraction: (btSigParams[`${btMpKey}_mp_require_vol_contraction`] ?? btSigParams.mp_require_vol_contraction ?? true) !== false,
+            requireTriggerVolExpansion: (btSigParams[`${btMpKey}_mp_require_trigger_vol_expansion`] ?? btSigParams.mp_require_trigger_vol_expansion ?? true) !== false,
+            maxEmaAtrDist: Number(btSigParams[`${btMpKey}_mp_max_ema_atr_dist`] ?? btSigParams.mp_max_ema_atr_dist ?? 2.0),
+            atrPeriod: Number(btSigParams[`${btMpKey}_mp_atr_period`] ?? btSigParams.mp_atr_period ?? 14),
+            endIdx: i,
+          });
+          triggerLong = mpRes.fired && mpRes.side === 'LONG' && (entrySide === 'both' || entrySide === 'long');
+          triggerShort = mpRes.fired && mpRes.side === 'SHORT' && (entrySide === 'both' || entrySide === 'short');
+          mpPatternLow = mpRes.patternLow;
+          mpPatternHigh = mpRes.patternHigh;
+        } else if (btNoiseBandKey && i >= btNbLookback + 2) {
           const nbWindow = candles.slice(Math.max(0, i - Math.max(btNbLookback + 8, 96)), i + 1);
           const nbRes = computeNoiseBand(nbWindow, {
             anchor: btNbAnchor,
@@ -4558,20 +5014,94 @@ async function executeLightweightBacktest(
           triggerShort = gatePass && prevFast >= prevSlow && fastMa < slowMa && (entrySide === 'both' || entrySide === 'short');
         }
 
-        // Apply Efficiency Ratio chop filter or standalone ER signal gate when enabled
-        if ((triggerLong || triggerShort) && (btErFilterEnabled || btErSigKey) && i >= btErPeriod + 2) {
+        // Maintain ER hysteresis state on every bar if enabled, and gate triggers in cheap-to-expensive order (zero .slice()!)
+        if ((btErFilterEnabled || btErSigKey) && i >= btErPeriod + 2 && (btErHystEnabled || triggerLong || triggerShort)) {
           const erRes = computeEfficiencyRatio(candles.slice(Math.max(0, i - btErPeriod - 3), i + 1), {
             period: btErPeriod,
             minThreshold: btErThreshold,
             directional: btErDirectional,
             mode: 'completed',
           });
-          const intendedSide = triggerLong ? 'LONG' : 'SHORT';
-          const erOk = erRes.sufficientData && erRes.er >= erRes.threshold && (!btErDirectional || erRes.direction === intendedSide);
-          if (!erOk) {
-            triggerLong = false;
-            triggerShort = false;
+          let erRegimeOk = erRes.sufficientData && erRes.er >= erRes.threshold;
+          if (btErHystEnabled) {
+            const hyst = evaluateErHysteresis(erRes, btErHystMap.get(sym), {
+              enableThreshold: btErThreshold,
+              disableThreshold: btErHystDisable,
+            });
+            if (erRes.sufficientData) btErHystMap.set(sym, hyst.enabled);
+            erRegimeOk = erRes.sufficientData && hyst.enabled;
           }
+          if (triggerLong || triggerShort) {
+            const intendedSide = triggerLong ? 'LONG' : 'SHORT';
+            const erOk = erRegimeOk && (!btErDirectional || erRes.direction === intendedSide);
+            if (!erOk) { triggerLong = false; triggerShort = false; }
+          }
+        }
+
+        // Short-circuited zero-slice anti-chop gates (only evaluated when a trigger fired)
+        if ((triggerLong || triggerShort) && btRvolKey) {
+          const rv = computeRelativeVolume(candles, {
+            period: Number(btSigParams[`${btRvolKey}_rvol_period`] ?? btSigParams.rvol_period ?? 20),
+            minMultiplier: Number(btSigParams[`${btRvolKey}_rvol_min_multiplier`] ?? btSigParams.rvol_min_multiplier ?? 1.3),
+            endIdx: i,
+          });
+          if (!rv.sufficientData || !rv.fired) { triggerLong = false; triggerShort = false; }
+        }
+        if ((triggerLong || triggerShort) && btChopKey) {
+          const ch = computeChoppinessIndex(candles, {
+            period: Number(btSigParams[`${btChopKey}_chop_period`] ?? btSigParams.chop_period ?? 14),
+            maxThreshold: Number(btSigParams[`${btChopKey}_chop_max_threshold`] ?? btSigParams.chop_max_threshold ?? 45),
+            endIdx: i,
+          });
+          if (!ch.sufficientData || !ch.fired) { triggerLong = false; triggerShort = false; }
+        }
+        if ((triggerLong || triggerShort) && btSlopeKey) {
+          const slp = computeEmaSlope(candles, {
+            period: Number(btSigParams[`${btSlopeKey}_ema_slope_period`] ?? btSigParams.ema_slope_period ?? 50),
+            lookback: Number(btSigParams[`${btSlopeKey}_ema_slope_lookback`] ?? btSigParams.ema_slope_lookback ?? 3),
+            minSlopePct: Number(btSigParams[`${btSlopeKey}_ema_slope_min_pct`] ?? btSigParams.ema_slope_min_pct ?? 0.05),
+            endIdx: i,
+          });
+          const intendedSide = triggerLong ? 'LONG' : 'SHORT';
+          if (!slp.sufficientData || slp.direction !== intendedSide) { triggerLong = false; triggerShort = false; }
+        }
+        if ((triggerLong || triggerShort) && btAdxKey) {
+          const adx = computeADX(candles, {
+            period: Number(btSigParams[`${btAdxKey}_adx_period`] ?? btSigParams.adx_period ?? 14),
+            minThreshold: Number(btSigParams[`${btAdxKey}_adx_min_threshold`] ?? btSigParams.adx_min_threshold ?? 23),
+            directional: Boolean(btSigParams[`${btAdxKey}_adx_directional`] ?? btSigParams.adx_directional ?? false),
+            endIdx: i,
+          });
+          const intendedSide = triggerLong ? 'LONG' : 'SHORT';
+          if (!adx.sufficientData || !adx.fired || (adx.directional && adx.direction !== intendedSide)) {
+            triggerLong = false; triggerShort = false;
+          }
+        }
+        if ((triggerLong || triggerShort) && btAtrPctKey) {
+          const ap = computeAtrPercentile(candles, {
+            period: Number(btSigParams[`${btAtrPctKey}_atr_pct_period`] ?? btSigParams.atr_pct_period ?? 14),
+            lookback: Number(btSigParams[`${btAtrPctKey}_atr_pct_lookback`] ?? btSigParams.atr_pct_lookback ?? 100),
+            minPct: Number(btSigParams[`${btAtrPctKey}_atr_pct_min`] ?? btSigParams.atr_pct_min ?? 30),
+            maxPct: Number(btSigParams[`${btAtrPctKey}_atr_pct_max`] ?? btSigParams.atr_pct_max ?? 90),
+            endIdx: i,
+          });
+          if (!ap.sufficientData || !ap.inBand) { triggerLong = false; triggerShort = false; }
+        }
+        if ((triggerLong || triggerShort) && btVwapKey) {
+          const vAnchor = String(btSigParams[`${btVwapKey}_vwap_anchor`] ?? btSigParams.vwap_anchor ?? 'utc_day') === 'rolling' ? 'rolling' : 'utc_day';
+          const vRp = Number(btSigParams[`${btVwapKey}_vwap_rolling_period`] ?? btSigParams.vwap_rolling_period ?? 50);
+          const vRawMode = String(btSigParams[`${btVwapKey}_vwap_mode`] ?? btSigParams.vwap_mode ?? 'trend_side');
+          const vMode = vRawMode === 'band_pullback' || vRawMode === 'reclaim' ? vRawMode : 'trend_side';
+          const vMaxDist = Number(btSigParams[`${btVwapKey}_vwap_max_dist_pct`] ?? btSigParams.vwap_max_dist_pct ?? (vMode === 'band_pullback' ? 1.5 : 0));
+          const intendedSide = triggerLong ? 'LONG' : 'SHORT';
+          const vw = computeVwapFilter(candles, intendedSide, {
+            anchor: vAnchor,
+            rollingPeriod: vRp,
+            filterMode: vMode,
+            maxDistPct: vMaxDist,
+            endIdx: i,
+          });
+          if (!vw.sufficientData || !vw.fired) { triggerLong = false; triggerShort = false; }
         }
 
         if (triggerLong || triggerShort) {
@@ -4585,8 +5115,25 @@ async function executeLightweightBacktest(
           }
           const direction = triggerLong ? 'LONG' : 'SHORT';
           const entryPrice = c.close;
-          const slDist = Math.max(1e-6, entryPrice * slPct);
-          const sl = Number((direction === 'LONG' ? entryPrice - slDist : entryPrice + slDist).toFixed(entryPrice >= 100 ? 2 : 4));
+          let slDist = Math.max(1e-6, entryPrice * slPct);
+          let sl = Number((direction === 'LONG' ? entryPrice - slDist : entryPrice + slDist).toFixed(entryPrice >= 100 ? 2 : 4));
+          if (btUseAtrSwingSl) {
+            const atrStop = computeAtrSwingStop(entryPrice, direction, candles, {
+              atrPeriod: Number(cfg.sl_atr_period ?? 14),
+              swingLookback: Number(cfg.sl_lookback_period ?? 8),
+              bufferAtr: Number(cfg.sl_atr_buffer_mult ?? 0.2),
+              minAtr: Number(cfg.sl_min_atr ?? 1.2),
+              maxAtr: Number(cfg.sl_max_atr ?? 2.5),
+              outOfBoundsAction: String(cfg.sl_out_of_bounds_action || 'clamp').toLowerCase() === 'reject' ? 'reject' : 'clamp',
+              patternLow: mpPatternLow,
+              patternHigh: mpPatternHigh,
+              fallbackPct: slPct * 100,
+              endIdx: i,
+            });
+            if (atrStop.rejected) continue;
+            sl = Number(atrStop.slPrice.toFixed(entryPrice >= 100 ? 2 : 4));
+            slDist = Math.max(1e-6, Math.abs(entryPrice - sl));
+          }
           const tp = Number((direction === 'LONG' ? entryPrice + slDist * tpRatio : entryPrice - slDist * tpRatio).toFixed(entryPrice >= 100 ? 2 : 4));
           const qty = riskUsdt / slDist;
           activePositions.set(sym, {
@@ -4599,6 +5146,7 @@ async function executeLightweightBacktest(
             tp,
             qty,
             riskUsdt,
+            maxMfeR: 0,
             riskScalingMode: decision.mode !== 'fixed' ? decision.mode : undefined,
             riskMultiplier: decision.activeMultiplier,
             riskStep: decision.step,
@@ -4981,17 +5529,30 @@ app.delete('/presets/:name', (req, res) => {
 });
 
 app.get('/settings', (req, res, next) => {
-  if (req.accepts('html')) {
+  const accept = String(req.headers.accept || '');
+  if (accept.includes('text/html')) {
     return next();
   }
   res.json({ keys: state.settingsKeys, presets: state.presets, status: 'ok' });
 });
 
 app.get('/session', (req, res, next) => {
-  if (req.accepts('html')) {
+  const accept = String(req.headers.accept || '');
+  if (accept.includes('text/html')) {
     return next();
   }
   res.json((state as any).activeSession || { status: 'idle', active: false });
+});
+
+// Guard API route prefixes so unmatched API endpoints return JSON 404 instead of SPA HTML
+const API_ROUTE_PREFIXES = ['/session/', '/settings/', '/monitoring/', '/presets/', '/auth/', '/health'];
+app.use((req, res, next) => {
+  const accept = String(req.headers.accept || '');
+  const reqPath = req.path || '';
+  if (!accept.includes('text/html') && API_ROUTE_PREFIXES.some((p) => reqPath === p.slice(0, -1) || reqPath.startsWith(p))) {
+    return res.status(404).json({ error: 'API endpoint not found', path: reqPath });
+  }
+  next();
 });
 
 // Vite Middleware for Frontend Integration

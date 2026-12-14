@@ -791,13 +791,28 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           baseIndicators.erSpec?.threshold ?? effectiveConfig?.er_filter_min_threshold ?? sp.er_min_threshold ?? 0.30
         );
         const erThreshold = Math.max(0.05, Math.min(0.95, Number.isFinite(rawThr) && rawThr > 0 ? rawThr : 0.30));
+        const erHystEnabled = Boolean(baseIndicators.erSpec?.hysteresisEnabled ?? effectiveConfig?.er_hysteresis_enabled);
+        const rawDisThr = Number(
+          baseIndicators.erSpec?.disableThreshold ?? effectiveConfig?.er_hysteresis_disable_threshold ?? Math.max(0.05, Number((erThreshold - 0.10).toFixed(2)))
+        );
+        const erDisableThr = Math.max(0.05, Math.min(erThreshold - 0.01, Number.isFinite(rawDisThr) ? rawDisThr : Math.max(0.05, erThreshold - 0.10)));
         oscillator = {
           id: `er-${erPeriod}`,
           type: 'efficiency_ratio',
           period: erPeriod,
           threshold: erThreshold,
-          label: `ER (${erPeriod}) ≥${erThreshold.toFixed(2)}`,
+          hysteresisEnabled: erHystEnabled,
+          disableThreshold: erDisableThr,
+          label: erHystEnabled
+            ? `ER (${erPeriod}) ${erDisableThr.toFixed(2)}–${erThreshold.toFixed(2)}`
+            : `ER (${erPeriod}) ≥${erThreshold.toFixed(2)}`,
           ...computeEfficiencyRatioSeries(candles.map((c) => Number(c.close)), erPeriod),
+        };
+      } else if (baseIndicators.erSpec?.hysteresisEnabled && !oscillator.hysteresisEnabled) {
+        oscillator = {
+          ...oscillator,
+          hysteresisEnabled: true,
+          disableThreshold: baseIndicators.erSpec.disableThreshold,
         };
       }
     } else if (!showErPane && oscillator?.type === 'efficiency_ratio') {
@@ -2250,15 +2265,28 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         const thr = Math.max(0.05, Math.min(0.95, Number(osc.threshold ?? 0.30)));
         const thrY = Math.round(yEr(thr)) + 0.5;
         const bottomErY = oscPlotTop + oscPlotH;
+        const hasHyst = Boolean(osc.hysteresisEnabled && Number.isFinite(Number(osc.disableThreshold)) && Number(osc.disableThreshold) < thr);
+        const disableThr = hasHyst ? Math.max(0.05, Math.min(thr - 0.01, Number(osc.disableThreshold))) : 0;
+        const disableY = hasHyst ? Math.round(yEr(disableThr)) + 0.5 : thrY;
 
-        // Subtle chop-zone band below threshold
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.055)';
-        ctx.fillRect(padLeft, thrY, plotW, Math.max(0, bottomErY - thrY));
+        if (hasHyst) {
+          // Faint amber hysteresis deadband between disableThr and thr
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.11)';
+          ctx.fillRect(padLeft, thrY, plotW, Math.max(0, disableY - thrY));
+          // Subtle chop-zone band below disableThr
+          ctx.fillStyle = 'rgba(246, 70, 93, 0.045)';
+          ctx.fillRect(padLeft, disableY, plotW, Math.max(0, bottomErY - disableY));
+        } else {
+          // Subtle chop-zone band below threshold
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.055)';
+          ctx.fillRect(padLeft, thrY, plotW, Math.max(0, bottomErY - thrY));
+        }
 
-        // 1.0, threshold, and 0.0 horizontal guides + right-axis labels
+        // 1.0, threshold, optional hysteresis disable threshold, and 0.0 horizontal guides + right-axis labels
         const erGuides = [
           { lvl: 1.0, color: 'rgba(132, 142, 156, 0.1)', textColor: BINANCE_AXIS_TEXT, label: '1.0', dashed: false },
           { lvl: thr, color: 'rgba(240, 185, 11, 0.65)', textColor: '#f0b90b', label: thr.toFixed(2), dashed: true },
+          ...(hasHyst ? [{ lvl: disableThr, color: 'rgba(245, 158, 11, 0.5)', textColor: '#f59e0b', label: disableThr.toFixed(2), dashed: true }] : []),
           { lvl: 0.0, color: 'rgba(132, 142, 156, 0.1)', textColor: BINANCE_AXIS_TEXT, label: '0.0', dashed: false },
         ];
         ctx.font = '500 9px ui-monospace, SFMono-Regular, Menlo, monospace';

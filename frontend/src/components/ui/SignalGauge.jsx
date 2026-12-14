@@ -11,6 +11,8 @@ import {
   buildSupertrendModel,
   buildEfficiencyRatioModel,
   buildNoiseBandModel,
+  buildMomentumPullbackModel,
+  buildRegimeIndicatorModel,
   computeConditionValueDelta,
   isCrossoverEventSignal,
 } from '../../utils/candidateConditions';
@@ -24,6 +26,8 @@ import {
   SupertrendStatusStrip,
   EfficiencyRatioStrip,
   NoiseBandStrip,
+  MomentumPullbackStrip,
+  RegimeIndicatorStrip,
 } from './CandidateConditionsGauge';
 
 const ZONE_TEXT_CLASS = {
@@ -227,7 +231,25 @@ export const SignalGauge = React.memo(({
     });
   }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig, isLong, effectiveIsExit]);
 
-  const effectiveRejected = Boolean(isRejected || ladder?.isOverCap || engulfingPattern?.overCap || noiseBandMeta?.overCap);
+  const momentumPullbackMeta = useMemo(() => {
+    if (finalInsufficient) return null;
+    return buildMomentumPullbackModel({
+      sigKey: s.key || propSignalKey || finalLabel,
+      signalDetail: s,
+      strategyConfig,
+    });
+  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig]);
+
+  const regimeMeta = useMemo(() => {
+    if (finalInsufficient) return null;
+    return buildRegimeIndicatorModel({
+      sigKey: s.key || propSignalKey || finalLabel,
+      signalDetail: s,
+      strategyConfig,
+    });
+  }, [finalInsufficient, s, propSignalKey, finalLabel, strategyConfig]);
+
+  const effectiveRejected = Boolean(isRejected || ladder?.isOverCap || engulfingPattern?.overCap || noiseBandMeta?.overCap || momentumPullbackMeta?.overExtended);
 
   const meter = useMemo(() => computeConditionMeter({
     value: finalValue,
@@ -405,6 +427,8 @@ export const SignalGauge = React.memo(({
               {supertrendMeta && <SupertrendStatusStrip supertrendMeta={supertrendMeta} />}
               {erMeta && <EfficiencyRatioStrip erMeta={erMeta} />}
               {noiseBandMeta && <NoiseBandStrip noiseBandMeta={noiseBandMeta} />}
+              {momentumPullbackMeta && <MomentumPullbackStrip pbMeta={momentumPullbackMeta} />}
+              {regimeMeta && <RegimeIndicatorStrip regimeMeta={regimeMeta} />}
             </div>
           </>
         )}

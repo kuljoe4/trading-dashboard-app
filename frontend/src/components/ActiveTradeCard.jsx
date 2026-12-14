@@ -503,6 +503,51 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
               </>
             )}
 
+            {(trade.strategy_config?.time_stop_enabled || trade.time_stop_progress) && (() => {
+              const tsp = trade.time_stop_progress;
+              const maxCandles = Math.max(1, Number(tsp?.timeStopCandles ?? tsp?.maxCandles ?? tsp?.max_candles ?? trade.strategy_config?.time_stop_candles ?? 12));
+              const minMfeR = Number(tsp?.minMfeR ?? tsp?.min_mfe_r ?? trade.strategy_config?.time_stop_min_mfe_r ?? 0.5);
+              let elapsedBars = Number(tsp?.elapsedCandles ?? tsp?.elapsedBars ?? tsp?.elapsed_candles);
+              if (!Number.isFinite(elapsedBars)) {
+                const tfStr = String(trade.strategy_config?.time_stop_interval || trade.strategy_config?.scan_interval || config?.scan_interval || '5m').toLowerCase();
+                const tfMap = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000, '1d': 86400000 };
+                const tfMs = tfMap[tfStr] || 300000;
+                const entryMs = trade.entry_time ? new Date(trade.entry_time).getTime() : 0;
+                elapsedBars = entryMs > 0 ? Math.max(0, Math.floor((Date.now() - entryMs) / tfMs)) : 0;
+              }
+              const observedMfe = Number.isFinite(Number(tsp?.peakR ?? tsp?.peak_r)) ? Number(tsp?.peakR ?? tsp?.peak_r) : peakR;
+              const disarmed = Boolean(tsp?.safe || tsp?.disarmed || observedMfe >= minMfeR);
+              const nearLimit = !disarmed && elapsedBars >= Math.ceil(maxCandles * 0.65);
+              return (
+                <>
+                  <span className="text-dim/40 text-[8.5px]">·</span>
+                  <Tooltip
+                    content={
+                      disarmed
+                        ? `MFE Time Stop disarmed: Peak MFE (+${observedMfe.toFixed(2)}R) cleared the +${minMfeR.toFixed(2)}R safety threshold.`
+                        : `MFE Time Stop active: ${elapsedBars}/${maxCandles} candles elapsed. Exits automatically if Peak MFE (+${observedMfe.toFixed(2)}R) stays below +${minMfeR.toFixed(2)}R at bar ${maxCandles}.`
+                    }
+                  >
+                    <span
+                      data-testid="active-trade-time-stop-pill"
+                      className={cn(
+                        'text-[8px] font-mono font-semibold uppercase tracking-tight px-1 py-0.5 rounded border cursor-help shrink-0 leading-none whitespace-nowrap',
+                        disarmed
+                          ? 'text-green bg-green/10 border-green/30'
+                          : nearLimit
+                            ? 'text-amber bg-amber/10 border-amber/35'
+                            : 'text-dim bg-surface/70 border-border/50'
+                      )}
+                    >
+                      {disarmed
+                        ? `TIME STOP SAFE (≥${minMfeR.toFixed(1)}R)`
+                        : `TS ${elapsedBars}/${maxCandles}b · ${observedMfe.toFixed(1)}/${minMfeR.toFixed(1)}R`}
+                    </span>
+                  </Tooltip>
+                </>
+              );
+            })()}
+
             {config?.single_symbol_configs?.some(sc => sc.symbol === trade.symbol && sc.enabled) && (
               <>
                 <span className="text-dim/40 text-[8.5px]">·</span>

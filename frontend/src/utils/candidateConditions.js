@@ -1735,6 +1735,24 @@ export function buildEfficiencyRatioModel({
       : (isFilter ? strategyConfig?.er_filter_directional : resolveSignalParamClient(params, sigKey, baseType, 'er_directional', true))
   );
 
+  const hysteresisEnabled = Boolean(
+    signalDetail?.hysteresis_enabled !== undefined
+      ? signalDetail.hysteresis_enabled
+      : strategyConfig?.er_hysteresis_enabled
+  );
+  const rawDisableThr = Number(
+    signalDetail?.disable_threshold ??
+    strategyConfig?.er_hysteresis_disable_threshold ??
+    Math.max(0.05, Number((threshold - 0.10).toFixed(2)))
+  );
+  const disableThreshold = Number.isFinite(rawDisableThr)
+    ? Math.max(0.05, Math.min(threshold - 0.01, rawDisableThr))
+    : Math.max(0.05, threshold - 0.10);
+  const hysteresisState = String(
+    signalDetail?.hysteresis_state ||
+    (er >= threshold ? 'ENABLED' : er < disableThreshold ? 'DISABLED' : 'HOLD')
+  ).toUpperCase();
+
   return {
     er,
     threshold,
@@ -1743,6 +1761,9 @@ export function buildEfficiencyRatioModel({
     regime,
     directional,
     isFilter,
+    hysteresisEnabled,
+    disableThreshold,
+    hysteresisState,
     fired: Boolean(signalDetail?.fired),
     rejected: Boolean(signalDetail?.rejected || signalDetail?.status === 'blocked'),
   };
@@ -1788,6 +1809,191 @@ export function buildNoiseBandModel({
     isLong,
     isExit,
     fired: Boolean(signalDetail?.fired),
+  };
+}
+
+/** Normalizes 5m Momentum Pullback continuation telemetry (3-stage stepper + EMA ATR extension cap). */
+export function buildMomentumPullbackModel({
+  sigKey = '',
+  signalDetail = {},
+  strategyConfig = {},
+} = {}) {
+  const baseType = getBaseSignalType(sigKey);
+  const isMp = baseType === 'momentum_pullback' || signalDetail?.metric === 'momentum_pullback';
+  if (!isMp) return null;
+
+  const params = strategyConfig?.signal_params || {};
+  const stageNum = Number(signalDetail?.stage ?? (signalDetail?.fired ? 3 : signalDetail?.pullback_active ? 2 : signalDetail?.impulse_broken ? 1 : 0));
+  const stage = Number.isFinite(stageNum) ? Math.max(0, Math.min(3, Math.round(stageNum))) : 0;
+  const emaDistRaw = Number(signalDetail?.ema_dist_atr ?? signalDetail?.dist_atr);
+  const emaDistAtr = Number.isFinite(emaDistRaw) ? emaDistRaw : null;
+  const maxDistRaw = Number(
+    signalDetail?.max_ema_dist_atr ??
+    resolveSignalParamClient(params, sigKey, baseType, 'pb_max_ema_dist_atr', 2.0)
+  );
+  const maxEmaDistAtr = Number.isFinite(maxDistRaw) && maxDistRaw > 0 ? maxDistRaw : 2.0;
+  const pullbackCandlesRaw = Number(signalDetail?.pullback_candles ?? signalDetail?.pb_candles ?? 0);
+  const pullbackCandles = Number.isFinite(pullbackCandlesRaw) ? Math.max(0, Math.round(pullbackCandlesRaw)) : 0;
+  const volContracted = Boolean(signalDetail?.vol_contracted);
+  const triggerVolRatioRaw = Number(signalDetail?.trigger_vol_ratio);
+  const triggerVolRatio = Number.isFinite(triggerVolRatioRaw) ? triggerVolRatioRaw : null;
+  const overExtended = Boolean(
+    signalDetail?.over_extended ||
+    (emaDistAtr !== null && emaDistAtr > maxEmaDistAtr)
+  );
+
+  return {
+    stage,
+    impulseBroken: Boolean(signalDetail?.impulse_broken || stage >= 1),
+    pullbackCandles,
+    emaDistAtr,
+    maxEmaDistAtr,
+    volContracted,
+    triggerVolRatio,
+    overExtended,
+    fired: Boolean(signalDetail?.fired),
+    rejected: Boolean(signalDetail?.rejected || overExtended || signalDetail?.status === 'blocked'),
+  };
+}
+
+/** Normalizes compact visual telemetry for Anti-Chop Regime & VWAP filters. */
+export function buildRegimeIndicatorModel({
+  sigKey = '',
+  signalDetail = {},
+  strategyConfig = {},
+} = {}) {
+  const baseType = getBaseSignalType(sigKey);
+  const metric = String(signalDetail?.metric || '').toLowerCase();
+  const type = ['adx', 'choppiness', 'atr_percentile', 'relative_volume', 'ema_slope', 'vwap_filter'].includes(baseType)
+    ? baseType
+    : (['adx', 'choppiness', 'atr_percentile', 'relative_volume', 'ema_slope', 'vwap_filter'].includes(metric) ? metric : '');
+  if (!type) return null;
+
+  const params = strategyConfig?.signal_params || {};
+  const val = Number(signalDetail?.value);
+  const hasVal = Number.isFinite(val);
+  const thr = Number(signalDetail?.threshold);
+  const hasThr = Number.isFinite(thr);
+  const fired = Boolean(signalDetail?.fired);
+  const rejected = Boolean(signalDetail?.rejected || signalDetail?.status === 'blocked');
+
+  if (type === 'adx') {
+    const minAdx = hasThr ? thr : Number(resolveSignalParamClient(params, sigKey, baseType, 'adx_min', 23)) || 23;
+    const adx = hasVal ? val : 0;
+    const diText = Number.isFinite(Number(signalDetail?.plus_di)) && Number.isFinite(Number(signalDetail?.minus_di))
+      ? `+DI ${Number(signalDetail.plus_di).toFixed(0)} / -DI ${Number(signalDetail.minus_di).toFixed(0)}`
+      : '';
+    return {
+      type,
+      label: 'ADX Trend',
+      valueText: hasVal ? adx.toFixed(1) : '---',
+      targetText: `≥${minAdx.toFixed(0)}`,
+      badge: fired ? 'TRENDING' : 'WEAK',
+      pct: Math.max(0, Math.min(100, Math.round((adx / 50) * 100))),
+      thrPct: Math.max(5, Math.min(95, Math.round((minAdx / 50) * 100))),
+      detailText: diText,
+      fired,
+      rejected,
+    };
+  }
+
+  if (type === 'choppiness') {
+    const maxChop = hasThr ? thr : Number(resolveSignalParamClient(params, sigKey, baseType, 'chop_max', 45)) || 45;
+    const chop = hasVal ? val : 50;
+    return {
+      type,
+      label: 'Choppiness',
+      valueText: hasVal ? chop.toFixed(1) : '---',
+      targetText: `≤${maxChop.toFixed(0)}`,
+      badge: fired ? 'CLEAN TREND' : 'CHOPPY',
+      pct: Math.max(0, Math.min(100, Math.round(chop))),
+      thrPct: Math.max(5, Math.min(95, Math.round(maxChop))),
+      inverted: true,
+      detailText: 'Lower = directional',
+      fired,
+      rejected,
+    };
+  }
+
+  if (type === 'atr_percentile') {
+    const minP = Number(signalDetail?.min_pct ?? resolveSignalParamClient(params, sigKey, baseType, 'atr_pct_min', 30)) || 30;
+    const maxP = Number(signalDetail?.max_pct ?? resolveSignalParamClient(params, sigKey, baseType, 'atr_pct_max', 90)) || 90;
+    const pVal = hasVal ? Math.max(0, Math.min(100, val)) : 50;
+    const regimeTag = pVal < minP ? 'DEAD VOL' : pVal > maxP ? 'SPIKE VOL' : 'IN BAND';
+    return {
+      type,
+      label: 'ATR %ile',
+      valueText: hasVal ? `${Math.round(pVal)}%` : '---',
+      targetText: `${Math.round(minP)}–${Math.round(maxP)}%`,
+      badge: regimeTag,
+      pct: Math.round(pVal),
+      bandMinPct: Math.max(0, Math.min(95, Math.round(minP))),
+      bandMaxPct: Math.max(5, Math.min(100, Math.round(maxP))),
+      detailText: 'Sweet-spot volatility',
+      fired,
+      rejected: rejected || pVal < minP || pVal > maxP,
+    };
+  }
+
+  if (type === 'relative_volume') {
+    const minRatio = hasThr ? thr : Number(resolveSignalParamClient(params, sigKey, baseType, 'rvol_min_ratio', 1.3)) || 1.3;
+    const rvol = hasVal ? val : 0;
+    return {
+      type,
+      label: 'Rel Vol',
+      valueText: hasVal ? `${rvol.toFixed(2)}x` : '---',
+      targetText: `≥${minRatio.toFixed(2)}x`,
+      badge: fired ? 'SURGE' : 'LOW VOL',
+      pct: Math.max(0, Math.min(100, Math.round((rvol / Math.max(2.5, minRatio * 1.6)) * 100))),
+      thrPct: Math.max(5, Math.min(95, Math.round((minRatio / Math.max(2.5, minRatio * 1.6)) * 100))),
+      detailText: 'vs SMA volume',
+      fired,
+      rejected,
+    };
+  }
+
+  if (type === 'ema_slope') {
+    const minSlope = hasThr ? thr : Number(resolveSignalParamClient(params, sigKey, baseType, 'ema_slope_min_pct', 0.05)) || 0.05;
+    const slope = hasVal ? val : 0;
+    const dirLabel = slope > 0 ? 'RISING' : slope < 0 ? 'FALLING' : 'FLAT';
+    return {
+      type,
+      label: 'EMA Slope',
+      valueText: hasVal ? `${slope >= 0 ? '+' : ''}${slope.toFixed(3)}%` : '---',
+      targetText: `|≥${minSlope.toFixed(2)}%|`,
+      badge: fired ? `${dirLabel} OK` : dirLabel,
+      pct: Math.max(0, Math.min(100, Math.round((Math.abs(slope) / Math.max(0.25, minSlope * 2.5)) * 100))),
+      thrPct: Math.max(5, Math.min(95, Math.round((minSlope / Math.max(0.25, minSlope * 2.5)) * 100))),
+      detailText: `Period ${signalDetail?.period || resolveSignalParamClient(params, sigKey, baseType, 'ema_slope_period', 50)}`,
+      fired,
+      rejected,
+    };
+  }
+
+  // vwap_filter
+  const mode = String(signalDetail?.mode || resolveSignalParamClient(params, sigKey, baseType, 'vwap_mode', 'trend_side'));
+  const anchor = String(signalDetail?.anchor || resolveSignalParamClient(params, sigKey, baseType, 'vwap_anchor', 'utc_day'));
+  const maxDist = Number(signalDetail?.max_dist_pct ?? resolveSignalParamClient(params, sigKey, baseType, 'vwap_max_dist_pct', 1.5));
+  const distPct = Number(signalDetail?.dist_pct ?? val);
+  const hasDist = Number.isFinite(distPct);
+  const absDist = hasDist ? Math.abs(distPct) : 0;
+  const modeLabel = mode === 'band_pullback' ? 'Pullback Band' : mode === 'reclaim' ? 'Reclaim' : 'Trend Side';
+  const anchorLabel = anchor === 'rolling' ? 'Rolling' : 'UTC Day';
+  const overMax = Number.isFinite(maxDist) && maxDist > 0 && hasDist && absDist > maxDist;
+  const scaleCap = Number.isFinite(maxDist) && maxDist > 0 ? Math.max(maxDist * 1.4, 0.5) : 2.0;
+
+  return {
+    type,
+    label: `VWAP · ${modeLabel}`,
+    valueText: hasDist ? `${distPct >= 0 ? '+' : ''}${distPct.toFixed(2)}%` : '---',
+    targetText: Number.isFinite(maxDist) && maxDist > 0 ? `≤${maxDist.toFixed(2)}%` : 'Aligned',
+    badge: overMax ? 'EXTENDED' : fired ? 'ALIGNED' : 'OFFSIDE',
+    pct: Math.max(0, Math.min(100, Math.round((absDist / scaleCap) * 100))),
+    thrPct: Number.isFinite(maxDist) && maxDist > 0 ? Math.max(10, Math.min(92, Math.round((maxDist / scaleCap) * 100))) : null,
+    inverted: Number.isFinite(maxDist) && maxDist > 0,
+    detailText: anchorLabel,
+    fired,
+    rejected: rejected || overMax,
   };
 }
 
@@ -2377,6 +2583,16 @@ export function buildCandidateConditionsModel({
         isLong,
         isExit: true,
       });
+      const momentumPullbackMeta = buildMomentumPullbackModel({
+        sigKey,
+        signalDetail: s,
+        strategyConfig: tradeCfg,
+      });
+      const regimeMeta = buildRegimeIndicatorModel({
+        sigKey,
+        signalDetail: s,
+        strategyConfig: tradeCfg,
+      });
       const triggerCandle = buildTriggerCandleModel({
         sigKey,
         signalDetail: s,
@@ -2414,6 +2630,8 @@ export function buildCandidateConditionsModel({
         supertrendMeta,
         erMeta,
         noiseBandMeta,
+        momentumPullbackMeta,
+        regimeMeta,
         triggerCandle,
         exitAction,
         remainingDelaySec,
@@ -2711,6 +2929,16 @@ export function buildCandidateConditionsModel({
       isLong,
       isExit: false,
     });
+    const momentumPullbackMeta = buildMomentumPullbackModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+    });
+    const regimeMeta = buildRegimeIndicatorModel({
+      sigKey,
+      signalDetail: s,
+      strategyConfig,
+    });
 
     const isWarming = Boolean(s.insufficientData);
     const isLateImpulse = Boolean(
@@ -2719,7 +2947,7 @@ export function buildCandidateConditionsModel({
       Number.isFinite(macdFilter.maxEntryCandle) &&
       macdFilter.barCount > macdFilter.maxEntryCandle
     );
-    const isRejected = Boolean(s.rejected || s.status === 'blocked' || ladder?.isOverCap || engulfingPattern?.overCap || noiseBandMeta?.overCap || isLateImpulse);
+    const isRejected = Boolean(s.rejected || s.status === 'blocked' || ladder?.isOverCap || engulfingPattern?.overCap || noiseBandMeta?.overCap || momentumPullbackMeta?.overExtended || isLateImpulse);
     const isPassed = Boolean(
       !isRejected && (
         s.fired ||
@@ -2912,6 +3140,8 @@ export function buildCandidateConditionsModel({
       supertrendMeta,
       erMeta,
       noiseBandMeta,
+      momentumPullbackMeta,
+      regimeMeta,
       label: asText(s.label, formatSignalLabel(sigKey)),
       timeframe: tf,
       paramsText,
@@ -3229,6 +3459,7 @@ export function buildCandidateConditionsModel({
     gateReason: isPaused ? 'Strategy is paused' : (isGateBlocked ? (gateReason || normalizedGate) : ''),
     conditions: entryConditions,
     antiWhipsaw,
+    weightedScore: opp?.weighted_score || opp?.candidate_rank?.weighted_score || null,
     actionSummary: `ENTER ${dir === '---' ? 'POS' : dir} · ${slPct} · ${rrTarget}`,
   };
 }

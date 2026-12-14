@@ -26,6 +26,7 @@ import {
   computeBlendedPairCorrelation,
   MTF_INTERVALS,
 } from './mtf-correlation.util';
+import { computeWeightedSignalScore } from './regime-pullback.util';
 
 @Injectable()
 export class ExecutionService {
@@ -564,6 +565,7 @@ export class ExecutionService {
         const closedTrades = this.sessionState.closedTrades;
         let hasClosedForSymbol = false;
 
+        const slOnlyCooldown = Boolean((resolvedConfig as any).anti_whipsaw_sl_only);
         const symbolClosedTrades: Trade[] = [];
         for (let i = 0; i < closedTrades.length; i++) {
           const t = closedTrades[i];
@@ -571,10 +573,14 @@ export class ExecutionService {
             const status = (t as any).status as string;
             const isFailedOrCancelled = status === 'ENTRY_FAILED' || status === 'CANCELLED' || status === 'REJECTED' || Boolean((t as any).is_reconciliation);
             const isDifferentStrategy = Boolean((resolvedConfig.anti_whipsaw_per_strategy !== false) && t.strategy_label && t.strategy_label !== currentStrategyLabel);
-            if (!isFailedOrCancelled && !isDifferentStrategy) {
-              hasClosedForSymbol = true;
-              symbolClosedTrades.push(t);
+            if (isFailedOrCancelled || isDifferentStrategy) continue;
+            if (slOnlyCooldown) {
+              const exitR = String((t as any).exit_reason || '').toUpperCase();
+              const isSlExit = exitR.includes('SL') || exitR.includes('STOP') || (Number((t as any).pnl ?? 0) < 0 && !exitR.includes('TP') && !exitR.includes('TAKE_PROFIT'));
+              if (!isSlExit) continue;
             }
+            hasClosedForSymbol = true;
+            symbolClosedTrades.push(t);
           }
         }
 
@@ -834,6 +840,36 @@ export class ExecutionService {
         // required for structural Stop Loss calculations and full telemetry.
         signalResult = this.signalEngine.checkEntry(opp.symbol, resolvedConfig, entryScanInterval, opp.direction.toUpperCase() as 'LONG' | 'SHORT', 'entry', false);
 
+        // Optional Phase 3 Weighted 100-Point Signal Score Entry Gate (RAM-only O(1))
+        if ((resolvedConfig as any).signal_scoring_enabled) {
+          const cachedTicker = typeof (this.tickerCache as any)?.getTicker === 'function'
+            ? this.tickerCache.getTicker(opp.symbol)
+            : null;
+          const ws = computeWeightedSignalScore({
+            details: signalResult.details || {},
+            direction: opp.direction.toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG',
+            pctMove: Number(opp.momentum ?? 0),
+            scanPctThreshold: Number(resolvedConfig.scan_pct_threshold ?? 2.0),
+            volume24h: Number(opp.volume_24h ?? cachedTicker?.volume_24h ?? 0),
+            minVolumeUsdt: Number(resolvedConfig.scan_min_volume_usdt ?? 20_000_000),
+            spreadPct: Number.isFinite(Number(cachedTicker?.spread_pct)) ? Number(cachedTicker?.spread_pct) : undefined,
+            maxSpreadPct: Number((resolvedConfig as any).scan_max_spread_pct ?? 0.05),
+            entryReadinessPct: 100,
+            mtfSyncScore: Number((opp as any).mtf_sync?.syncScore ?? 0),
+            minScore: Number((resolvedConfig as any).signal_min_entry_score ?? 75),
+            weights: (resolvedConfig as any).signal_score_weights,
+          });
+          if (!ws.passed) {
+            this.emitEntrySkipLog(
+              opp.symbol,
+              currentStrategyLabel,
+              'weighted_score',
+              `Weighted signal score ${ws.total}/100 below minimum ${ws.minScore}/100`,
+            );
+            continue;
+          }
+        }
+
         const price = this.tickerCache.getPrice(opp.symbol);
         if (!price) continue;
 
@@ -876,18 +912,23 @@ export class ExecutionService {
           }
         }
 
-        // Extract structural pattern details if available (engulfing, macd_pbc, etc.)
+        // Extract structural pattern details if available (engulfing, macd_pbc, momentum_pullback, etc.)
         const engulfingDetail = signalResult.details?.engulfing;
         const macdPbcKey = Object.keys(signalResult.details || {}).find(k => k === 'macd_pbc' || k.startsWith('macd_pbc_'));
         const macdPbcDetail = macdPbcKey ? signalResult.details?.[macdPbcKey] : undefined;
-        const patternLow = engulfingDetail?.pattern_low ?? macdPbcDetail?.pattern_low;
-        const patternHigh = engulfingDetail?.pattern_high ?? macdPbcDetail?.pattern_high;
+        const mpKey = Object.keys(signalResult.details || {}).find(k => k === 'momentum_pullback' || k.startsWith('momentum_pullback_'));
+        const mpDetail = mpKey ? signalResult.details?.[mpKey] : undefined;
+        const patternLow = mpDetail?.pattern_low ?? engulfingDetail?.pattern_low ?? macdPbcDetail?.pattern_low;
+        const patternHigh = mpDetail?.pattern_high ?? engulfingDetail?.pattern_high ?? macdPbcDetail?.pattern_high;
         const bodyLow = engulfingDetail?.body_low ?? macdPbcDetail?.body_low;
         const bodyHigh = engulfingDetail?.body_high ?? macdPbcDetail?.body_high;
 
         const supertrendDetail = signalResult.details?.supertrend || signalResult.details?.['exit_supertrend'];
         const supertrendSlPrice = supertrendDetail?.slPrice;
         const macdPbcSlPrice = macdPbcDetail?.slPrice;
+        const atrCandles = resolvedConfig.sl_type === 'atr_swing'
+          ? this.klineStore.getRawCandles(opp.symbol, slTimeframe)
+          : undefined;
 
         const slResult = this.riskEngine.computeSl(
           price,
@@ -901,7 +942,8 @@ export class ExecutionService {
           bodyLow,
           bodyHigh,
           supertrendSlPrice,
-          macdPbcSlPrice
+          macdPbcSlPrice,
+          atrCandles
         );
 
         if (slResult.rejected) {

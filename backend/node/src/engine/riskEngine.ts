@@ -7,6 +7,7 @@ import { v4 as uuid } from 'uuid';
 import { roundEight } from '../lib/math';
 import { ConfigValidationException } from '../lib/exceptions';
 import { evaluateAdaptiveRiskFromHistory, RiskScalingMode, RegimeState } from './adaptive-risk.util';
+import { computeAtrSwingStop } from './regime-pullback.util';
 
 @Injectable()
 export class RiskEngineService {
@@ -533,7 +534,8 @@ export class RiskEngineService {
     bodyLow?: number,
     bodyHigh?: number,
     supertrendSlPrice?: number,
-    macdPbcSlPrice?: number
+    macdPbcSlPrice?: number,
+    atrCandles?: any[]
   ): { slPrice: number; rejected: boolean; reason?: string; fallbackUsed?: boolean; fallbackReason?: string } {
     if (config.sl_type === 'trailing') {
       const fallbackReason = `[SL Strategy Fallback] ${symbol || 'Trade'}: Trailing SL type selected, defaulting to Pct SL (${config.sl_distance_pct ?? 0.8}%).`;
@@ -763,6 +765,42 @@ export class RiskEngineService {
       this.logger.debug(`[RiskEngine] ${symbol || 'Trade'} Engulfing SL: ${Number(slPrice || 0).toFixed(5)} (dist: ${((finalDistance/entryPrice)*100).toFixed(2)}%)`);
 
       return { slPrice, rejected, reason };
+    }
+
+    if (config.sl_type === 'atr_swing') {
+      const candles = Array.isArray(atrCandles) ? atrCandles : [];
+      const atrPeriod = Math.max(2, Number(config.sl_atr_period ?? 14) || 14);
+      const bufferAtr = Math.max(0, Number(config.sl_atr_buffer_mult ?? 0.2));
+      const minAtr = Math.max(0.1, Number(config.sl_min_atr ?? 1.2));
+      const maxAtr = Math.max(minAtr, Number(config.sl_max_atr ?? 2.5));
+      const swingLookback = Math.max(2, Number(config.sl_lookback_period ?? 8) || 8);
+      const action = config.sl_out_of_bounds_action === 'reject' ? 'reject' : 'clamp';
+
+      const atrStop = computeAtrSwingStop(entryPrice, direction, candles, {
+        atrPeriod,
+        swingLookback,
+        bufferAtr,
+        minAtr,
+        maxAtr,
+        outOfBoundsAction: action,
+        patternLow: patternLow ?? (minLow && minLow > 0 ? minLow : undefined),
+        patternHigh: patternHigh ?? (maxHigh && maxHigh > 0 ? maxHigh : undefined),
+        fallbackPct: config.sl_distance_pct ?? 0.8,
+      });
+
+      if (!atrStop.sufficientData) {
+        const fallbackReason = `[SL Strategy Fallback] ${symbol || 'Trade'}: ATR Swing SL data unavailable. Falling back to Pct SL (${config.sl_distance_pct ?? 0.8}%).`;
+        this.logger.warn(`[RiskEngine] ${fallbackReason}`);
+        if (this.eventEmitter) {
+          this.eventEmitter.emit(ENGINE_EVENTS.LOG_MESSAGE, { msg: fallbackReason, level: 'warn' });
+        }
+        return { slPrice: atrStop.slPrice, rejected: false, fallbackUsed: true, fallbackReason };
+      }
+
+      this.logger.debug(
+        `[RiskEngine] ${symbol || 'Trade'} ATR Swing SL: ${Number(atrStop.slPrice || 0).toFixed(5)} (${atrStop.finalDistAtr} ATR / ${atrStop.finalDistPct}%, ${atrStop.clampType})`
+      );
+      return { slPrice: atrStop.slPrice, rejected: atrStop.rejected, reason: atrStop.reason };
     }
 
     throw new ConfigValidationException(`Unknown sl_type: ${config.sl_type}`);

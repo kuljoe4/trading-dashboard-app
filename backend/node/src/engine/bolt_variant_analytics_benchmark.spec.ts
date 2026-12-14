@@ -35,6 +35,9 @@ function calculateVariantStatsUnoptimized(
     const c = closedStats[l] || { pnl: 0, count: 0, hits: 0 };
     variantStats[l] = {
       totalPnl: roundEight(c.pnl + a.pnl),
+      realizedPnl: roundEight(c.pnl),
+      activePnl: roundEight(a.pnl),
+      activeEstPnl: roundTo(a.estPnlToRealize, 2),
       entryCount: c.count + a.count,
       hitCount: c.hits + a.hits,
       totalRiskPct: roundTo(balance > 0 ? (a.risk / balance) * 100 : 0, 2),
@@ -72,7 +75,7 @@ describe('VariantAnalyticsService Optimization & Benchmark', () => {
     { strategy_label: 'Unused Strategy D' },
   ];
 
-  it('produces identical result structure and values to original implementation', () => {
+  it('matches the reference output, including each P&L component', () => {
     const resUnoptimized = calculateVariantStatsUnoptimized(mockActiveTrades, 10000, mockClosedStats, mockConfigs);
     const resOptimized = service.calculateVariantStats(mockActiveTrades, 10000, mockClosedStats, mockConfigs);
 

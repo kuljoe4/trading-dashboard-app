@@ -120,6 +120,18 @@ describe('EngineBroadcasterService BOLT Optimizations', () => {
       expect(out.initial_risk_usdt).toBe(100);
     });
 
+    it.each([false, true])('preserves risk scaling metadata when minimal is %s', (minimal) => {
+      const metadata = {
+        risk_scaling_mode: 'regime_scaler',
+        risk_multiplier: 1.25,
+        risk_step: 0,
+        regime_state: 'neutral',
+      } as const;
+      const out = service.serializeTrade(buildTrade(metadata), config, 51000, minimal);
+
+      expect(out).toMatchObject(metadata);
+    });
+
     it('serializeTrade serializes a released (0) risk_usdt without falling back to initial', () => {
       // At breakeven, PositionTracker.refreshTradeRisk sets risk_usdt = 0.
       // The released state MUST be preserved (0), not overwritten by initial_risk_usdt.

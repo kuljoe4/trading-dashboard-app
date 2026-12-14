@@ -32,7 +32,7 @@ export interface AdaptiveClosedTradeLike {
   pnl?: number;
   rr?: number;
   risk_usdt?: number;
-  initial_risk_usdt?: number;
+  initial_risk_usdt?: number | null;
   martingale_threshold_reset?: boolean;
 }
 

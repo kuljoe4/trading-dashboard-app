@@ -1,4 +1,5 @@
-import { SessionConfig } from '../../models/SessionConfig';
+import type { SessionConfig } from '../../models/SessionConfig';
+import type { Trade } from '../../models/Trade';
 
 export interface TradeSerializationDto {
   id: string;
@@ -42,6 +43,10 @@ export interface TradeSerializationDto {
   martingale_multiplier?: number;
   martingale_step?: number;
   martingale_threshold_reset?: boolean;
+  risk_scaling_mode?: Trade['risk_scaling_mode'];
+  risk_multiplier?: Trade['risk_multiplier'];
+  risk_step?: Trade['risk_step'];
+  regime_state?: Trade['regime_state'];
   entry_daily_change_pct?: number;
   initial_risk_usdt?: number;
   risk_usdt?: number;

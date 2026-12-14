@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { sanitizeSessionConfig, createSessionAPI, normalizeUrl, formatApiErrorMessage } from './client.js'
+import api, {
+  sanitizeSessionConfig, createSessionAPI, normalizeUrl, formatApiErrorMessage,
+  initializeAuth, presetsAPI, sessionAPI,
+} from './client.js'
 
 describe('normalizeUrl', () => {
   it('passes through null/undefined', () => {
@@ -426,6 +429,66 @@ describe('presetsAPI', () => {
     assert.equal(normalizeUrl(rawUrl, 'https'), 'https://backend-production.up.railway.app')
     assert.equal(normalizeUrl('https://backend-production.up.railway.app/'), 'https://backend-production.up.railway.app')
     assert.equal(normalizeUrl('wss://backend-production.up.railway.app/session/ws'), 'wss://backend-production.up.railway.app/session/ws')
+  })
+})
+
+describe('Efficiency Ratio settings save and reload', () => {
+  const makeConfig = (updated) => ({
+    er_filter_enabled: !updated,
+    er_filter_period: updated ? 14 : 20,
+    er_filter_min_threshold: updated ? 0.6 : 0,
+    er_filter_directional: updated,
+    er_filter_mode: updated ? 'completed' : 'live',
+    er_ranking_boost_enabled: updated,
+    strategy_variants: [{
+      strategy_label: 'Variant A',
+      er_filter_enabled: updated,
+      er_filter_period: updated ? 12 : 8,
+      er_filter_min_threshold: updated ? 0 : 0.4,
+      er_filter_directional: !updated,
+      er_filter_mode: updated ? 'live' : 'completed',
+      er_ranking_boost_enabled: !updated,
+    }],
+  })
+
+  function mockConfigStorage(t, writeRoutes, readRoute) {
+    initializeAuth()
+    const originalAdapter = api.defaults.adapter
+    t.after(() => { api.defaults.adapter = originalAdapter })
+    let storedConfig
+
+    api.defaults.adapter = async (request) => {
+      const route = request.method + ' ' + request.url
+      if (writeRoutes.includes(route)) {
+        storedConfig = JSON.parse(request.data).config
+      } else {
+        assert.equal(route, readRoute)
+      }
+      return {
+        config: request,
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        data: JSON.stringify([{ config: storedConfig }]),
+      }
+    }
+  }
+
+  it('preserves settings on session start and update, including variants', async (t) => {
+    mockConfigStorage(t, ['post /session/start', 'patch /session/paper-session'], 'get /session/list')
+    await sessionAPI.start(makeConfig(false), true, 'paper-session')
+    assert.deepEqual((await sessionAPI.list()).data[0].config, makeConfig(false))
+
+    await sessionAPI.update('paper-session', makeConfig(true))
+    assert.deepEqual((await sessionAPI.list()).data[0].config, makeConfig(true))
+  })
+
+  it('preserves settings on preset creation and update, including variants', async (t) => {
+    mockConfigStorage(t, ['post /presets', 'patch /presets/ER%20test'], 'get /presets')
+    await presetsAPI.save('ER test', makeConfig(false))
+    assert.deepEqual((await presetsAPI.list()).data[0].config, makeConfig(false))
+
+    await presetsAPI.patch('ER test', makeConfig(true))
+    assert.deepEqual((await presetsAPI.list()).data[0].config, makeConfig(true))
   })
 })
 

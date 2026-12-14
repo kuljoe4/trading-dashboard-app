@@ -1,4 +1,4 @@
-import { SessionConfig } from '../models/SessionConfig';
+import type { SessionConfig } from '../models/SessionConfig';
 import type { BreakoutRank } from './breakout-ranking';
 
 export type SlCapRankStatus = 'within_cap' | 'clamped' | 'rejected' | 'fixed';

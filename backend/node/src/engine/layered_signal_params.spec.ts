@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { SignalEngineService } from './signalEngine';
 import { KlineStoreService } from './kline_store.service';
+import { SessionConfig } from '../models/SessionConfig';
 
 describe('Layered Signal Parameters Support', () => {
   let signalEngine: SignalEngineService;
@@ -22,6 +23,15 @@ describe('Layered Signal Parameters Support', () => {
 
     signalEngine = module.get<SignalEngineService>(SignalEngineService);
     klineStore = module.get<KlineStoreService>(KlineStoreService);
+  });
+
+  it('blocks a directionless VWAP signal without reading candles', () => {
+    const config = new SessionConfig();
+    expect(signalEngine.vwapFilterSignal('BTCUSDT', config, '5m')).toMatchObject({
+      fired: false, rejected: true, status: 'blocked', metric: 'vwap_filter',
+    });
+    expect(signalEngine.vwapFilterSignal('BTCUSDT', config, '5m', undefined, 'exit', undefined, true)).toBe(false);
+    expect(klineStore.getRawCandles).not.toHaveBeenCalled();
   });
 
   describe('resolveSignalParam', () => {

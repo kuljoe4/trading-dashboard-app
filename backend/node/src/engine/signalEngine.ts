@@ -5826,12 +5826,27 @@ export class SignalEngineService {
     symbol: string,
     config: SessionConfig,
     interval: string,
-    direction: 'LONG' | 'SHORT',
+    direction?: 'LONG' | 'SHORT',
     purpose: 'entry' | 'exit' = 'entry',
     candlesOverride?: Candle[],
     minimal = false,
     signalType: string = 'vwap_filter',
-  ): SignalResult | boolean {
+  ): SignalDetail | boolean {
+    if (!direction) {
+      if (minimal) return false;
+      return {
+        fired: false,
+        status: 'blocked',
+        rejected: true,
+        value: 0,
+        threshold: 0,
+        threshold_is_price: true,
+        unit: 'USDT',
+        metric: 'vwap_filter',
+        description: 'VWAP filter requires a direction',
+      };
+    }
+
     const params: any = config.signal_params || {};
     const anchor = String(this.resolveSignalParam(params, signalType, 'vwap_filter', 'vwap_anchor', 'utc_day')) === 'rolling'
       ? 'rolling'

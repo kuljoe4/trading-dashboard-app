@@ -16,10 +16,11 @@
     "declarationMap": true,
     "sourceMap": true,
     "moduleResolution": "node16",
+    "rewriteRelativeImportExtensions": true,
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true,
     "ignoreDeprecations": "5.0",
-    "noEmitOnError": false
+    "noEmitOnError": true
   },
   "exclude": ["node_modules", "dist", "src/tests", "**/*.spec.ts", "**/*.test.ts", "src/**/*.spec.ts", "src/**/*.test.ts"]
 }

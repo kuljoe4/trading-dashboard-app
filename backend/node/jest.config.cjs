@@ -9,6 +9,7 @@ module.exports = {
   testMatch: ['<rootDir>/src/**/*.spec.ts'],
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],
   moduleNameMapper: {
+    '^(\\./regime-pullback\\.util)\\.js$': '$1',
     '^typeorm$': require.resolve('typeorm', { paths: [__dirname, path.resolve(__dirname, '../..')] }),
   },
   transform: {
@@ -21,6 +22,7 @@ module.exports = {
         tsconfig: {
           target: 'ES2020',
           module: 'commonjs',
+          rewriteRelativeImportExtensions: true,
           lib: ['ES2020'],
           strict: true,
           strictPropertyInitialization: false,

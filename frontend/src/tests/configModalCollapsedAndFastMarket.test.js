@@ -25,6 +25,19 @@ test('Config Modal Default Collapsed State & Fast Market Indications Verificatio
     configModalCode.includes("const [recentExpanded, setRecentExpanded] = useState(false);"),
     'ConfigModal must initialize recentExpanded to false by default'
   );
+  assert.ok(
+    configModalCode.includes("const [libraryExpanded, setLibraryExpanded] = useState(false);"),
+    'ConfigModal must initialize libraryExpanded to false by default'
+  );
+  assert.ok(
+    configModalCode.includes("data-testid={`preset-group-toggle-${group.id}`}") &&
+    configModalCode.includes("onClick={handleToggleGroup}") &&
+    configModalCode.includes("aria-expanded={isGroupOpen}") &&
+    configModalCode.includes("expanded: recentExpanded") &&
+    configModalCode.includes("expanded: libraryExpanded") &&
+    configModalCode.includes("<SmoothCollapse isOpen={isGroupOpen} id={`preset-group-panel-${group.id}`}"),
+    'ConfigModal preset group sections must wire clickable toggle headers and SmoothCollapse using recentExpanded and libraryExpanded'
+  );
 
   // Verify DashboardView fast market expansion banner
   assert.ok(

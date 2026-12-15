@@ -667,6 +667,7 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
         { value: 'range', label: 'Full Range (H/L)' },
         { value: 'body', label: 'Body (O/C)' },
       ], {}, '2nd Candle Engulf');
+      addParam('macd_impulse_first_candle_engulf_opposite', 'boolean', false, null, {}, 'Allow 1st Candle if Engulfs Opposite');
       if (isEntry || (!isEntry && !isExit)) {
         addParam('macd_impulse_max_pullbacks', 'number', 0, null, { min: 0, max: 20, step: 1 }, 'Max Pullbacks After EMA Dual');
         addParam('macd_impulse_pullback_mode', 'text', 'zero_trough', PULLBACK_MODE_OPTS, {}, 'Pullback Count Mode');
@@ -899,6 +900,7 @@ const TOOLTIPS = {
   macd_strict_expansion: "When enabled, consecutive MACD histogram bars must strictly increase (bullish) or decrease (bearish) in magnitude.",
   macd_impulse_max_entry_candle: "Limits MACD Impulse entry to the first histogram color-change candle, or allows the first and second candles. Later same-color bars are rejected as late entries.",
   macd_impulse_second_candle_engulf: "Waits for the 2nd MACD color-change candle to engulf candle #1 before entering — candle #1 does not need to be in the opposite direction. Choose Body (O/C), Full Range (H/L), or Close beyond 1st candle's High/Low.",
+  macd_impulse_first_candle_engulf_opposite: "When 2nd Candle Engulf is enabled, allows candle #1 to enter immediately if it engulfs the preceding opposite-direction candle (bearish for LONG, bullish for SHORT) using the selected engulf mode; otherwise waits for candle #2 to engulf candle #1.",
   macd_impulse_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after the latest aligned EMA Dual crossover before entry (0 = disabled, 1 = 1st pullback only, 2 = up to 2nd). Anchors automatically to your enabled EMA Dual timeframe.",
   macd_impulse_pullback_mode: "Zero-Line Troughs counts each separate opposite-color histogram wave (Red for LONG, Green for SHORT). Histogram Slope Pullbacks counts each histogram contraction wave even without crossing zero.",
   macd_pbc_trend_ema: "The EMA period used as the trend filter. Price must be above this for long entries, and below for short entries.",
@@ -4634,8 +4636,13 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   const [compareModalState, setCompareModalState] = useState({ open: false, leftId: '__active__', rightId: '', activeSnapshot: null });
   const [presetSearch, setPresetSearch] = useState('');
   const [presetSearchOpen, setPresetSearchOpen] = useState(false);
+  const [activeGroupExpanded, setActiveGroupExpanded] = useState(true);
   const [libraryExpanded, setLibraryExpanded] = useState(false);
   const [recentExpanded, setRecentExpanded] = useState(false);
+  const [searchGroupOverrides, setSearchGroupOverrides] = useState({});
+  useEffect(() => {
+    setSearchGroupOverrides({});
+  }, [presetSearch]);
   const [selectedPresetNames, setSelectedPresetNames] = useState(new Set());
   const [presetTabFilter, setPresetTabFilter] = usePersistedFilter('presets_mode_filter', 'all', ['all', 'live', 'testnet', 'paper', 'variants']); // 'all' | 'live' | 'testnet' | 'paper' | 'variants'
   const [presetUsageFilter, setPresetUsageFilter] = usePersistedFilter('presets_usage_filter', 'all', ['all', 'active', 'recent', 'other']); // 'all' | 'active' | 'recent' | 'other'
@@ -10854,6 +10861,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                       subtitle: 'Loaded base, active variants & running sessions',
                       list: presetPartition.groups.active,
                       accentClass: 'text-green',
+                      expanded: activeGroupExpanded,
+                      onToggle: () => setActiveGroupExpanded((prev) => !prev),
                     },
                     {
                       id: 'recent',
@@ -10861,6 +10870,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                       subtitle: 'Recent sessions & loaded configs',
                       list: presetPartition.groups.recent,
                       accentClass: 'text-amber',
+                      expanded: recentExpanded,
+                      onToggle: () => setRecentExpanded((prev) => !prev),
                     },
                     {
                       id: 'other',
@@ -10868,6 +10879,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                       subtitle: 'Saved library',
                       list: presetPartition.groups.other,
                       accentClass: 'text-dim',
+                      expanded: libraryExpanded,
+                      onToggle: () => setLibraryExpanded((prev) => !prev),
                     },
                   ].filter(g => g.list.length > 0);
 
@@ -10880,21 +10893,57 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     );
                   }
 
-                  return groupSections.map((group) => (
-                    <div key={group.id} data-preset-group={group.id} className="flex flex-col gap-1.5">
-                      <div className="pb-1 border-b border-border/35 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold">
-                          <span className={group.accentClass}>{group.title}</span>
-                          <span aria-hidden="true" className="text-dim/45">·</span>
-                          <span className="font-mono tabular-nums text-dim">{group.list.length}</span>
-                        </div>
-                        <span className="hidden sm:inline text-[11px] text-dim/80">{group.subtitle}</span>
+                  const isSearchingPresets = presetSearch.trim().length > 0;
+
+                  return groupSections.map((group) => {
+                    const isGroupOpen = isSearchingPresets
+                      ? (searchGroupOverrides[group.id] !== undefined ? searchGroupOverrides[group.id] : true)
+                      : group.expanded;
+                    const handleToggleGroup = () => {
+                      if (isSearchingPresets) {
+                        setSearchGroupOverrides((prev) => ({ ...prev, [group.id]: !isGroupOpen }));
+                      } else {
+                        group.onToggle();
+                      }
+                    };
+                    return (
+                      <div key={group.id} data-preset-group={group.id} className="flex flex-col gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleToggleGroup}
+                          aria-expanded={isGroupOpen}
+                          aria-controls={`preset-group-panel-${group.id}`}
+                          data-testid={`preset-group-toggle-${group.id}`}
+                          className="w-full py-1.5 px-2 rounded-lg border-b border-border/35 flex items-center justify-between gap-2 text-left hover:bg-surface/45 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-semibold min-w-0">
+                            <ChevronDown
+                              size={13}
+                              aria-hidden="true"
+                              className={cn(
+                                "shrink-0 text-dim transition-transform duration-200 group-hover:text-text",
+                                isGroupOpen ? "rotate-0" : "-rotate-90"
+                              )}
+                            />
+                            <span className={group.accentClass}>{group.title}</span>
+                            <span aria-hidden="true" className="text-dim/45">·</span>
+                            <span className="font-mono tabular-nums text-dim">{group.list.length}</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="hidden sm:inline text-[11px] text-dim/80">{group.subtitle}</span>
+                            <span className="text-[10px] font-mono text-dim/75 group-hover:text-text transition-colors">
+                              {isGroupOpen ? 'Hide' : 'Show'}
+                            </span>
+                          </div>
+                        </button>
+                        <SmoothCollapse isOpen={isGroupOpen} id={`preset-group-panel-${group.id}`} duration={0.2}>
+                          <div className="pt-0.5 grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-2.5">
+                            {group.list.map(renderPresetRow)}
+                          </div>
+                        </SmoothCollapse>
                       </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-2.5">
-                        {group.list.map(renderPresetRow)}
-                      </div>
-                    </div>
-                  ));
+                    );
+                  });
                 })()}
               </div>
 

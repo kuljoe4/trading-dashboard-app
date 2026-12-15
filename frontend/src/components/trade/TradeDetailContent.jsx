@@ -448,6 +448,17 @@ const getSignalInfo = (key, config) => {
             { value: 'body', label: 'Body (O/C)' },
           ],
         });
+        if (secondEngulf !== 'off') {
+          const allowFirstOpp = resolve('macd_impulse_first_candle_engulf_opposite', false);
+          const allowFirstOppBool = allowFirstOpp === true || allowFirstOpp === 'true';
+          params.push({
+            label: 'Allow 1st Opp Engulf',
+            value: allowFirstOppBool ? 'Yes' : 'No',
+            rawValue: allowFirstOppBool,
+            key: 'macd_impulse_first_candle_engulf_opposite',
+            type: 'boolean',
+          });
+        }
       }
       if (base !== 'macd_fade') {
         const maxPb = Number(resolve(`${base}_max_pullbacks`, resolve('macd_max_pullbacks_after_ema_dual', 0))) || 0;

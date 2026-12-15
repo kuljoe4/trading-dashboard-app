@@ -399,6 +399,98 @@ describe('MACD and Supertrend Signal Engine Tests', () => {
       const expired = service.checkEntry('ETHUSDT', config, '1m', 'SHORT');
       expect(expired.details?.macd_impulse).toMatchObject({ fired: false, rejected: true, value: 3 });
     });
+
+    it('allows candle #1 to fire immediately when macd_impulse_first_candle_engulf_opposite is enabled and it engulfs an opposite preceding candle', () => {
+      // LONG flip series
+      const longPrices = Array(80).fill(100);
+      for (let i = 40; i < 75; i++) longPrices[i] = 100 - (i - 40) * 1.2;
+      for (let i = 75; i < 80; i++) longPrices[i] = longPrices[74] + (i - 74) * 3.5;
+      const longCandles = generateCandles(longPrices);
+      const { histogram: longHist } = service.calculateMACD(longCandles, 12, 26, 9, 'BTCUSDT', '1m');
+      const firstLongIdx = longHist.findIndex((v, i) => i > 50 && longHist[i - 1] <= 0 && v > 0);
+      expect(firstLongIdx).toBeGreaterThan(50);
+
+      const sliceLong = longCandles.slice(0, firstLongIdx + 1).map((c) => ({ ...c }));
+      const c0 = sliceLong[sliceLong.length - 2];
+      const c1 = sliceLong[sliceLong.length - 1];
+      // Make c0 bearish (opposite for LONG) and c1 bullish engulfing c0 body & range
+      c0.open = c0.close + 1.0;
+      c0.high = c0.open + 0.3;
+      c0.low = c0.close - 0.3;
+      c1.open = c0.close - 0.4;
+      c1.low = c0.low - 0.4;
+      c1.high = Math.max(c1.close + 0.4, c0.high + 0.4);
+      klineStore.getRawCandles.mockReturnValue(sliceLong);
+
+      const cfgOff = new SessionConfig();
+      cfgOff.enabled_signals = ['macd_impulse'];
+      cfgOff.signal_params = {
+        macd_strict_expansion: false,
+        macd_impulse_second_candle_engulf: 'body',
+        macd_impulse_first_candle_engulf_opposite: false,
+      };
+      // Default off: bar #1 stays armed even when engulfing opposite c0
+      const resOff = service.checkEntry('BTCUSDT', cfgOff, '1m', 'LONG');
+      expect(resOff.details?.macd_impulse?.fired).toBe(false);
+      expect(resOff.details?.macd_impulse?.rejected).toBe(false);
+
+      // Option enabled: bar #1 fires immediately when engulfing opposite bearish c0
+      const cfgOn = new SessionConfig();
+      cfgOn.enabled_signals = ['macd_impulse'];
+      cfgOn.signal_params = {
+        macd_strict_expansion: false,
+        macd_impulse_second_candle_engulf: 'body',
+        macd_impulse_first_candle_engulf_opposite: true,
+      };
+      const resOppPass = service.checkEntry('BTCUSDT', cfgOn, '1m', 'LONG');
+      expect(resOppPass.details?.macd_impulse?.fired).toBe(true);
+      expect(resOppPass.details?.macd_impulse?.macd_filter?.first_candle_engulf_opposite).toBe(true);
+      expect(resOppPass.details?.macd_impulse?.macd_filter?.first_candle_engulf_passed).toBe(true);
+      expect(resOppPass.details?.macd_impulse?.macd_filter?.second_candle_engulf_passed).toBe(true);
+
+      // If c0 is bullish (same direction as LONG), bar #1 must NOT fast-track — stays armed for bar #2
+      c0.open = c0.close - 0.5;
+      klineStore.getRawCandles.mockReturnValue(sliceLong);
+      const resSameDirWait = service.checkEntry('BTCUSDT', cfgOn, '1m', 'LONG');
+      expect(resSameDirWait.details?.macd_impulse?.fired).toBe(false);
+      expect(resSameDirWait.details?.macd_impulse?.rejected).toBe(false);
+      expect(resSameDirWait.details?.macd_impulse?.macd_filter?.first_candle_engulf_passed).toBe(false);
+
+      // SHORT flip series: opposite bullish c0 engulfed by bearish bar #1 (close_range)
+      const shortPrices = Array(80).fill(100);
+      for (let i = 40; i < 75; i++) shortPrices[i] = 100 + (i - 40) * 1.2;
+      for (let i = 75; i < 80; i++) shortPrices[i] = shortPrices[74] - (i - 74) * 3.5;
+      const shortCandles = generateCandles(shortPrices);
+      const { histogram: shortHist } = service.calculateMACD(shortCandles, 12, 26, 9, 'ETHUSDT', '1m');
+      const firstShortIdx = shortHist.findIndex((v, i) => i > 50 && shortHist[i - 1] >= 0 && v < 0);
+      expect(firstShortIdx).toBeGreaterThan(50);
+
+      const sliceShort = shortCandles.slice(0, firstShortIdx + 1).map((c) => ({ ...c }));
+      const s0 = sliceShort[sliceShort.length - 2];
+      const s1 = sliceShort[sliceShort.length - 1];
+      s0.open = s0.close - 0.8; // bullish (opposite for SHORT)
+      s0.low = s0.open - 0.2;
+      s1.open = s0.close + 0.3;
+      klineStore.getRawCandles.mockReturnValue(sliceShort);
+
+      const cfgShortClose = new SessionConfig();
+      cfgShortClose.enabled_signals = ['macd_impulse'];
+      cfgShortClose.signal_params = {
+        macd_strict_expansion: false,
+        macd_impulse_second_candle_engulf: 'close_range',
+        macd_impulse_first_candle_engulf_opposite: true,
+      };
+      const resShortOppPass = service.checkEntry('ETHUSDT', cfgShortClose, '1m', 'SHORT');
+      expect(resShortOppPass.details?.macd_impulse?.fired).toBe(true);
+      expect(resShortOppPass.details?.macd_impulse?.macd_filter?.first_candle_engulf_passed).toBe(true);
+
+      // Same-direction bearish s0 should stay armed on bar #1
+      s0.open = s0.close + 0.8;
+      klineStore.getRawCandles.mockReturnValue(sliceShort);
+      const resShortSameWait = service.checkEntry('ETHUSDT', cfgShortClose, '1m', 'SHORT');
+      expect(resShortSameWait.details?.macd_impulse?.fired).toBe(false);
+      expect(resShortSameWait.details?.macd_impulse?.rejected).toBe(false);
+    });
   });
 
   describe('MACD Pullback-to-Continuation (PBC) Signal', () => {

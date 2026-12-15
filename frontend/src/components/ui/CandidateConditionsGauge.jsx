@@ -1387,9 +1387,17 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
           data-testid="macd-second-engulf-strip"
         >
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <span className="text-dim truncate">C1 Target · {secondEngulfModeLabel}</span>
+            <span className="text-dim truncate">
+              {secondEngulfRef.ref_source === 'c0_opposite' ? 'Prev Opp Target' : 'C1 Target'} · {secondEngulfModeLabel}
+            </span>
             <span className={cn('font-black tracking-wider shrink-0', macdFilter.secondCandleEngulfPassed ? 'text-green' : 'text-amber')}>
-              {macdFilter.secondCandleEngulfPassed ? 'ENGULFED' : barCount === 1 ? 'BAR #1 ARMED' : 'AWAIT ENGULF'}
+              {macdFilter.firstCandleEngulfPassed
+                ? '#1 ENGULFED OPP'
+                : macdFilter.secondCandleEngulfPassed
+                  ? 'ENGULFED'
+                  : barCount === 1
+                    ? (secondEngulfRef.ref_source === 'c0_opposite' ? 'BAR #1 · OPP' : 'BAR #1 ARMED')
+                    : 'AWAIT ENGULF'}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2 text-text/90 min-w-0">
@@ -1404,7 +1412,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
                 <strong>{fmtPrice(secondEngulfRef.target_low)}–{fmtPrice(secondEngulfRef.target_high)}</strong>
               </span>
             )}
-            {barCount === 2 && Number.isFinite(Number(secondEngulfRef.live_close)) && (
+            {(barCount === 2 || secondEngulfRef.ref_source === 'c0_opposite') && Number.isFinite(Number(secondEngulfRef.live_close)) && (
               <span className="text-dim shrink-0">
                 Live <strong className="text-text">{fmtPrice(secondEngulfRef.live_close)}</strong>
               </span>
@@ -2192,7 +2200,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
 
   const valueSignature = useMemo(
     () => `${model.markPrice}:${model.compositeDialPct}:` + model.conditions.map(
-      c => `${c.key}:${c.stateLabel}:${c.liveText}:${c.dialPct}:${c.rawDialPct ?? ''}:${c.ladder?.livePrice ?? ''}:${c.closeConfirm?.state ?? ''}:${c.closeConfirm?.liveValText ?? ''}:${c.macdFilter?.histogram ?? ''}:${c.macdFilter?.aligned ? 1 : 0}:${c.macdFilter?.secondCandleEngulfArmed ? 1 : 0}:${c.macdFilter?.secondCandleEngulfPassed ? 1 : 0}:${c.macdFilter?.pullbackCount ?? ''}:${c.macdFilter?.maxPullbacks ?? ''}:${c.engulfingPattern?.state ?? ''}:${c.engulfingPattern?.streakFound ?? ''}:${c.engulfingPattern?.expansionPct ?? ''}:${c.engulfingPattern?.overCap ? 1 : 0}:${c.knifeCatch?.wickPct ?? ''}:${c.supertrendMeta?.waitClose ? 1 : 0}`
+      c => `${c.key}:${c.stateLabel}:${c.liveText}:${c.dialPct}:${c.rawDialPct ?? ''}:${c.ladder?.livePrice ?? ''}:${c.closeConfirm?.state ?? ''}:${c.closeConfirm?.liveValText ?? ''}:${c.macdFilter?.histogram ?? ''}:${c.macdFilter?.aligned ? 1 : 0}:${c.macdFilter?.secondCandleEngulfArmed ? 1 : 0}:${c.macdFilter?.secondCandleEngulfPassed ? 1 : 0}:${c.macdFilter?.firstCandleEngulfPassed ? 1 : 0}:${c.macdFilter?.pullbackCount ?? ''}:${c.macdFilter?.maxPullbacks ?? ''}:${c.engulfingPattern?.state ?? ''}:${c.engulfingPattern?.streakFound ?? ''}:${c.engulfingPattern?.expansionPct ?? ''}:${c.engulfingPattern?.overCap ? 1 : 0}:${c.knifeCatch?.wickPct ?? ''}:${c.supertrendMeta?.waitClose ? 1 : 0}`
     ).join('|'),
     [model.markPrice, model.compositeDialPct, model.conditions]
   );

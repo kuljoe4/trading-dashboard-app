@@ -288,7 +288,7 @@ export function computeMACD(closes, fast = 12, slow = 26, signalPeriod = 9) {
  */
 export function computeMacdSecondEngulfZones(
   candles = [],
-  { fast = 12, slow = 26, signal = 9, mode = 'body' } = {}
+  { fast = 12, slow = 26, signal = 9, mode = 'body', allowFirstOpposite = false } = {}
 ) {
   const len = Array.isArray(candles) ? candles.length : 0;
   if (len < 10) return { zones: [], activeZone: null };
@@ -300,6 +300,31 @@ export function computeMacdSecondEngulfZones(
   const closes = new Array(len);
   for (let i = 0; i < len; i++) closes[i] = Number(candles[i].close);
   const { histogram } = computeMACD(closes, fast, slow, signal);
+
+  const checkEngulf = (prevC, currC, side) => {
+    const pO = Number(prevC.open);
+    const pC = Number(prevC.close);
+    const pH = Number(prevC.high);
+    const pL = Number(prevC.low);
+    const cO = Number(currC.open);
+    const cC = Number(currC.close);
+    const cH = Number(currC.high);
+    const cL = Number(currC.low);
+    const pBodyLow = Math.min(pO, pC);
+    const pBodyHigh = Math.max(pO, pC);
+    const cBodyLow = Math.min(cO, cC);
+    const cBodyHigh = Math.max(cO, cC);
+    if (side === 'LONG') {
+      if (normMode === 'body') return cC > cO && cBodyLow <= pBodyLow && cBodyHigh > pBodyHigh;
+      if (normMode === 'range') return cC > cO && cL < pL && cH > pH;
+      if (normMode === 'close_range') return cC > pH;
+    } else {
+      if (normMode === 'body') return cC < cO && cBodyHigh >= pBodyHigh && cBodyLow < pBodyLow;
+      if (normMode === 'range') return cC < cO && cH > pH && cL < pL;
+      if (normMode === 'close_range') return cC < pL;
+    }
+    return false;
+  };
 
   const zones = [];
   let activeZone = null;
@@ -321,6 +346,40 @@ export function computeMacdSecondEngulfZones(
     const c1Low = Number(c1.low);
     if (!Number.isFinite(c1Open) || !Number.isFinite(c1Close) || !Number.isFinite(c1High) || !Number.isFinite(c1Low)) {
       continue;
+    }
+
+    // Optional fast-track: Candle #1 engulfs opposite-direction preceding Candle #0
+    if (allowFirstOpposite && i >= 1) {
+      const c0 = candles[i - 1];
+      const c0Open = Number(c0.open);
+      const c0Close = Number(c0.close);
+      const c0High = Number(c0.high);
+      const c0Low = Number(c0.low);
+      const isOpp = side === 'LONG' ? c0Close < c0Open : c0Close > c0Open;
+      if (
+        isOpp &&
+        Number.isFinite(c0Open) &&
+        Number.isFinite(c0Close) &&
+        Number.isFinite(c0High) &&
+        Number.isFinite(c0Low) &&
+        checkEngulf(c0, c1, side)
+      ) {
+        const c0Upper = normMode === 'body' ? Math.max(c0Open, c0Close) : c0High;
+        const c0Lower = normMode === 'body' ? Math.min(c0Open, c0Close) : c0Low;
+        const z = {
+          c1Idx: i - 1,
+          c2Idx: i,
+          side,
+          mode: normMode,
+          upper: c0Upper,
+          lower: c0Lower,
+          targetPrice: side === 'LONG' ? c0Upper : c0Lower,
+          state: 'engulfed_bar1',
+        };
+        zones.push(z);
+        if (i === len - 1) activeZone = z;
+        continue;
+      }
     }
 
     const c1BodyLow = Math.min(c1Open, c1Close);
@@ -353,31 +412,7 @@ export function computeMacdSecondEngulfZones(
     if (!sameSideBar2) continue;
 
     const c2 = candles[c2Idx];
-    const c2Open = Number(c2.open);
-    const c2Close = Number(c2.close);
-    const c2High = Number(c2.high);
-    const c2Low = Number(c2.low);
-    const c2BodyLow = Math.min(c2Open, c2Close);
-    const c2BodyHigh = Math.max(c2Open, c2Close);
-
-    let passed = false;
-    if (side === 'LONG') {
-      if (normMode === 'body') {
-        passed = c2Close > c2Open && c2BodyLow <= c1BodyLow && c2BodyHigh > c1BodyHigh;
-      } else if (normMode === 'range') {
-        passed = c2Close > c2Open && c2Low < c1Low && c2High > c1High;
-      } else if (normMode === 'close_range') {
-        passed = c2Close > c1High;
-      }
-    } else {
-      if (normMode === 'body') {
-        passed = c2Close < c2Open && c2BodyHigh >= c1BodyHigh && c2BodyLow < c1BodyLow;
-      } else if (normMode === 'range') {
-        passed = c2Close < c2Open && c2High > c1High && c2Low < c1Low;
-      } else if (normMode === 'close_range') {
-        passed = c2Close < c1Low;
-      }
-    }
+    const passed = checkEngulf(c1, c2, side);
 
     const isLatestBar2 = c2Idx === len - 1;
     const state = passed ? 'engulfed' : isLatestBar2 ? 'awaiting_bar2' : 'missed';
@@ -827,16 +862,22 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
             p('macd_impulse_second_candle_engulf', cfg.macd_impulse_second_candle_engulf || 'off') || 'off'
           ).trim().toLowerCase();
           if (engulfMode === 'body' || engulfMode === 'range' || engulfMode === 'close_range') {
+            const allowFirstOppRaw = p(
+              'macd_impulse_first_candle_engulf_opposite',
+              cfg.macd_impulse_first_candle_engulf_opposite ?? false
+            );
+            const allowFirstOpposite = allowFirstOppRaw === true || allowFirstOppRaw === 'true';
             const modeShort =
               engulfMode === 'body' ? 'Body' : engulfMode === 'range' ? 'Range' : 'Close>H/L';
             addOverlay({
-              id: `macd-2nd-engulf-${engulfMode}`,
+              id: `macd-2nd-engulf-${engulfMode}${allowFirstOpposite ? '-1opp' : ''}`,
               type: 'macd_second_engulf',
               mode: engulfMode,
+              allowFirstOpposite,
               fast: macdFast,
               slow: macdSlow,
               signal: macdSig,
-              label: `MACD 2nd Engulf (${modeShort})`,
+              label: `MACD 2nd Engulf (${modeShort}${allowFirstOpposite ? ' +1st Opp' : ''})`,
               color: '#f59e0b',
             });
           }
@@ -975,6 +1016,7 @@ export function computeCandlestickIndicators(candles = [], strategyConfig = {}) 
           slow: spec.slow,
           signal: spec.signal,
           mode: spec.mode,
+          allowFirstOpposite: Boolean(spec.allowFirstOpposite),
         }),
       };
     }

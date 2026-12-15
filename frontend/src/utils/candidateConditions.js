@@ -1279,6 +1279,8 @@ export function buildMacdFilterModel({
       secondCandleEngulf: raw.second_candle_engulf && raw.second_candle_engulf !== 'off' ? String(raw.second_candle_engulf) : null,
       secondCandleEngulfPassed: Boolean(raw.second_candle_engulf_passed),
       secondCandleEngulfArmed: Boolean(raw.second_candle_engulf_armed),
+      firstCandleEngulfOpposite: Boolean(raw.first_candle_engulf_opposite),
+      firstCandleEngulfPassed: Boolean(raw.first_candle_engulf_passed),
       secondCandleEngulfRef: raw.second_candle_engulf_ref && typeof raw.second_candle_engulf_ref === 'object'
         ? raw.second_candle_engulf_ref
         : null,
@@ -1415,6 +1417,13 @@ export function buildMacdFilterModel({
       secondCandleEngulf: fallbackSecondEngulf !== 'off' ? fallbackSecondEngulf : null,
       secondCandleEngulfPassed: false,
       secondCandleEngulfArmed: false,
+      firstCandleEngulfOpposite: Boolean(
+        baseType === 'macd_impulse' &&
+        fallbackSecondEngulf !== 'off' &&
+        (resolveParam('macd_impulse_first_candle_engulf_opposite', false) === true ||
+          resolveParam('macd_impulse_first_candle_engulf_opposite', false) === 'true')
+      ),
+      firstCandleEngulfPassed: false,
       secondCandleEngulfRef: null,
       pullbackCount: null,
       maxPullbacks: fallbackMaxPullbacks > 0 ? fallbackMaxPullbacks : null,

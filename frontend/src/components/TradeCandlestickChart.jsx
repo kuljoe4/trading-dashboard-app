@@ -318,6 +318,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         mdm: rawMergedConfig.macd_div_mode,
         mdp: rawMergedConfig.macd_div_pivot_window,
         msce: rawMergedConfig.macd_impulse_second_candle_engulf,
+        mfceo: rawMergedConfig.macd_impulse_first_candle_engulf_opposite,
         erf: rawMergedConfig.er_filter_enabled,
         erp: rawMergedConfig.er_filter_period,
         ert: rawMergedConfig.er_filter_min_threshold,
@@ -1455,11 +1456,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             el.textContent = 'Watching';
           } else {
             const stateTag =
-              z.state === 'engulfed'
-                ? `${z.side === 'LONG' ? 'L' : 'S'} #2 ✓`
-                : z.state === 'armed_bar1'
-                  ? 'ARMED #1'
-                  : 'AWAIT #2';
+              z.state === 'engulfed_bar1'
+                ? `${z.side === 'LONG' ? 'L' : 'S'} #1 ✓ Opp`
+                : z.state === 'engulfed'
+                  ? `${z.side === 'LONG' ? 'L' : 'S'} #2 ✓`
+                  : z.state === 'armed_bar1'
+                    ? 'ARMED #1'
+                    : 'AWAIT #2';
             const levelText =
               z.mode === 'close_range'
                 ? `${z.side === 'SHORT' ? '<' : '>'}${formatPricePrecise(z.targetPrice)}`
@@ -2058,7 +2061,8 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
 
-            const tag1Text = '#1';
+            const isBar1OppEngulf = z.state === 'engulfed_bar1';
+            const tag1Text = isBar1OppEngulf ? 'Opp' : '#1';
             const tw1 = ctx.measureText(tag1Text).width + 6;
             ctx.fillStyle = 'rgba(17, 20, 24, 0.88)';
             ctx.strokeStyle = accentColor;
@@ -2069,13 +2073,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             ctx.fillStyle = accentColor;
             ctx.fillText(tag1Text, c1X, c1TagY + 0.5);
 
-            if (z.state === 'engulfed' && z.c2Idx !== null && candles[z.c2Idx]) {
+            if ((z.state === 'engulfed' || isBar1OppEngulf) && z.c2Idx !== null && candles[z.c2Idx]) {
               const c2Candle = candles[z.c2Idx];
               const c2X = xOf(z.c2Idx);
               const c2TagY = isLongZone
                 ? Math.max(padTop + 12, yOf(c2Candle.high) - 11)
                 : Math.min(padTop + priceH - 12, yOf(c2Candle.low) + 11);
-              const tag2Text = '#2 ✓';
+              const tag2Text = isBar1OppEngulf ? '#1 ✓' : '#2 ✓';
               const tw2 = ctx.measureText(tag2Text).width + 7;
               ctx.fillStyle = accentColor;
               drawRoundedRect(ctx, c2X - tw2 / 2, c2TagY - 7, tw2, 14, 3);

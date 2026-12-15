@@ -147,9 +147,11 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
       const strict = p('macd_strict_expansion', true);
       tokens.push(strict === true || strict === 'true' ? 'Strict' : 'Soft');
       const secondEngulf = String(p('macd_impulse_second_candle_engulf', 'off') || 'off').toLowerCase();
-      if (secondEngulf === 'body') tokens.push('2nd Engulf: Body');
-      else if (secondEngulf === 'range') tokens.push('2nd Engulf: Range');
-      else if (secondEngulf === 'close_range') tokens.push('2nd Engulf: Close>H/L');
+      const firstOppVal = p('macd_impulse_first_candle_engulf_opposite', false);
+      const firstOppSuffix = (firstOppVal === true || firstOppVal === 'true') ? ' (+1st Opp)' : '';
+      if (secondEngulf === 'body') tokens.push(`2nd Engulf: Body${firstOppSuffix}`);
+      else if (secondEngulf === 'range') tokens.push(`2nd Engulf: Range${firstOppSuffix}`);
+      else if (secondEngulf === 'close_range') tokens.push(`2nd Engulf: Close>H/L${firstOppSuffix}`);
     }
     if (baseType === 'macd_pbc') {
       const ema = p('macd_pbc_trend_ema', config.macd_pbc_trend_ema || 50);

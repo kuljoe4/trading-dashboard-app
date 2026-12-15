@@ -3207,11 +3207,23 @@ export class SignalEngineService {
         ) ?? 'off',
       ).trim().toLowerCase();
       const secondCandleEngulf: 'off' | 'body' | 'range' | 'close_range' =
-        secondCandleEngulfRaw === 'body' ||
-        secondCandleEngulfRaw === 'range' ||
-        secondCandleEngulfRaw === 'close_range'
-          ? secondCandleEngulfRaw
-          : 'off';
+        purpose === 'exit'
+          ? 'off'
+          : secondCandleEngulfRaw === 'body' ||
+              secondCandleEngulfRaw === 'range' ||
+              secondCandleEngulfRaw === 'close_range'
+            ? secondCandleEngulfRaw
+            : 'off';
+      const firstCandleEngulfOppVal = this.resolveSignalParam(
+        params,
+        signalType,
+        'macd_impulse',
+        'macd_impulse_first_candle_engulf_opposite',
+        config.macd_impulse_first_candle_engulf_opposite ?? false,
+      );
+      const allowFirstCandleEngulfOpposite =
+        secondCandleEngulf !== 'off' &&
+        (firstCandleEngulfOppVal === true || firstCandleEngulfOppVal === 'true');
       const maxEntryCandle = secondCandleEngulf !== 'off' ? Math.max(2, rawMaxEntryCandle) : rawMaxEntryCandle;
       const engulfModeLabel =
         secondCandleEngulf === 'body'
@@ -3286,7 +3298,11 @@ export class SignalEngineService {
       let strictExpansionPassed = !strictExpansion;
       let strictRefHist = prevHist;
       let secondEngulfPassed = secondCandleEngulf === 'off';
+      let firstCandleEngulfPassed = false;
       let secondEngulfRef: Record<string, any> | null = null;
+
+      const isOppositeCandle = (c: Candle, tradeSide: 'LONG' | 'SHORT'): boolean =>
+        tradeSide === 'LONG' ? c.close < c.open : c.close > c.open;
 
       const evaluateSecondCandleEngulf = (c1: Candle, c2: Candle, tradeSide: 'LONG' | 'SHORT'): boolean => {
         const c1BodyLow = Math.min(c1.open, c1.close);
@@ -3317,25 +3333,31 @@ export class SignalEngineService {
         return true;
       };
 
-      const buildSecondEngulfRef = (c1: Candle, c2: Candle | null, tradeSide: 'LONG' | 'SHORT') => {
-        const c1BodyLow = Math.min(c1.open, c1.close);
-        const c1BodyHigh = Math.max(c1.open, c1.close);
+      const buildSecondEngulfRef = (
+        refCandle: Candle,
+        liveCandle: Candle | null,
+        tradeSide: 'LONG' | 'SHORT',
+        refSource: 'c1' | 'c0_opposite' = 'c1',
+      ) => {
+        const refBodyLow = Math.min(refCandle.open, refCandle.close);
+        const refBodyHigh = Math.max(refCandle.open, refCandle.close);
         return {
           mode: secondCandleEngulf,
           side: tradeSide,
-          c1_time: (c1 as any).openTime ?? (c1 as any).time ?? null,
-          c1_open: c1.open,
-          c1_high: c1.high,
-          c1_low: c1.low,
-          c1_close: c1.close,
-          c1_body_low: c1BodyLow,
-          c1_body_high: c1BodyHigh,
-          target_high: secondCandleEngulf === 'body' ? c1BodyHigh : c1.high,
-          target_low: secondCandleEngulf === 'body' ? c1BodyLow : c1.low,
-          live_open: c2 ? c2.open : c1.open,
-          live_high: c2 ? c2.high : c1.high,
-          live_low: c2 ? c2.low : c1.low,
-          live_close: c2 ? c2.close : c1.close,
+          ref_source: refSource,
+          c1_time: (refCandle as any).openTime ?? (refCandle as any).time ?? null,
+          c1_open: refCandle.open,
+          c1_high: refCandle.high,
+          c1_low: refCandle.low,
+          c1_close: refCandle.close,
+          c1_body_low: refBodyLow,
+          c1_body_high: refBodyHigh,
+          target_high: secondCandleEngulf === 'body' ? refBodyHigh : refCandle.high,
+          target_low: secondCandleEngulf === 'body' ? refBodyLow : refCandle.low,
+          live_open: liveCandle ? liveCandle.open : refCandle.open,
+          live_high: liveCandle ? liveCandle.high : refCandle.high,
+          live_low: liveCandle ? liveCandle.low : refCandle.low,
+          live_close: liveCandle ? liveCandle.close : refCandle.close,
         };
       };
 
@@ -3371,6 +3393,8 @@ export class SignalEngineService {
                     second_candle_engulf: secondCandleEngulf,
                     second_candle_engulf_passed: false,
                     second_candle_engulf_armed: false,
+                    first_candle_engulf_opposite: allowFirstCandleEngulfOpposite,
+                    first_candle_engulf_passed: false,
                   }
                 : {}),
               aligned: false,
@@ -3431,16 +3455,33 @@ export class SignalEngineService {
 
           if (secondCandleEngulf !== 'off') {
             if (count === 1) {
+              const c0 = candles.length >= 2 ? candles[candles.length - 2] : null;
               const c1 = candles[candles.length - 1];
-              secondEngulfRef = c1 ? buildSecondEngulfRef(c1, null, 'LONG') : null;
-              secondEngulfPassed = false;
-              fired = false;
-              rejected = false;
-              description = `MACD Impulse Green #1 armed — waiting for candle #2 to engulf (${engulfModeLabel})`;
+              const canTryFirstOpposite = Boolean(
+                allowFirstCandleEngulfOpposite && c0 && c1 && isOppositeCandle(c0, 'LONG'),
+              );
+              if (canTryFirstOpposite && evaluateSecondCandleEngulf(c0!, c1, 'LONG')) {
+                firstCandleEngulfPassed = true;
+                secondEngulfPassed = true;
+                secondEngulfRef = buildSecondEngulfRef(c0!, c1, 'LONG', 'c0_opposite');
+                fired = true;
+                rejected = false;
+                description = `MACD Impulse Green #1 engulfed opposite prev candle (${engulfModeLabel})`;
+              } else {
+                secondEngulfRef = canTryFirstOpposite
+                  ? buildSecondEngulfRef(c0!, c1, 'LONG', 'c0_opposite')
+                  : (c1 ? buildSecondEngulfRef(c1, null, 'LONG', 'c1') : null);
+                secondEngulfPassed = false;
+                fired = false;
+                rejected = false;
+                description = canTryFirstOpposite
+                  ? `MACD Impulse Green #1 armed — waiting for candle #2 or #1 engulf of opposite prev candle (${engulfModeLabel})`
+                  : `MACD Impulse Green #1 armed — waiting for candle #2 to engulf (${engulfModeLabel})`;
+              }
             } else if (count === 2) {
               const c1 = candles[candles.length - 2];
               const c2 = candles[candles.length - 1];
-              secondEngulfRef = c1 ? buildSecondEngulfRef(c1, c2 || null, 'LONG') : null;
+              secondEngulfRef = c1 ? buildSecondEngulfRef(c1, c2 || null, 'LONG', 'c1') : null;
               secondEngulfPassed = Boolean(c1 && c2 && evaluateSecondCandleEngulf(c1, c2, 'LONG'));
               if (!secondEngulfPassed) {
                 fired = false;
@@ -3452,7 +3493,7 @@ export class SignalEngineService {
             }
           }
 
-          if (strictExpansion && !(secondCandleEngulf !== 'off' && count === 1)) {
+          if (strictExpansion && !(secondCandleEngulf !== 'off' && count === 1 && !firstCandleEngulfPassed)) {
             if (count === 1) {
               const prevRed = idx >= 0 ? histogram[idx] : 0;
               strictRefHist = prevRed;
@@ -3510,6 +3551,8 @@ export class SignalEngineService {
                     second_candle_engulf: secondCandleEngulf,
                     second_candle_engulf_passed: false,
                     second_candle_engulf_armed: false,
+                    first_candle_engulf_opposite: allowFirstCandleEngulfOpposite,
+                    first_candle_engulf_passed: false,
                   }
                 : {}),
               aligned: false,
@@ -3570,16 +3613,33 @@ export class SignalEngineService {
 
           if (secondCandleEngulf !== 'off') {
             if (count === 1) {
+              const c0 = candles.length >= 2 ? candles[candles.length - 2] : null;
               const c1 = candles[candles.length - 1];
-              secondEngulfRef = c1 ? buildSecondEngulfRef(c1, null, 'SHORT') : null;
-              secondEngulfPassed = false;
-              fired = false;
-              rejected = false;
-              description = `MACD Impulse Red #1 armed — waiting for candle #2 to engulf (${engulfModeLabel})`;
+              const canTryFirstOpposite = Boolean(
+                allowFirstCandleEngulfOpposite && c0 && c1 && isOppositeCandle(c0, 'SHORT'),
+              );
+              if (canTryFirstOpposite && evaluateSecondCandleEngulf(c0!, c1, 'SHORT')) {
+                firstCandleEngulfPassed = true;
+                secondEngulfPassed = true;
+                secondEngulfRef = buildSecondEngulfRef(c0!, c1, 'SHORT', 'c0_opposite');
+                fired = true;
+                rejected = false;
+                description = `MACD Impulse Red #1 engulfed opposite prev candle (${engulfModeLabel})`;
+              } else {
+                secondEngulfRef = canTryFirstOpposite
+                  ? buildSecondEngulfRef(c0!, c1, 'SHORT', 'c0_opposite')
+                  : (c1 ? buildSecondEngulfRef(c1, null, 'SHORT', 'c1') : null);
+                secondEngulfPassed = false;
+                fired = false;
+                rejected = false;
+                description = canTryFirstOpposite
+                  ? `MACD Impulse Red #1 armed — waiting for candle #2 or #1 engulf of opposite prev candle (${engulfModeLabel})`
+                  : `MACD Impulse Red #1 armed — waiting for candle #2 to engulf (${engulfModeLabel})`;
+              }
             } else if (count === 2) {
               const c1 = candles[candles.length - 2];
               const c2 = candles[candles.length - 1];
-              secondEngulfRef = c1 ? buildSecondEngulfRef(c1, c2 || null, 'SHORT') : null;
+              secondEngulfRef = c1 ? buildSecondEngulfRef(c1, c2 || null, 'SHORT', 'c1') : null;
               secondEngulfPassed = Boolean(c1 && c2 && evaluateSecondCandleEngulf(c1, c2, 'SHORT'));
               if (!secondEngulfPassed) {
                 fired = false;
@@ -3591,7 +3651,7 @@ export class SignalEngineService {
             }
           }
 
-          if (strictExpansion && !(secondCandleEngulf !== 'off' && count === 1)) {
+          if (strictExpansion && !(secondCandleEngulf !== 'off' && count === 1 && !firstCandleEngulfPassed)) {
             if (count === 1) {
               const prevGreen = idx >= 0 ? histogram[idx] : 0;
               strictRefHist = prevGreen;
@@ -3636,10 +3696,12 @@ export class SignalEngineService {
 
       const isAlignedColor = side === 'SHORT' ? currHist < 0 : currHist > 0;
       const windowPassed = count >= 1 && count <= maxEntryCandle;
+      const engulfConfirmed =
+        (count === 2 && secondEngulfPassed) || (count === 1 && firstCandleEngulfPassed);
       const secondEngulfArmed = Boolean(
         secondCandleEngulf !== 'off' &&
         !rejected &&
-        (count === 1 || (count === 2 && !secondEngulfPassed)),
+        ((count === 1 && !firstCandleEngulfPassed) || (count === 2 && !secondEngulfPassed)),
       );
 
       return {
@@ -3667,8 +3729,10 @@ export class SignalEngineService {
           ...(secondCandleEngulf !== 'off'
             ? {
                 second_candle_engulf: secondCandleEngulf,
-                second_candle_engulf_passed: count === 2 && secondEngulfPassed,
+                second_candle_engulf_passed: engulfConfirmed,
                 second_candle_engulf_armed: secondEngulfArmed,
+                first_candle_engulf_opposite: allowFirstCandleEngulfOpposite,
+                first_candle_engulf_passed: count === 1 && firstCandleEngulfPassed,
                 ...(secondEngulfRef ? { second_candle_engulf_ref: secondEngulfRef } : {}),
               }
             : {}),
@@ -3697,9 +3761,12 @@ export class SignalEngineService {
                     key: 'strict_expansion',
                     label: 'Strict Expansion',
                     passed: windowPassed && strictExpansionPassed,
-                    rejected: windowPassed && !strictExpansionPassed && !(secondCandleEngulf !== 'off' && count === 1),
+                    rejected:
+                      windowPassed &&
+                      !strictExpansionPassed &&
+                      !(secondCandleEngulf !== 'off' && count === 1 && !firstCandleEngulfPassed),
                     value:
-                      secondCandleEngulf !== 'off' && count === 1
+                      secondCandleEngulf !== 'off' && count === 1 && !firstCandleEngulfPassed
                         ? 'Checked on #2'
                         : `${roundTo(Math.abs(currHist), 5)} vs ${roundTo(Math.abs(strictRefHist), 5)}`,
                   },
@@ -3709,13 +3776,17 @@ export class SignalEngineService {
               ? [
                   {
                     key: 'second_candle_engulf',
-                    label: `2nd Engulf (${engulfModeLabel})`,
-                    passed: count === 2 && secondEngulfPassed,
+                    label: allowFirstCandleEngulfOpposite
+                      ? `Engulf #1 Opp / #2 (${engulfModeLabel})`
+                      : `2nd Engulf (${engulfModeLabel})`,
+                    passed: engulfConfirmed,
                     rejected: count > maxEntryCandle,
                     armed: secondEngulfArmed,
                     value:
                       count === 1
-                        ? 'Bar #1 armed'
+                        ? firstCandleEngulfPassed
+                          ? '#1 Engulfed Opp'
+                          : 'Bar #1 armed'
                         : count === 2
                           ? secondEngulfPassed
                             ? 'Engulfed'

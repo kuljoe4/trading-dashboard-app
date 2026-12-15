@@ -1,6 +1,6 @@
 import type { SessionConfig } from '../models/SessionConfig';
 import type { BreakoutRank } from './breakout-ranking';
-import { computeWeightedSignalScore, WeightedSignalScoreResult } from './regime-pullback.util';
+import { computeWeightedSignalScore, type WeightedSignalScoreResult } from './regime-pullback.util.ts';
 
 export type SlCapRankStatus = 'within_cap' | 'clamped' | 'rejected' | 'fixed';
 

@@ -454,7 +454,7 @@ export class BacktestService {
 
     const closedTrades: BacktestTradeDto[] = [];
     const activePositions = new Map<string, SimulatedPosition>();
-    const lastExitTsMap = new Map<string, number>();
+    const lastExitBySymbol = new Map<string, { time: number; reason: string }>();
     const equityCurve: EquityCurvePoint[] = [];
 
     // Switch state for backtesting (tracks active hit count)
@@ -698,7 +698,7 @@ export class BacktestService {
 
               const netPnl = grossPnl - realizedFee;
               balance += netPnl;
-              lastExitTsMap.set(symbol, currentTs);
+              lastExitBySymbol.set(symbol, { time: currentTs, reason: exitReason });
 
               const pnlPct = (netPnl / (pos.entry_price * pos.qty)) * 100;
               const slDist = Math.abs(pos.entry_price - pos.initial_sl);
@@ -799,13 +799,13 @@ export class BacktestService {
           ) {
             // Check per-symbol anti-whipsaw cooldown and min_trade_interval_min
             const candleDelayBars = Math.max(0, Number(symCfg.anti_whipsaw_candle_delay ?? 1));
-            const slOnlyCooldown = Boolean((symCfg as any).anti_whipsaw_sl_only);
-            const lastClosedForSym = trades.length > 0 ? trades.slice().reverse().find((t: any) => t.symbol === symbol) : null;
-            const lastWasSl = !slOnlyCooldown || !lastClosedForSym || String(lastClosedForSym.exit_reason || '').toUpperCase().includes('SL') || String(lastClosedForSym.exit_reason || '').toUpperCase().includes('STOP');
-            const antiWhipsawMs = lastWasSl ? candleDelayBars * intervalMs : 0;
+            const lastExit = lastExitBySymbol.get(symbol);
+            const lastExitWasStopLoss = lastExit?.reason === 'STOP_LOSS' || lastExit?.reason === 'STOP_LOSS_BREAKEVEN';
+            const antiWhipsawMs = !symCfg.anti_whipsaw_sl_only || lastExitWasStopLoss
+              ? candleDelayBars * intervalMs
+              : 0;
             const minTradeIntervalMs = Math.max(antiWhipsawMs, (symCfg.min_trade_interval_min || 0) * 60 * 1000);
-            const lastExit = lastExitTsMap.get(symbol) || 0;
-            if (currentTs >= lastExit + minTradeIntervalMs) {
+            if (!lastExit || currentTs >= lastExit.time + minTradeIntervalMs) {
               const entrySide = (symCfg.entry_side || 'both').toLowerCase();
 
               // Test LONG entry

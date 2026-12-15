@@ -94,6 +94,45 @@ describe('BacktestService', () => {
     expect(result.executionTimeMs).toBeGreaterThanOrEqual(0);
   });
 
+  it.each([
+    { slOnly: false, minMinutes: 0, afterProfit: 2, afterStop: 2 },
+    { slOnly: true, minMinutes: 0, afterProfit: 0, afterStop: 2 },
+    { slOnly: true, minMinutes: 15, afterProfit: 3, afterStop: 3 },
+  ])('applies per-symbol re-entry cooldowns ($slOnly, $minMinutes minutes)', async ({
+    slOnly, minMinutes, afterProfit, afterStop,
+  }) => {
+    const start = Date.UTC(2026, 0, 1);
+    const bar = 5 * 60 * 1000;
+    const symbols = ['BTCUSDT', 'ETHUSDT'];
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      const symbol = new URL(url).searchParams.get('symbol');
+      const candles = Array.from({ length: 14 }, (_, i) => [
+        start + i * bar, '100',
+        i === 6 && symbol === 'BTCUSDT' ? '103' : '100.1',
+        i === 6 && symbol === 'ETHUSDT' ? '97' : '99.9',
+        '100', '1000', start + (i + 1) * bar - 1,
+      ]);
+      return { ok: true, json: async () => candles };
+    });
+    const config = new SessionConfig();
+    Object.assign(config, {
+      symbols, scan_interval: '5m', entry_side: 'long', sl_type: 'pct',
+      sl_distance_pct: 1, tp_mode: 'fixed', tp_ratio: 2,
+      risk_pct_per_trade: 1, anti_whipsaw_candle_delay: 2,
+      anti_whipsaw_sl_only: slOnly, min_trade_interval_min: minMinutes,
+    });
+
+    const { trades } = await service.runBacktest({ config, symbols, days: 1, useGlobalScanner: false });
+    for (const [symbol, firstExit, reentryDelay] of [
+      ['BTCUSDT', 'TAKE_PROFIT', afterProfit],
+      ['ETHUSDT', 'STOP_LOSS', afterStop],
+    ] as const) {
+      const [first, second] = trades.filter((trade) => trade.symbol === symbol);
+      expect(first).toMatchObject({ entry_ts: start + 5 * bar, exit_ts: start + 6 * bar, exit_reason: firstExit });
+      expect(second?.entry_ts).toBe(start + (6 + reentryDelay) * bar);
+    }
+  });
+
   it('should filter out non-USDT symbols safely', async () => {
     const config = new SessionConfig();
     const result = await service.runBacktest({

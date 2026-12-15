@@ -427,6 +427,27 @@ const getSignalInfo = (key, config) => {
         params.push({ label: 'Strict', value: strict ? 'Yes' : 'No', rawValue: strict, key: 'macd_strict_expansion', type: 'boolean' });
         const maxEntryCandle = resolve('macd_impulse_max_entry_candle', 2);
         params.push({ label: 'Latest Entry Candle', value: maxEntryCandle, key: 'macd_impulse_max_entry_candle', type: 'number' });
+        const secondEngulf = String(resolve('macd_impulse_second_candle_engulf', 'off') || 'off').toLowerCase();
+        const secondEngulfLabel = secondEngulf === 'body'
+          ? 'Body (O/C)'
+          : secondEngulf === 'range'
+            ? 'Full Range (H/L)'
+            : secondEngulf === 'close_range'
+              ? 'Close > 1st H/L'
+              : 'Off';
+        params.push({
+          label: '2nd Candle Engulf',
+          value: secondEngulfLabel,
+          rawValue: secondEngulf,
+          key: 'macd_impulse_second_candle_engulf',
+          type: 'select',
+          options: [
+            { value: 'off', label: 'Off (Standard)' },
+            { value: 'close_range', label: 'Close > 1st H/L' },
+            { value: 'range', label: 'Full Range (H/L)' },
+            { value: 'body', label: 'Body (O/C)' },
+          ],
+        });
       }
       if (base !== 'macd_fade') {
         const maxPb = Number(resolve(`${base}_max_pullbacks`, resolve('macd_max_pullbacks_after_ema_dual', 0))) || 0;

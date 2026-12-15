@@ -331,5 +331,68 @@ test('calculateProximity unit tests', async (t) => {
     });
     assert.ok(proxNoScanner >= 85, `Watchlist-mode strategy should reflect true signal nearness (>= 85%), got ${proxNoScanner}%`);
   });
+
+  await t.test('returns 0% instead of 99% when enabled signals are missing or warming up with 0% scanner threshold', () => {
+    const oppWarming = {
+      symbol: 'OPGUSDT',
+      pct: 3.4,
+      dir: 'long',
+      price: 0.14642,
+      signalResult: {
+        allFired: false,
+        signals: {
+          macd_impulse: { fired: false, insufficientData: true },
+          ema_close: { fired: false, insufficientData: true },
+          macd_divergence: { fired: false, insufficientData: true },
+        },
+      },
+    };
+    const cfg = {
+      enabled_signals: ['macd_impulse', 'ema_close', 'macd_divergence'],
+      signal_logic: 'all',
+      scan_pct_threshold: 0,
+    };
+    assert.strictEqual(
+      calculateOpportunityProximity(oppWarming, cfg),
+      0,
+      'All warming signals must score 0%, never fallback to 99% from scanner velocity'
+    );
+
+    const oppNoSignalsMap = {
+      symbol: 'OPGUSDT',
+      pct: 3.4,
+      dir: 'long',
+      price: 0.14642,
+    };
+    assert.strictEqual(
+      calculateOpportunityProximity(oppNoSignalsMap, cfg),
+      0,
+      'Missing signal telemetry when signals are enabled must score 0%'
+    );
+
+    const oppPartialAll = {
+      symbol: 'OPGUSDT',
+      pct: 3.4,
+      dir: 'long',
+      price: 0.14642,
+      signalResult: {
+        allFired: false,
+        signals: {
+          macd_impulse: { fired: true, value: 1, threshold: 1 },
+          ema_close: { fired: false, insufficientData: true },
+        },
+      },
+    };
+    assert.strictEqual(
+      calculateOpportunityProximity(oppPartialAll, {
+        enabled_signals: ['macd_impulse', 'ema_close'],
+        signal_logic: 'all',
+        scan_pct_threshold: 0,
+      }),
+      0,
+      'ALL logic with one warming signal must bottleneck to 0%'
+    );
+  });
 });
+
 

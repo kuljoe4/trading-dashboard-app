@@ -1041,21 +1041,23 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
                     <p className="text-[8.5px] sm:text-[9px] text-dim font-bold uppercase tracking-wider sm:tracking-widest truncate opacity-80 leading-none">
                       {subTitle}
                     </p>
-                    <div className="hidden sm:flex items-center gap-1.5 shrink-0 opacity-40 scale-[0.85] origin-left whitespace-nowrap">
-                      <span className={cn("text-[9px] font-bold font-mono tracking-widest uppercase", !visualResuming && !displayWsIssue ? "text-green" : "text-accent")}>
-                        {displayWsIssue ? 'Reconnecting' : visualResuming ? 'Resuming Feed...' : 'Connected'}
-                      </span>
-                      {displayWsIssue && (
-                        <button
-                          onClick={() => window.location.reload()}
-                          className="text-[9px] font-bold font-mono tracking-widest uppercase text-amber hover:text-white underline transition-colors cursor-pointer"
-                          aria-label="Retry connection"
-                        >
-                          Retry
-                        </button>
-                      )}
-                      <PulseDot color={!visualResuming && !displayWsIssue ? "bg-green" : "bg-accent"} />
-                    </div>
+                    {(displayWsIssue || visualResuming) && (
+                      <div className="hidden sm:flex items-center gap-1.5 shrink-0 opacity-80 scale-[0.85] origin-left whitespace-nowrap">
+                        <span className="text-[9px] font-bold font-mono tracking-widest uppercase text-accent">
+                          {displayWsIssue ? 'Reconnecting' : 'Resuming Feed...'}
+                        </span>
+                        {displayWsIssue && (
+                          <button
+                            onClick={() => window.location.reload()}
+                            className="text-[9px] font-bold font-mono tracking-widest uppercase text-amber hover:text-white underline transition-colors cursor-pointer"
+                            aria-label="Retry connection"
+                          >
+                            Retry
+                          </button>
+                        )}
+                        <PulseDot color="bg-accent" />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

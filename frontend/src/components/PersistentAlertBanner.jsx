@@ -103,8 +103,9 @@ export const PersistentAlertBanner = () => {
     apiStatus,
     agreementRequired,
     tradfiAgreementRequired,
-    gateState,
+    gateState: rawGateState,
     gateReason,
+    strategyGateStates,
     scannerPaused,
     nextSlotTs,
     hibernating,
@@ -126,6 +127,7 @@ export const PersistentAlertBanner = () => {
       tradfiAgreementRequired: s.tradfiAgreementRequired,
       gateState: s.gateState,
       gateReason: s.gateReason,
+      strategyGateStates: s.strategyGateStates || {},
       scannerPaused: s.scannerPaused,
       nextSlotTs: s.nextSlotTs,
       hibernating: s.hibernating,
@@ -149,6 +151,23 @@ export const PersistentAlertBanner = () => {
   const [isResettingAgreement, setIsResettingAgreement] = useState(false);
   const [selectedNoticeId, setSelectedNoticeId] = useState(null);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [routeHash, setRouteHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash || '' : ''));
+
+  useEffect(() => {
+    const onHash = () => setRouteHash(window.location.hash || '');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const viewedStrategyLabel = useMemo(() => {
+    const m = /^#\/strategy\/(.+)$/.exec(routeHash);
+    if (!m) return null;
+    try {
+      return decodeURIComponent(m[1].split('?')[0]);
+    } catch {
+      return m[1].split('?')[0];
+    }
+  }, [routeHash]);
 
   // Listen to global API error/resolved events
   useEffect(() => {
@@ -489,9 +508,21 @@ export const PersistentAlertBanner = () => {
       });
     }
 
-    // 7. Trading gates, pause & power saver (never mounts solely for transient background resume or per-symbol rejects)
+    // 7. Trading gates, pause & power saver (scoped cleanly to the viewed strategy when inside StrategyDetailView)
+    const strategyGateEntries = Object.entries(strategyGateStates || {});
+    const viewedStratGate = viewedStrategyLabel ? strategyGateStates?.[viewedStrategyLabel] : null;
+    const gateState = viewedStrategyLabel && viewedStratGate
+      ? viewedStratGate.gateState
+      : rawGateState;
+    const effectiveGateReason = viewedStrategyLabel && viewedStratGate
+      ? viewedStratGate.gateReason
+      : gateReason;
+    const effectiveNextSlotTs = viewedStrategyLabel && viewedStratGate && viewedStratGate.nextSlotTs !== undefined
+      ? viewedStratGate.nextSlotTs
+      : nextSlotTs;
+
     if (isGatingState(gateState) || scannerPaused || hibernating) {
-      const nextSlotSec = nextSlotTs ? Math.max(0, Math.ceil((nextSlotTs - now) / 1000)) : null;
+      const nextSlotSec = effectiveNextSlotTs ? Math.max(0, Math.ceil((effectiveNextSlotTs - now) / 1000)) : null;
       const waitTimeStr = formatGateWaitDuration(nextSlotSec);
       const totalPeriodSec = gateState === 'max_trades_24h'
         ? 24 * 3600
@@ -508,29 +539,51 @@ export const PersistentAlertBanner = () => {
           gateState === 'sl_guard') &&
         activeTradesCount === 0;
 
-      const activeCopy = hibernating
-        ? {
-            title: hibernationMode === 'light' ? 'Light power-saving mode' : 'Deep power-saving mode',
-            detail: 'Pausing extra scans while idle — open positions stay monitored.',
-          }
-        : gateState === 'max_trades_period'
-          ? {
-              title: 'Trade pace limit reached',
-              detail:
-                nextSlotSec !== null
-                  ? 'Scanning and new entries are paused until the next trade slot opens.'
-                  : 'Scanning and new entries are paused until the next trading window.',
-            }
-          : GATE_COPY[gateState] ||
-            (scannerPaused
-              ? { title: 'Scanner paused', detail: 'New entries are on hold until you resume.' }
-              : GATE_COPY.risk);
+      // Distinguish partial vs full-portfolio slot caps when multiple strategies exist
+      const totalStrategies = strategyGateEntries.length;
+      const maxTradesGatedCount = strategyGateEntries.filter(([, info]) => info?.gateState === 'max_trades').length;
+      const maxOpenConfigured = Number(config?.max_open_trades) || 0;
+
+      let activeCopy;
+      if (hibernating) {
+        activeCopy = {
+          title: hibernationMode === 'light' ? 'Light power-saving mode' : 'Deep power-saving mode',
+          detail: 'Pausing extra scans while idle — open positions stay monitored.',
+        };
+      } else if (gateState === 'max_trades') {
+        if (!viewedStrategyLabel && totalStrategies > 1 && maxTradesGatedCount > 0 && maxTradesGatedCount < totalStrategies) {
+          activeCopy = {
+            title: `Trade slots full (${maxTradesGatedCount}/${totalStrategies} strategies)`,
+            detail: 'Other strategies continue scanning normally.',
+          };
+        } else if (!viewedStrategyLabel && maxOpenConfigured > 0 && activeTradesCount >= maxOpenConfigured) {
+          activeCopy = {
+            title: `All trade slots in use (${activeTradesCount}/${maxOpenConfigured})`,
+            detail: 'New entries open automatically once an active position closes.',
+          };
+        } else {
+          activeCopy = GATE_COPY.max_trades;
+        }
+      } else if (gateState === 'max_trades_period') {
+        activeCopy = {
+          title: 'Trade pace limit reached',
+          detail:
+            nextSlotSec !== null
+              ? 'Scanning and new entries are paused until the next trade slot opens.'
+              : 'Scanning and new entries are paused until the next trading window.',
+        };
+      } else {
+        activeCopy = GATE_COPY[gateState] ||
+          (scannerPaused
+            ? { title: 'Scanner paused', detail: 'New entries are on hold until you resume.' }
+            : GATE_COPY.risk);
+      }
 
       const friendlyReason =
-        gateReason &&
-        gateReason !== 'OK' &&
-        !/^(max_trades|max_trades_period|max_trades_24h|sl_guard|risk_pct|tod_risk|sleeping|paused)$/i.test(String(gateReason).trim())
-          ? String(gateReason)
+        effectiveGateReason &&
+        effectiveGateReason !== 'OK' &&
+        !/^(max_trades|max_trades_period|max_trades_24h|sl_guard|risk_pct|tod_risk|sleeping|paused)$/i.test(String(effectiveGateReason).trim())
+          ? String(effectiveGateReason)
           : '';
 
       const tone =
@@ -602,10 +655,13 @@ export const PersistentAlertBanner = () => {
     tradfiFeedback,
     tradfiBusy,
     runTradfiAction,
-    gateState,
+    rawGateState,
+    strategyGateStates,
+    viewedStrategyLabel,
     scannerPaused,
     nextSlotTs,
     config?.trades_period_min,
+    config?.max_open_trades,
     activeTradesCount,
     hibernating,
     hibernationMode,

@@ -204,40 +204,75 @@ const SignalListWithCollapse = React.memo(({
   const [showAll, setShowAll] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
-  const [categoryFilter, setCategoryFilter] = useState('active'); // 'all' | 'active' | 'momentum' | 'trend' | 'breakout'
+  const [categoryFilter, setCategoryFilter] = useState(() => (activeSet.size > 0 ? 'active' : 'all')); // 'all' | 'active' | 'regime' | 'momentum' | 'trend' | 'breakout'
 
   const categories = [
-    { id: 'all', label: 'All' },
-    { id: 'active', label: 'Active' },
+    { id: 'all', label: `All (${signals.length})` },
+    { id: 'active', label: `Active (${activeSet.size})` },
+    { id: 'regime', label: 'Regime' },
     { id: 'momentum', label: 'Momentum' },
     { id: 'trend', label: 'Trend' },
     { id: 'breakout', label: 'Breakout' },
   ];
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
   const filteredSignals = useMemo(() => {
     return signals.filter(([key, label, desc]) => {
-      const matchesSearch = !searchQuery || 
-        label.toLowerCase().includes(searchQuery.toLowerCase()) || 
-        desc.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        key.toLowerCase().includes(searchQuery.toLowerCase());
-      
-      if (!matchesSearch) return false;
+      // Search always runs globally across every available signal, even when Active or a category tab is selected.
+      if (normalizedQuery) {
+        return (
+          label.toLowerCase().includes(normalizedQuery) ||
+          desc.toLowerCase().includes(normalizedQuery) ||
+          key.toLowerCase().includes(normalizedQuery)
+        );
+      }
 
       if (categoryFilter === 'active') {
         return activeSet.has(key);
       }
+      if (categoryFilter === 'regime') {
+        return [
+          'efficiency_ratio',
+          'vwap_filter',
+          'adx',
+          'choppiness',
+          'ema_slope',
+          'atr_percentile',
+          'relative_volume',
+          'noise_band',
+        ].includes(key);
+      }
       if (categoryFilter === 'momentum') {
-        return key.includes('momentum') || key.includes('macd') || key.includes('engulfing');
+        return (
+          key.includes('momentum') ||
+          key.includes('macd') ||
+          key.includes('engulfing') ||
+          key === 'relative_volume'
+        );
       }
       if (categoryFilter === 'trend') {
-        return key.includes('ema') || key.includes('ma') || key.includes('supertrend');
+        return (
+          key.includes('ema') ||
+          key.includes('ma') ||
+          key.includes('supertrend') ||
+          key === 'adx' ||
+          key === 'vwap_filter' ||
+          key === 'efficiency_ratio' ||
+          key === 'choppiness'
+        );
       }
       if (categoryFilter === 'breakout') {
-        return key.includes('breakout') || key.includes('knife');
+        return (
+          key.includes('breakout') ||
+          key.includes('knife') ||
+          key === 'noise_band' ||
+          key === 'atr_percentile'
+        );
       }
       return true;
     });
-  }, [signals, searchQuery, categoryFilter, activeSet]);
+  }, [signals, normalizedQuery, categoryFilter, activeSet]);
 
   const sorted = [...filteredSignals].sort((a, b) => {
     const aActive = activeSet.has(a[0]);
@@ -249,9 +284,12 @@ const SignalListWithCollapse = React.memo(({
     return 0;
   });
 
-  const isFiltering = Boolean(searchQuery.trim() || categoryFilter !== 'all');
-  const visibleSignals = (showAll || isFiltering) ? sorted : sorted.filter(s => activeSet.has(s[0]) || commonSet.has(s[0]));
+  const isFiltering = Boolean(normalizedQuery || categoryFilter !== 'all');
+  const commonOrActiveSignals = sorted.filter(s => activeSet.has(s[0]) || commonSet.has(s[0]));
+  const visibleSignals = (showAll || isFiltering) ? sorted : commonOrActiveSignals;
   const hiddenCount = sorted.length - visibleSignals.length;
+  const collapsibleCount = sorted.length - commonOrActiveSignals.length;
+  const inactiveTotal = signals.length - visibleSignals.length;
 
   return (
     <div className="flex flex-col gap-3">
@@ -263,7 +301,7 @@ const SignalListWithCollapse = React.memo(({
             value={searchQuery}
             onChange={setSearchQuery}
             onClose={() => setSearchOpen(false)}
-            placeholder="Search signals..."
+            placeholder="Search all signals (e.g. VWAP, ER, ADX, MACD)..."
             ariaLabel="Search signals"
             testId="signals-search-expanded-bar"
             doneTestId="signals-search-done-btn"
@@ -284,10 +322,13 @@ const SignalListWithCollapse = React.memo(({
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => setCategoryFilter(c.id)}
+                  onClick={() => {
+                    if (searchQuery) setSearchQuery('');
+                    setCategoryFilter(c.id);
+                  }}
                   className={cn(
                     "min-h-[32px] sm:min-h-0 sm:h-7 px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all whitespace-nowrap cursor-pointer shrink-0",
-                    categoryFilter === c.id
+                    !normalizedQuery && categoryFilter === c.id
                       ? "bg-accent/15 border border-accent/35 text-accent font-black"
                       : "bg-surface/50 border border-border/35 text-dim hover:text-text"
                   )}
@@ -310,6 +351,20 @@ const SignalListWithCollapse = React.memo(({
         </div>
       )}
 
+      {categoryFilter === 'active' && !normalizedQuery && inactiveTotal > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            setCategoryFilter('all');
+            setShowAll(true);
+          }}
+          className="py-2.5 px-3 bg-surface/60 hover:bg-surface border border-border/80 rounded-xl text-[10px] font-black uppercase tracking-wider text-dim hover:text-text transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+        >
+          <span>Browse all {signals.length} signals ({inactiveTotal} more available)</span>
+          <ChevronDown size={12} />
+        </button>
+      )}
+
       {hiddenCount > 0 && !showAll && !isFiltering && (
         <button
           type="button"
@@ -320,7 +375,7 @@ const SignalListWithCollapse = React.memo(({
           <ChevronDown size={12} />
         </button>
       )}
-      {showAll && sorted.length > visibleSignals.length && !isFiltering && (
+      {showAll && collapsibleCount > 0 && !isFiltering && (
         <button
           type="button"
           onClick={() => setShowAll(false)}
@@ -606,6 +661,12 @@ const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit = true) 
         { value: 1, label: 'First color-change candle only' },
         { value: 2, label: 'First or second color-change candle' },
       ], {}, 'Latest Entry Candle');
+      addParam('macd_impulse_second_candle_engulf', 'text', 'off', [
+        { value: 'off', label: 'Off (Standard)' },
+        { value: 'close_range', label: 'Close > 1st H/L' },
+        { value: 'range', label: 'Full Range (H/L)' },
+        { value: 'body', label: 'Body (O/C)' },
+      ], {}, '2nd Candle Engulf');
       if (isEntry || (!isEntry && !isExit)) {
         addParam('macd_impulse_max_pullbacks', 'number', 0, null, { min: 0, max: 20, step: 1 }, 'Max Pullbacks After EMA Dual');
         addParam('macd_impulse_pullback_mode', 'text', 'zero_trough', PULLBACK_MODE_OPTS, {}, 'Pullback Count Mode');
@@ -837,6 +898,7 @@ const TOOLTIPS = {
   macd_signal: "The signal line EMA period.",
   macd_strict_expansion: "When enabled, consecutive MACD histogram bars must strictly increase (bullish) or decrease (bearish) in magnitude.",
   macd_impulse_max_entry_candle: "Limits MACD Impulse entry to the first histogram color-change candle, or allows the first and second candles. Later same-color bars are rejected as late entries.",
+  macd_impulse_second_candle_engulf: "Waits for the 2nd MACD color-change candle to engulf candle #1 before entering — candle #1 does not need to be in the opposite direction. Choose Body (O/C), Full Range (H/L), or Close beyond 1st candle's High/Low.",
   macd_impulse_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after the latest aligned EMA Dual crossover before entry (0 = disabled, 1 = 1st pullback only, 2 = up to 2nd). Anchors automatically to your enabled EMA Dual timeframe.",
   macd_impulse_pullback_mode: "Zero-Line Troughs counts each separate opposite-color histogram wave (Red for LONG, Green for SHORT). Histogram Slope Pullbacks counts each histogram contraction wave even without crossing zero.",
   macd_pbc_trend_ema: "The EMA period used as the trend filter. Price must be above this for long entries, and below for short entries.",

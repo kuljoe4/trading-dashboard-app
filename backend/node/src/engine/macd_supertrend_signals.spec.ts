@@ -220,6 +220,123 @@ describe('MACD and Supertrend Signal Engine Tests', () => {
       expect(impulseDetails?.fired).toBe(false);
       expect(impulseDetails?.description).toContain('Rejected:');
     });
+
+    it('should wait on bar #1 and fire on bar #2 when 2nd-candle engulfing passes (body, range, close_range) regardless of bar #1 direction', () => {
+      // Build a price series that produces a clear bearish-to-bullish MACD histogram flip
+      const basePrices = Array(80).fill(100);
+      for (let i = 40; i < 75; i++) {
+        basePrices[i] = 100 - (i - 40) * 1.2; // downtrend -> negative MACD hist
+      }
+      for (let i = 75; i < 80; i++) {
+        basePrices[i] = basePrices[74] + (i - 74) * 3.5; // sharp bounce -> histogram flips positive
+      }
+
+      const fullCandles = generateCandles(basePrices);
+      // Find the exact first green bar index using calculateMACD
+      const { histogram } = (service as any).calculateMACD(fullCandles, 12, 26, 9, 'BTCUSDT', '1m');
+      let firstGreenIdx = -1;
+      for (let i = 50; i < histogram.length - 2; i++) {
+        if (histogram[i - 1] <= 0 && histogram[i] > 0 && histogram[i + 1] > 0) {
+          firstGreenIdx = i;
+          break;
+        }
+      }
+      expect(firstGreenIdx).toBeGreaterThan(50);
+
+      // 1) Bar #1 alone: armed & waiting (NOT fired, NOT rejected)
+      const bar1Candles = fullCandles.slice(0, firstGreenIdx + 1).map((c) => ({ ...c }));
+      // Make bar #1 a bullish (same-direction) candle
+      bar1Candles[bar1Candles.length - 1] = {
+        ...bar1Candles[bar1Candles.length - 1],
+        open: bar1Candles[bar1Candles.length - 1].close - 1,
+        low: bar1Candles[bar1Candles.length - 1].close - 1.5,
+        high: bar1Candles[bar1Candles.length - 1].close + 0.5,
+      };
+      klineStore.getRawCandles.mockReturnValue(bar1Candles);
+
+      const cfgBody = new SessionConfig();
+      cfgBody.enabled_signals = ['macd_impulse'];
+      cfgBody.signal_params = {
+        macd_fast: 12,
+        macd_slow: 26,
+        macd_signal: 9,
+        macd_strict_expansion: false,
+        macd_impulse_max_entry_candle: 1, // should auto-expand to 2 when 2nd-candle engulf is enabled
+        macd_impulse_second_candle_engulf: 'body',
+      };
+
+      const resBar1 = service.checkEntry('BTCUSDT', cfgBody, '1m', 'LONG');
+      expect(resBar1.details?.macd_impulse?.fired).toBe(false);
+      expect(resBar1.details?.macd_impulse?.rejected).toBe(false);
+      expect(resBar1.details?.macd_impulse?.description).toContain('waiting for candle #2');
+
+      // 2) Bar #2 with body engulfing of same-direction bullish bar #1 -> FIRES
+      const bar2Candles = fullCandles.slice(0, firstGreenIdx + 2).map((c) => ({ ...c }));
+      const c1 = bar2Candles[bar2Candles.length - 2];
+      const c2 = bar2Candles[bar2Candles.length - 1];
+      c1.open = c1.close - 1.0; // bullish bar #1 (same direction!)
+      c1.low = c1.open - 0.5;
+      c1.high = c1.close + 0.5;
+      // c2 body engulfs c1 body (open <= c1.open, close > c1.close)
+      c2.open = c1.open - 0.2;
+      c2.low = c1.low + 0.1; // low does NOT engulf c1.low yet
+      c2.high = c2.close + 0.2;
+      klineStore.getRawCandles.mockReturnValue(bar2Candles);
+
+      const resBodyPass = service.checkEntry('BTCUSDT', cfgBody, '1m', 'LONG');
+      expect(resBodyPass.details?.macd_impulse?.fired).toBe(true);
+      expect(resBodyPass.details?.macd_impulse?.macd_filter?.second_candle_engulf).toBe('body');
+      expect(resBodyPass.details?.macd_impulse?.macd_filter?.second_candle_engulf_passed).toBe(true);
+
+      // 3) Full Range (H/L) mode fails when c2.low >= c1.low, and passes when c2.high > c1.high && c2.low < c1.low
+      const cfgRange = new SessionConfig();
+      cfgRange.enabled_signals = ['macd_impulse'];
+      cfgRange.signal_params = {
+        macd_fast: 12,
+        macd_slow: 26,
+        macd_signal: 9,
+        macd_strict_expansion: false,
+        macd_impulse_second_candle_engulf: 'range',
+      };
+      const resRangeFail = service.checkEntry('BTCUSDT', cfgRange, '1m', 'LONG');
+      expect(resRangeFail.details?.macd_impulse?.fired).toBe(false);
+      expect(resRangeFail.details?.macd_impulse?.rejected).toBe(false);
+
+      c2.low = c1.low - 0.5;
+      c2.high = Math.max(c2.close + 0.5, c1.high + 0.5);
+      klineStore.getRawCandles.mockReturnValue(bar2Candles);
+      const resRangePass = service.checkEntry('BTCUSDT', cfgRange, '1m', 'LONG');
+      expect(resRangePass.details?.macd_impulse?.fired).toBe(true);
+
+      // 4) Close > 1st H/L mode: passes purely when c2.close > c1.high (even without low engulfing)
+      const cfgCloseRange = new SessionConfig();
+      cfgCloseRange.enabled_signals = ['macd_impulse'];
+      cfgCloseRange.signal_params = {
+        macd_fast: 12,
+        macd_slow: 26,
+        macd_signal: 9,
+        macd_strict_expansion: false,
+        macd_impulse_second_candle_engulf: 'close_range',
+      };
+      c2.low = c1.open; // no low engulf
+      c1.high = c2.close - 0.5; // c2.close > c1.high
+      klineStore.getRawCandles.mockReturnValue(bar2Candles);
+      const resCloseRangePass = service.checkEntry('BTCUSDT', cfgCloseRange, '1m', 'LONG');
+      expect(resCloseRangePass.details?.macd_impulse?.fired).toBe(true);
+
+      c1.high = c2.close + 0.5; // c2.close < c1.high -> wait
+      klineStore.getRawCandles.mockReturnValue(bar2Candles);
+      const resCloseRangeWait = service.checkEntry('BTCUSDT', cfgCloseRange, '1m', 'LONG');
+      expect(resCloseRangeWait.details?.macd_impulse?.fired).toBe(false);
+      expect(resCloseRangeWait.details?.macd_impulse?.rejected).toBe(false);
+
+      // 5) Opposite-direction (bearish) candle #1 ALSO works for LONG body engulfing
+      c1.open = c1.close + 0.8; // bearish bar #1
+      c2.open = c1.close - 0.2;
+      klineStore.getRawCandles.mockReturnValue(bar2Candles);
+      const resOppBar1Pass = service.checkEntry('BTCUSDT', cfgBody, '1m', 'LONG');
+      expect(resOppBar1Pass.details?.macd_impulse?.fired).toBe(true);
+    });
   });
 
   describe('MACD Pullback-to-Continuation (PBC) Signal', () => {

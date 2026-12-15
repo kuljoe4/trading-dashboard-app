@@ -241,7 +241,9 @@ const TradesView = () => {
           value={`${activeTrades.length}/${config.max_open_trades || 5}`}
           valueLoading={coldUnhydrated}
           color="text-accent"
-          subValue={`Max: ${config.max_open_trades || 5} Slots · ${activeTrades.length > 0 ? 'Active' : 'Standby'}`}
+          subValue={activeTrades.length > 0
+            ? `${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'LONG').length}L · ${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'SHORT').length}S · Open`
+            : 'Standby · All slots free'}
           subValueLoading={coldUnhydrated}
           tooltipText={`Currently open trade slots: ${activeTrades.length} / ${config.max_open_trades || 5}`}
         />

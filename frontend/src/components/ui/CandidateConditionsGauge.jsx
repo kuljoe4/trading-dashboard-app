@@ -79,8 +79,11 @@ const ConditionFreshness = React.memo(function ConditionFreshness({ evaluatedAtM
   const effectiveNow = valid ? Math.max(now, evaluated) : now;
 
   const ageSec = valid ? Math.max(0, Math.floor((effectiveNow - evaluated) / 1000)) : Infinity;
+  // Suppress repetitive "Updated 0s ago" noise across every card when ticks are fresh (< 30s)
+  if (valid && ageSec < 30) return null;
+
   const isFreshTick = Boolean(changeInfo?.changed) || ageSec <= 5;
-  const isRecent = ageSec <= 20;
+  const isRecent = ageSec <= 60;
 
   return (
     <span
@@ -93,7 +96,7 @@ const ConditionFreshness = React.memo(function ConditionFreshness({ evaluatedAtM
             : 'text-dim/75'
       )}
     >
-      {formatFreshness(evaluatedAtMs, effectiveNow)}
+      · {formatFreshness(evaluatedAtMs, effectiveNow)}
     </span>
   );
 });
@@ -1948,6 +1951,8 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
   const compOp = closeConfirm.wantUpper ? '>' : '<';
   void changeInfo;
 
+  const isUnpopulated = isWarming || (closeConfirm.closedValText === '---' && closeConfirm.liveValText === '---');
+
   return (
     <div
       className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9.5px] font-mono tabular-nums"
@@ -1958,7 +1963,7 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
           Close Confirm · <strong className="text-text/85">{closeConfirm.timeframe}</strong>
         </span>
         <span className={cn('inline-flex items-center gap-1 font-black tracking-wider whitespace-nowrap shrink-0', statusTone)}>
-          <span>{closeConfirm.stateLabel}</span>
+          <span>{isUnpopulated ? 'WARMING' : closeConfirm.stateLabel}</span>
           {!isWarming && (closeConfirm.candleCloseTs > 0 || closeConfirm.tfMs > 0) && (
             <>
               <span className="text-dim/60 font-normal" aria-hidden="true">·</span>
@@ -1970,15 +1975,15 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
         </span>
       </div>
 
-      {isWarming ? (
-        <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/25 min-w-0 text-amber/90">
+      {isUnpopulated ? (
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/25 min-w-0 text-dim">
           <span className="truncate">
-            Warming {closeConfirm.timeframe} candles
+            {isWarming ? `Warming ${closeConfirm.timeframe} candles` : `Awaiting ${closeConfirm.timeframe} close data`}
             {closeConfirm.warmupCandles !== null && closeConfirm.warmupRequired !== null
               ? ` (${closeConfirm.warmupCandles}/${closeConfirm.warmupRequired})`
               : ''}
           </span>
-          <span className="shrink-0 font-semibold">Pending</span>
+          <span className="shrink-0 font-semibold text-amber/85">Pending</span>
         </div>
       ) : (
         <>
@@ -2046,6 +2051,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
   rotationControl = null,
   tradingMode = null,
   counterpartAntiWhipsaw = null,
+  hideNearestStrip = false,
   nearestCandidates = [],
   nearestBySignal = null,
   onSelectCandidate = null,
@@ -2223,11 +2229,11 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
               <span
                 data-testid="condition-widget-mode"
                 className={cn(
-                  'text-[10px] font-black uppercase tracking-wider font-mono whitespace-nowrap',
+                  'text-[9.5px] font-bold uppercase tracking-wider font-mono whitespace-nowrap opacity-80',
                   modeTextClass
                 )}
               >
-                · {activeMode.toUpperCase()} MODE
+                · {activeMode.toUpperCase()}
               </span>
             )}
             {hasCandidate && (
@@ -2238,10 +2244,10 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
             {model.dir !== '---' && (
               <span
                 className={cn(
-                  'text-[10px] font-black font-mono uppercase px-1.5 py-0.5 rounded border leading-none transition-colors duration-200',
+                  'text-[10px] font-black font-mono uppercase leading-none transition-colors duration-200',
                   model.dir === 'LONG'
-                    ? 'text-green bg-green/10 border-green/30'
-                    : 'text-red bg-red/10 border-red/30'
+                    ? 'text-green'
+                    : 'text-red'
                 )}
               >
                 {model.dir}
@@ -2314,7 +2320,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
           </div>
         </div>
         {rotationControl}
-        {!showingExitView && !effectiveOpp?.isEntrySnapshot && Array.isArray(nearestCandidates) && nearestCandidates.length > 1 && (
+        {!hideNearestStrip && !showingExitView && !effectiveOpp?.isEntrySnapshot && Array.isArray(nearestCandidates) && nearestCandidates.length > 1 && (
           <div
             data-testid="nearest-candidates-strip"
             className="flex items-center gap-1.5 pt-1 border-t border-border/25 overflow-x-auto no-scrollbar text-[9.5px] font-mono tabular-nums"
@@ -2815,10 +2821,10 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={cn(
-                              'text-[8.5px] font-black font-mono uppercase tracking-wider px-1.2 py-0.2 rounded border',
+                              'text-[8.5px] font-black font-mono uppercase tracking-wider',
                               (c.isScannerGate || c.isSlGate)
-                                ? 'bg-amber/10 text-amber border-amber/30'
-                                : 'bg-surface/70 text-dim border-border/50'
+                                ? 'text-amber'
+                                : 'text-dim/80'
                             )}
                           >
                             {c.connector}
@@ -2832,16 +2838,16 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                         </div>
                         <div className="text-[9px] font-mono text-dim mt-0.5 leading-tight flex items-center gap-1.5 min-w-0 flex-nowrap overflow-hidden">
                           {c.paramsText && c.paramsText !== 'Standard' && (
-                            <span className="truncate min-w-0" title={c.paramsText}>{c.paramsText} ·</span>
+                            <span className="truncate min-w-0" title={c.paramsText}>{c.paramsText}</span>
                           )}
                           <ConditionFreshness evaluatedAtMs={c.evaluatedAtMs} changeInfo={changeInfo} />
                         </div>
                       </div>
 
-                      {/* Pill Status Indicator */}
+                      {/* Clean Unboxed Status Indicator */}
                       <span
                         className={cn(
-                          'inline-flex items-center gap-1 text-[9px] font-mono font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded-full bg-surface/70 border border-border/50 transition-colors duration-200',
+                          'inline-flex items-center gap-1 text-[9px] font-mono font-bold uppercase tracking-wide tabular-nums whitespace-nowrap shrink-0 transition-colors duration-200',
                           ZONE_TEXT_CLASS[cZone] || 'text-dim'
                         )}
                       >
@@ -2867,116 +2873,158 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                           />
                         </div>
 
-                        {/* Card Bottom: App-Like Bento Telemetry Strip for Live vs Target + Signed Distance */}
-                        <div className="flex flex-col gap-1.5 rounded-lg bg-surface/45 border border-border/35 px-2.5 py-1.5 font-mono text-[10.5px] tabular-nums">
-                          <div className="flex items-baseline justify-between gap-2 min-w-0">
-                            <span className="text-dim text-[9.5px] uppercase tracking-wider font-semibold shrink-0">Live / Target</span>
-                            <div className="min-w-0 truncate flex items-center gap-1">
-                              <strong
-                                className={cn(
-                                  'font-bold truncate transition-colors duration-300',
-                                  changeInfo?.changed ? changeInfo.toneClass : liveToneClass
-                                )}
-                              >
-                                {c.liveText}
-                              </strong>
-                              <span className="text-dim/60 shrink-0">/</span>
-                              <span className="text-accent font-semibold truncate">{c.targetText}</span>
-                            </div>
-                          </div>
-
-                          {hasDeltaReadout && (
-                            <div className="flex items-center justify-between gap-2 text-[9.5px] border-t border-border/25 pt-1 min-w-0">
-                              <span className="text-dim uppercase tracking-wider font-semibold text-[8.5px] shrink-0">
-                                {c.deltaLabel || ((Number(c.dialPct) || 0) >= 100 ? 'Past target' : 'To go')}
-                              </span>
-                              <span
-                                className={cn(
-                                  'font-bold min-w-0 truncate transition-colors duration-300',
-                                  changeInfo?.changed ? changeInfo.toneClass : (ZONE_TEXT_CLASS[cZone] || 'text-dim')
-                                )}
-                              >
-                                {c.deltaValueText}
-                                {c.deltaPctText && c.deltaPctText !== c.deltaValueText ? ` (${c.deltaPctText})` : ''}
-                              </span>
-                            </div>
-                          )}
-
-                          {c.alreadyCrossed && (
-                            <div
-                              data-testid="already-crossed-notice"
-                              className="rounded border border-amber/35 bg-amber/10 px-2 py-1 text-[9px] font-mono text-amber leading-snug"
-                            >
-                              Already crossed on prior candle — doesn&apos;t pass until Fast &amp; Slow reset and re-cross.
-                            </div>
-                          )}
-                          {c.closeConfirm && (
-                            <CloseConfirmationStrip closeConfirm={c.closeConfirm} changeInfo={changeInfo} />
-                          )}
-                          {c.macdFilter && (
-                            <MacdFilterStrip macdFilter={c.macdFilter} changeInfo={changeInfo} />
-                          )}
-                          {c.macdDivConv && (
-                            <MacdDivConvStrip divConv={c.macdDivConv} />
-                          )}
-                          {c.engulfingPattern && (
-                            <EngulfingPatternStrip pattern={c.engulfingPattern} />
-                          )}
-                          {c.knifeCatch && (
-                            <KnifeCatchStrip knifeCatch={c.knifeCatch} />
-                          )}
-                          {c.supertrendMeta && (
-                            <SupertrendStatusStrip supertrendMeta={c.supertrendMeta} />
-                          )}
-                          {c.erMeta && (
-                            <EfficiencyRatioStrip erMeta={c.erMeta} />
-                          )}
-                          {c.noiseBandMeta && (
-                            <NoiseBandStrip noiseBandMeta={c.noiseBandMeta} />
-                          )}
-                          {c.momentumPullbackMeta && (
-                            <MomentumPullbackStrip pbMeta={c.momentumPullbackMeta} />
-                          )}
-                          {c.regimeMeta && (
-                            <RegimeIndicatorStrip regimeMeta={c.regimeMeta} />
-                          )}
-                          {c.triggerCandle && (
-                            <TriggerCandleStrip triggerCandle={c.triggerCandle} />
-                          )}
-                          {!c.triggerCandle && (c.exitAction === 'lock_sl' || c.remainingDelaySec > 0) && (
-                            <div className="border-t border-border/25 pt-1 flex items-center justify-between gap-2 text-[8.5px] font-mono text-dim">
-                              <span>{c.exitAction === 'lock_sl' ? 'Action: Lock SL' : 'Exit delay'}</span>
-                              <span className="font-bold text-amber">
-                                {c.remainingDelaySec > 0 ? `${c.remainingDelaySec}s wait` : 'SL Lock'}
-                              </span>
-                            </div>
-                          )}
-                          {!showingExitView && !effectiveOpp?.isEntrySnapshot && !c.isScannerGate && !c.isSlGate && nearestBySignal?.[c.key] && (() => {
-                            const bestForSig = nearestBySignal[c.key];
-                            const isDifferent = bestForSig.symbol && bestForSig.symbol !== model.symbol;
-                            const currProx = Number(c.proximity || 0);
-                            const currBlockedOrStale = c.dialZone === 'blocked' || c.alreadyCrossed || c.stateLabel === 'LATE' || c.stateLabel === 'REJECTED';
-                            const significantlyCloser = currBlockedOrStale
+                        {/* Card Bottom: Clean Telemetry Strip (omits empty --- placeholders & redundant Fixed SL rows) */}
+                        {(() => {
+                          const isUnpopulated = c.liveText === '---';
+                          const isFixedSlCard = Boolean(c.isSlGate && c.targetText === 'Fixed SL');
+                          const showLiveTargetRow = !isUnpopulated && !isFixedSlCard;
+                          const showTargetOnlyRow = isUnpopulated && !isFixedSlCard && Boolean(c.targetText && c.targetText !== '---');
+                          const showDeltaRow = Boolean(
+                            hasDeltaReadout &&
+                            !isUnpopulated &&
+                            !(isFixedSlCard && c.deltaValueText === 'Fixed % (bounds N/A)')
+                          );
+                          const hasSubStrips = Boolean(
+                            c.alreadyCrossed ||
+                            c.closeConfirm ||
+                            c.macdFilter ||
+                            c.macdDivConv ||
+                            c.engulfingPattern ||
+                            c.knifeCatch ||
+                            c.supertrendMeta ||
+                            c.erMeta ||
+                            c.noiseBandMeta ||
+                            c.momentumPullbackMeta ||
+                            c.regimeMeta ||
+                            c.triggerCandle ||
+                            (!c.triggerCandle && (c.exitAction === 'lock_sl' || c.remainingDelaySec > 0))
+                          );
+                          const bestForSig = (!showingExitView && !effectiveOpp?.isEntrySnapshot && !c.isScannerGate && !c.isSlGate && nearestBySignal?.[c.key])
+                            ? nearestBySignal[c.key]
+                            : null;
+                          const currProx = Number(c.proximity || 0);
+                          const currBlockedOrStale = c.dialZone === 'blocked' || c.alreadyCrossed || c.stateLabel === 'LATE' || c.stateLabel === 'REJECTED';
+                          const showNearestJump = Boolean(
+                            bestForSig &&
+                            bestForSig.symbol &&
+                            bestForSig.symbol !== model.symbol &&
+                            (currBlockedOrStale
                               ? bestForSig.signalPct >= 45
-                              : (bestForSig.signalPct >= 60 && bestForSig.signalPct >= currProx + 10);
-                            if (!isDifferent || !significantlyCloser) return null;
-                            const shortSym = String(bestForSig.symbol).replace(/USDT$/i, '');
-                            return (
-                              <button
-                                type="button"
-                                data-testid={`condition-nearest-jump-${c.key}`}
-                                onClick={() => onSelectCandidate?.(bestForSig.symbol, `Nearest to ${c.label} (${bestForSig.signalPct}%)`)}
-                                title={`Switch to ${bestForSig.symbol} (${bestForSig.dir}) — closest live candidate for ${c.label} at ${bestForSig.signalPct}%`}
-                                className="mt-0.5 border-t border-border/25 pt-1 w-full flex items-center justify-between gap-1.5 text-[9px] font-mono text-accent hover:text-text transition-colors cursor-pointer text-left focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
-                              >
-                                <span className="text-dim truncate">Nearest {c.label}:</span>
-                                <span className="font-bold whitespace-nowrap shrink-0 tabular-nums">
-                                  {shortSym} {bestForSig.fired ? 'READY' : `${bestForSig.signalPct}%`} →
-                                </span>
-                              </button>
-                            );
-                          })()}
-                        </div>
+                              : (bestForSig.signalPct >= 60 && bestForSig.signalPct >= currProx + 10))
+                          );
+                          if (!showLiveTargetRow && !showTargetOnlyRow && !showDeltaRow && !hasSubStrips && !showNearestJump) {
+                            return null;
+                          }
+                          return (
+                            <div className="flex flex-col gap-1.5 rounded-lg bg-surface/45 border border-border/35 px-2.5 py-1.5 font-mono text-[10.5px] tabular-nums">
+                              {showLiveTargetRow && (
+                                <div className="flex items-baseline justify-between gap-2 min-w-0">
+                                  <span className="text-dim text-[9.5px] uppercase tracking-wider font-semibold shrink-0">Live / Target</span>
+                                  <div className="min-w-0 truncate flex items-center gap-1">
+                                    <strong
+                                      className={cn(
+                                        'font-bold truncate transition-colors duration-300',
+                                        changeInfo?.changed ? changeInfo.toneClass : liveToneClass
+                                      )}
+                                    >
+                                      {c.liveText}
+                                    </strong>
+                                    <span className="text-dim/60 shrink-0">/</span>
+                                    <span className="text-accent font-semibold truncate">{c.targetText}</span>
+                                  </div>
+                                </div>
+                              )}
+
+                              {showTargetOnlyRow && (
+                                <div className="flex items-baseline justify-between gap-2 min-w-0">
+                                  <span className="text-dim text-[9.5px] uppercase tracking-wider font-semibold shrink-0">Target</span>
+                                  <span className="text-accent font-semibold truncate">{c.targetText}</span>
+                                </div>
+                              )}
+
+                              {showDeltaRow && (
+                                <div className="flex items-center justify-between gap-2 text-[9.5px] border-t border-border/25 pt-1 min-w-0">
+                                  <span className="text-dim uppercase tracking-wider font-semibold text-[8.5px] shrink-0">
+                                    {c.deltaLabel || ((Number(c.dialPct) || 0) >= 100 ? 'Past target' : 'To go')}
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      'font-bold min-w-0 truncate transition-colors duration-300',
+                                      changeInfo?.changed ? changeInfo.toneClass : (ZONE_TEXT_CLASS[cZone] || 'text-dim')
+                                    )}
+                                  >
+                                    {c.deltaValueText}
+                                    {c.deltaPctText && c.deltaPctText !== c.deltaValueText ? ` (${c.deltaPctText})` : ''}
+                                  </span>
+                                </div>
+                              )}
+
+                              {c.alreadyCrossed && (
+                                <div
+                                  data-testid="already-crossed-notice"
+                                  className="rounded border border-amber/35 bg-amber/10 px-2 py-1 text-[9px] font-mono text-amber leading-snug"
+                                >
+                                  Already crossed on prior candle — doesn&apos;t pass until Fast &amp; Slow reset and re-cross.
+                                </div>
+                              )}
+                              {c.closeConfirm && (
+                                <CloseConfirmationStrip closeConfirm={c.closeConfirm} changeInfo={changeInfo} />
+                              )}
+                              {c.macdFilter && (
+                                <MacdFilterStrip macdFilter={c.macdFilter} changeInfo={changeInfo} />
+                              )}
+                              {c.macdDivConv && (
+                                <MacdDivConvStrip divConv={c.macdDivConv} />
+                              )}
+                              {c.engulfingPattern && (
+                                <EngulfingPatternStrip pattern={c.engulfingPattern} />
+                              )}
+                              {c.knifeCatch && (
+                                <KnifeCatchStrip knifeCatch={c.knifeCatch} />
+                              )}
+                              {c.supertrendMeta && (
+                                <SupertrendStatusStrip supertrendMeta={c.supertrendMeta} />
+                              )}
+                              {c.erMeta && (
+                                <EfficiencyRatioStrip erMeta={c.erMeta} />
+                              )}
+                              {c.noiseBandMeta && (
+                                <NoiseBandStrip noiseBandMeta={c.noiseBandMeta} />
+                              )}
+                              {c.momentumPullbackMeta && (
+                                <MomentumPullbackStrip pbMeta={c.momentumPullbackMeta} />
+                              )}
+                              {c.regimeMeta && (
+                                <RegimeIndicatorStrip regimeMeta={c.regimeMeta} />
+                              )}
+                              {c.triggerCandle && (
+                                <TriggerCandleStrip triggerCandle={c.triggerCandle} />
+                              )}
+                              {!c.triggerCandle && (c.exitAction === 'lock_sl' || c.remainingDelaySec > 0) && (
+                                <div className="border-t border-border/25 pt-1 flex items-center justify-between gap-2 text-[8.5px] font-mono text-dim">
+                                  <span>{c.exitAction === 'lock_sl' ? 'Action: Lock SL' : 'Exit delay'}</span>
+                                  <span className="font-bold text-amber">
+                                    {c.remainingDelaySec > 0 ? `${c.remainingDelaySec}s wait` : 'SL Lock'}
+                                  </span>
+                                </div>
+                              )}
+                              {showNearestJump && (
+                                <button
+                                  type="button"
+                                  data-testid={`condition-nearest-jump-${c.key}`}
+                                  onClick={() => onSelectCandidate?.(bestForSig.symbol, `Nearest to ${c.label} (${bestForSig.signalPct}%)`)}
+                                  title={`Switch to ${bestForSig.symbol} (${bestForSig.dir}) — closest live candidate for ${c.label} at ${bestForSig.signalPct}%`}
+                                  className="mt-0.5 border-t border-border/25 pt-1 w-full flex items-center justify-between gap-1.5 text-[9px] font-mono text-accent hover:text-text transition-colors cursor-pointer text-left focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
+                                >
+                                  <span className="text-dim truncate">Nearest {c.label}:</span>
+                                  <span className="font-bold whitespace-nowrap shrink-0 tabular-nums">
+                                    {String(bestForSig.symbol).replace(/USDT$/i, '')} {bestForSig.fired ? 'READY' : `${bestForSig.signalPct}%`} →
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </>
                     )}
                   </div>
@@ -3005,16 +3053,18 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                     </div>
                     <span
                       className={cn(
-                        'inline-flex items-center gap-1.5 text-[9.5px] font-mono font-bold shrink-0 px-2 py-0.5 rounded-full bg-bg/60 border border-border/50 transition-colors duration-200',
+                        'inline-flex items-center gap-1.5 text-[9.5px] font-mono font-bold uppercase tracking-wide shrink-0 transition-colors duration-200',
                         ZONE_TEXT_CLASS[compositeDial.dialZone] || 'text-dim'
                       )}
                     >
                       <span className={cn('w-1.5 h-1.5 rounded-full transition-colors duration-200', ZONE_DOT_CLASS[compositeDial.dialZone] || 'bg-dim')} />
                       {formatCleanCardStatus(
                         compositeDial.dialZone,
-                        model.antiWhipsaw?.locked && hasCandidate
-                          ? 'AW Locked'
-                          : (model.firedConditionsCount === model.totalConditionsCount && model.totalConditionsCount > 0 ? 'Ready' : 'Watching')
+                        !hasCandidate
+                          ? 'Idle'
+                          : model.antiWhipsaw?.locked
+                            ? 'AW Locked'
+                            : (model.firedConditionsCount === model.totalConditionsCount && model.totalConditionsCount > 0 ? 'Ready' : 'Watching')
                       )}
                     </span>
                   </div>
@@ -3083,29 +3133,30 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 ? 'ENGAGED · LOCKED'
                 : otherLocksCount > 0
                   ? `ENGAGED · ${otherLocksCount} LOCKED`
-                  : `ENGAGED · ${aw.statusLabel || 'READY'}`;
+                  : `ENGAGED · ${aw.statusLabel || 'CLEAR'}`;
 
             const awTfText = Array.isArray(aw.timeframes) && aw.timeframes.length > 0
               ? aw.timeframes.join(', ')
               : (strategyConfig?.scan_interval || '1m');
             const awRuleBrief = isDisabledState
               ? '0c / 0m'
-              : `${aw.candleDelay}c${aw.tfDelayMin > 0 ? `+${aw.tfDelayMin}m` : ''} on ${awTfText}`;
+              : `${aw.candleDelay}c${aw.tfDelayMin > 0 ? `+${aw.tfDelayMin}m` : ''} (${awTfText})`;
             const activeMatrixText = isDisabledState
-              ? 'Disabled (0c / 0m)'
+              ? 'Off'
               : aw.locked
-                ? `Engaged · Locked ${hasCandidate ? model.symbol.replace('USDT', '') : ''}`
+                ? `Locked ${hasCandidate ? model.symbol.replace('USDT', '') : ''}`
                 : otherLocksCount > 0
-                  ? `Engaged · ${otherLocksCount} Locked (${awRuleBrief})`
-                  : `Engaged (${awRuleBrief} · ${aw.statusLabel === 'CLEAR' ? 'Clear' : 'Ready'})`;
+                  ? `${otherLocksCount} Locked (${awRuleBrief})`
+                  : `${awRuleBrief} · ${aw.statusLabel === 'CLEAR' ? 'Clear' : 'Ready'}`;
             const activeMatrixTone = isDisabledState
               ? 'text-dim'
               : isLockedState
                 ? 'text-amber'
                 : 'text-green';
 
+            // Only show cross-mode comparison when the counterpart mode is actually configured/active
             const showModeMatrix = Boolean(
-              counterpartAntiWhipsaw && (activeMode === 'live' || activeMode === 'paper')
+              counterpartAntiWhipsaw?.configured && (activeMode === 'live' || activeMode === 'paper')
             );
             const counterpartTone = !counterpartAntiWhipsaw?.configured || counterpartAntiWhipsaw?.disabled
               ? 'text-dim'
@@ -3114,10 +3165,10 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 : 'text-text/85';
 
             const liveEntry = activeMode === 'live'
-              ? { label: 'Live (Active)', text: activeMatrixText, tone: activeMatrixTone, isActive: true }
+              ? { label: 'Live', text: activeMatrixText, tone: activeMatrixTone, isActive: true }
               : { label: 'Live', text: counterpartAntiWhipsaw?.statusText || 'Not synced', tone: counterpartTone, isActive: false };
             const paperEntry = activeMode === 'paper'
-              ? { label: 'Paper (Active)', text: activeMatrixText, tone: activeMatrixTone, isActive: true }
+              ? { label: 'Paper', text: activeMatrixText, tone: activeMatrixTone, isActive: true }
               : { label: 'Paper', text: counterpartAntiWhipsaw?.statusText || 'Not synced', tone: counterpartTone, isActive: false };
 
             return (
@@ -3133,8 +3184,8 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                         dotCls
                       )}
                     />
-                    <span className="text-dim font-bold uppercase">
-                      Anti-Whipsaw{activeModeLabel ? ` · ${activeModeLabel}` : ''}:
+                    <span className="text-dim font-semibold uppercase">
+                      Anti-Whipsaw:
                     </span>
                     <span className={cn('font-bold uppercase tracking-wide whitespace-nowrap', statusTextCls)}>
                       {statusWord}
@@ -3142,33 +3193,35 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                     <span className="text-border" aria-hidden="true">·</span>
                     {isDisabledState ? (
                       <span className="text-dim truncate">
-                        Guard off (0c / 0m) · Re-entry unrestricted ({aw.scopeLabel})
+                        Unrestricted ({aw.scopeLabel})
                       </span>
                     ) : aw.locked ? (
                       <span className="text-amber font-semibold truncate tabular-nums">
-                        {aw.blockingReason} · <AntiWhipsawCountdown expiresAtMs={aw.expiresAtMs} fallbackMs={aw.remainingMs} /> ({aw.scopeLabel}{aw.allowKnife ? ' · Knife bypass ON' : ''})
+                        {aw.blockingReason} · <AntiWhipsawCountdown expiresAtMs={aw.expiresAtMs} fallbackMs={aw.remainingMs} /> ({aw.scopeLabel}{aw.allowKnife ? ' · Knife bypass' : ''})
                       </span>
                     ) : otherLocksCount > 0 && topLock ? (
                       <span className="text-amber/95 font-semibold truncate tabular-nums">
                         {topLock.symbol.replace('USDT', '')} (<AntiWhipsawCountdown expiresAtMs={topLock.expiresAtMs} fallbackMs={topLock.remainingMs} />)
                         {otherLocksCount > 1 ? ` +${otherLocksCount - 1}` : ''}
                         {' · '}
-                        <span className="text-dim font-normal">{aw.summary}</span>
+                        <span className="text-dim font-normal">{awRuleBrief}</span>
                       </span>
                     ) : (
-                      <span className="text-text/90 truncate tabular-nums">
-                        {aw.summary} · {aw.scopeLabel}
+                      <span className="text-dim truncate tabular-nums">
+                        {awRuleBrief} · {aw.scopeLabel}
                         {aw.hasSlowLockoutRisk && aw.maxPotentialLockMs > 0 ? (
                           <span className="text-amber ml-1" title="Set Max Anti-Whipsaw Timeframe to 15m or specify anti_whipsaw_timeframes to prevent multi-hour lockouts on 5m entries">
-                            (max {formatDuration(aw.maxPotentialLockMs)} lock · cap via Max TF)
+                            (max {formatDuration(aw.maxPotentialLockMs)} lock)
                           </span>
                         ) : null}
                       </span>
                     )}
                   </div>
-                  <span className="text-dim tabular-nums whitespace-nowrap shrink-0">
-                    {model.actionSummary}
-                  </span>
+                  {model.conditions.length <= 1 && (
+                    <span className="text-dim tabular-nums whitespace-nowrap shrink-0">
+                      {model.actionSummary}
+                    </span>
+                  )}
                 </div>
 
                 {showModeMatrix && (

@@ -97,14 +97,14 @@ const LiveStreamAge = React.memo(({ lastUpdateTs, compact = false }) => {
   const effectiveNow = ts > 0 ? Math.max(now, ts) : now;
   const ageSec = ts > 0 ? Math.max(0, Math.floor((effectiveNow - ts) / 1000)) : 0;
   const fresh = ageSec < 10;
-  const label = ageSec < 2
-    ? (compact ? 'Live' : 'Live')
+  const label = ageSec < 10
+    ? (compact ? 'OK' : 'Synced')
     : ageSec < 60
-      ? (compact ? `${ageSec}s` : (fresh ? `Live ${ageSec}s` : `Sync ${ageSec}s`))
-      : `${Math.floor(ageSec / 60)}m`;
+      ? (compact ? `${ageSec}s` : `Sync ${ageSec}s`)
+      : `${Math.floor(ageSec / 60)}m ago`;
   return (
-    <span className="inline-flex items-center gap-1 text-text/80 shrink-0 whitespace-nowrap">
-      <Radio size={11} className={cn('shrink-0 transition-colors duration-300', fresh ? 'text-green' : 'text-amber')} />
+    <span className="inline-flex items-center gap-1 text-dim shrink-0 whitespace-nowrap">
+      <Radio size={10} className={cn('shrink-0 transition-colors duration-300', fresh ? 'text-green/80' : 'text-amber')} />
       <span className={cn('tabular-nums inline-block whitespace-nowrap text-left', compact ? 'min-w-[3.5ch]' : 'min-w-[8.5ch]')}>
         {label}
       </span>
@@ -156,22 +156,24 @@ const RotationStatusControl = React.memo(({
     );
   }
 
+  if (poolSize === 0) return null;
+
   const countdownLabel = `${String(remSec).padStart(2, '0')}s`;
-  let explanation = currentReason || 'Watching top proximity';
+  let explanation = currentReason || 'Following top proximity';
   if (mode === 'pinned') {
-    explanation = currentReason || 'Pinned manually · Auto-rotation paused';
+    explanation = currentReason ? currentReason.replace(/\s*·\s*Auto-rotation paused/i, '') : 'Pinned manually';
   } else if (mode === 'cycle') {
     if (poolSize > 1 && pendingNext?.symbol) {
-      explanation = `Queue ${currentIndex + 1}/${poolSize} · Next → ${pendingNext.symbol.replace('USDT', '')} (${pendingNext.reason})`;
+      explanation = `${currentIndex + 1}/${poolSize} · Next ${pendingNext.symbol.replace('USDT', '')}`;
     } else {
-      explanation = 'Only 1 live candidate · Holding';
+      explanation = '1 candidate';
     }
   } else if (pendingNext?.willSwitch && pendingNext?.symbol) {
-    explanation = `Next → ${pendingNext.symbol.replace('USDT', '')} (${pendingNext.reason})`;
+    explanation = `Next ${pendingNext.symbol.replace('USDT', '')} (${pendingNext.reason})`;
   } else if (poolSize > 1) {
-    explanation = `${currentReason || 'Top proximity #1'} · Next rank check`;
+    explanation = currentReason || 'Following #1';
   } else {
-    explanation = currentReason || 'Single active candidate · Holding';
+    explanation = currentReason || 'Holding';
   }
 
   return (
@@ -180,28 +182,20 @@ const RotationStatusControl = React.memo(({
       className="flex items-center justify-between gap-2 flex-nowrap pt-1 border-t border-border/25 text-[10px] font-mono min-w-0"
     >
       <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-        <span
-          className={cn(
-            'inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase tracking-wider shrink-0 whitespace-nowrap',
-            mode === 'pinned'
-              ? 'bg-amber/10 border-amber/35 text-amber'
-              : mode === 'cycle'
-                ? 'bg-accent/10 border-accent/35 text-accent'
-                : 'bg-green/10 border-green/30 text-green'
-          )}
-        >
-          {mode === 'pinned' ? <Pin size={9} /> : <RotateCw size={9} />}
-          <span>{mode === 'pinned' ? 'Pinned' : mode === 'cycle' ? `Cycle ${Math.min(currentIndex + 1, Math.max(1, poolSize))}/${Math.max(1, poolSize)}` : 'Auto #1'}</span>
-        </span>
+        {mode === 'pinned' ? (
+          <Pin size={10} className="text-amber shrink-0" />
+        ) : (
+          <RotateCw size={10} className={cn('shrink-0', mode === 'cycle' ? 'text-accent' : 'text-green')} />
+        )}
         {mode !== 'pinned' && poolSize > 0 && (
           <span
-            className="px-1.5 py-0.5 rounded bg-background/60 border border-border/40 text-text font-bold tabular-nums whitespace-nowrap min-w-[3.5ch] text-center shrink-0"
+            className="text-text font-bold tabular-nums whitespace-nowrap min-w-[3.5ch] shrink-0"
             title={`Evaluates rotation every ${ROTATION_INTERVAL_SEC}s so inspected gauges never jump mid-read`}
           >
             {countdownLabel}
           </span>
         )}
-        <span className="text-dim truncate min-w-0" title={explanation}>
+        <span className={cn('truncate min-w-0', mode === 'pinned' ? 'text-amber/90 font-medium' : 'text-dim')} title={explanation}>
           {explanation}
         </span>
       </div>
@@ -2563,7 +2557,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   }, [matchingOpenTradeForSymbol, focusedTradeForGauge, isExplicitSnapshotFocus, bestOpp?.snapshotTradeId, liveCandidateChips, scrollToInspectLive]);
 
   const riskPerTradePct = Number(strategyConfig.risk_pct_per_trade ?? 1.0);
-  const riskPerTradeUsdt = (startingBal * riskPerTradePct) / 100;
+  const riskBaseBal = Number(storeBalance || startingBal || 0);
+  const riskPerTradeUsdt = (riskBaseBal * riskPerTradePct) / 100;
+  const riskPerTradeFormatted = riskPerTradeUsdt >= 10
+    ? `$${riskPerTradeUsdt.toFixed(0)}/tr`
+    : `$${riskPerTradeUsdt.toFixed(2)}/tr`;
 
   const displayedTimelineReasons = useMemo(() => {
     return filteredReasons.slice(0, visibleReasonsLimit);
@@ -2795,7 +2793,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           topMeta={`${activeTradeCount}/${strategyConfig.max_open_trades || 3} Open`}
           value={`${Number(effectiveRiskPct || 0).toFixed(1)}% / ${strategyConfig.max_total_risk_pct || 5}%`}
           valueClass={effectiveRiskPct > (strategyConfig.max_total_risk_pct || 5) * 0.8 ? "text-amber" : "text-text"}
-          rightMeta={`$${riskPerTradeUsdt.toFixed(0)}/tr`}
+          rightMeta={riskPerTradeFormatted}
           valueLoading={coldUnhydrated}
           tooltipText="Total active risk exposure against portfolio cap, open trade slots, and configured risk per trade."
         />
@@ -2804,14 +2802,14 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           topMeta={`${displayWins}W/${displayLosses}L`}
           value={`${displayHitRate.toFixed(1)}%`}
           valueClass={displayHitRate >= stratPerformance.recommendedWr ? "text-green" : "text-amber"}
-          rightMeta={`≥${stratPerformance.recommendedWr}%`}
+          rightMeta={`Goal ≥${stratPerformance.recommendedWr}%`}
           valueLoading={perfHistoryLoading}
           hasRightMobileBorder
           tooltipText={`Strategy Win Rate (${displayTotalTrades} trades). Breakeven >= ${stratPerformance.breakevenWr}% at ${stratPerformance.targetRr}R, Recommended >= ${stratPerformance.recommendedWr}%.`}
         />
         <CompactKpiCell
           label="Profit Factor"
-          topMeta="≥1.50"
+          topMeta="Goal ≥1.50"
           value={stratPerformance.total > 0 ? stratPerformance.profitFactor.toFixed(2) : '---'}
           valueClass={stratPerformance.profitFactor >= 1.5 ? "text-green" : stratPerformance.profitFactor >= 1.0 ? "text-amber" : "text-text"}
           rightMeta={`${displayTotalTrades} tr`}
@@ -2852,9 +2850,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
             </div>
             <ChevronDown size={12} className={cn("sm:hidden text-dim shrink-0 transition-transform duration-150", isNarrativeDetailOpen && "rotate-180")} />
           </button>
-          <span className="text-[10.5px] sm:text-[11px] font-mono text-dim tabular-nums whitespace-nowrap shrink-0">
-            {narrative.when}
-          </span>
+          {narrative.when && !/^Live feed 0\.\ds$/i.test(narrative.when) && (
+            <span className="text-[10.5px] sm:text-[11px] font-mono text-dim tabular-nums whitespace-nowrap shrink-0">
+              {narrative.when}
+            </span>
+          )}
         </div>
         {isNarrativeDetailOpen && (
           <p className="text-[11px] text-dim leading-snug mt-1 pl-[20px] sm:hidden">
@@ -3260,7 +3260,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                                 if (shouldIgnoreTapClick(e)) return;
                                 setSelectedFocusSymbol(c.focusKey || c.symbol);
                                 setRotationMode('pinned');
-                                setLastRotationReason(`Pinned on ${c.symbol.replace('USDT', '')} · Auto-rotation paused`);
+                                setLastRotationReason(`Pinned on ${c.symbol.replace('USDT', '')}`);
                                 scrollToInspectLive();
                               }}
                               className={cn(
@@ -3753,6 +3753,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 configuredExitRules={rulesDiagnostics.exitRules}
                 isSyncing={isBatchSyncing}
                 stickyHeader={true}
+                hideNearestStrip={true}
                 nearestCandidates={isInspectingSnapshot ? [] : nearestCandidatesIndex.topNearest}
                 nearestBySignal={isInspectingSnapshot ? {} : nearestCandidatesIndex.nearestBySignal}
                 onSelectCandidate={handleSelectNearestCandidate}

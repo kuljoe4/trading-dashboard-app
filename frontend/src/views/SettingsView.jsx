@@ -440,7 +440,7 @@ export function SettingsView() {
                 ? `Ready ${startupChecklist.summary?.passed}/${startupChecklist.summary?.total}`
                 : checkingStartup ? 'Checking...' : 'Pending'}
               color={startupChecklist?.ready ? 'text-green' : 'text-amber'}
-              subValue="Click to inspect health checks"
+              subValue="Inspect startup checks"
             />
           </button>
 

@@ -3047,13 +3047,16 @@ export function buildCandidateConditionsModel({
     if (macdFilter?.mode === 'macd_impulse' && !isWarming && !isPassed && !isRejected && prox > 0) {
       const clampedProx = Math.max(0, Math.min(97, Math.round(prox)));
       const zone = resolveDialZone(clampedProx);
+      const secondEngulfMode = s?.macd_filter?.second_candle_engulf;
+      const isEngulfArmedBar1 = Boolean(secondEngulfMode && secondEngulfMode !== 'off' && macdFilter.barCount === 1);
+      const isEngulfWaitBar2 = Boolean(secondEngulfMode && secondEngulfMode !== 'off' && macdFilter.barCount === 2);
       meter = {
         ...meter,
         dialPct: clampedProx,
         rawDialPct: clampedProx,
         dialZone: zone.dialZone,
-        dialStatus: clampedProx >= 80 ? 'Near Flip' : zone.dialStatus,
-        dialOverText: clampedProx >= 80 ? 'Near zero flip' : `${100 - clampedProx}% to flip`,
+        dialStatus: isEngulfWaitBar2 ? 'Await Engulf' : isEngulfArmedBar1 ? 'Bar #1 Armed' : (clampedProx >= 80 ? 'Near Flip' : zone.dialStatus),
+        dialOverText: isEngulfWaitBar2 ? 'Await #1 engulf' : isEngulfArmedBar1 ? 'Wait bar #2' : (clampedProx >= 80 ? 'Near zero flip' : `${100 - clampedProx}% to flip`),
         meterState: clampedProx >= 48 ? 'approaching' : 'watching',
       };
     }
@@ -3460,6 +3463,14 @@ export function buildCandidateConditionsModel({
     conditions: entryConditions,
     antiWhipsaw,
     weightedScore: opp?.weighted_score || opp?.candidate_rank?.weighted_score || null,
-    actionSummary: `ENTER ${dir === '---' ? 'POS' : dir} · ${slPct} · ${rrTarget}`,
+    actionSummary: `ENTER ${
+      dir === '---'
+        ? (String(strategyConfig.trade_direction || '').toLowerCase() === 'long'
+            ? 'LONG'
+            : String(strategyConfig.trade_direction || '').toLowerCase() === 'short'
+              ? 'SHORT'
+              : 'POS')
+        : dir
+    } · ${slPct} · ${rrTarget}`,
   };
 }

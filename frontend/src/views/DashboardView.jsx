@@ -871,7 +871,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
               {isGated && !paused && (
                 <Tooltip content={gateInfo.gateReason || 'Gated by Risk Rules'}>
                   <span className="text-[10px] font-bold uppercase tracking-wide text-amber inline-flex items-center gap-1 cursor-help">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber animate-pulse shrink-0" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
                     {formatGateBadgeLabel(gateInfo.gateState)}
                   </span>
                 </Tooltip>
@@ -2256,12 +2256,7 @@ export function DashboardView({ initialStrategy }) {
   const tradingMode = selectedEngine || config.trading_mode || (config.paper_mode ? 'paper' : 'live');
 
   return (
-    <div className={cn(
-      "min-h-screen transition-colors duration-300 relative overflow-x-clip",
-      tradingMode === 'paper' ? "shadow-[inset_0_0_100px_rgba(245,166,35,0.05)] border-amber/10" :
-      tradingMode === 'testnet' ? "shadow-[inset_0_0_100px_rgba(168,85,247,0.05)] border-purple/10" :
-      "shadow-[inset_0_0_100px_rgba(34,197,94,0.05)] border-green/10"
-    )}>
+    <div className="min-h-screen transition-colors duration-300 relative overflow-x-clip">
 
       <SmoothSwap contentKey={selected ? `strategy:${selected}` : 'overview'} duration={0.2} yOffset={0}>
       {selected ? (
@@ -2312,8 +2307,8 @@ export function DashboardView({ initialStrategy }) {
         >
           <div className="flex items-center gap-1.5 flex-nowrap">
             {config.frequency_shaping_enabled && (
-                  <div className="hidden xl:flex items-center gap-1.5 h-7 px-2 bg-accent/10 border border-accent/20 rounded-lg text-[9px] font-bold text-accent uppercase tracking-widest">
-                    <Activity size={10} />
+                  <div className="hidden xl:flex items-center gap-1.5 h-7 px-1.5 text-[10px] font-bold text-accent/90 uppercase tracking-wider">
+                    <Activity size={11} />
                     Frequency Guard
                   </div>
                 )}

@@ -424,11 +424,10 @@ const usdFormatter4 = new Intl.NumberFormat('en-US', {
 export const fmtUSD = (val, showArrow = false) => {
   const n = Number(val || 0);
   const absN = Math.abs(n);
-  const formatter = (absN < 1 && absN > 0) ? usdFormatter4 : usdFormatter2;
-  const formatted = formatter.format(absN);
+  const formatted = usdFormatter2.format(absN);
 
   // If the value rounds to zero or is exactly zero, return neutral format
-  if (n === 0 || formatted === '0.00' || formatted === '0.0000') return `$${formatted}`;
+  if (n === 0 || formatted === '0.00') return `$${formatted}`;
 
   if (!showArrow) {
     return n < 0 ? `-$${formatted}` : `$${formatted}`;

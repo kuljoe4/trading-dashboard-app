@@ -123,6 +123,10 @@ export const calculateProximity = (signal, mark, entryPrice, isLong = true, isEx
       const barCount = Number(mf.bar_count ?? value);
       const maxCandle = Math.max(1, Number(mf.max_entry_candle ?? threshold) || 2);
       if (Number.isFinite(barCount) && barCount > maxCandle) return 0;
+      if (mf.second_candle_engulf && mf.second_candle_engulf !== 'off') {
+        if (barCount === 1) return 78;
+        if (barCount === 2 && !mf.second_candle_engulf_passed) return 88;
+      }
       if (Number.isFinite(prevHist)) {
         const refAbs = Math.max(1e-12, Math.abs(prevHist));
         const ratio = Math.min(0.99, Math.abs(currHist) / refAbs);
@@ -360,20 +364,27 @@ export const calculateOpportunityProximity = (opp, strategyConfig = {}) => {
   if (opp.signalResult?.allFired && opp.signalResult?.signals) return 100;
 
   const enabledSigs = strategyConfig.enabled_signals || [];
-  const scanThresh = strategyConfig.scan_pct_threshold || 2.0;
+  const rawScanThresh = strategyConfig.scan_pct_threshold;
+  const scanThresh = rawScanThresh !== undefined && rawScanThresh !== null && rawScanThresh !== ''
+    ? Number(rawScanThresh)
+    : 2.0;
   const useScannerGate = strategyConfig.global_scanner_enabled !== false;
   const signalLogic = strategyConfig.signal_logic || 'all';
   const requiredSigs = strategyConfig.required_signals || [];
   const isLong = opp.dir === 'long' || opp.direction === 'long' || (!opp.dir && !opp.direction && (opp.pct ?? 0) >= 0);
 
   const velocityProgress = useScannerGate
-    ? Math.min(100, (Math.abs(opp.pct || 0) / scanThresh) * 100)
+    ? (scanThresh <= 0 ? 100 : Math.min(100, (Math.abs(opp.pct || 0) / scanThresh) * 100))
     : 100;
 
   let compositeProximity = velocityProgress;
   const sigMap = opp.signalResult?.signals || opp.signalResult?.details;
 
-  if (sigMap && enabledSigs.length > 0) {
+  if (enabledSigs.length > 0) {
+    if (!sigMap) {
+      return 0;
+    }
+
     let minSigProx = Infinity;
     let maxSigProx = -Infinity;
     let minReqProx = Infinity;
@@ -386,46 +397,59 @@ export const calculateOpportunityProximity = (opp, strategyConfig = {}) => {
     for (let i = 0; i < enabledSigs.length; i++) {
       const sigKey = enabledSigs[i];
       const s = sigMap[sigKey];
-      if (s) {
-        sigCount++;
-        const mark = s.live_price !== undefined && s.live_price !== null
-          ? s.live_price
-          : (s.value !== undefined && s.value !== null ? s.value : (opp.close || opp.price || 0));
-        const prox = calculateProximity(s.key ? s : { ...s, key: sigKey }, mark, 0, isLong, false);
+      const isRequired = signalLogic === 'combo'
+        ? (requiredSigs.length > 0 ? requiredSigs.includes(sigKey) : (i === 0))
+        : false;
 
-        if (prox < minSigProx) minSigProx = prox;
-        if (prox > maxSigProx) maxSigProx = prox;
-
-        if (signalLogic === 'combo') {
-          const isRequired = requiredSigs.length > 0 ? requiredSigs.includes(sigKey) : (sigCount === 1);
-          if (isRequired) {
-            hasReqSigs = true;
-            if (prox < minReqProx) minReqProx = prox;
-          } else {
-            hasOptSigs = true;
-            if (prox > maxOptProx) maxOptProx = prox;
-          }
+      if (!s || s.insufficientData) {
+        // Unpopulated / warming signal contributes 0% to bottleneck ('all' / required 'combo')
+        if (signalLogic === 'all') {
+          minSigProx = 0;
+        } else if (signalLogic === 'combo' && isRequired) {
+          hasReqSigs = true;
+          minReqProx = 0;
         }
-        sigSum += prox;
+        continue;
       }
+
+      sigCount++;
+      const mark = s.live_price !== undefined && s.live_price !== null
+        ? s.live_price
+        : (s.value !== undefined && s.value !== null ? s.value : (opp.close || opp.price || 0));
+      const prox = calculateProximity(s.key ? s : { ...s, key: sigKey }, mark, 0, isLong, false);
+
+      if (prox < minSigProx) minSigProx = prox;
+      if (prox > maxSigProx) maxSigProx = prox;
+
+      if (signalLogic === 'combo') {
+        if (isRequired) {
+          hasReqSigs = true;
+          if (prox < minReqProx) minReqProx = prox;
+        } else {
+          hasOptSigs = true;
+          if (prox > maxOptProx) maxOptProx = prox;
+        }
+      }
+      sigSum += prox;
     }
 
-    if (sigCount > 0) {
-      if (signalLogic === 'all') {
-        // ALL logic: Proximity is bottlenecked by the least-ready signal / velocity
-        compositeProximity = Math.min(velocityProgress, minSigProx);
-      } else if (signalLogic === 'any') {
-        // ANY logic: Proximity is driven by the most-ready signal (provided velocity is progressing)
-        compositeProximity = Math.min(velocityProgress, maxSigProx);
-      } else if (signalLogic === 'combo') {
-        // COMBO logic: Required signals bottleneck, optional signals pick max
-        const reqProx = hasReqSigs ? minReqProx : 100;
-        const optProx = hasOptSigs ? maxOptProx : 100;
-        compositeProximity = Math.min(velocityProgress, reqProx, optProx);
-      } else {
-        // Fallback: Average proximity
-        compositeProximity = sigSum / (sigCount + 1);
-      }
+    if (sigCount === 0) {
+      // None of the enabled signals have evaluated yet (warming up) — never claim 99% from velocity alone
+      compositeProximity = 0;
+    } else if (signalLogic === 'all') {
+      // ALL logic: Proximity is bottlenecked by the least-ready signal / velocity
+      compositeProximity = Math.min(velocityProgress, minSigProx);
+    } else if (signalLogic === 'any') {
+      // ANY logic: Proximity is driven by the most-ready signal (provided velocity is progressing)
+      compositeProximity = Math.min(velocityProgress, maxSigProx);
+    } else if (signalLogic === 'combo') {
+      // COMBO logic: Required signals bottleneck, optional signals pick max
+      const reqProx = hasReqSigs ? minReqProx : 100;
+      const optProx = hasOptSigs ? maxOptProx : 100;
+      compositeProximity = Math.min(velocityProgress, reqProx, optProx);
+    } else {
+      // Fallback: Average proximity
+      compositeProximity = sigSum / (sigCount + 1);
     }
   }
 

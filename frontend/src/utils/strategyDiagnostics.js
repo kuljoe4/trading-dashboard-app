@@ -146,6 +146,10 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
     if (baseType === 'macd_impulse') {
       const strict = p('macd_strict_expansion', true);
       tokens.push(strict === true || strict === 'true' ? 'Strict' : 'Soft');
+      const secondEngulf = String(p('macd_impulse_second_candle_engulf', 'off') || 'off').toLowerCase();
+      if (secondEngulf === 'body') tokens.push('2nd Engulf: Body');
+      else if (secondEngulf === 'range') tokens.push('2nd Engulf: Range');
+      else if (secondEngulf === 'close_range') tokens.push('2nd Engulf: Close>H/L');
     }
     if (baseType === 'macd_pbc') {
       const ema = p('macd_pbc_trend_ema', config.macd_pbc_trend_ema || 50);
@@ -992,13 +996,27 @@ export function buildStrategyNarrative({
     ? strategyConfig.macd_watchlist_interval
     : (strategyConfig.scan_interval || '15m');
 
+  const discoveryModeLabels = {
+    change_pct: '24h change',
+    abs_change_pct: '24h move',
+    top_gainers: 'top gainers',
+    top_losers: 'top losers',
+    volume: 'volume',
+    volatility: 'volatility',
+    momentum: 'momentum',
+    macd_div_conv: 'MACD Div/Conv',
+  };
+  const scanSize = Number(strategyConfig.watchlist_size || 15);
+  const rawMode = String(strategyConfig.discovery_mode || 'volume');
+  const friendlyMode = discoveryModeLabels[rawMode] || rawMode.replace(/_/g, ' ');
+
   return {
     tone: recentSkipEvent ? 'warning' : 'neutral',
     headline: isStaticWatchlist
       ? `Monitoring ${staticSymbols.length} static symbol${staticSymbols.length === 1 ? '' : 's'} on ${strategyConfig.scan_interval || '5m'}${isMacdWatchlist ? ` · MACD Div/Conv (${macdTf})` : ''}`
       : strategyConfig.discovery_mode === 'macd_div_conv'
-        ? `Ranking top ${strategyConfig.watchlist_size || 15} pairs by MACD Div/Conv (${macdTf})`
-        : `Scanning top ${strategyConfig.watchlist_size || 15} pairs by ${strategyConfig.discovery_mode || 'volume'} on ${strategyConfig.scan_interval || '5m'}`,
+        ? `Ranking top ${scanSize} pair${scanSize === 1 ? '' : 's'} by MACD Div/Conv (${macdTf})`
+        : `Scanning top ${scanSize} pair${scanSize === 1 ? '' : 's'} by ${friendlyMode} on ${strategyConfig.scan_interval || '5m'}`,
     detail: recentSkipEvent
       ? `Last candidate ${recentSkipEvent.symbol} skipped: ${recentSkipEvent.shortReason}`
       : isMacdWatchlist

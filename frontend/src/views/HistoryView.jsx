@@ -248,11 +248,17 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                       <div className="flex flex-col gap-1 items-end text-right">
                         <span className="text-[9px] text-dim font-black uppercase tracking-widest">Environment</span>
                         <span className={cn(
-                          "text-[9px] font-black px-2 py-0.5 rounded uppercase border",
+                          "text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1.5",
                           session.paperMode
-                            ? "text-amber border-amber/20 bg-amber/5"
-                            : (session.config?.trading_mode === 'testnet' ? "text-purple border-purple/20 bg-purple/5" : "text-green border-green/20 bg-green/5")
+                            ? "text-amber"
+                            : (session.config?.trading_mode === 'testnet' ? "text-purple" : "text-green")
                         )}>
+                          <span className={cn(
+                            "w-1.5 h-1.5 rounded-full shrink-0",
+                            session.paperMode
+                              ? "bg-amber"
+                              : (session.config?.trading_mode === 'testnet' ? "bg-purple" : "bg-green")
+                          )} />
                           {session.paperMode ? 'PAPER' : (session.config?.trading_mode || 'LIVE').toUpperCase()}
                         </span>
                       </div>

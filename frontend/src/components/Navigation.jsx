@@ -260,6 +260,18 @@ export const MobileHealthBar = () => {
   const { healthEnabled, monitoring, rateLimit, rateLimitLastSync, apiStatus, wsStatus, gateState, isEcoMode, activeTrades, config } = useTradingStore()
   if (!healthEnabled) return null
 
+  const usedWeight = Number(rateLimit?.used_weight_1m ?? rateLimit?.used ?? 0)
+  const maxWeight = Number(rateLimit?.limit ?? 2400) || 2400
+  const usagePct = (usedWeight / maxWeight) * 100
+  const hasActionableIssue = Boolean(
+    apiStatus?.isBanned ||
+    apiStatus?.isGeoBlocked ||
+    apiStatus?.isRateLimited ||
+    usagePct >= 75 ||
+    (wsStatus && wsStatus !== 'live' && wsStatus !== 'connected')
+  )
+  if (!hasActionableIssue) return null
+
   return (
     <div className="lg:hidden bg-surface/40 px-2.5 py-1 border-b border-border/40 min-h-[28px] flex items-center justify-center">
       <SystemMetrics

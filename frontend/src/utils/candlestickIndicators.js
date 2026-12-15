@@ -280,6 +280,127 @@ export function computeMACD(closes, fast = 12, slow = 26, signalPeriod = 9) {
 }
 
 /**
+ * Computes MACD Impulse 2nd-candle engulfing target zones for Candlestick Chart visualization.
+ * Mirrors backend `macdImpulseSignal` (direction-agnostic candle #1, 3 engulfing modes):
+ *   - 'body': c2 body engulfs c1 body in trade direction
+ *   - 'range': c2 full H/L range engulfs c1 full H/L range in trade direction
+ *   - 'close_range': c2 closes beyond c1 high (LONG) or c1 low (SHORT)
+ */
+export function computeMacdSecondEngulfZones(
+  candles = [],
+  { fast = 12, slow = 26, signal = 9, mode = 'body' } = {}
+) {
+  const len = Array.isArray(candles) ? candles.length : 0;
+  if (len < 10) return { zones: [], activeZone: null };
+  const normMode = String(mode || 'off').trim().toLowerCase();
+  if (normMode !== 'body' && normMode !== 'range' && normMode !== 'close_range') {
+    return { zones: [], activeZone: null };
+  }
+
+  const closes = new Array(len);
+  for (let i = 0; i < len; i++) closes[i] = Number(candles[i].close);
+  const { histogram } = computeMACD(closes, fast, slow, signal);
+
+  const zones = [];
+  let activeZone = null;
+
+  for (let i = 1; i < len; i++) {
+    const hPrev = histogram[i - 1];
+    const hCurr = histogram[i];
+    if (hPrev === null || hCurr === null) continue;
+
+    const flipLong = hPrev <= 0 && hCurr > 0;
+    const flipShort = hPrev >= 0 && hCurr < 0;
+    if (!flipLong && !flipShort) continue;
+
+    const side = flipLong ? 'LONG' : 'SHORT';
+    const c1 = candles[i];
+    const c1Open = Number(c1.open);
+    const c1Close = Number(c1.close);
+    const c1High = Number(c1.high);
+    const c1Low = Number(c1.low);
+    if (!Number.isFinite(c1Open) || !Number.isFinite(c1Close) || !Number.isFinite(c1High) || !Number.isFinite(c1Low)) {
+      continue;
+    }
+
+    const c1BodyLow = Math.min(c1Open, c1Close);
+    const c1BodyHigh = Math.max(c1Open, c1Close);
+    const upper = normMode === 'body' ? c1BodyHigh : c1High;
+    const lower = normMode === 'body' ? c1BodyLow : c1Low;
+    const targetPrice = side === 'LONG' ? upper : lower;
+
+    // Case 1: Live bar #1 (latest candle just flipped MACD histogram)
+    if (i === len - 1) {
+      const z = {
+        c1Idx: i,
+        c2Idx: null,
+        side,
+        mode: normMode,
+        upper,
+        lower,
+        targetPrice,
+        state: 'armed_bar1',
+      };
+      zones.push(z);
+      activeZone = z;
+      continue;
+    }
+
+    // Case 2: Check candle #2 if histogram remains on the same side
+    const c2Idx = i + 1;
+    const h2 = histogram[c2Idx];
+    const sameSideBar2 = h2 !== null && (side === 'LONG' ? h2 > 0 : h2 < 0);
+    if (!sameSideBar2) continue;
+
+    const c2 = candles[c2Idx];
+    const c2Open = Number(c2.open);
+    const c2Close = Number(c2.close);
+    const c2High = Number(c2.high);
+    const c2Low = Number(c2.low);
+    const c2BodyLow = Math.min(c2Open, c2Close);
+    const c2BodyHigh = Math.max(c2Open, c2Close);
+
+    let passed = false;
+    if (side === 'LONG') {
+      if (normMode === 'body') {
+        passed = c2Close > c2Open && c2BodyLow <= c1BodyLow && c2BodyHigh > c1BodyHigh;
+      } else if (normMode === 'range') {
+        passed = c2Close > c2Open && c2Low < c1Low && c2High > c1High;
+      } else if (normMode === 'close_range') {
+        passed = c2Close > c1High;
+      }
+    } else {
+      if (normMode === 'body') {
+        passed = c2Close < c2Open && c2BodyHigh >= c1BodyHigh && c2BodyLow < c1BodyLow;
+      } else if (normMode === 'range') {
+        passed = c2Close < c2Open && c2High > c1High && c2Low < c1Low;
+      } else if (normMode === 'close_range') {
+        passed = c2Close < c1Low;
+      }
+    }
+
+    const isLatestBar2 = c2Idx === len - 1;
+    const state = passed ? 'engulfed' : isLatestBar2 ? 'awaiting_bar2' : 'missed';
+    if (state !== 'missed') {
+      const z = {
+        c1Idx: i,
+        c2Idx,
+        side,
+        mode: normMode,
+        upper,
+        lower,
+        targetPrice,
+        state,
+      };
+      zones.push(z);
+      if (isLatestBar2) activeZone = z;
+    }
+  }
+
+  return { zones, activeZone };
+}
+
+/**
  * Computes Kaufman Efficiency Ratio (ER) time-series in O(N) single pass.
  * Matches backend `efficiency-noise.util.ts`:
  *   ER[i] = |Close[i] - Close[i - N]| / sum_{k = i - N + 1..i} |Close[k] - Close[k - 1]|
@@ -701,6 +822,25 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
           const trendEma = Number(p('macd_pbc_trend_ema', 50)) || 50;
           addEmaPeriod(trendEma);
         }
+        if (base === 'macd_impulse') {
+          const engulfMode = String(
+            p('macd_impulse_second_candle_engulf', cfg.macd_impulse_second_candle_engulf || 'off') || 'off'
+          ).trim().toLowerCase();
+          if (engulfMode === 'body' || engulfMode === 'range' || engulfMode === 'close_range') {
+            const modeShort =
+              engulfMode === 'body' ? 'Body' : engulfMode === 'range' ? 'Range' : 'Close>H/L';
+            addOverlay({
+              id: `macd-2nd-engulf-${engulfMode}`,
+              type: 'macd_second_engulf',
+              mode: engulfMode,
+              fast: macdFast,
+              slow: macdSlow,
+              signal: macdSig,
+              label: `MACD 2nd Engulf (${modeShort})`,
+              color: '#f59e0b',
+            });
+          }
+        }
       }
     }
   };
@@ -824,6 +964,17 @@ export function computeCandlestickIndicators(candles = [], strategyConfig = {}) 
           lookback: spec.lookback,
           multiplier: spec.multiplier,
           volMethod: spec.volMethod,
+        }),
+      };
+    }
+    if (spec.type === 'macd_second_engulf') {
+      return {
+        ...spec,
+        ...computeMacdSecondEngulfZones(candles, {
+          fast: spec.fast,
+          slow: spec.slow,
+          signal: spec.signal,
+          mode: spec.mode,
         }),
       };
     }

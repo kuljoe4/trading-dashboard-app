@@ -1256,12 +1256,6 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
   const histColorClass = isHistGreen ? 'text-green' : 'text-red';
   const histColorLabel = isHistGreen ? 'Hist. Green' : 'Hist. Red';
 
-  const statusColorClass = macdFilter.aligned
-    ? 'text-green'
-    : macdFilter.rejected
-      ? 'text-purple-400'
-      : 'text-red';
-
   const isImpulse = macdFilter.mode === 'macd_impulse';
   const isPbc = macdFilter.mode === 'macd_pbc';
   const isDiv = macdFilter.mode === 'macd_divergence' || macdFilter.mode === 'macd_convergence';
@@ -1276,11 +1270,46 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
     macdFilter.maxPullbacks > 0 &&
     Number.isFinite(macdFilter.pullbackCount) &&
     macdFilter.pullbackCount > macdFilter.maxPullbacks;
-  const statusLabel = searchingCross ? 'WAITING' : macdFilter.aligned ? (isImpulse ? 'ENTRY OPEN' : 'ALIGNED') : (isLate || pullbackExceeded) ? 'LATE' : macdFilter.rejected ? 'BLOCKED' : 'WAITING';
+  const isSecondEngulfArmed = Boolean(
+    isImpulse &&
+    macdFilter.secondCandleEngulfArmed &&
+    !macdFilter.aligned &&
+    !macdFilter.rejected &&
+    !isLate &&
+    !pullbackExceeded
+  );
+  const statusColorClass = macdFilter.aligned
+    ? 'text-green'
+    : (macdFilter.rejected || isLate || pullbackExceeded)
+      ? 'text-purple-400'
+      : isSecondEngulfArmed
+        ? 'text-amber'
+        : 'text-red';
+  const statusLabel = searchingCross
+    ? 'WAITING'
+    : macdFilter.aligned
+      ? (isImpulse ? 'ENTRY OPEN' : 'ALIGNED')
+      : (isLate || pullbackExceeded)
+        ? 'LATE'
+        : macdFilter.rejected
+          ? 'BLOCKED'
+          : isSecondEngulfArmed
+            ? 'ARMED'
+            : 'WAITING';
   const stripHeader = isEmaFilter ? 'MACD filter' : isImpulse ? 'MACD impulse' : isPbc ? 'MACD PBC' : isDiv ? 'MACD Div/Conv' : 'MACD histogram';
   const subGates = Array.isArray(macdFilter.gates)
     ? macdFilter.gates.filter((g) => g && g.key !== 'pullback_limit' && g.key !== 'macd_hist' && g.key !== 'hist_color')
     : [];
+  const secondEngulfRef = isImpulse && macdFilter.secondCandleEngulf && macdFilter.secondCandleEngulfRef
+    ? macdFilter.secondCandleEngulfRef
+    : null;
+  const secondEngulfModeLabel = macdFilter.secondCandleEngulf === 'body'
+    ? 'Body'
+    : macdFilter.secondCandleEngulf === 'range'
+      ? 'Full Range'
+      : macdFilter.secondCandleEngulf === 'close_range'
+        ? 'Close > 1st H/L'
+        : null;
   const bars = (Array.isArray(macdFilter.recentHist) ? macdFilter.recentHist : []).slice(-6);
   const maxAbs = Math.max(0.00000001, ...bars.map((v) => Math.abs(Number(v) || 0)));
   void changeInfo;
@@ -1329,17 +1358,58 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
           data-testid="macd-subgates-grid"
         >
           {subGates.map((g) => {
-            const gTone = g.rejected ? 'text-purple-400' : g.passed ? 'text-green' : 'text-dim';
-            const gMark = g.rejected ? '✕' : g.passed ? '✓' : '·';
+            const gTone = g.rejected ? 'text-purple-400' : g.passed ? 'text-green' : g.armed ? 'text-amber' : 'text-dim';
+            const gMark = g.rejected ? '✕' : g.passed ? '✓' : g.armed ? '●' : '·';
+            const inlineVal = g.key === 'cont_window' && g.value
+              ? ` ${String(g.value).replace('Bar ', '')}`
+              : g.key === 'second_candle_engulf' && g.armed
+                ? (barCount === 1 ? ' #1' : ' #2')
+                : '';
             return (
               <div key={g.key} className="flex items-center justify-between gap-1 min-w-0" title={`${g.label}: ${g.value || ''}`}>
                 <span className="text-dim truncate">{g.label}</span>
                 <span className={cn('font-bold shrink-0 whitespace-nowrap', gTone)}>
-                  {gMark}{g.key === 'cont_window' && g.value ? ` ${String(g.value).replace('Bar ', '')}` : ''}
+                  {gMark}{inlineVal}
                 </span>
               </div>
             );
           })}
+        </div>
+      )}
+      {secondEngulfRef && secondEngulfModeLabel && (
+        <div
+          className={cn(
+            'flex flex-col gap-0.5 rounded-md border px-2 py-1 text-[8.5px]',
+            macdFilter.secondCandleEngulfPassed
+              ? 'border-green/35 bg-green/8'
+              : 'border-amber/35 bg-amber/8'
+          )}
+          data-testid="macd-second-engulf-strip"
+        >
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <span className="text-dim truncate">C1 Target · {secondEngulfModeLabel}</span>
+            <span className={cn('font-black tracking-wider shrink-0', macdFilter.secondCandleEngulfPassed ? 'text-green' : 'text-amber')}>
+              {macdFilter.secondCandleEngulfPassed ? 'ENGULFED' : barCount === 1 ? 'BAR #1 ARMED' : 'AWAIT ENGULF'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-text/90 min-w-0">
+            {macdFilter.secondCandleEngulf === 'close_range' ? (
+              <span className="truncate">
+                Need Close {secondEngulfRef.side === 'SHORT' ? '<' : '>'}{' '}
+                <strong>{fmtPrice(secondEngulfRef.side === 'SHORT' ? secondEngulfRef.target_low : secondEngulfRef.target_high)}</strong>
+              </span>
+            ) : (
+              <span className="truncate">
+                {macdFilter.secondCandleEngulf === 'body' ? 'Body' : 'Range'}{' '}
+                <strong>{fmtPrice(secondEngulfRef.target_low)}–{fmtPrice(secondEngulfRef.target_high)}</strong>
+              </span>
+            )}
+            {barCount === 2 && Number.isFinite(Number(secondEngulfRef.live_close)) && (
+              <span className="text-dim shrink-0">
+                Live <strong className="text-text">{fmtPrice(secondEngulfRef.live_close)}</strong>
+              </span>
+            )}
+          </div>
         </div>
       )}
       {Number.isFinite(macdFilter.maxPullbacks) && macdFilter.maxPullbacks > 0 && (
@@ -2122,7 +2192,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
 
   const valueSignature = useMemo(
     () => `${model.markPrice}:${model.compositeDialPct}:` + model.conditions.map(
-      c => `${c.key}:${c.stateLabel}:${c.liveText}:${c.dialPct}:${c.rawDialPct ?? ''}:${c.ladder?.livePrice ?? ''}:${c.closeConfirm?.state ?? ''}:${c.closeConfirm?.liveValText ?? ''}:${c.macdFilter?.histogram ?? ''}:${c.macdFilter?.aligned ? 1 : 0}:${c.macdFilter?.pullbackCount ?? ''}:${c.macdFilter?.maxPullbacks ?? ''}:${c.engulfingPattern?.state ?? ''}:${c.engulfingPattern?.streakFound ?? ''}:${c.engulfingPattern?.expansionPct ?? ''}:${c.engulfingPattern?.overCap ? 1 : 0}:${c.knifeCatch?.wickPct ?? ''}:${c.supertrendMeta?.waitClose ? 1 : 0}`
+      c => `${c.key}:${c.stateLabel}:${c.liveText}:${c.dialPct}:${c.rawDialPct ?? ''}:${c.ladder?.livePrice ?? ''}:${c.closeConfirm?.state ?? ''}:${c.closeConfirm?.liveValText ?? ''}:${c.macdFilter?.histogram ?? ''}:${c.macdFilter?.aligned ? 1 : 0}:${c.macdFilter?.secondCandleEngulfArmed ? 1 : 0}:${c.macdFilter?.secondCandleEngulfPassed ? 1 : 0}:${c.macdFilter?.pullbackCount ?? ''}:${c.macdFilter?.maxPullbacks ?? ''}:${c.engulfingPattern?.state ?? ''}:${c.engulfingPattern?.streakFound ?? ''}:${c.engulfingPattern?.expansionPct ?? ''}:${c.engulfingPattern?.overCap ? 1 : 0}:${c.knifeCatch?.wickPct ?? ''}:${c.supertrendMeta?.waitClose ? 1 : 0}`
     ).join('|'),
     [model.markPrice, model.compositeDialPct, model.conditions]
   );

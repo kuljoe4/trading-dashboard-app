@@ -1276,6 +1276,12 @@ export function buildMacdFilterModel({
       barCount: Number.isFinite(Number(raw.bar_count)) ? Number(raw.bar_count) : null,
       maxEntryCandle: Number.isFinite(Number(raw.max_entry_candle)) ? Number(raw.max_entry_candle) : null,
       strictExpansion: raw.strict_expansion === true,
+      secondCandleEngulf: raw.second_candle_engulf && raw.second_candle_engulf !== 'off' ? String(raw.second_candle_engulf) : null,
+      secondCandleEngulfPassed: Boolean(raw.second_candle_engulf_passed),
+      secondCandleEngulfArmed: Boolean(raw.second_candle_engulf_armed),
+      secondCandleEngulfRef: raw.second_candle_engulf_ref && typeof raw.second_candle_engulf_ref === 'object'
+        ? raw.second_candle_engulf_ref
+        : null,
       pullbackCount: Number.isFinite(Number(raw.pullback_count)) ? Number(raw.pullback_count) : null,
       maxPullbacks: Number.isFinite(Number(raw.max_pullbacks)) ? Number(raw.max_pullbacks) : null,
       pullbackMode: raw.pullback_mode || null,
@@ -1388,6 +1394,10 @@ export function buildMacdFilterModel({
     const fired = Boolean(signalDetail?.fired);
     const expectedSign = isExit ? (isLong ? 'negative' : 'positive') : (isLong ? 'positive' : 'negative');
 
+    const fallbackSecondEngulf = baseType === 'macd_impulse'
+      ? String(resolveParam('macd_impulse_second_candle_engulf', 'off') || 'off').trim().toLowerCase()
+      : 'off';
+
     return {
       enabled: true,
       mode: baseType,
@@ -1402,6 +1412,10 @@ export function buildMacdFilterModel({
       rejected,
       expectedSign,
       expectedLabel: expectedSign === 'negative' ? 'Red (-Hist)' : 'Green (+Hist)',
+      secondCandleEngulf: fallbackSecondEngulf !== 'off' ? fallbackSecondEngulf : null,
+      secondCandleEngulfPassed: false,
+      secondCandleEngulfArmed: false,
+      secondCandleEngulfRef: null,
       pullbackCount: null,
       maxPullbacks: fallbackMaxPullbacks > 0 ? fallbackMaxPullbacks : null,
       pullbackMode: fallbackPullbackMode,
@@ -3019,6 +3033,9 @@ export function buildCandidateConditionsModel({
     } else if (isCloseWaitPending) {
       stateLabel = 'WAIT CLOSE';
       tone = 'accent';
+    } else if (macdFilter?.mode === 'macd_impulse' && macdFilter.secondCandleEngulfArmed) {
+      stateLabel = 'ARMED';
+      tone = 'warning';
     } else if (ladder?.candleConfirmState === 'wicked_only' || prox >= 80) {
       stateLabel = 'NEAR';
       tone = 'accent';

@@ -317,6 +317,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         msg: rawMergedConfig.macd_signal,
         mdm: rawMergedConfig.macd_div_mode,
         mdp: rawMergedConfig.macd_div_pivot_window,
+        msce: rawMergedConfig.macd_impulse_second_candle_engulf,
         erf: rawMergedConfig.er_filter_enabled,
         erp: rawMergedConfig.er_filter_period,
         ert: rawMergedConfig.er_filter_min_threshold,
@@ -1445,6 +1446,26 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         } else if (ov.type === 'supertrend') {
           const v = ov.values?.[targetIdx];
           el.textContent = Number.isFinite(v) ? formatPricePrecise(v) : '—';
+        } else if (ov.type === 'macd_second_engulf') {
+          const z =
+            ov.zones?.find((zone) => zone.c1Idx === targetIdx || zone.c2Idx === targetIdx) ||
+            ov.activeZone ||
+            null;
+          if (!z) {
+            el.textContent = 'Watching';
+          } else {
+            const stateTag =
+              z.state === 'engulfed'
+                ? `${z.side === 'LONG' ? 'L' : 'S'} #2 ✓`
+                : z.state === 'armed_bar1'
+                  ? 'ARMED #1'
+                  : 'AWAIT #2';
+            const levelText =
+              z.mode === 'close_range'
+                ? `${z.side === 'SHORT' ? '<' : '>'}${formatPricePrecise(z.targetPrice)}`
+                : `${formatPricePrecise(z.lower)}–${formatPricePrecise(z.upper)}`;
+            el.textContent = `${stateTag} · ${levelText}`;
+          }
         } else {
           const v = ov.series?.[targetIdx];
           el.textContent = Number.isFinite(v) ? formatPricePrecise(v) : '—';
@@ -1965,6 +1986,127 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           ctx.moveTo(xOf(i - 1), yOf(prevV));
           ctx.lineTo(xOf(i), yOf(currV));
           ctx.stroke();
+        }
+      } else if (ov.type === 'macd_second_engulf') {
+        const zones = Array.isArray(ov.zones) ? ov.zones : [];
+        for (let zi = 0; zi < zones.length; zi++) {
+          const z = zones[zi];
+          if (!z || z.state === 'missed') continue;
+          const endBarIdx = z.c2Idx !== null ? z.c2Idx : z.c1Idx;
+          if (endBarIdx < drawStart - 1 || z.c1Idx > drawEnd + 1) continue;
+
+          const isLiveArmed = z.state === 'armed_bar1' || z.state === 'awaiting_bar2';
+          const isLongZone = z.side === 'LONG';
+          const accentColor = isLiveArmed
+            ? '#f59e0b'
+            : isLongZone
+              ? BINANCE_UP
+              : BINANCE_DOWN;
+          const fillRgba = isLiveArmed
+            ? 'rgba(245, 158, 11, 0.13)'
+            : isLongZone
+              ? 'rgba(14, 203, 129, 0.09)'
+              : 'rgba(246, 70, 93, 0.09)';
+
+          const x1 = xOf(z.c1Idx) - bodyW * 0.65;
+          const projectedX2 =
+            z.c2Idx !== null
+              ? xOf(z.c2Idx) + bodyW * 0.65
+              : Math.min(padLeft + plotW - 4, xOf(z.c1Idx) + Math.max(barStep * 1.45, bodyW * 2));
+          const boxW = Math.max(bodyW * 1.3, projectedX2 - x1);
+
+          const yTop = yOf(z.upper);
+          const yBot = yOf(z.lower);
+          const yTarget = yOf(z.targetPrice);
+
+          ctx.save();
+          // Shaded C1 reference zone for Body / Full Range modes (and faint band for close_range when live)
+          if (z.mode !== 'close_range' || isLiveArmed) {
+            const boxH = Math.max(2, yBot - yTop);
+            ctx.fillStyle = fillRgba;
+            ctx.fillRect(x1, yTop, boxW, boxH);
+          }
+
+          // Dashed reference line(s)
+          ctx.strokeStyle = accentColor;
+          ctx.lineWidth = isLiveArmed ? 1.35 : 1.0;
+          ctx.setLineDash(isLiveArmed ? [4, 2.5] : [2.5, 2.5]);
+          if (z.mode === 'close_range') {
+            ctx.beginPath();
+            ctx.moveTo(x1, yTarget);
+            ctx.lineTo(x1 + boxW, yTarget);
+            ctx.stroke();
+          } else {
+            ctx.beginPath();
+            ctx.moveTo(x1, yTop);
+            ctx.lineTo(x1 + boxW, yTop);
+            ctx.moveTo(x1, yBot);
+            ctx.lineTo(x1 + boxW, yBot);
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+
+          // Compact #1 / #2 badges (keep clean when zoomed far out)
+          if (barStep >= 4.5 || isLiveArmed) {
+            const c1Candle = candles[z.c1Idx];
+            const c1X = xOf(z.c1Idx);
+            const c1TagY = isLongZone
+              ? Math.min(padTop + priceH - 12, yOf(c1Candle.low) + 10)
+              : Math.max(padTop + 12, yOf(c1Candle.high) - 10);
+
+            ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            const tag1Text = '#1';
+            const tw1 = ctx.measureText(tag1Text).width + 6;
+            ctx.fillStyle = 'rgba(17, 20, 24, 0.88)';
+            ctx.strokeStyle = accentColor;
+            ctx.lineWidth = 0.9;
+            drawRoundedRect(ctx, c1X - tw1 / 2, c1TagY - 6.5, tw1, 13, 3);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = accentColor;
+            ctx.fillText(tag1Text, c1X, c1TagY + 0.5);
+
+            if (z.state === 'engulfed' && z.c2Idx !== null && candles[z.c2Idx]) {
+              const c2Candle = candles[z.c2Idx];
+              const c2X = xOf(z.c2Idx);
+              const c2TagY = isLongZone
+                ? Math.max(padTop + 12, yOf(c2Candle.high) - 11)
+                : Math.min(padTop + priceH - 12, yOf(c2Candle.low) + 11);
+              const tag2Text = '#2 ✓';
+              const tw2 = ctx.measureText(tag2Text).width + 7;
+              ctx.fillStyle = accentColor;
+              drawRoundedRect(ctx, c2X - tw2 / 2, c2TagY - 7, tw2, 14, 3);
+              ctx.fill();
+              ctx.fillStyle = '#0b0e11';
+              ctx.fillText(tag2Text, c2X, c2TagY + 0.5);
+            } else if (isLiveArmed) {
+              const targetLabel =
+                z.mode === 'close_range'
+                  ? `C1 ${isLongZone ? '>' : '<'} ${formatPricePrecise(z.targetPrice)}`
+                  : z.mode === 'body'
+                    ? `C1 Body (${z.state === 'armed_bar1' ? 'Armed' : 'Await #2'})`
+                    : `C1 Range (${z.state === 'armed_bar1' ? 'Armed' : 'Await #2'})`;
+              const pillW = ctx.measureText(targetLabel).width + 10;
+              const pillX = Math.max(
+                padLeft + 4,
+                Math.min(padLeft + plotW - pillW - 4, x1 + boxW - pillW)
+              );
+              const pillY = Math.max(
+                padTop + 10,
+                Math.min(padTop + priceH - 12, (isLongZone ? yTop - 10 : yBot + 10))
+              );
+              ctx.fillStyle = 'rgba(245, 158, 11, 0.94)';
+              drawRoundedRect(ctx, pillX, pillY - 7.5, pillW, 15, 3);
+              ctx.fill();
+              ctx.fillStyle = '#0b0e11';
+              ctx.textAlign = 'left';
+              ctx.fillText(targetLabel, pillX + 5, pillY + 0.5);
+            }
+          }
+          ctx.restore();
         }
       } else {
         drawLine(ov.series, ov.color || '#f0b90b', 1.35, ov.type === 'vwap');

@@ -337,6 +337,68 @@ describe('MACD and Supertrend Signal Engine Tests', () => {
       const resOppBar1Pass = service.checkEntry('BTCUSDT', cfgBody, '1m', 'LONG');
       expect(resOppBar1Pass.details?.macd_impulse?.fired).toBe(true);
     });
+
+    it.each([
+      ['body', { open: 0.1, low: -0.2, high: 0.2 }, { open: 1.1, low: -0.2, high: 1.2 }],
+      ['range', { open: 1.1, low: -0.2, high: 1.2 }, { open: 1.1, low: -0.6, high: 1.7 }],
+      ['close_range', { open: 1.1, low: -0.2, high: 1.2 }, { open: 1.1, low: -0.6, high: 1.7 }],
+    ] as const)('applies the %s confirmation to SHORT entries without changing exits', (mode, failing, passing) => {
+      const prices = Array<number>(80).fill(100);
+      for (let i = 40; i < 75; i++) prices[i] = 100 + (i - 40) * 1.2;
+      for (let i = 75; i < 80; i++) prices[i] = prices[74] - (i - 74) * 3.5;
+      const candles = generateCandles(prices);
+      const { histogram } = service.calculateMACD(candles, 12, 26, 9, 'ETHUSDT', '1m');
+      const firstIndex = histogram.findIndex((value, i) =>
+        i > 50 && histogram[i - 1] >= 0 && value < 0 && histogram[i + 1] < 0 && histogram[i + 2] < 0,
+      );
+      expect(firstIndex).toBeGreaterThan(50);
+      const config = new SessionConfig();
+      config.enabled_signals = ['macd_impulse'];
+      config.exit_signals = ['macd_impulse'];
+      config.signal_params = {
+        macd_strict_expansion: false,
+        macd_impulse_max_entry_candle: 1,
+        macd_impulse_second_candle_engulf: mode,
+      };
+
+      const first = candles[firstIndex];
+      first.open = first.close + 1;
+      first.high = first.close + 1.5;
+      first.low = first.close - 0.5;
+      klineStore.getRawCandles.mockReturnValue(candles.slice(0, firstIndex + 1));
+      expect(service.checkEntry('ETHUSDT', config, '1m', 'SHORT', 'entry', true).allFired).toBe(false);
+      expect(service.checkEntry('ETHUSDT', config, '1m', 'SHORT', 'exit').allFired).toBe(true);
+      const offConfig = { ...config, signal_params: { ...config.signal_params, macd_impulse_second_candle_engulf: 'off' } };
+      expect(service.checkEntry('ETHUSDT', offConfig, '1m', 'SHORT').allFired).toBe(true);
+
+      const second = candles[firstIndex + 1];
+      const originalClose = second.close;
+      const setCandle = (shape: { open: number; low: number; high: number }) => {
+        second.open = first.close + shape.open;
+        second.close = originalClose;
+        second.low = Math.min(second.close, first.close + shape.low);
+        second.high = first.close + shape.high;
+      };
+      setCandle(failing);
+      // When a wick cannot be absent because the close is already beyond it,
+      // fail range via the high and close-range via the first candle's low.
+      if (mode === 'close_range') first.low = originalClose;
+      klineStore.getRawCandles.mockReturnValue(candles.slice(0, firstIndex + 2));
+      const before = service.checkEntry('ETHUSDT', config, '1m', 'SHORT');
+      expect(before.details?.macd_impulse).toMatchObject({ fired: false, rejected: false });
+      expect(before.details?.macd_impulse?.macd_filter?.second_candle_engulf_passed).toBe(false);
+
+      first.low = first.close - 0.5;
+      setCandle(passing);
+      const confirmed = service.checkEntry('ETHUSDT', config, '1m', 'SHORT');
+      expect(confirmed.details?.macd_impulse?.macd_filter?.second_candle_engulf_passed).toBe(true);
+      expect(confirmed.allFired).toBe(true);
+      expect(service.checkEntry('ETHUSDT', config, '1m', 'SHORT', 'entry', true).allFired).toBe(true);
+
+      klineStore.getRawCandles.mockReturnValue(candles.slice(0, firstIndex + 3));
+      const expired = service.checkEntry('ETHUSDT', config, '1m', 'SHORT');
+      expect(expired.details?.macd_impulse).toMatchObject({ fired: false, rejected: true, value: 3 });
+    });
   });
 
   describe('MACD Pullback-to-Continuation (PBC) Signal', () => {

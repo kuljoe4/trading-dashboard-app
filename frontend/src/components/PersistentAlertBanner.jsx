@@ -57,36 +57,36 @@ const TONE_STYLES = {
 
 const GATE_COPY = {
   max_trades: {
-    title: 'All trade slots in use',
-    detail: 'New entries open automatically once an active position closes.',
+    title: 'All trade slots full',
+    detail: 'Opens automatically when a position closes.',
   },
   max_trades_period: {
-    title: 'Trade pace limit reached',
-    detail: 'Scanning and new entries are paused until the next trading window opens.',
+    title: 'Trade pace limit',
+    detail: 'Paused until the next window opens.',
   },
   max_trades_24h: {
-    title: 'Daily 24h trade limit reached',
-    detail: 'Scanning and new entries are paused until the next 24h rolling slot opens.',
+    title: '24h trade limit',
+    detail: 'Paused until the next rolling slot opens.',
   },
   sl_guard: {
-    title: 'Loss protection active',
-    detail: 'New entries are paused to protect your remaining capital.',
+    title: 'Loss guard active',
+    detail: 'Entries paused to protect capital.',
   },
   risk_pct: {
-    title: 'Risk budget is full',
-    detail: 'New entries resume once active risk drops below your cap.',
+    title: 'Risk cap reached',
+    detail: 'Resumes when active risk drops below cap.',
   },
   tod_risk: {
-    title: 'Quiet-hour guard active',
-    detail: 'New entries are paused during this lower-performing hour.',
+    title: 'Quiet-hour guard',
+    detail: 'Entries paused during this hour.',
   },
   sleeping: {
     title: 'Outside trading hours',
-    detail: 'Monitoring is idling until your next scheduled window.',
+    detail: 'Idling until next scheduled window.',
   },
   risk: {
     title: 'Safety guard active',
-    detail: 'Monitoring open positions — new entries are temporarily paused.',
+    detail: 'Open positions monitored; entries paused.',
   },
 };
 
@@ -113,6 +113,7 @@ export const PersistentAlertBanner = () => {
     activeTradesCount,
     config,
     isSyncingOnResume,
+    initialStatusLoaded,
   } = useTradingStore(
     (s) => ({
       wsError: s.wsError,
@@ -135,6 +136,7 @@ export const PersistentAlertBanner = () => {
       activeTradesCount: Array.isArray(s.activeTrades) ? s.activeTrades.length : 0,
       config: s.config,
       isSyncingOnResume: s.isSyncingOnResume,
+      initialStatusLoaded: s.initialStatusLoaded,
     }),
     shallow
   );
@@ -522,6 +524,7 @@ export const PersistentAlertBanner = () => {
       : nextSlotTs;
 
     if (isGatingState(gateState) || scannerPaused || hibernating) {
+      if (initialStatusLoaded) {
       const nextSlotSec = effectiveNextSlotTs ? Math.max(0, Math.ceil((effectiveNextSlotTs - now) / 1000)) : null;
       const waitTimeStr = formatGateWaitDuration(nextSlotSec);
       const totalPeriodSec = gateState === 'max_trades_24h'
@@ -547,35 +550,32 @@ export const PersistentAlertBanner = () => {
       let activeCopy;
       if (hibernating) {
         activeCopy = {
-          title: hibernationMode === 'light' ? 'Light power-saving mode' : 'Deep power-saving mode',
-          detail: 'Pausing extra scans while idle — open positions stay monitored.',
+          title: hibernationMode === 'light' ? 'Light power-save' : 'Deep power-save',
+          detail: 'Idling scans; open positions stay monitored.',
         };
       } else if (gateState === 'max_trades') {
         if (!viewedStrategyLabel && totalStrategies > 1 && maxTradesGatedCount > 0 && maxTradesGatedCount < totalStrategies) {
           activeCopy = {
-            title: `Trade slots full (${maxTradesGatedCount}/${totalStrategies} strategies)`,
-            detail: 'Other strategies continue scanning normally.',
+            title: `Slots full (${maxTradesGatedCount}/${totalStrategies})`,
+            detail: 'Other strategies still scanning.',
           };
         } else if (!viewedStrategyLabel && maxOpenConfigured > 0 && activeTradesCount >= maxOpenConfigured) {
           activeCopy = {
-            title: `All trade slots in use (${activeTradesCount}/${maxOpenConfigured})`,
-            detail: 'New entries open automatically once an active position closes.',
+            title: `Slots full (${activeTradesCount}/${maxOpenConfigured})`,
+            detail: 'Opens automatically when a position closes.',
           };
         } else {
           activeCopy = GATE_COPY.max_trades;
         }
       } else if (gateState === 'max_trades_period') {
         activeCopy = {
-          title: 'Trade pace limit reached',
-          detail:
-            nextSlotSec !== null
-              ? 'Scanning and new entries are paused until the next trade slot opens.'
-              : 'Scanning and new entries are paused until the next trading window.',
+          title: 'Trade pace limit',
+          detail: 'Paused until the next trade slot opens.',
         };
       } else {
         activeCopy = GATE_COPY[gateState] ||
           (scannerPaused
-            ? { title: 'Scanner paused', detail: 'New entries are on hold until you resume.' }
+            ? { title: 'Scanner paused', detail: 'New entries on hold.' }
             : GATE_COPY.risk);
       }
 
@@ -630,6 +630,7 @@ export const PersistentAlertBanner = () => {
             }
           : null,
       });
+      }
     }
 
     return list;
@@ -667,6 +668,7 @@ export const PersistentAlertBanner = () => {
     hibernationMode,
     gateReason,
     handleOpenPowerSettings,
+    initialStatusLoaded,
   ]);
 
   // Keep selected notice valid and auto-collapse when everything clears
@@ -705,9 +707,9 @@ export const PersistentAlertBanner = () => {
     const Icon = action.icon;
     const baseCls = cn(
       'inline-flex items-center justify-center gap-1 rounded-md border font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 disabled:opacity-50',
-      compact ? 'h-[22px] px-2 text-[10px]' : 'h-6 px-2.5 text-[10.5px]',
+      compact ? 'h-7 px-2.5 text-[11px]' : 'h-8 px-3 text-[11px]',
       action.secondary
-        ? 'bg-surface/80 hover:bg-white/10 border-border/70 text-text/90 focus-visible:ring-accent/40'
+        ? 'bg-surface/80 hover:bg-surface-elevated border-border/70 text-text focus-visible:ring-accent/40'
         : toneStyle.primaryBtn
     );
 
@@ -794,21 +796,21 @@ export const PersistentAlertBanner = () => {
               activeTone.strip
             )}
           >
-            {/* Sleek single-row mobile-first connection & gate slide strip (~28-30px) */}
+            {/* Sleek single-row mobile-first connection & gate slide strip */}
             <div className="w-full max-w-[1600px] mx-auto px-2.5 sm:px-4 lg:px-5 min-h-[28px] py-0.5 flex items-center justify-between gap-2">
-              {/* Left interactive headline + inline detail (sm+) */}
+              {/* Left interactive headline + inline detail (md+) */}
               <button
                 type="button"
                 onClick={() => canExpand && setIsExpanded((v) => !v)}
                 aria-expanded={canExpand ? isExpanded : undefined}
                 className={cn(
-                  'flex items-center gap-1.5 min-w-0 flex-1 text-left rounded-md py-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
+                  'flex items-center gap-1.5 min-w-0 flex-1 text-left rounded-md py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
                   canExpand ? 'cursor-pointer' : 'cursor-default'
                 )}
               >
                 <span
                   className={cn(
-                    'w-4 h-4 sm:w-[18px] sm:h-[18px] rounded flex items-center justify-center shrink-0',
+                    'w-4 h-4 rounded flex items-center justify-center shrink-0',
                     activeTone.iconWrap
                   )}
                 >
@@ -829,10 +831,10 @@ export const PersistentAlertBanner = () => {
                   </span>
                   {activeNotice.detail && (
                     <>
-                      <span className="text-dim/40 hidden sm:inline shrink-0" aria-hidden="true">
+                      <span className="text-dim/50 hidden md:inline shrink-0" aria-hidden="true">
                         ·
                       </span>
-                      <span className="hidden sm:inline text-[10.5px] text-text/75 leading-tight truncate min-w-0">
+                      <span className="hidden md:inline text-[11px] text-text/80 leading-tight truncate min-w-0">
                         {activeNotice.detail}
                       </span>
                     </>
@@ -841,11 +843,11 @@ export const PersistentAlertBanner = () => {
               </button>
 
               {/* Right single-line status, primary CTA, multi-notice switcher & expand toggle */}
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {activeNotice.counterText && (
                   <span
                     className={cn(
-                      'font-mono text-[10px] font-semibold tabular-nums whitespace-nowrap text-right shrink-0',
+                      'font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap text-right shrink-0',
                       activeNotice.counterMinWidth || 'min-w-[4.5ch]',
                       activeTone.badge
                     )}
@@ -857,7 +859,7 @@ export const PersistentAlertBanner = () => {
                 {!activeNotice.counterText && activeNotice.statusTag && (
                   <span
                     className={cn(
-                      'font-mono text-[9.5px] font-semibold whitespace-nowrap shrink-0 hidden xs:inline sm:inline',
+                      'font-mono text-[10.5px] font-semibold whitespace-nowrap shrink-0 hidden xs:inline sm:inline',
                       activeTone.badge
                     )}
                   >
@@ -875,9 +877,9 @@ export const PersistentAlertBanner = () => {
                       activeNotice.dismissAction();
                     }}
                     aria-label="Dismiss notification"
-                    className="h-[22px] w-[22px] inline-flex items-center justify-center rounded-md hover:bg-white/10 text-dim hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/50 cursor-pointer shrink-0"
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-surface-elevated text-dim hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber/50 cursor-pointer shrink-0"
                   >
-                    <X className="w-3 h-3" aria-hidden="true" />
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 )}
 
@@ -888,7 +890,7 @@ export const PersistentAlertBanner = () => {
                     title={`Showing notice ${activeIndex + 1} of ${notices.length}. Tap to cycle.`}
                     aria-label={`Cycle notifications (${activeIndex + 1} of ${notices.length})`}
                     className={cn(
-                      'h-[22px] px-1.5 rounded-md border text-[9.5px] font-mono font-semibold tabular-nums whitespace-nowrap transition-colors cursor-pointer shrink-0',
+                      'h-7 px-2 rounded-md border text-[10.5px] font-mono font-semibold tabular-nums whitespace-nowrap transition-colors cursor-pointer shrink-0',
                       activeTone.pillBtn
                     )}
                   >
@@ -906,13 +908,13 @@ export const PersistentAlertBanner = () => {
                     aria-label={isExpanded ? 'Collapse notification details' : 'Expand notification details'}
                     aria-expanded={isExpanded}
                     className={cn(
-                      'h-[22px] w-[22px] inline-flex items-center justify-center rounded-md hover:bg-white/10 text-dim hover:text-text transition-colors cursor-pointer shrink-0',
+                      'h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-surface-elevated text-dim hover:text-text transition-colors cursor-pointer shrink-0',
                       notices.length === 1 && !hasSecondaryActions && 'sm:hidden'
                     )}
                   >
                     <ChevronDown
                       className={cn(
-                        'w-3 h-3 transition-transform duration-200',
+                        'w-3.5 h-3.5 transition-transform duration-200',
                         isExpanded && 'rotate-180'
                       )}
                       aria-hidden="true"
@@ -926,7 +928,7 @@ export const PersistentAlertBanner = () => {
             {activeNotice.progressPct > 0 && (
               <div
                 aria-hidden="true"
-                className="w-full h-[1.5px] bg-white/[0.06] overflow-hidden"
+                className="w-full h-[1.5px] bg-border/35 overflow-hidden"
               >
                 <div
                   className={cn(
@@ -944,12 +946,12 @@ export const PersistentAlertBanner = () => {
             <SmoothCollapse
               isOpen={isExpanded}
               duration={0.24}
-              className="border-t border-white/[0.07] bg-background/55"
+              className="border-t border-border/50 bg-background/60"
             >
               <div className="w-full max-w-[1160px] mx-auto px-2.5 sm:px-4 md:px-6 py-2.5 flex flex-col gap-2">
                     {/* Active notice full description & secondary actions */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <p className="text-[11.5px] text-text/85 leading-relaxed">
+                      <p className="text-xs text-text/90 leading-relaxed">
                         {activeNotice.detail}
                       </p>
                       {hasSecondaryActions && (
@@ -963,7 +965,7 @@ export const PersistentAlertBanner = () => {
 
                     {/* Additional active notices when more than 1 notice is live */}
                     {notices.length > 1 && (
-                      <div className="pt-2 border-t border-white/[0.07] flex flex-col gap-1.5">
+                      <div className="pt-2 border-t border-border/50 flex flex-col gap-1.5">
                         {notices
                           .filter((n) => n.id !== activeNotice.id)
                           .map((notice) => {
@@ -972,7 +974,7 @@ export const PersistentAlertBanner = () => {
                             return (
                               <div
                                 key={notice.id}
-                                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 py-1 px-2 rounded-lg bg-surface/50 border border-white/[0.05]"
+                                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 py-1.5 px-2.5 rounded-lg bg-surface/60 border border-border/50"
                               >
                                 <button
                                   type="button"
@@ -1024,7 +1026,7 @@ export const PersistentAlertBanner = () => {
                                         notice.dismissAction();
                                       }}
                                       aria-label="Dismiss notification"
-                                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-white/10 text-dim hover:text-text transition-colors cursor-pointer"
+                                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-surface-elevated text-dim hover:text-text transition-colors cursor-pointer"
                                     >
                                       <X className="w-3.5 h-3.5" aria-hidden="true" />
                                     </button>

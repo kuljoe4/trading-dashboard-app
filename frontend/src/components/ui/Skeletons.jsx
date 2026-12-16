@@ -32,13 +32,13 @@ const StaticMetricSkeletonCard = ({
   <div
     className={cn(
       'bg-surface border border-border rounded-xl flex flex-col items-start justify-between h-full w-full min-w-0',
-      compact ? 'p-2.5 min-h-[48px] md:min-h-[56px]' : 'p-3.5 md:p-4 min-h-[64px] md:min-h-[76px]'
+      compact ? 'p-3 min-h-[56px] md:min-h-[62px]' : 'p-3.5 md:p-4 min-h-[68px] md:min-h-[80px]'
     )}
   >
     <span
       className={cn(
-        'text-dim tracking-wider uppercase font-bold leading-snug truncate w-full',
-        compact ? 'text-[8.5px] md:text-[9px]' : 'text-[9px] md:text-[10px]'
+        'text-dim font-semibold leading-snug truncate w-full',
+        compact ? 'text-[11px]' : 'text-xs'
       )}
     >
       {label}
@@ -602,10 +602,10 @@ export const DashboardSkeleton = () => {
     >
       <ViewHeaderSkeleton
         title="Overview"
-        subTitle="Real-time strategy management & market oversight"
+        subTitle={null}
         hasMetricsRow={true}
         rightSlot={
-          <span className="h-7 min-w-[28px] px-2 rounded-lg border border-border/60 bg-surface text-[9px] font-bold uppercase tracking-widest text-dim inline-flex items-center justify-center">
+          <span className="h-7 min-w-[28px] px-2 rounded-lg border border-border/60 bg-surface text-[11px] font-semibold text-dim inline-flex items-center justify-center">
             <span className="hidden md:inline">Eco Mode</span>
           </span>
         }
@@ -613,7 +613,7 @@ export const DashboardSkeleton = () => {
 
       {/* Static EngineSwitch remains untouched and interactive between Live & Paper transitions */}
       {selectedEngine && (
-        <div className="flex items-center gap-2 mb-1.5 sm:mb-2 min-w-0 w-full">
+        <div className="flex items-center gap-2 mb-1.5 sm:mb-2 min-w-0 w-full min-h-[30px]">
           <EngineSwitch running={null} />
         </div>
       )}
@@ -622,7 +622,7 @@ export const DashboardSkeleton = () => {
       <div className="flex flex-col gap-1.5 mb-2">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 w-full">
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="text-[11px] text-dim tracking-widest uppercase font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0">
+            <div className="text-xs text-dim tracking-wide font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0">
               Global Metrics
             </div>
             <span className="sm:hidden text-[10px] font-mono tabular-nums text-dim truncate">
@@ -630,10 +630,10 @@ export const DashboardSkeleton = () => {
             </span>
           </div>
           <div className="grid grid-cols-2 sm:inline-flex items-stretch gap-1 p-0.5 bg-surface/90 border border-border/60 rounded-lg w-full sm:w-auto shrink-0">
-            <span className="h-7 sm:h-6 px-2 sm:px-2.5 rounded-md flex items-center justify-center text-[10px] font-mono font-bold uppercase tracking-wider text-dim">
+            <span className="h-7 sm:h-6 px-2 sm:px-2.5 rounded-md flex items-center justify-center text-[11px] font-semibold text-dim">
               Risk Limits
             </span>
-            <span className="h-7 sm:h-6 px-2 sm:px-2.5 rounded-md flex items-center justify-center text-[10px] font-mono font-bold uppercase tracking-wider text-dim">
+            <span className="h-7 sm:h-6 px-2 sm:px-2.5 rounded-md flex items-center justify-center text-[11px] font-semibold text-dim">
               {expanded ? 'Compact' : 'Expand'}
             </span>
           </div>
@@ -642,7 +642,7 @@ export const DashboardSkeleton = () => {
         {/* 4 Global Metric StatCards: static labels remain visible, ONLY dynamic values shimmer */}
         <div
           className={cn(
-            'grid auto-rows-fr items-stretch gap-2.5',
+            'grid auto-rows-fr items-stretch gap-1.5 sm:gap-2.5',
             expanded ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4' : 'grid-cols-2 md:grid-cols-4'
           )}
         >
@@ -653,11 +653,11 @@ export const DashboardSkeleton = () => {
         </div>
       </div>
 
-      {/* Active Strategy panel: static title + static view-mode tabs, dynamic strategy rows/numbers shimmer */}
-      <div className="rounded-xl bg-surface border border-border p-3 sm:p-4 flex flex-col mb-3">
+      {/* Unboxed Active Strategy section matching live DashboardView geometry */}
+      <section className="flex flex-col mb-3">
         <div className="flex items-center justify-between gap-2 mb-2.5 min-h-[30px]">
-          <span className="text-[11px] text-dim tracking-widest uppercase font-bold">Active Strategy</span>
-          <div className="inline-flex items-center bg-background/60 border border-border/40 p-0.5 rounded-lg text-[9px] font-black uppercase tracking-wider">
+          <span className="text-xs text-dim tracking-wide font-semibold">Active Strategy</span>
+          <div className="inline-flex items-center bg-surface border border-border/60 p-0.5 rounded-lg text-[10.5px] font-semibold">
             {[
               { id: 'detailed', label: 'Detailed' },
               { id: 'compact', label: 'Compact' },
@@ -667,7 +667,7 @@ export const DashboardSkeleton = () => {
                 key={t.id}
                 className={cn(
                   'h-6 px-2.5 rounded-md inline-flex items-center',
-                  cardViewMode === t.id ? 'bg-accent text-white shadow-xs' : 'text-dim'
+                  cardViewMode === t.id ? 'bg-accent text-on-accent shadow-xs' : 'text-dim'
                 )}
               >
                 {t.label}
@@ -677,36 +677,46 @@ export const DashboardSkeleton = () => {
         </div>
         <div
           className={cn(
-            'grid gap-2.5 sm:gap-3 min-h-[118px]',
+            'grid gap-2.5 sm:gap-3',
             cardViewMode === 'list' ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2 auto-rows-fr items-stretch'
           )}
         >
           {[0, 1].map((i) => (
-            <div key={i} className="min-h-[118px] rounded-xl bg-background/50 border border-border/40 p-3.5 flex flex-col justify-between gap-2.5">
-              <div className="flex items-center justify-between gap-2">
+            cardViewMode === 'list' ? (
+              <div key={i} className="min-h-[58px] sm:min-h-[46px] rounded-xl bg-surface border border-border px-3.5 py-2.5 flex items-center justify-between gap-3">
                 <SkeletonBlock className="w-36 h-4 rounded" />
-                <SkeletonBlock className="w-16 h-5 rounded-full opacity-75" />
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div className="rounded-lg bg-surface/50 border border-border/30 p-2 space-y-1">
-                  <span className="text-[9px] uppercase text-dim font-bold block">Active</span>
-                  <SkeletonBlock className="w-14 h-3 rounded" />
-                </div>
-                <div className="rounded-lg bg-surface/50 border border-border/30 p-2 space-y-1">
-                  <span className="text-[9px] uppercase text-dim font-bold block">Session</span>
-                  <SkeletonBlock className="w-14 h-3 rounded" />
-                </div>
-                <div className="rounded-lg bg-surface/50 border border-border/30 p-2 space-y-1">
-                  <span className="text-[9px] uppercase text-dim font-bold block">Slots</span>
-                  <SkeletonBlock className="w-10 h-3 rounded" />
+                <div className="flex items-center gap-3">
+                  <SkeletonBlock className="w-16 h-4 rounded" />
+                  <SkeletonBlock className="w-16 h-4 rounded opacity-75" />
                 </div>
               </div>
-            </div>
+            ) : (
+              <div key={i} className="min-h-[132px] rounded-xl bg-surface border border-border p-3.5 flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <SkeletonBlock className="w-36 h-4 rounded" />
+                  <SkeletonBlock className="w-16 h-5 rounded-full opacity-75" />
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/30">
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-dim font-semibold block">Active P&amp;L</span>
+                    <SkeletonBlock className="w-14 h-4 rounded" />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-dim font-semibold block">Session</span>
+                    <SkeletonBlock className="w-14 h-4 rounded" />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-dim font-semibold block">Slots</span>
+                    <SkeletonBlock className="w-10 h-4 rounded" />
+                  </div>
+                </div>
+              </div>
+            )
           ))}
         </div>
-      </div>
+      </section>
 
-      <div className="flex flex-col gap-3 w-full">
+      <div className="flex flex-col gap-2 sm:gap-2.5 w-full">
         <div className="bg-surface border border-border rounded-2xl p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-4">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
             <SkeletonBlock className="w-8 h-8 rounded-xl opacity-75 shrink-0" />
@@ -726,11 +736,19 @@ export const DashboardSkeleton = () => {
           <SkeletonBlock className="w-8 h-8 sm:w-7 sm:h-7 rounded-lg opacity-65 shrink-0" />
         </div>
 
-        <div className="bg-surface border border-border rounded-xl px-3 py-2.5 sm:px-3.5 flex items-center justify-between gap-2">
+        <div className="bg-surface border border-border rounded-xl px-3 py-2 sm:px-3.5 sm:py-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <SkeletonBlock className="w-3.5 h-3.5 rounded opacity-75 shrink-0" />
-            <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-text">Session Logs</span>
-            <span className="text-[9px] text-dim font-mono uppercase tracking-wider">Buffer: 500</span>
+            <span className="text-[11px] sm:text-xs font-bold tracking-tight text-text">Correlation Matrix</span>
+            <span className="text-[10px] text-dim font-mono hidden sm:inline">15m · 1h · 4h</span>
+          </div>
+          <SkeletonBlock className="w-6 h-6 rounded-md opacity-65 shrink-0" />
+        </div>
+
+        <div className="bg-surface border border-border rounded-xl px-3 py-2 sm:px-3.5 sm:py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <SkeletonBlock className="w-3.5 h-3.5 rounded opacity-75 shrink-0" />
+            <span className="text-xs font-bold tracking-tight text-text">Session Logs</span>
           </div>
           <SkeletonBlock className="w-6 h-6 rounded-md opacity-65 shrink-0" />
         </div>
@@ -751,7 +769,7 @@ export const TradesSkeleton = () => (
   >
     <ViewHeaderSkeleton
       title="Active Positions"
-      subTitle="Live monitoring across all strategies"
+      subTitle={null}
       hasBack={true}
       hasIcon={true}
       hasMetricsRow={true}
@@ -787,13 +805,13 @@ export const HistorySkeleton = () => (
   >
     <ViewHeaderSkeleton
       title="Trade History"
-      subTitle="Verified records of closed sessions & positions"
+      subTitle={null}
       hasBack={true}
       hasIcon={true}
       hasMetricsRow={true}
       rightSlot={
         <div className="flex items-center gap-1 bg-surface border border-border/50 p-0.5 rounded-xl text-xs font-bold">
-          <span className="h-7 px-2.5 sm:px-3 rounded-lg bg-accent text-white inline-flex items-center">Records</span>
+          <span className="h-7 px-2.5 sm:px-3 rounded-lg bg-accent text-on-accent inline-flex items-center">Records</span>
           <span className="h-7 px-2.5 sm:px-3 rounded-lg text-dim inline-flex items-center">Backtest</span>
         </div>
       }
@@ -851,7 +869,7 @@ export const SettingsSkeleton = () => (
   >
     <ViewHeaderSkeleton
       title="System Settings"
-      subTitle="Global workspace, credentials & engine infrastructure"
+      subTitle={null}
       hasBack={true}
       hasIcon={true}
       hasMetricsRow={false}

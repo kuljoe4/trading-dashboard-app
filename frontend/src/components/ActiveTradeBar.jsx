@@ -69,12 +69,12 @@ export const ActiveTradeBar = React.memo(() => {
         <div className="flex items-center gap-3 sm:gap-4 shrink-0">
           <div className={cn(
             "w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center transition-colors shrink-0",
-            showResumingFeedback ? "bg-accent text-white animate-pulse" : "bg-accent/15 text-accent"
+            showResumingFeedback ? "bg-accent text-on-accent animate-pulse" : "bg-accent/15 text-accent"
           )}>
             {showResumingFeedback ? <RefreshCw size={18} className="animate-spin" /> : <ArrowLeftRight size={18} />}
           </div>
           <div>
-            <div className="text-[9.5px] text-dim font-bold uppercase tracking-wider flex items-center gap-1.5">
+            <div className="text-[10.5px] text-dim font-semibold uppercase tracking-wide flex items-center gap-1.5">
                {showResumingFeedback ? 'Resuming Feed...' : 'Active Positions'}
             </div>
             <div className={cn("text-xs sm:text-sm font-bold font-mono tabular-nums flex items-center gap-2 transition-all", showResumingFeedback && "opacity-40 blur-[1px]")}>

@@ -193,19 +193,19 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                 className="bg-surface border border-border rounded-t-3xl rounded-b-none md:rounded-2xl p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:p-5 md:p-6 shadow-2xl overflow-hidden max-h-[85dvh] flex flex-col focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {/* Header */}
-                <div className="flex justify-between items-start mb-4 pb-3 border-b border-border/10 gap-3">
+                <div className="flex justify-between items-start mb-4 pb-3 border-b border-border/30 gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-10 h-10 rounded-xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent shrink-0">
                       <Info size={18} />
                     </div>
                     <div className="min-w-0">
-                      <Dialog.Title className="text-sm font-black uppercase tracking-tight text-text truncate">Session Details</Dialog.Title>
-                      <Dialog.Description className="text-[10px] text-dim font-bold uppercase tracking-widest mt-0.5 truncate">Technical lifecycle &amp; metrics</Dialog.Description>
+                      <Dialog.Title className="text-sm font-bold tracking-tight text-text truncate">Session Details</Dialog.Title>
+                      <Dialog.Description className="text-[11px] text-dim font-medium mt-0.5 truncate">Technical lifecycle &amp; metrics</Dialog.Description>
                     </div>
                   </div>
                   <Tooltip content="Close">
                     <Dialog.Close asChild>
-                      <button type="button" className="min-h-[40px] min-w-[40px] sm:min-h-[34px] sm:min-w-[34px] flex items-center justify-center text-dim hover:text-text p-2 sm:p-1.5 hover:bg-white/5 rounded-lg transition-[background-color,color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer shrink-0" aria-label="Close dialog">
+                      <button type="button" className="min-h-[40px] min-w-[40px] sm:min-h-[34px] sm:min-w-[34px] flex items-center justify-center text-dim hover:text-text p-2 sm:p-1.5 hover:bg-surface-elevated rounded-lg transition-[background-color,color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer shrink-0" aria-label="Close dialog">
                         <X size={16} />
                       </button>
                     </Dialog.Close>
@@ -215,41 +215,41 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                 {/* Body Content - Scrollable */}
                 <div className="flex-1 overflow-y-auto flex flex-col gap-4 pr-1 no-scrollbar">
                   {/* Performance Summary Card (Win Rate, Avg R & Profit Factor) */}
-                  <div className="bg-background/40 border border-border/40 rounded-xl p-3.5 sm:p-4 grid grid-cols-3 gap-3 font-mono tabular-nums">
+                  <div className="bg-background/40 border border-border/45 rounded-xl p-3.5 sm:p-4 grid grid-cols-3 gap-3 font-mono tabular-nums">
                     <div className="flex flex-col gap-0.5 min-w-0">
-                      <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-wider">Win Rate</span>
-                      <span className="text-xs sm:text-sm font-black text-text truncate">
-                        {winRate.toFixed(1)}% <span className="text-[10px] text-dim/75 font-normal">({winCount}W/{lossCount}L)</span>
+                      <span className="text-[11px] font-sans text-dim font-semibold">Win Rate</span>
+                      <span className="text-xs sm:text-sm font-bold text-text truncate">
+                        {winRate.toFixed(1)}% <span className="text-[11px] text-dim font-normal">({winCount}W/{lossCount}L)</span>
                       </span>
                     </div>
                     <div className="flex flex-col gap-0.5 items-center text-center min-w-0">
                       <Tooltip content={rCount > 0 ? `Mean realized R-multiple across ${rCount} trades (Cumulative ${fmtR(totalR)}). Normalizes performance to 1R initial risk for fair comparison.` : 'No R-multiple data recorded for this session.'}>
-                        <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-wider cursor-help">Avg R</span>
+                        <span className="text-[11px] font-sans text-dim font-semibold cursor-help">Avg R</span>
                       </Tooltip>
-                      <span className={cn("text-xs sm:text-sm font-black truncate", rCount === 0 ? "text-dim" : avgR > 0 ? "text-green" : avgR < 0 ? "text-red" : "text-text")}>
+                      <span className={cn("text-xs sm:text-sm font-bold truncate", rCount === 0 ? "text-dim" : avgR > 0 ? "text-green" : avgR < 0 ? "text-red" : "text-text")}>
                         {rCount > 0 ? fmtR(avgR) : '---'}
-                        {rCount > 0 && <span className="text-[9.5px] text-dim/75 font-normal ml-1 hidden sm:inline">({fmtR(totalR, 1)})</span>}
+                        {rCount > 0 && <span className="text-[10.5px] text-dim font-normal ml-1 hidden sm:inline">({fmtR(totalR, 1)})</span>}
                       </span>
                     </div>
                     <div className="flex flex-col gap-0.5 items-end text-right min-w-0">
-                      <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-wider">Profit Factor</span>
-                      <span className={cn("text-xs sm:text-sm font-black truncate", profitFactor >= 1.0 ? "text-green" : "text-amber")}>
+                      <span className="text-[11px] font-sans text-dim font-semibold">Profit Factor</span>
+                      <span className={cn("text-xs sm:text-sm font-bold truncate", profitFactor >= 1.0 ? "text-green" : "text-amber")}>
                         {profitFactor.toFixed(2)} PF
                       </span>
                     </div>
                   </div>
 
                   {/* General Overview Card */}
-                  <div className="bg-background/40 border border-border/60 rounded-xl p-4 flex flex-col gap-4">
+                  <div className="bg-background/40 border border-border/55 rounded-xl p-4 flex flex-col gap-3.5">
                     <div className="grid grid-cols-2 gap-4">
                       <div className="flex flex-col gap-1">
-                        <span className="text-[9px] text-dim font-black uppercase tracking-widest">Strategy Label</span>
-                        <span className="text-xs font-black text-text uppercase">{label}</span>
+                        <span className="text-[11px] text-dim font-semibold">Strategy Label</span>
+                        <span className="text-xs font-bold text-text">{label}</span>
                       </div>
                       <div className="flex flex-col gap-1 items-end text-right">
-                        <span className="text-[9px] text-dim font-black uppercase tracking-widest">Environment</span>
+                        <span className="text-[11px] text-dim font-semibold">Environment</span>
                         <span className={cn(
-                          "text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1.5",
+                          "text-[11px] font-bold uppercase tracking-wide inline-flex items-center gap-1.5",
                           session.paperMode
                             ? "text-amber"
                             : (session.config?.trading_mode === 'testnet' ? "text-purple" : "text-green")
@@ -267,17 +267,17 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
 
                     <div className="flex justify-between items-center bg-surface/50 p-2.5 rounded-lg border border-border/30 group hover:border-accent/30 transition-colors">
                       <div className="flex flex-col gap-0.5 min-w-0">
-                        <span className="text-[9px] text-dim font-black uppercase tracking-widest">Session UUID</span>
-                        <span className="text-[10px] font-mono font-medium text-text/90 truncate pr-2 select-all">{session.id}</span>
+                        <span className="text-[10.5px] text-dim font-semibold">Session UUID</span>
+                        <span className="text-[11px] font-mono font-medium text-text truncate pr-2 select-all">{session.id}</span>
                       </div>
-                      <CopyButton value={session.id} tooltip="Copy session ID" successTooltip="Copied session ID!" className="p-2 bg-background border border-border/40 rounded-md shrink-0 opacity-80 group-hover:opacity-100 transition-opacity hover:bg-accent hover:text-background hover:border-accent" />
+                      <CopyButton value={session.id} tooltip="Copy session ID" successTooltip="Copied session ID!" className="p-2 bg-background border border-border/45 rounded-md shrink-0 opacity-85 group-hover:opacity-100 transition-opacity hover:bg-accent hover:text-on-accent hover:border-accent" />
                     </div>
 
-                    <div className="flex justify-between items-center border-t border-border/10 pt-3">
-                      <span className="text-[9px] text-dim font-black uppercase tracking-widest">Net Fees & Funding</span>
-                      <div className="flex items-center gap-3 font-mono text-[11px] font-black">
-                        <span className="text-red/90 bg-red/5 px-1.5 py-0.5 rounded border border-red/10">F: {fmtUSD(-sessionFees)}</span>
-                        <span className={cn("px-1.5 py-0.5 rounded border", sessionFunding > 0 ? "text-red/90 bg-red/5 border-red/10" : "text-green/90 bg-green/5 border-green/10")}>
+                    <div className="flex justify-between items-center border-t border-border/25 pt-3">
+                      <span className="text-[11px] text-dim font-semibold">Net Fees & Funding</span>
+                      <div className="flex items-center gap-2.5 font-mono text-[11px] font-bold">
+                        <span className="text-red bg-red/10 px-2 py-0.5 rounded border border-red/20">F: {fmtUSD(-sessionFees)}</span>
+                        <span className={cn("px-2 py-0.5 rounded border", sessionFunding > 0 ? "text-red bg-red/10 border-red/20" : "text-green bg-green/10 border-green/20")}>
                           FD: {fmtUSD(-sessionFunding)}
                         </span>
                       </div>
@@ -285,20 +285,20 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                   </div>
 
                   {/* Timing details */}
-                  <div className="bg-background/40 border border-border/40 rounded-xl p-4 grid grid-cols-2 gap-4">
+                  <div className="bg-background/40 border border-border/45 rounded-xl p-4 grid grid-cols-2 gap-4">
                     <div className="flex flex-col gap-1">
-                      <span className="text-[8px] text-dim font-black uppercase tracking-widest">Started At</span>
-                      <span className="text-[10.5px] font-bold text-text">{new Date(session.startTime).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</span>
+                      <span className="text-[10.5px] text-dim font-semibold">Started At</span>
+                      <span className="text-xs font-semibold text-text tabular-nums">{new Date(session.startTime).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</span>
                     </div>
                     <div className="flex flex-col gap-1">
-                      <span className="text-[8px] text-dim font-black uppercase tracking-widest">Ended At</span>
-                      <span className="text-[10.5px] font-bold text-text">
+                      <span className="text-[10.5px] text-dim font-semibold">Ended At</span>
+                      <span className="text-xs font-semibold text-text tabular-nums">
                         {session.endTime ? new Date(session.endTime).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Active / Unfinished'}
                       </span>
                     </div>
-                    <div className="col-span-2 flex flex-col gap-1 pt-2 border-t border-border/5">
-                      <span className="text-[8px] text-dim font-black uppercase tracking-widest">Total Active Duration</span>
-                      <span className="text-xs font-black text-accent flex items-center gap-1.5">
+                    <div className="col-span-2 flex flex-col gap-1 pt-2.5 border-t border-border/25">
+                      <span className="text-[10.5px] text-dim font-semibold">Total Active Duration</span>
+                      <span className="text-xs font-bold text-accent flex items-center gap-1.5 font-mono tabular-nums">
                         <Clock size={12} /> {duration}
                       </span>
                     </div>
@@ -306,20 +306,20 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
 
                   {/* Knife Catch Performance Card */}
                   {knifeCount > 0 && (
-                    <div className="bg-amber/5 border border-amber/20 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
+                    <div className="bg-amber/5 border border-amber/25 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
                       <div className="flex flex-col gap-0.5 min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-amber font-black text-xs uppercase tracking-tight flex items-center gap-1">
-                            🔪 Knife Catch Performance
+                          <span className="text-amber font-bold text-xs tracking-tight flex items-center gap-1.5">
+                            <Zap size={13} className="shrink-0" /> Knife Catch Performance
                           </span>
                         </div>
-                        <span className="text-[9px] text-dim font-bold uppercase tracking-wider">
-                          {knifeCount} {knifeCount === 1 ? 'trade' : 'trades'} executed with velocity ROC & wick rejection
+                        <span className="text-[11px] text-dim font-medium">
+                          {knifeCount} {knifeCount === 1 ? 'trade' : 'trades'} executed with velocity ROC &amp; wick rejection
                         </span>
                       </div>
                       <div className="flex flex-col items-end shrink-0">
-                        <span className="text-[8px] text-dim font-black uppercase tracking-widest">Acc. PnL</span>
-                        <span className={cn("text-xs sm:text-sm font-black font-mono tracking-tight", pnlClass(knifeAccPnl))}>
+                        <span className="text-[10.5px] text-dim font-semibold">Acc. PnL</span>
+                        <span className={cn("text-xs sm:text-sm font-bold font-mono tracking-tight tabular-nums", pnlClass(knifeAccPnl))}>
                           {fmtUSD(knifeAccPnl)}
                         </span>
                       </div>
@@ -327,8 +327,8 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                   )}
 
                   {/* Active Variants details */}
-                  <div className="bg-background/40 border border-border/60 rounded-xl p-4 flex flex-col gap-3">
-                    <div className="text-[9px] text-dim font-black uppercase tracking-widest">Active Variations ({activeLabels.length})</div>
+                  <div className="bg-background/40 border border-border/55 rounded-xl p-4 flex flex-col gap-3">
+                    <div className="text-[11px] text-dim font-semibold">Active Variations ({activeLabels.length})</div>
                     <div className="flex flex-col gap-2">
                       {activeLabels.map(l => {
                         const isBase = l === 'Momentum Strategy' || l === (session?.config?.strategy_label || 'Momentum Strategy');
@@ -345,44 +345,44 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                           ? (durStats.maxExitMs - durStats.minEntryMs)
                           : null;
                         return (
-                          <div key={l} className="flex items-center justify-between gap-3 p-2.5 bg-surface/50 border border-border/20 rounded-lg hover:border-accent/15 transition-all">
+                          <div key={l} className="flex items-center justify-between gap-3 p-2.5 bg-surface/60 border border-border/30 rounded-lg hover:border-accent/25 transition-all">
                             <div className="flex flex-col gap-1 min-w-0">
                               <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-[10.5px] font-black text-text uppercase truncate max-w-[200px] sm:max-w-xs">{l}</span>
-                                <span className="text-[8px] font-mono font-bold text-dim/70 shrink-0">
+                                <span className="text-xs font-bold text-text truncate max-w-[200px] sm:max-w-xs">{l}</span>
+                                <span className="text-[10.5px] font-mono font-medium text-dim shrink-0">
                                   ({tradeCount} {tradeCount === 1 ? 'trade' : 'trades'})
                                 </span>
                               </div>
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className={cn(
-                                  "text-[7.5px] font-black px-1.5 py-0.5 rounded border uppercase leading-none tracking-wider",
-                                  isBase ? "text-blue-400 border-blue-500/20 bg-blue-500/5" : "text-purple border-purple/20 bg-purple/5"
+                                  "text-[10px] font-bold px-1.5 py-0.5 rounded border uppercase leading-none tracking-wide",
+                                  isBase ? "text-blue border-blue/25 bg-blue/10" : "text-purple border-purple/25 bg-purple/10"
                                 )}>
                                   {isBase ? 'Base' : 'Variant'}
                                 </span>
-                                <span className="text-[8px] font-mono text-dim/70">
+                                <span className="text-[10.5px] font-mono text-dim tabular-nums">
                                   Fees: {fmtUSD(-feeVal)} | Funding: {fmtUSD(-fundingVal)}
                                 </span>
                               </div>
-                              <div className="flex items-center gap-2 flex-wrap text-[8.5px] font-mono text-accent/90 mt-0.5">
+                              <div className="flex items-center gap-2 flex-wrap text-[10.5px] font-mono text-accent mt-0.5 tabular-nums">
                                 <Tooltip content="Active span (first entry to last exit), average trade hold duration, and cumulative trade duration for this strategy">
                                   <span className="inline-flex items-center gap-1.5 cursor-help">
-                                    <Clock size={9.5} className="shrink-0" />
-                                    <span>Span: <strong className="font-black text-text">{spanDurMs !== null ? formatDuration(spanDurMs) : '---'}</strong></span>
-                                    <span className="text-dim/40">·</span>
-                                    <span>Avg: <strong className="font-black text-text">{avgDurMs !== null ? formatDuration(avgDurMs) : '---'}</strong></span>
-                                    <span className="text-dim/40">·</span>
-                                    <span>Total: <strong className="font-black text-text">{totalDurMs !== null ? formatDuration(totalDurMs) : '---'}</strong></span>
+                                    <Clock size={11} className="shrink-0" />
+                                    <span>Span: <strong className="font-bold text-text">{spanDurMs !== null ? formatDuration(spanDurMs) : '---'}</strong></span>
+                                    <span className="text-dim/50">·</span>
+                                    <span>Avg: <strong className="font-bold text-text">{avgDurMs !== null ? formatDuration(avgDurMs) : '---'}</strong></span>
+                                    <span className="text-dim/50">·</span>
+                                    <span>Total: <strong className="font-bold text-text">{totalDurMs !== null ? formatDuration(totalDurMs) : '---'}</strong></span>
                                   </span>
                                 </Tooltip>
                               </div>
                             </div>
                             <div className="flex flex-col items-end shrink-0 text-right font-mono tabular-nums">
-                              <span className={cn("text-xs font-black tracking-tight", pnlClass(pnlVal))}>
+                              <span className={cn("text-xs font-bold tracking-tight", pnlClass(pnlVal))}>
                                 {fmtUSD(pnlVal)}
                               </span>
                               {variantAvgR !== null && (
-                                <span className={cn("text-[9.5px] font-semibold", variantAvgR > 0 ? "text-green" : variantAvgR < 0 ? "text-red" : "text-dim")}>
+                                <span className={cn("text-[10.5px] font-semibold", variantAvgR > 0 ? "text-green" : variantAvgR < 0 ? "text-red" : "text-dim")}>
                                   {fmtR(variantAvgR)} avg · {fmtR(rStats.sumR, 1)}
                                 </span>
                               )}
@@ -396,9 +396,9 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                   {/* Raw Configuration block */}
                   {session.config && (
                     <div className="flex flex-col gap-1.5">
-                      <span className="text-[9px] text-dim font-black uppercase tracking-widest">Technical Parameters JSON</span>
-                      <div className="bg-background/60 border border-border/40 rounded-xl p-3 max-h-[200px] overflow-y-auto scrollbar-thin scrollbar-thumb-border hover:scrollbar-thumb-accent/50">
-                        <pre className="text-[9.5px] font-mono text-text/80 leading-relaxed whitespace-pre-wrap select-all">
+                      <span className="text-[11px] text-dim font-semibold">Technical Parameters JSON</span>
+                      <div className="bg-background/60 border border-border/45 rounded-xl p-3 max-h-[200px] overflow-y-auto scrollbar-thin scrollbar-thumb-border hover:scrollbar-thumb-accent/50">
+                        <pre className="text-[11px] font-mono text-text/90 leading-relaxed whitespace-pre-wrap select-all">
                           {JSON.stringify(session.config, null, 2)}
                         </pre>
                       </div>
@@ -407,9 +407,9 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                 </div>
 
                 {/* Footer */}
-                <div className="mt-5 pt-3 border-t border-border/10 flex justify-end">
+                <div className="mt-5 pt-3 border-t border-border/25 flex justify-end">
                   <Dialog.Close asChild>
-                    <button type="button" aria-label="Close details dialog" className="px-5 py-2 bg-accent/10 hover:bg-accent/15 border border-accent/20 text-accent rounded-xl text-[10px] font-black uppercase tracking-widest transition-all active:scale-95 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer h-9">
+                    <button type="button" aria-label="Close details dialog" className="px-5 py-2 bg-accent/10 hover:bg-accent/15 border border-accent/25 text-accent rounded-xl text-xs font-semibold transition-all active:scale-95 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer h-9">
                       Close Details
                     </button>
                   </Dialog.Close>
@@ -3422,7 +3422,6 @@ export const HistoryView = () => {
         <ViewHeader
           icon={activeViewTab === 'backtest' ? BarChart3 : HistoryIcon}
           title={activeViewTab === 'backtest' ? "Backtest" : "Trade History"}
-          subTitle={activeViewTab === 'backtest' ? "Simulate any strategy on historical market candles" : "Verified records of closed sessions & positions"}
           backAction={() => window.location.hash = '#/'}
           hideMetricsNumbers
           mobileOneRow
@@ -3434,7 +3433,7 @@ export const HistoryView = () => {
                 onClick={() => setActiveViewTab('history')}
                 className={cn(
                   "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
-                  activeViewTab === 'history' ? "text-white" : "text-dim hover:text-text"
+                  activeViewTab === 'history' ? "text-on-accent" : "text-dim hover:text-text"
                 )}
               >
                 {activeViewTab === 'history' && (
@@ -3450,7 +3449,7 @@ export const HistoryView = () => {
                 onClick={() => setActiveViewTab('backtest')}
                 className={cn(
                   "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
-                  activeViewTab === 'backtest' ? "text-white" : "text-dim hover:text-text"
+                  activeViewTab === 'backtest' ? "text-on-accent" : "text-dim hover:text-text"
                 )}
               >
                 {activeViewTab === 'backtest' && (
@@ -3974,7 +3973,7 @@ export const HistoryView = () => {
                         <button
                           type="button"
                           onClick={handleIncreaseAdaptiveTradeLimit}
-                          className="min-h-[40px] px-4 py-2 bg-accent text-white rounded-xl text-xs font-bold font-mono uppercase tracking-wider hover:bg-accent/90 transition-colors cursor-pointer"
+                          className="min-h-[40px] px-4 py-2 bg-accent text-on-accent rounded-xl text-xs font-bold font-mono uppercase tracking-wider hover:bg-accent/90 transition-colors cursor-pointer"
                         >
                           {nextTradeStepInfo.isAll
                             ? `Load All Trades${nextTradeStepInfo.remainingTrades ? ` (${resolvedTradeLimitInfo.totalCount})` : ''}`

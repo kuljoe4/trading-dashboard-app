@@ -79,7 +79,7 @@ export const GuideBookModal = ({ isOpen, onClose, initialSectionId = null }) => 
                   setDownloadedFmt('html');
                   setTimeout(() => setDownloadedFmt(null), 2200);
                 }}
-                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl bg-accent text-white text-xs font-semibold hover:bg-accent/90 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl bg-accent text-on-accent text-xs font-semibold hover:bg-accent/90 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {downloadedFmt === 'html' ? <CheckCircle2 size={14} /> : <Download size={14} />}
                 <span className="sm:hidden">{downloadedFmt === 'html' ? 'Downloaded' : 'HTML / PDF'}</span>
@@ -101,7 +101,7 @@ export const GuideBookModal = ({ isOpen, onClose, initialSectionId = null }) => 
                 <button
                   type="button"
                   aria-label="Close Guide Book"
-                  className="hidden sm:flex w-8 h-8 rounded-lg items-center justify-center text-dim hover:text-text hover:bg-white/[0.05] transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className="hidden sm:flex w-8 h-8 rounded-lg items-center justify-center text-dim hover:text-text hover:bg-surface-elevated/60 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <X size={16} />
                 </button>
@@ -121,8 +121,8 @@ export const GuideBookModal = ({ isOpen, onClose, initialSectionId = null }) => 
                   className={cn(
                     'px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer',
                     active
-                      ? 'bg-accent text-white'
-                      : 'text-dim hover:text-text hover:bg-white/[0.04]'
+                      ? 'bg-accent text-on-accent'
+                      : 'text-dim hover:text-text hover:bg-surface-elevated/60'
                   )}
                 >
                   {ch.number}. {ch.title.split(':')[0].split('&')[0].split('(')[0].trim()}

@@ -3,12 +3,14 @@ export const THEMES = {
     name: 'Default Dark',
     desc: 'Deep midnight blue with vibrant accents (original style)',
     colors: {
-      '--color-background-theme': '#080b0f',
-      '--color-surface-theme': '#0d1117',
-      '--color-accent-theme': '#6378ff',
+      '--color-background-theme': '#070a0f',
+      '--color-surface-theme': '#0f1520',
+      '--color-accent-theme': '#6b7eff',
       '--color-green-theme': '#00e5a0',
-      '--color-red-theme': '#ff4466',
+      '--color-red-theme': '#ff5272',
       '--color-amber-theme': '#f5a623',
+      '--color-purple-theme': '#c084fc',
+      '--color-blue-theme': '#60a5fa',
       '--color-text-theme': '#f0f3f8',
       '--color-dim-theme': '#9ab2d6',
       '--color-border-theme': '#24344d',
@@ -21,10 +23,12 @@ export const THEMES = {
     colors: {
       '--color-background-theme': '#15202b',
       '--color-surface-theme': '#192734',
-      '--color-accent-theme': '#1da1f2',
-      '--color-green-theme': '#17bf63',
-      '--color-red-theme': '#e0245e',
+      '--color-accent-theme': '#38bdf8',
+      '--color-green-theme': '#22c55e',
+      '--color-red-theme': '#fb7185',
       '--color-amber-theme': '#ffad1f',
+      '--color-purple-theme': '#c084fc',
+      '--color-blue-theme': '#60a5fa',
       '--color-text-theme': '#ffffff',
       '--color-dim-theme': '#a0b3c6',
       '--color-border-theme': '#2e3f52',
@@ -37,10 +41,12 @@ export const THEMES = {
     colors: {
       '--color-background-theme': '#1c1e21',
       '--color-surface-theme': '#242729',
-      '--color-accent-theme': '#3b82f6',
+      '--color-accent-theme': '#60a5fa',
       '--color-green-theme': '#10b981',
-      '--color-red-theme': '#ef4444',
+      '--color-red-theme': '#f87171',
       '--color-amber-theme': '#f59e0b',
+      '--color-purple-theme': '#c084fc',
+      '--color-blue-theme': '#60a5fa',
       '--color-text-theme': '#f3f4f6',
       '--color-dim-theme': '#b0b7c3',
       '--color-border-theme': '#3e4856',
@@ -55,8 +61,10 @@ export const THEMES = {
       '--color-surface-theme': '#140e24',
       '--color-accent-theme': '#e855ff',
       '--color-green-theme': '#10b981',
-      '--color-red-theme': '#ef4444',
+      '--color-red-theme': '#fb7185',
       '--color-amber-theme': '#f59e0b',
+      '--color-purple-theme': '#d8b4fe',
+      '--color-blue-theme': '#60a5fa',
       '--color-text-theme': '#f5f3f7',
       '--color-dim-theme': '#c4b5fd',
       '--color-border-theme': '#4c0f82',
@@ -73,6 +81,8 @@ export const THEMES = {
       '--color-green-theme': '#34d399',
       '--color-red-theme': '#f87171',
       '--color-amber-theme': '#fbbf24',
+      '--color-purple-theme': '#c084fc',
+      '--color-blue-theme': '#60a5fa',
       '--color-text-theme': '#f0f7f4',
       '--color-dim-theme': '#9ebbb0',
       '--color-border-theme': '#273c33',
@@ -85,10 +95,12 @@ export const THEMES = {
     colors: {
       '--color-background-theme': '#050e14',
       '--color-surface-theme': '#0a1924',
-      '--color-accent-theme': '#06b6d4',
+      '--color-accent-theme': '#22d3ee',
       '--color-green-theme': '#10b981',
-      '--color-red-theme': '#f43f5e',
+      '--color-red-theme': '#fb7185',
       '--color-amber-theme': '#f59e0b',
+      '--color-purple-theme': '#c084fc',
+      '--color-blue-theme': '#60a5fa',
       '--color-text-theme': '#f1f7fa',
       '--color-dim-theme': '#9ac2d6',
       '--color-border-theme': '#1f425c',
@@ -103,8 +115,10 @@ export const THEMES = {
       '--color-surface-theme': '#181818',
       '--color-accent-theme': '#ffffff',
       '--color-green-theme': '#10b981',
-      '--color-red-theme': '#ef4444',
+      '--color-red-theme': '#f87171',
       '--color-amber-theme': '#f59e0b',
+      '--color-purple-theme': '#c084fc',
+      '--color-blue-theme': '#60a5fa',
       '--color-text-theme': '#ffffff',
       '--color-dim-theme': '#aaaaaa',
       '--color-border-theme': '#3a3a3a',
@@ -121,6 +135,8 @@ export const THEMES = {
       '--color-green-theme': '#047857',
       '--color-red-theme': '#b91c1c',
       '--color-amber-theme': '#b45309',
+      '--color-purple-theme': '#7e22ce',
+      '--color-blue-theme': '#1d4ed8',
       '--color-text-theme': '#0f172a',
       '--color-dim-theme': '#334155',
       '--color-border-theme': '#cbd5e1',
@@ -137,6 +153,8 @@ export const THEMES = {
       '--color-green-theme': '#047857',
       '--color-red-theme': '#991b1b',
       '--color-amber-theme': '#b45309',
+      '--color-purple-theme': '#7e22ce',
+      '--color-blue-theme': '#1d4ed8',
       '--color-text-theme': '#1c1917',
       '--color-dim-theme': '#57534e',
       '--color-border-theme': '#d6d3d1',
@@ -312,10 +330,32 @@ export const computeThemeVariables = (themeName, appearanceInput = null) => {
     ? mixHexColors(hex, neutralSignalAnchor, effectiveAccentWeight)
     : hex;
 
+  const relativeLuminance = (hex) => {
+    const [r, g, b] = parseHexRgb(hex).map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrastRatio = (hexA, hexB) => {
+    const l1 = relativeLuminance(hexA);
+    const l2 = relativeLuminance(hexB);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+
   const accentHex = dimSignal(base['--color-accent-theme']);
   const greenHex = dimSignal(base['--color-green-theme']);
   const redHex = dimSignal(base['--color-red-theme']);
   const amberHex = dimSignal(base['--color-amber-theme']);
+  const purpleHex = dimSignal(base['--color-purple-theme'] || (isLightTheme ? '#7e22ce' : '#c084fc'));
+  const blueHex = dimSignal(base['--color-blue-theme'] || (isLightTheme ? '#1d4ed8' : '#60a5fa'));
+
+  // Automatically pick highest-contrast foreground ink for filled accent buttons/tabs
+  const darkOnAccent = '#080c14';
+  const lightOnAccent = '#ffffff';
+  const onAccentHex = contrastRatio(accentHex, darkOnAccent) >= contrastRatio(accentHex, lightOnAccent)
+    ? darkOnAccent
+    : lightOnAccent;
 
   // Borders blend toward surface to reduce box/grid visual clutter
   const effectiveBorderWeight = (0.15 + 0.85 * borderFactor) * (0.75 + 0.25 * screenFactor);
@@ -339,9 +379,12 @@ export const computeThemeVariables = (themeName, appearanceInput = null) => {
       '--color-surface-elevated-theme': surfaceElevatedHex,
       '--color-accent-theme': accentHex,
       '--color-accent-light-theme': accentLightHex,
+      '--color-on-accent-theme': onAccentHex,
       '--color-green-theme': greenHex,
       '--color-red-theme': redHex,
       '--color-amber-theme': amberHex,
+      '--color-purple-theme': purpleHex,
+      '--color-blue-theme': blueHex,
       '--color-text-theme': textHex,
       '--color-dim-theme': dimHex,
       '--color-border-theme': borderHex,

@@ -384,7 +384,6 @@ export function SettingsView() {
         <ViewHeader
           icon={SettingsIcon}
           title="System Settings"
-          subTitle="Global workspace, credentials & engine infrastructure"
           backAction={() => { window.location.hash = '#/' }}
           sticky={false}
           hideMetrics
@@ -507,8 +506,8 @@ export function SettingsView() {
                   className={cn(
                     "relative overflow-hidden h-9 sm:h-8 px-3 rounded-lg text-[11px] font-bold tracking-tight transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     selected
-                      ? "text-white"
-                      : "text-dim hover:text-text hover:bg-white/[0.04]"
+                      ? "text-on-accent"
+                      : "text-dim hover:text-text hover:bg-surface-elevated/60"
                   )}
                 >
                   {selected && (
@@ -529,7 +528,7 @@ export function SettingsView() {
             className="hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-border/60 bg-surface/60 hover:bg-surface hover:border-border-hover text-[11px] font-semibold text-dim hover:text-text transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Layers size={13} className="text-accent" />
-            <span>Per-strategy rules live in Cockpit</span>
+            <span>Strategy rules</span>
             <ArrowUpRight size={13} />
           </button>
         </div>
@@ -546,14 +545,13 @@ export function SettingsView() {
             <div>
               <h3 className="text-xs font-bold text-red uppercase tracking-tight">Insecure Connection</h3>
               <p className="text-xs text-dim font-medium leading-relaxed mt-0.5">
-                You are accessing the dashboard over unencrypted <span className="text-red font-bold">HTTP</span>.
-                Entering API credentials now is <span className="text-red font-bold">HIGHLY DISCOURAGED</span>.
+                Accessing over unencrypted <span className="text-red font-bold">HTTP</span>. Avoid entering API keys.
               </p>
             </div>
           </motion.div>
         )}
 
-        <SmoothSwap contentKey={activeCategory} duration={0.2} yOffset={5}>
+        <SmoothSwap contentKey={activeCategory} duration={0.2} yOffset={0}>
         <div className="flex flex-col gap-3">
           {/* Section 1: Dashboard Visual Theme */}
           {isSectionVisible('theme') && (
@@ -577,7 +575,6 @@ export function SettingsView() {
               <SmoothCollapse isOpen={openSections.has('theme')} id="theme-content">
                 <div className="p-4 sm:p-5 border-t border-border/50 flex flex-col gap-5">
                   <div className="flex flex-col gap-3">
-                    <p className="text-xs text-dim font-medium">Choose a color palette for your trading cockpit and analytics views.</p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                       {Object.entries(THEMES).map(([id, t]) => {
                         const isActive = currentTheme === id

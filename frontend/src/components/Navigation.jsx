@@ -80,7 +80,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
         >
           <div className="w-12 h-10 shrink-0 flex items-center justify-center">
             <div className="w-9 h-9 rounded-lg bg-accent flex items-center justify-center shadow-sm shrink-0 group-hover/brand:scale-105 transition-transform duration-200 ease-[var(--ease-out-expo)]">
-              <LayoutDashboard size={20} className="text-white" />
+              <LayoutDashboard size={20} className="text-on-accent" />
             </div>
           </div>
           <div
@@ -90,7 +90,6 @@ export const Sidebar = ({ selected, activeRoute }) => {
             )}
           >
             <span className="text-sm font-extrabold tracking-tight uppercase text-text whitespace-nowrap">Momentum</span>
-            <span className="text-[9px] font-mono font-medium text-dim tracking-wider uppercase whitespace-nowrap">Trading Terminal</span>
           </div>
           {isSyncing && (
             <div className="absolute top-0 left-0 right-0 h-0.5 overflow-hidden rounded-full">
@@ -114,7 +113,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
                 aria-current={isActive(item.path) ? 'page' : undefined}
                 className={cn(
                   "group w-full flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
-                  active ? "text-white" : "text-dim hover:bg-white/[0.04] hover:text-text"
+                  active ? "text-on-accent" : "text-dim hover:bg-surface-elevated/60 hover:text-text"
                 )}
               >
                 {active && (
@@ -127,7 +126,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
                   <div className="relative">
                     <item.icon size={18} className="shrink-0" />
                     {item.path === '/trades' && activeTrades?.length > 0 && (
-                      <span className="absolute -top-1.5 -right-2 bg-accent text-white text-[8.5px] font-bold leading-none min-w-4 h-4 px-1 rounded-full flex items-center justify-center border-2 border-surface shadow-xs tabular-nums">
+                      <span className="absolute -top-1.5 -right-2 bg-accent text-on-accent text-[10px] font-bold leading-none min-w-4 h-4 px-1 rounded-full flex items-center justify-center border-2 border-surface shadow-xs tabular-nums">
                         {activeTrades.length}
                       </span>
                     )}
@@ -141,8 +140,8 @@ export const Sidebar = ({ selected, activeRoute }) => {
                 >
                   <span>{item.label}</span>
                   <span className={cn(
-                    "ml-auto text-[9.5px] font-mono opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150",
-                    active ? "text-white/80" : "text-dim/60"
+                    "ml-auto text-[10.5px] font-mono opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150",
+                    active ? "text-on-accent/80" : "text-dim/75"
                   )}>[{item.shortcut}]</span>
                 </span>
               </button>
@@ -167,7 +166,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
               )}
             >
               <span>Scanner</span>
-              <span className="ml-auto text-[9.5px] font-mono text-dim/60 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[S]</span>
+              <span className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[S]</span>
             </span>
           </button>
         </Tooltip>
@@ -177,7 +176,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
             type="button"
             onClick={() => window.dispatchEvent(new Event('toggle-shortcuts'))}
             aria-label="Keyboard Shortcuts [?]"
-            className="group w-full flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-white/[0.04] relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            className="group w-full flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-surface-elevated/60 relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           >
             <span className="w-12 h-5 shrink-0 flex items-center justify-center">
               <Keyboard size={18} className="shrink-0" />
@@ -189,7 +188,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
               )}
             >
               <span>Shortcuts</span>
-              <span className="ml-auto text-[9.5px] font-mono text-dim/60 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[?]</span>
+              <span className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[?]</span>
             </span>
           </button>
         </Tooltip>
@@ -201,7 +200,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
               onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
               aria-label="Strategy Guide Book [G]"
               data-testid="sidebar-guide-book-btn"
-              className="group flex-1 flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-white/[0.04] relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+              className="group flex-1 flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-surface-elevated/60 relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
             >
               <span className="w-12 h-5 shrink-0 flex items-center justify-center">
                 <BookOpen size={18} className="shrink-0" />
@@ -213,7 +212,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
                 )}
               >
                 <span>Guide Book</span>
-                <span className="ml-auto text-[9.5px] font-mono text-dim/60 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[G]</span>
+                <span className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[G]</span>
               </span>
             </button>
           </Tooltip>
@@ -334,12 +333,12 @@ export const BottomNav = ({ selected, activeRoute }) => {
               <div className="relative z-10 inline-flex items-center justify-center">
                 <item.icon size={20} />
                 {item.path === '/trades' && activeTrades?.length > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 bg-accent text-white text-[9px] leading-none font-black min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center border border-surface shadow-sm tabular-nums whitespace-nowrap">
+                  <span className="absolute -top-1.5 -right-2.5 bg-accent text-on-accent text-[10px] leading-none font-bold min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center border border-surface shadow-sm tabular-nums whitespace-nowrap">
                     {activeTrades.length}
                   </span>
                 )}
               </div>
-              <span className="relative z-10 text-[10px] leading-tight font-bold uppercase tracking-widest">{item.label}</span>
+              <span className="relative z-10 text-[10.5px] leading-tight font-semibold tracking-normal">{item.label}</span>
             </button>
           )
         })}

@@ -21,14 +21,14 @@ const SignalBars = React.memo(({ latency }) => {
   }
 
   const bars = latency < 60 ? 4 : latency < 120 ? 3 : latency < 250 ? 2 : 1;
-  const barColor = latency < 120 ? "bg-green shadow-[0_0_4px_rgba(34,197,94,0.6)]" : latency < 250 ? "bg-amber shadow-[0_0_4px_rgba(245,158,11,0.6)]" : "bg-red shadow-[0_0_4px_rgba(239,68,68,0.6)]";
+  const barColor = latency < 120 ? "bg-green" : latency < 250 ? "bg-amber" : "bg-red";
 
   return (
     <div className="flex items-end gap-0.5 h-3 shrink-0" title={`Latency: ${latency}ms`}>
-      <div className={cn("w-0.5 rounded-xs transition-all", bars >= 1 ? barColor : "bg-white/10", "h-1")} />
-      <div className={cn("w-0.5 rounded-xs transition-all", bars >= 2 ? barColor : "bg-white/10", "h-1.5")} />
-      <div className={cn("w-0.5 rounded-xs transition-all", bars >= 3 ? barColor : "bg-white/10", "h-2")} />
-      <div className={cn("w-0.5 rounded-xs transition-all", bars >= 4 ? barColor : "bg-white/10", "h-2.5")} />
+      <div className={cn("w-0.5 rounded-xs transition-all", bars >= 1 ? barColor : "bg-border/60", "h-1")} />
+      <div className={cn("w-0.5 rounded-xs transition-all", bars >= 2 ? barColor : "bg-border/60", "h-1.5")} />
+      <div className={cn("w-0.5 rounded-xs transition-all", bars >= 3 ? barColor : "bg-border/60", "h-2")} />
+      <div className={cn("w-0.5 rounded-xs transition-all", bars >= 4 ? barColor : "bg-border/60", "h-2.5")} />
     </div>
   );
 });
@@ -122,10 +122,10 @@ function formatBanCountdown(ms) {
 }
 
 export const SystemMetric = ({ icon: Icon, label, value, colorClass, compact = false }) => (
-  <div className={cn("flex items-center gap-2", compact ? "px-1.5 gap-1.5" : "gap-3")}>
+  <div className={cn("flex items-center gap-2", compact ? "px-1.5 gap-1.5" : "gap-2.5")}>
     <Icon size={compact ? 12 : 14} className={cn("shrink-0", colorClass || "text-dim")} />
-    <div className={cn("flex items-baseline gap-1.5 min-w-0", compact ? "text-[10px]" : "flex-1 justify-between text-[11px]")}>
-      {!compact && <span className="text-dim font-bold uppercase tracking-wider truncate">{label}</span>}
+    <div className={cn("flex items-baseline gap-1.5 min-w-0", compact ? "text-[10.5px]" : "flex-1 justify-between text-[11px]")}>
+      {!compact && <span className="text-dim font-semibold truncate">{label}</span>}
       <span className={cn("font-mono font-bold shrink-0 tabular-nums", colorClass || "text-text")}>{value}</span>
     </div>
   </div>
@@ -133,8 +133,8 @@ export const SystemMetric = ({ icon: Icon, label, value, colorClass, compact = f
 
 const LoopVisualizer = ({ pipeline }) => {
   if (!pipeline || pipeline.stage === 'IDLE') return (
-    <div className="flex items-center gap-2 text-[9px] text-dim/40 font-black uppercase tracking-[0.2em] italic">
-       <Cpu size={10} className="opacity-20" /> Engine Idling
+    <div className="flex items-center gap-2 text-[11px] text-dim font-medium">
+       <Cpu size={12} className="text-dim/70" /> Engine Idling
     </div>
   );
 
@@ -148,16 +148,16 @@ const LoopVisualizer = ({ pipeline }) => {
   const currentIdx = stages.findIndex(s => s.key === pipeline.stage);
 
   return (
-    <div className="flex flex-col gap-2 w-full max-w-[200px]">
-      <div className="flex justify-between items-center px-1">
-        <span className="text-[8px] font-black text-accent uppercase tracking-widest flex items-center gap-1">
+    <div className="flex flex-col gap-2 w-full max-w-[260px]">
+      <div className="flex justify-between items-center px-0.5">
+        <span className="text-[11px] font-bold text-accent uppercase tracking-wide flex items-center gap-1.5">
            <PulseDot color="bg-accent" /> {pipeline.stage}
         </span>
         {pipeline.symbol && (
-           <span className="text-[8px] font-mono text-dim font-bold">{pipeline.symbol}</span>
+           <span className="text-[11px] font-mono text-dim font-semibold">{pipeline.symbol}</span>
         )}
       </div>
-      <div className="flex items-center gap-1 h-1.5 w-full bg-white/5 rounded-full overflow-hidden p-0.5 border border-white/5">
+      <div className="flex items-center gap-1 h-2 w-full bg-surface-elevated rounded-full overflow-hidden p-0.5 border border-border/50">
         {stages.map((s, i) => {
           const isActive = i === currentIdx;
           const isPast = i < currentIdx;
@@ -167,8 +167,8 @@ const LoopVisualizer = ({ pipeline }) => {
               key={s.key}
               className={cn(
                 "h-full rounded-full transition-all duration-300",
-                isActive ? "flex-[2] bg-accent shadow-[0_0_8px_var(--color-accent)] animate-pulse" :
-                isPast ? "flex-1 bg-green opacity-40" : "flex-1 bg-dim/20"
+                isActive ? "flex-[2] bg-accent" :
+                isPast ? "flex-1 bg-green opacity-50" : "flex-1 bg-dim/20"
               )}
             />
           );
@@ -277,9 +277,9 @@ export const SystemMetrics = ({ monitoring, rateLimit, rateLimitLastSync, apiSta
   }, [app, breakdown, rawLogs, filteredLogs, cacheMetrics, resourceFootprints, recommendations, rateLimit, wsStatus, config, activeTrades]);
 
   return (
-  <div className={cn("flex items-center overflow-hidden", compact ? "justify-between w-full gap-2" : "flex-col w-full gap-4")}>
+  <div className={cn("flex items-center overflow-hidden", compact ? "justify-between w-full gap-2" : "flex-col w-full gap-2.5")}>
     <div className={cn("flex items-center gap-2 shrink-0", !compact && "w-full justify-between")}>
-      <div className={cn("flex items-center gap-2 overflow-hidden", compact ? "" : "p-3 bg-background/40 rounded-xl border border-border/50")}>
+      <div className={cn("flex items-center gap-2 overflow-hidden", compact ? "" : "px-2.5 py-2 bg-background/50 rounded-xl border border-border/50 flex-1 min-w-0")}>
         <PulseDot
           color={
             displayWsStatus === 'live'
@@ -287,21 +287,21 @@ export const SystemMetrics = ({ monitoring, rateLimit, rateLimitLastSync, apiSta
               : displayWsStatus === 'reconnecting' || displayWsStatus === 'connecting'
               ? "bg-amber animate-pulse"
               : displayWsStatus === 'error'
-              ? "bg-red-500 animate-ping"
-              : "bg-dim/40"
+              ? "bg-red"
+              : "bg-dim/50"
           }
         />
         {!compact && (
-          <div className="flex flex-col">
+          <div className="flex flex-col min-w-0">
             <span
               className={cn(
-                "font-bold uppercase tracking-widest truncate text-[10px]",
+                "font-bold uppercase tracking-wider truncate text-[11px]",
                 displayWsStatus === 'live'
                   ? "text-green"
                   : displayWsStatus === 'reconnecting' || displayWsStatus === 'connecting'
                   ? "text-amber"
                   : displayWsStatus === 'error'
-                  ? "text-red-400"
+                  ? "text-red"
                   : "text-dim"
               )}
             >
@@ -316,20 +316,20 @@ export const SystemMetrics = ({ monitoring, rateLimit, rateLimitLastSync, apiSta
                 : 'Offline'}
             </span>
             {isGatingState(gateState) && (
-              <span className="text-[8px] text-accent font-bold uppercase tracking-tight animate-pulse">Efficiency Active</span>
+              <span className="text-[10px] text-accent font-semibold tracking-tight truncate">Efficiency Active</span>
             )}
           </div>
         )}
       </div>
 
       {!telemetryEnabled && !compact && (
-        <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-amber/10 rounded-xl border border-amber/20 text-amber text-[9px] font-bold uppercase tracking-wider">
+        <div className="flex items-center gap-1 px-2 py-1.5 bg-amber/10 rounded-lg border border-amber/25 text-amber text-[10.5px] font-semibold">
           <Database size={11} /> Paused
         </div>
       )}
 
       {isEcoMode && !compact && (
-        <div className="flex items-center gap-1.5 px-3 py-3 bg-green/10 rounded-xl border border-green/20 text-green text-[10px] font-bold uppercase tracking-widest animate-in fade-in slide-in-from-left-2">
+        <div className="flex items-center gap-1 px-2.5 py-2 bg-green/10 rounded-xl border border-green/25 text-green text-[10.5px] font-bold uppercase tracking-wide">
           <Leaf size={12} fill="currentColor" /> ECO
         </div>
       )}
@@ -338,46 +338,46 @@ export const SystemMetrics = ({ monitoring, rateLimit, rateLimitLastSync, apiSta
     <Tooltip
       side={compact ? "bottom" : "top"}
       content={
-        <div className="flex flex-col gap-1.5 p-1 min-w-[210px]">
+        <div className="flex flex-col gap-1.5 p-1 min-w-[220px]">
           <div className="flex items-center justify-between border-b border-border/50 pb-1 mb-0.5">
-            <span className="font-bold uppercase tracking-widest text-[9px]">Binance API Weight</span>
+            <span className="font-bold uppercase tracking-wider text-[10.5px]">Binance API Weight</span>
             <Btn
               variant="ghost"
               onClick={handleCopyDiagnostics}
-              className="px-1.5 py-0.5 text-[8px] font-bold border border-border/50 hover:border-accent/40 text-dim hover:text-accent flex items-center gap-1 shrink-0"
+              className="px-2 py-0.5 text-[10px] font-semibold border border-border/50 hover:border-accent/40 text-dim hover:text-accent flex items-center gap-1 shrink-0"
               aria-label="Copy Diagnostic Telemetry Snippet"
             >
-              {copiedDiag ? <Check size={9} className="text-green" /> : <Copy size={9} />}
+              {copiedDiag ? <Check size={10} className="text-green" /> : <Copy size={10} />}
               {copiedDiag ? "Copied" : "Copy Diag"}
             </Btn>
           </div>
-          <div className="flex justify-between gap-6 text-[10px]">
+          <div className="flex justify-between gap-6 text-[11px]">
             <span className="text-dim">Used (1m):</span>
-            <span className="font-mono font-bold">{rateLimit?.used_weight_1m ?? 0}</span>
+            <span className="font-mono font-bold tabular-nums">{rateLimit?.used_weight_1m ?? 0}</span>
           </div>
-          <div className="flex justify-between gap-6 text-[10px]">
+          <div className="flex justify-between gap-6 text-[11px]">
             <span className="text-dim">Limit:</span>
-            <span className="font-mono">{rateLimit?.limit ?? 2400}</span>
+            <span className="font-mono tabular-nums">{rateLimit?.limit ?? 2400}</span>
           </div>
-          <div className="flex justify-between gap-6 text-[10px] pt-1 border-t border-border/30">
+          <div className="flex justify-between gap-6 text-[11px] pt-1 border-t border-border/30">
             <span className="text-dim">Cache Hit Ratio:</span>
-            <span className="font-mono text-green font-bold">{cacheMetrics.hit_ratio_pct}%</span>
+            <span className="font-mono text-green font-bold tabular-nums">{cacheMetrics.hit_ratio_pct}%</span>
           </div>
           {breakdown && Object.keys(breakdown).length > 0 && (
             <div className="mt-1 pt-1 border-t border-border/30 flex flex-col gap-1">
-              <span className="text-[8px] font-black text-dim uppercase tracking-widest">Active REST Calls</span>
-              <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto pr-0.5 text-[8px] font-mono">
+              <span className="text-[10px] font-bold text-dim uppercase tracking-wider">Active REST Calls</span>
+              <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto pr-0.5 text-[10px] font-mono">
                 {Object.entries(breakdown).map(([label, count]) => (
-                  <span key={label} className="px-1 py-0.5 rounded bg-surface/80 border border-border/50 text-text/80 flex items-center gap-1">
+                  <span key={label} className="px-1.5 py-0.5 rounded bg-surface/80 border border-border/50 text-text flex items-center gap-1">
                     <span className="text-accent font-bold">{count}</span>
-                    <span className="truncate max-w-[85px]" title={label}>{label}</span>
+                    <span className="truncate max-w-[95px]" title={label}>{label}</span>
                   </span>
                 ))}
               </div>
             </div>
           )}
           {rateLimitLastSync && (
-            <div className="flex justify-between gap-6 mt-1 pt-1 border-t border-border/30 text-[9px]">
+            <div className="flex justify-between gap-6 mt-1 pt-1 border-t border-border/30 text-[10.5px]">
               <span className="text-dim">Last Sync:</span>
               <span className="text-accent font-mono">{new Date(rateLimitLastSync).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
             </div>
@@ -403,222 +403,84 @@ export const SystemMetrics = ({ monitoring, rateLimit, rateLimitLastSync, apiSta
 
     <>
       {!compact && (
-        <div className="w-full mt-2 pt-3 border-t border-border/50 flex flex-col gap-3">
-           {/* Consolidated Binance Connectivity & Latency Strip (migrated from ApiHealthWidget) */}
-           <div className={cn(
-             "bg-surface/50 border rounded-xl p-2.5 flex flex-col gap-2 font-mono text-[9px]",
-             (isBanned || isGeoBlocked) ? "border-red/40 bg-red/5" : "border-border/50"
-           )}>
-             <div className="flex items-center justify-between gap-1">
-               <span className="text-[8px] font-black text-dim uppercase tracking-widest flex items-center gap-1">
-                 <Globe size={10} className="text-accent" /> Binance Edge
-               </span>
-               <div className="flex items-center gap-1.5">
-                 <span className={cn("text-[8px] font-black uppercase", udsStatus === 'CONNECTED' ? "text-green" : "text-red")}>
-                   UDS {udsStatus === 'CONNECTED' ? 'LIVE' : 'OFF'}
-                 </span>
-                 <Tooltip content="Probe fresh Live & Testnet REST latency">
-                   <button
-                     type="button"
-                     onClick={() => fetchHealth(true)}
-                     disabled={probeLoading}
-                     aria-label="Probe Fresh"
-                     className="p-1 rounded border border-border/50 hover:border-accent/40 text-dim hover:text-accent transition-colors cursor-pointer"
-                   >
-                     <RefreshCw size={9} className={cn(probeLoading && "animate-spin text-accent")} />
-                   </button>
-                 </Tooltip>
-               </div>
-             </div>
+        <div className="w-full flex flex-col gap-2">
+          {/* Compact Connectivity Summary Strip (full SRE telemetry opens in drawer) */}
+          <div className={cn(
+            "flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-[11px] font-mono",
+            (isBanned || isGeoBlocked) ? "border-red/40 bg-red/5" : "border-border/50 bg-background/40"
+          )}>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <SignalBars latency={liveLatency} />
+              <span className={cn("font-bold tabular-nums", pingColor)}>
+                {liveLatency !== null ? `${liveLatency}ms` : '---'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className={cn("text-[10.5px] font-bold uppercase", udsStatus === 'CONNECTED' ? "text-green" : "text-red")}>
+                UDS {udsStatus === 'CONNECTED' ? 'LIVE' : 'OFF'}
+              </span>
+              <Tooltip content="Probe fresh Live & Testnet REST latency">
+                <button
+                  type="button"
+                  onClick={() => fetchHealth(true)}
+                  disabled={probeLoading}
+                  aria-label="Probe Fresh"
+                  className="p-1 rounded-md border border-border/50 hover:border-accent/40 text-dim hover:text-accent transition-colors cursor-pointer"
+                >
+                  <RefreshCw size={11} className={cn(probeLoading && "animate-spin text-accent")} />
+                </button>
+              </Tooltip>
+            </div>
+          </div>
 
-             <div className="grid grid-cols-2 gap-2 text-[9px]">
-               <div className="flex items-center justify-between gap-1 bg-background/50 px-2 py-1 rounded-lg border border-border/30">
-                 <span className="text-dim">Live</span>
-                 <div className="flex items-center gap-1">
-                   <SignalBars latency={liveLatency} />
-                   <span className={cn("font-bold tabular-nums", pingColor)}>
-                     {liveLatency !== null ? `${liveLatency}ms` : '---'}
-                   </span>
-                 </div>
-               </div>
-               <div className="flex items-center justify-between gap-1 bg-background/50 px-2 py-1 rounded-lg border border-border/30">
-                 <span className="text-dim">Testnet</span>
-                 <span className="font-bold text-text tabular-nums">
-                   {testnetLatency !== null ? `${testnetLatency}ms` : '---'}
-                 </span>
-               </div>
-             </div>
+          {(isBanned || isGeoBlocked || banUntilMs) && (
+            <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-red/15 border border-red/35 text-red text-[10.5px] font-mono">
+              <span className="flex items-center gap-1 font-bold truncate tabular-nums whitespace-nowrap">
+                <ShieldX size={12} className="shrink-0" />
+                {isGeoBlocked ? 'Geo-Blocked' : !banCountdown.expired ? `Ban: ${banCountdown.text}` : 'Ban Lifted'}
+              </span>
+              {isBanned && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await sessionAPI.clearBan();
+                      useTradingStore.setState(st => ({
+                        apiStatus: { ...st.apiStatus, isBanned: false, isRateLimited: false, banUntil: null }
+                      }));
+                      fetchHealth(true);
+                    } catch (e) {
+                      console.error('Failed to clear ban:', e);
+                    }
+                  }}
+                  className="px-2 py-0.5 rounded bg-red/20 border border-red/35 font-bold uppercase text-[10px] hover:bg-red/30 cursor-pointer shrink-0"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
 
-             {(isBanned || isGeoBlocked || banUntilMs) && (
-               <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-red/15 border border-red/30 text-red text-[8.5px]">
-                 <span className="flex items-center gap-1 font-bold truncate tabular-nums whitespace-nowrap">
-                   <ShieldX size={10} className="shrink-0" />
-                   {isGeoBlocked ? 'Geo-Blocked' : !banCountdown.expired ? `Ban: ${banCountdown.text}` : 'Ban Lifted'}
-                 </span>
-                 {isBanned && (
-                   <button
-                     type="button"
-                     onClick={async () => {
-                       try {
-                         await sessionAPI.clearBan();
-                         useTradingStore.setState(st => ({
-                           apiStatus: { ...st.apiStatus, isBanned: false, isRateLimited: false, banUntil: null }
-                         }));
-                         fetchHealth(true);
-                       } catch (e) {
-                         console.error('Failed to clear ban:', e);
-                       }
-                     }}
-                     className="px-1.5 py-0.5 rounded bg-red/20 border border-red/30 font-black uppercase text-[7.5px] hover:bg-red/30 cursor-pointer shrink-0"
-                   >
-                     Clear
-                   </button>
-                 )}
-               </div>
-             )}
-           </div>
-
-           <div className="text-[9px] text-dim font-black uppercase tracking-[0.2em] mb-1">Pipeline Health</div>
-           <LoopVisualizer pipeline={app.loop_pipeline} />
-
-           {/* Cache Performance Visualization */}
-           <div className="bg-surface/50 border border-border/50 rounded-xl p-2.5 flex flex-col gap-2">
-             <div className="flex items-center justify-between">
-               <span className="text-[8px] font-black text-dim uppercase tracking-widest flex items-center gap-1">
-                 <Database size={10} className="text-accent" /> Cache Performance
-               </span>
-               <span className="font-mono text-[9px] font-bold text-green">
-                 {cacheMetrics.hit_ratio_pct}% Hits ({cacheMetrics.hits_total}h / {cacheMetrics.misses_total}m)
-               </span>
-             </div>
-             <div className="w-full bg-border/40 h-1.5 rounded-full overflow-hidden flex">
-               <div className="bg-green h-full transition-all duration-500" style={{ width: `${cacheMetrics.hit_ratio_pct}%` }} />
-               <div className="bg-amber/60 h-full transition-all duration-500" style={{ width: `${100 - cacheMetrics.hit_ratio_pct}%` }} />
-             </div>
-             {cacheMetrics.breakdown && Object.keys(cacheMetrics.breakdown).length > 0 && (
-               <div className="flex flex-wrap gap-1 text-[8px] font-mono">
-                 {Object.entries(cacheMetrics.breakdown).map(([domain, data]) => {
-                   const tot = (data.hits || 0) + (data.misses || 0);
-                   if (tot === 0) return null;
-                   const ratio = Math.round(((data.hits || 0) / tot) * 100);
-                   return (
-                     <span key={domain} className="px-1.5 py-0.5 rounded bg-background border border-border/60 text-dim flex items-center gap-1">
-                       <span className="text-text font-bold">{domain.replace(/_/g, ' ')}:</span>
-                       <span className={ratio >= 90 ? "text-green" : "text-amber"}>{ratio}%</span>
-                     </span>
-                   );
-                 })}
-               </div>
-             )}
-           </div>
-
-           {/* Filterable Endpoint Breakdown & Call Success Rates */}
-           {breakdown && Object.keys(breakdown).length > 0 && (
-             <div className="flex flex-col gap-2 pt-2 border-t border-border/30">
-               <div className="flex items-center justify-between gap-2">
-                 <span className="text-[10px] font-bold text-dim uppercase tracking-wider flex items-center gap-1.5">
-                   <Filter size={11} className="text-accent" /> REST Call Filter
-                 </span>
-                 <Tooltip content="Copy detailed diagnostic telemetry snippet to clipboard">
-                   <Btn
-                     variant="ghost"
-                     onClick={handleCopyDiagnostics}
-                     className="min-h-[32px] sm:min-h-[24px] px-2.5 py-1 text-[10px] font-semibold border border-border/50 hover:border-accent/40 text-dim hover:text-accent flex items-center gap-1 shrink-0 rounded-lg"
-                   >
-                     {copiedDiag ? <Check size={11} className="text-green" /> : <Copy size={11} />}
-                     {copiedDiag ? "Copied" : "Copy Diag"}
-                   </Btn>
-                 </Tooltip>
-               </div>
-
-               {/* Endpoint Filter Chips */}
-               <div className="flex flex-wrap items-center gap-1.5 py-0.5">
-                 {endpointOptions.map(ep => (
-                   <button
-                     key={ep}
-                     type="button"
-                     aria-pressed={selectedEndpoint === ep}
-                     onClick={() => setSelectedEndpoint(ep)}
-                     className={cn(
-                       "min-h-[32px] sm:min-h-[24px] px-2.5 py-1 rounded-lg text-[10px] font-mono font-semibold uppercase tracking-tight shrink-0 transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                       selectedEndpoint === ep
-                         ? "bg-accent text-white shadow-xs"
-                         : "bg-surface border border-border/60 text-dim hover:text-text"
-                     )}
-                   >
-                     {ep === 'all' ? 'All Calls' : ep}
-                   </button>
-                 ))}
-               </div>
-
-               {/* Filtered Endpoint Counts */}
-               <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1 text-[10.5px] font-mono">
-                 {Object.entries(breakdown)
-                   .filter(([label]) => selectedEndpoint === 'all' || label === selectedEndpoint)
-                   .map(([label, count]) => (
-                     <span key={label} className="px-2 py-1 rounded-lg bg-surface border border-border/60 text-text/85 flex items-center gap-1.5 tabular-nums">
-                       <span className="text-accent font-bold">{count}</span>
-                       <span className="truncate max-w-[120px]" title={label}>{label}</span>
-                     </span>
-                   ))}
-               </div>
-             </div>
-           )}
-
-           <div className="grid grid-cols-2 gap-4 mt-2">
-              <SystemMetric
-                icon={Zap}
-                label="Calls"
-                value={app.api_requests_total ?? '---'}
-                colorClass="text-accent"
-                compact={compact}
-              />
-              <SystemMetric
-                icon={CheckCircle2}
-                label="Success"
-                value={app.api_success_rate_pct ? `${app.api_success_rate_pct}%` : '100%'}
-                colorClass={app.api_success_rate_pct < 95 ? "text-amber" : "text-green"}
-                compact={compact}
-              />
-           </div>
-
-           {/* System Resource Footprints Audit Card */}
-           <div className="bg-surface/40 border border-border/50 rounded-xl p-2.5 flex flex-col gap-1.5 font-mono text-[9px]">
-             <div className="flex items-center justify-between text-[8px] font-black text-dim uppercase tracking-widest">
-               <span className="flex items-center gap-1"><Server size={10} className="text-accent" /> Memory & Loops</span>
-               <span className="text-text font-bold">{resourceFootprints.heap_used_mb || 0}MB / {resourceFootprints.heap_total_mb || 0}MB</span>
-             </div>
-             <div className="grid grid-cols-2 gap-2 text-dim">
-               <div className="flex justify-between">
-                 <span>Hot Loop:</span>
-                 <span className={app.hot_loop_ms > 100 ? "text-red font-bold" : "text-text font-bold"}>{app.hot_loop_ms ?? 0}ms</span>
-               </div>
-               <div className="flex justify-between">
-                 <span>Main Loop:</span>
-                 <span className={app.main_loop_ms > 500 ? "text-red font-bold" : "text-text font-bold"}>{app.main_loop_ms ?? 0}ms</span>
-               </div>
-             </div>
-           </div>
-
-           {/* Automated SRE Recommendations */}
-           {recommendations.length > 0 && (
-             <div className="flex flex-col gap-1 pt-1 border-t border-border/30">
-               <span className="text-[8px] font-black text-dim uppercase tracking-widest">SRE Guidance</span>
-               <div className="flex flex-col gap-1">
-                 {recommendations.slice(0, 3).map((rec, idx) => (
-                   <span key={idx} className="text-[8px] text-dim/90 font-medium leading-tight flex items-start gap-1">
-                     <span className="text-accent shrink-0">➔</span> {rec}
-                   </span>
-                 ))}
-               </div>
-             </div>
-           )}
+          <button
+            type="button"
+            onClick={() => setIsMobileDiagOpen(true)}
+            aria-label="Open System Telemetry & Diagnostics"
+            className="w-full min-h-[34px] px-2.5 py-1.5 rounded-xl bg-surface-elevated/60 hover:bg-surface-elevated border border-border/60 hover:border-accent/40 text-[11px] font-semibold text-dim hover:text-text flex items-center justify-between gap-2 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <Server size={13} className="text-accent shrink-0" />
+              <span>Diagnostics</span>
+            </span>
+            <span className="text-[10.5px] font-mono text-dim tabular-nums shrink-0">
+              {cacheMetrics.hit_ratio_pct}% hit
+            </span>
+          </button>
         </div>
       )}
 
       {compact && (
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div className="flex items-center gap-1 text-[10px] font-mono shrink-0">
+          <div className="flex items-center gap-1 text-[10.5px] font-mono shrink-0">
             <SignalBars latency={liveLatency} />
             <span className={cn("font-bold tabular-nums", pingColor)}>
               {liveLatency !== null ? `${liveLatency}ms` : '---'}
@@ -634,156 +496,247 @@ export const SystemMetrics = ({ monitoring, rateLimit, rateLimitLastSync, apiSta
           />
           <div className="w-px h-3 bg-border/50" />
           <div className="flex items-center gap-1.5 shrink-0">
-             <span className={cn("text-[9px] font-mono font-bold uppercase hidden xs:inline", udsStatus === 'CONNECTED' ? "text-green" : "text-red")}>UDS</span>
+             <span className={cn("text-[10.5px] font-mono font-bold uppercase hidden xs:inline", udsStatus === 'CONNECTED' ? "text-green" : "text-red")}>UDS</span>
              <PulseDot color={udsStatus === 'CONNECTED' ? "bg-green" : "bg-red"} />
              <button
                type="button"
                onClick={() => setIsMobileDiagOpen(true)}
-               aria-label="Open mobile telemetry & diagnostic breakdown"
-               className="p-1 rounded-md bg-surface border border-border/60 text-dim hover:text-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-colors cursor-pointer"
+               aria-label="Open system telemetry & diagnostic breakdown"
+               className="p-1.5 rounded-md bg-surface border border-border/60 text-dim hover:text-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-colors cursor-pointer"
              >
-               <Info size={12} />
+               <Info size={13} />
              </button>
           </div>
         </div>
       )}
     </>
 
-    {/* Mobile Diagnostic & Telemetry Drawer */}
-    {compact && (
-      <Drawer.Root open={isMobileDiagOpen} onOpenChange={setIsMobileDiagOpen} repositionInputs={false}>
-        <Drawer.Portal>
-          <Drawer.Overlay className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[100]" />
-          <Drawer.Content className="bg-background border-t border-border flex flex-col rounded-t-[28px] fixed inset-x-0 bottom-0 max-h-[85vh] z-[101] focus:outline-none shadow-[0_-20px_50px_rgba(0,0,0,0.5)] overflow-hidden">
-            <div className="p-2 bg-background rounded-t-[28px] flex flex-col items-center shrink-0 border-b border-border/40">
-              <div className="w-12 h-1.5 bg-border rounded-full mb-2" />
-              <div className="w-full flex items-center justify-between px-3">
-                <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-text">
-                  <Activity size={14} className="text-accent" /> System Telemetry & Diagnostics
-                </div>
-                <Drawer.Close asChild>
-                  <button type="button" aria-label="Close telemetry drawer" className="p-1 rounded-lg hover:bg-surface text-dim hover:text-text transition-colors">
-                    <X size={16} />
-                  </button>
-                </Drawer.Close>
+    {/* Unified Diagnostic & Telemetry Drawer (Desktop & Mobile) */}
+    <Drawer.Root open={isMobileDiagOpen} onOpenChange={setIsMobileDiagOpen} repositionInputs={false}>
+      <Drawer.Portal>
+        <Drawer.Overlay className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[100]" />
+        <Drawer.Content className="bg-background border-t border-border flex flex-col rounded-t-[24px] fixed inset-x-0 bottom-0 max-h-[85vh] max-w-2xl mx-auto z-[101] focus:outline-none shadow-[0_-20px_50px_rgba(0,0,0,0.5)] overflow-hidden">
+          <div className="p-3 bg-background rounded-t-[24px] flex flex-col items-center shrink-0 border-b border-border/50">
+            <div className="w-10 h-1 bg-border rounded-full mb-2.5" />
+            <div className="w-full flex items-center justify-between px-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-text">
+                <Activity size={16} className="text-accent" /> System Telemetry & Diagnostics
               </div>
-              <VisuallyHidden>
-                <Drawer.Title>System Telemetry & Diagnostics</Drawer.Title>
-                <Drawer.Description>Real-time REST call distribution, pipeline health, and diagnostic snippet exporter.</Drawer.Description>
-              </VisuallyHidden>
+              <Drawer.Close asChild>
+                <button type="button" aria-label="Close telemetry drawer" className="p-1.5 rounded-lg hover:bg-surface-elevated text-dim hover:text-text transition-colors cursor-pointer">
+                  <X size={16} />
+                </button>
+              </Drawer.Close>
+            </div>
+            <VisuallyHidden>
+              <Drawer.Title>System Telemetry & Diagnostics</Drawer.Title>
+              <Drawer.Description>Real-time REST call distribution, cache metrics, pipeline health, and diagnostic snippet exporter.</Drawer.Description>
+            </VisuallyHidden>
+          </div>
+
+          <div className="p-4 overflow-y-auto flex flex-col gap-4 text-xs">
+            <div className="flex items-center justify-between gap-2 p-3 bg-surface border border-border/60 rounded-xl flex-wrap">
+              <div className="flex items-center gap-2">
+                <PulseDot color={wsStatus === 'live' ? "bg-green" : "bg-amber"} />
+                <span className="font-semibold text-xs text-text">{wsStatus === 'live' ? 'WebSocket Live' : 'WebSocket Offline'}</span>
+                {lastProbeTs && (
+                  <span className="text-[11px] font-mono text-dim">
+                    · {new Date(lastProbeTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Btn variant="outline" size="sm" onClick={() => fetchHealth(true)} disabled={probeLoading} className="text-[11px] flex items-center gap-1.5">
+                  <RefreshCw size={12} className={cn(probeLoading && "animate-spin text-accent")} />
+                  Probe Fresh
+                </Btn>
+                <Btn variant="ghost" size="sm" onClick={handleCopyDiagnostics} className="text-[11px] border border-accent/35 bg-accent/10 text-accent hover:bg-accent/15 flex items-center gap-1.5">
+                  {copiedDiag ? <Check size={12} className="text-green" /> : <Copy size={12} />}
+                  {copiedDiag ? "Copied Snippet" : "Copy Diag"}
+                </Btn>
+              </div>
             </div>
 
-            <div className="p-4 overflow-y-auto flex flex-col gap-3.5 text-xs">
-              <div className="flex items-center justify-between gap-2 p-3 bg-surface/50 border border-border/60 rounded-xl flex-wrap">
-                <div className="flex items-center gap-2">
-                  <PulseDot color={wsStatus === 'live' ? "bg-green" : "bg-amber"} />
-                  <span className="font-bold uppercase tracking-wider text-[11px]">{wsStatus === 'live' ? 'WebSocket Live' : 'WebSocket Offline'}</span>
+            {(isBanned || isGeoBlocked || banUntilMs) && (
+              <div className="p-3 bg-red/15 border border-red/40 rounded-xl flex items-center justify-between gap-2 font-mono text-red">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Clock size={14} className="shrink-0" />
+                  <span className="font-bold text-[11px] uppercase truncate tabular-nums whitespace-nowrap">
+                    {isGeoBlocked ? 'Geo-Blocked (451)' : !banCountdown.expired ? `IP Ban Cooldown: ${banCountdown.text}` : 'IP Cooldown Completed'}
+                  </span>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <Btn variant="ghost" onClick={() => fetchHealth(true)} disabled={probeLoading} className="px-2 py-1 text-[10px] font-bold border border-border/60 bg-surface text-text flex items-center gap-1">
-                    <RefreshCw size={10} className={cn(probeLoading && "animate-spin text-accent")} />
-                    Probe Fresh
+                {isBanned && (
+                  <Btn
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      try {
+                        await sessionAPI.clearBan();
+                        useTradingStore.setState(st => ({
+                          apiStatus: { ...st.apiStatus, isBanned: false, isRateLimited: false, banUntil: null }
+                        }));
+                        fetchHealth(true);
+                      } catch (e) {
+                        console.error('Failed to clear ban:', e);
+                      }
+                    }}
+                    className="text-[11px] border-red/40 hover:bg-red/20 text-red shrink-0"
+                  >
+                    Clear Lock
                   </Btn>
-                  <Btn variant="ghost" onClick={handleCopyDiagnostics} className="px-2 py-1 text-[10px] font-bold border border-accent/30 bg-accent/10 text-accent flex items-center gap-1.5">
-                    {copiedDiag ? <Check size={11} className="text-green" /> : <Copy size={11} />}
-                    {copiedDiag ? "Copied Snippet" : "Copy Diag Snippet"}
-                  </Btn>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono">
+              <div className="p-3 bg-surface border border-border/60 rounded-xl flex flex-col gap-1">
+                <span className="text-[10.5px] font-semibold text-dim flex items-center gap-1 font-sans">
+                  <Globe size={11} className="text-accent" /> Live REST Ping
+                </span>
+                <div className="flex items-center justify-between">
+                  <span className={cn("text-sm font-bold tabular-nums", pingColor)}>{liveLatency !== null ? `${liveLatency} ms` : '---'}</span>
+                  <SignalBars latency={liveLatency} />
                 </div>
               </div>
+              <div className="p-3 bg-surface border border-border/60 rounded-xl flex flex-col gap-1">
+                <span className="text-[10.5px] font-semibold text-dim flex items-center gap-1 font-sans">
+                  <Radio size={11} className="text-accent" /> Account Stream
+                </span>
+                <span className={cn("text-sm font-bold", udsStatus === 'CONNECTED' ? "text-green" : "text-red")}>
+                  {udsStatus === 'CONNECTED' ? 'UDS Active' : 'Offline'}
+                </span>
+              </div>
+              <div className="p-3 bg-surface border border-border/60 rounded-xl flex flex-col gap-1">
+                <span className="text-[10.5px] font-semibold text-dim font-sans">Testnet Ping</span>
+                <span className="text-sm font-bold text-text tabular-nums">{testnetLatency !== null ? `${testnetLatency} ms` : '---'}</span>
+              </div>
+              <div className="p-3 bg-surface border border-border/60 rounded-xl flex flex-col gap-1">
+                <span className="text-[10.5px] font-semibold text-dim font-sans">API Weight (1m)</span>
+                <span className="text-sm font-bold text-text tabular-nums">{rateLimit?.used_weight_1m ?? 0} / {rateLimit?.limit ?? 2400}</span>
+              </div>
+            </div>
 
-              {(isBanned || isGeoBlocked || banUntilMs) && (
-                <div className="p-3 bg-red/15 border border-red/40 rounded-xl flex items-center justify-between gap-2 font-mono text-red">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Clock size={14} className="shrink-0" />
-                    <span className="font-bold text-[10.5px] uppercase truncate tabular-nums whitespace-nowrap">
-                      {isGeoBlocked ? 'Geo-Blocked (451)' : !banCountdown.expired ? `IP Ban Cooldown: ${banCountdown.text}` : 'IP Cooldown Completed'}
+            {/* Cache Performance & Memory/Loop Footprints */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3 bg-surface border border-border/60 rounded-xl flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-dim flex items-center gap-1.5">
+                    <Database size={12} className="text-accent" /> Cache Performance
+                  </span>
+                  <span className="font-mono text-[11px] font-bold text-green tabular-nums">
+                    {cacheMetrics.hit_ratio_pct}% ({cacheMetrics.hits_total}h / {cacheMetrics.misses_total}m)
+                  </span>
+                </div>
+                <div className="w-full bg-border/40 h-1.5 rounded-full overflow-hidden flex">
+                  <div className="bg-green h-full transition-all duration-500" style={{ width: `${cacheMetrics.hit_ratio_pct}%` }} />
+                  <div className="bg-amber/60 h-full transition-all duration-500" style={{ width: `${100 - cacheMetrics.hit_ratio_pct}%` }} />
+                </div>
+                {cacheMetrics.breakdown && Object.keys(cacheMetrics.breakdown).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 text-[10.5px] font-mono pt-0.5">
+                    {Object.entries(cacheMetrics.breakdown).map(([domain, data]) => {
+                      const tot = (data.hits || 0) + (data.misses || 0);
+                      if (tot === 0) return null;
+                      const ratio = Math.round(((data.hits || 0) / tot) * 100);
+                      return (
+                        <span key={domain} className="px-2 py-0.5 rounded-md bg-background border border-border/60 text-dim flex items-center gap-1">
+                          <span className="text-text font-semibold">{domain.replace(/_/g, ' ')}:</span>
+                          <span className={ratio >= 90 ? "text-green" : "text-amber"}>{ratio}%</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 bg-surface border border-border/60 rounded-xl flex flex-col justify-between gap-2 font-mono text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-sans font-semibold text-dim flex items-center gap-1.5">
+                    <Server size={12} className="text-accent" /> Memory & Loops
+                  </span>
+                  <span className="text-text font-bold tabular-nums">{resourceFootprints.heap_used_mb || 0}MB / {resourceFootprints.heap_total_mb || 0}MB</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-dim">
+                  <div className="flex justify-between">
+                    <span>Hot Loop:</span>
+                    <span className={cn("font-bold tabular-nums", app.hot_loop_ms > 100 ? "text-red" : "text-text")}>{app.hot_loop_ms ?? 0}ms</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Main Loop:</span>
+                    <span className={cn("font-bold tabular-nums", app.main_loop_ms > 500 ? "text-red" : "text-text")}>{app.main_loop_ms ?? 0}ms</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Calls:</span>
+                    <span className="text-accent font-bold tabular-nums">{app.api_requests_total ?? '---'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Success:</span>
+                    <span className={cn("font-bold tabular-nums", app.api_success_rate_pct < 95 ? "text-amber" : "text-green")}>
+                      {app.api_success_rate_pct ? `${app.api_success_rate_pct}%` : '100%'}
                     </span>
                   </div>
-                  {isBanned && (
-                    <Btn
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        try {
-                          await sessionAPI.clearBan();
-                          useTradingStore.setState(st => ({
-                            apiStatus: { ...st.apiStatus, isBanned: false, isRateLimited: false, banUntil: null }
-                          }));
-                          fetchHealth(true);
-                        } catch (e) {
-                          console.error('Failed to clear ban:', e);
-                        }
-                      }}
-                      className="text-[9px] py-0.5 px-2 border-red/30 hover:bg-red/20 text-red shrink-0"
-                    >
-                      Clear Lock
-                    </Btn>
-                  )}
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-2 font-mono">
-                <div className="p-2.5 bg-surface/30 border border-border/50 rounded-xl flex flex-col gap-1">
-                  <span className="text-[9px] font-bold text-dim uppercase tracking-wider flex items-center gap-1">
-                    <Globe size={10} className="text-accent" /> Live REST Ping
-                  </span>
-                  <div className="flex items-center justify-between">
-                    <span className={cn("text-sm font-black", pingColor)}>{liveLatency !== null ? `${liveLatency} ms` : '---'}</span>
-                    <SignalBars latency={liveLatency} />
-                  </div>
-                </div>
-                <div className="p-2.5 bg-surface/30 border border-border/50 rounded-xl flex flex-col gap-1">
-                  <span className="text-[9px] font-bold text-dim uppercase tracking-wider flex items-center gap-1">
-                    <Radio size={10} className="text-accent" /> Account Stream
-                  </span>
-                  <span className={cn("text-sm font-black", udsStatus === 'CONNECTED' ? "text-green" : "text-red")}>
-                    {udsStatus === 'CONNECTED' ? 'Zero-Weight UDS' : 'Offline'}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-surface/30 border border-border/50 rounded-xl flex flex-col gap-1">
-                  <span className="text-[9px] font-bold text-dim uppercase tracking-wider">Testnet Ping</span>
-                  <span className="text-sm font-black text-text">{testnetLatency !== null ? `${testnetLatency} ms` : '---'}</span>
-                </div>
-                <div className="p-2.5 bg-surface/30 border border-border/50 rounded-xl flex flex-col gap-1">
-                  <span className="text-[9px] font-bold text-dim uppercase tracking-wider">API Weight 1M</span>
-                  <span className="text-sm font-black text-text">{rateLimit?.used_weight_1m ?? 0} / {rateLimit?.limit ?? 2400}</span>
                 </div>
               </div>
+            </div>
 
-              <div className="p-2.5 bg-surface/30 border border-border/50 rounded-xl flex items-center justify-between font-mono">
-                <span className="text-[9px] font-bold text-dim uppercase tracking-wider">Cache Hit Ratio</span>
-                <span className="text-xs font-black text-green">{cacheMetrics.hit_ratio_pct}%</span>
-              </div>
+            <div className="flex flex-col gap-2 pt-2 border-t border-border/40">
+              <span className="text-[11px] font-semibold text-dim">Pipeline Health</span>
+              <LoopVisualizer pipeline={app.loop_pipeline} />
+            </div>
 
-              {lastProbeTs && (
-                <div className="text-[9.5px] font-mono text-dim/70 text-right">
-                  Last Probe: {new Date(lastProbeTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                </div>
-              )}
-
+            {breakdown && Object.keys(breakdown).length > 0 && (
               <div className="flex flex-col gap-2 pt-2 border-t border-border/40">
-                <span className="text-[10px] font-black text-dim uppercase tracking-widest">Pipeline Health</span>
-                <LoopVisualizer pipeline={app.loop_pipeline} />
-              </div>
-
-              {breakdown && Object.keys(breakdown).length > 0 && (
-                <div className="flex flex-col gap-2 pt-2 border-t border-border/40">
-                  <span className="text-[10px] font-black text-dim uppercase tracking-widest">REST Endpoint Call Distribution</span>
-                  <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
-                    {Object.entries(breakdown).map(([label, count]) => (
-                      <span key={label} className="px-2 py-1 rounded-lg bg-surface border border-border/60 text-text flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-dim flex items-center gap-1.5">
+                    <Filter size={12} className="text-accent" /> REST Endpoint Call Distribution
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {endpointOptions.map(ep => (
+                    <button
+                      key={ep}
+                      type="button"
+                      aria-pressed={selectedEndpoint === ep}
+                      onClick={() => setSelectedEndpoint(ep)}
+                      className={cn(
+                        "min-h-[32px] sm:min-h-[24px] px-2.5 py-1 rounded-lg text-[10px] font-mono font-semibold shrink-0 transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        selectedEndpoint === ep
+                          ? "bg-accent text-on-accent shadow-xs"
+                          : "bg-surface border border-border/60 text-dim hover:text-text"
+                      )}
+                    >
+                      {ep === 'all' ? 'All Calls' : ep}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                  {Object.entries(breakdown)
+                    .filter(([label]) => selectedEndpoint === 'all' || label === selectedEndpoint)
+                    .map(([label, count]) => (
+                      <span key={label} className="px-2 py-1 rounded-lg bg-surface border border-border/60 text-text flex items-center gap-1.5 tabular-nums">
                         <span className="text-accent font-bold">{count}</span>
-                        <span className="truncate max-w-[120px]" title={label}>{label}</span>
+                        <span className="truncate max-w-[140px]" title={label}>{label}</span>
                       </span>
                     ))}
-                  </div>
                 </div>
-              )}
-            </div>
-          </Drawer.Content>
-        </Drawer.Portal>
-      </Drawer.Root>
-    )}
+              </div>
+            )}
+
+            {recommendations.length > 0 && (
+              <div className="flex flex-col gap-1.5 pt-2 border-t border-border/40">
+                <span className="text-[11px] font-semibold text-dim">SRE Guidance</span>
+                <div className="flex flex-col gap-1">
+                  {recommendations.slice(0, 4).map((rec, idx) => (
+                    <span key={idx} className="text-[11px] text-dim leading-snug flex items-start gap-1.5">
+                      <span className="text-accent shrink-0">→</span> {rec}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </Drawer.Content>
+      </Drawer.Portal>
+    </Drawer.Root>
 
   </div>
   );

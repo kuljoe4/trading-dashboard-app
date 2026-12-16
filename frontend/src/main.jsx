@@ -448,7 +448,7 @@ const App = () => {
             </Suspense>
           )}
           <GlobalToaster />
-          <div className="min-h-screen max-w-full overflow-x-clip bg-background text-text font-sans selection:bg-accent selection:text-white">
+          <div className="min-h-screen max-w-full overflow-x-clip bg-background text-text font-sans selection:bg-accent selection:text-on-accent">
             <div
               aria-hidden="true"
               className={`fixed top-0 left-0 right-0 h-[3px] z-[100] transition-colors duration-300 ${

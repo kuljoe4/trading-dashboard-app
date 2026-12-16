@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, lazy, Suspense, useMemo } from 'rea
 import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../store/trading'
 import { ActiveTradeCard } from '../components/ActiveTradeCard'
-import { SectionLabel, StatCard, cn, ViewHeader, Btn, Tooltip } from '../components/ui/primitives'
+import { StatCard, cn, ViewHeader, Btn, Tooltip } from '../components/ui/primitives'
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion'
 import { ActiveTradesSkeleton, ModalDrawerSkeleton } from '../components/ui/Skeletons'
 import { fmtUSD, pnlColor, pnlClass, safeNum } from '../lib/theme'
@@ -198,7 +198,6 @@ const TradesView = () => {
         <ViewHeader
           icon={Briefcase}
           title="Active Positions"
-          subTitle="Live monitoring across all strategies"
           backAction={() => window.location.hash = '#/'}
           hideMetricsNumbers
           mobileOneRow
@@ -211,7 +210,7 @@ const TradesView = () => {
           value={fmtUSD(activePnl)}
           valueLoading={coldUnhydrated}
           color={pnlClass(activePnl)}
-          subValue={`Session: ${fmtUSD(effectiveTotalPnl)} · Est: ${fmtUSD(activeEstPnl)}`}
+          subValue={`Sess ${fmtUSD(effectiveTotalPnl)} · Est ${fmtUSD(activeEstPnl)}`}
           subValueLoading={coldUnhydrated}
           tooltipText={`Session Return: ${fmtUSD(effectiveTotalPnl)} | Est. Target: ${fmtUSD(activeEstPnl)} | Projected: ${fmtUSD(trueProjectedPnl)}`}
         />
@@ -221,7 +220,7 @@ const TradesView = () => {
           value={`${Number(effectiveTotalRiskPct || 0).toFixed(2)}%`}
           valueLoading={coldUnhydrated}
           color={effectiveTotalRiskPct > config.max_total_risk_pct * 0.8 ? "text-amber" : "text-text"}
-          subValue={`Cap: ${config.max_total_risk_pct || 5}% · SL: ${formatStopLossDescriptor(config).compactText}`}
+          subValue={`Cap ${config.max_total_risk_pct || 5}% · ${formatStopLossDescriptor(config).compactText}`}
           subValueLoading={coldUnhydrated}
           tooltipText="Combined stop-loss risk across all active trades relative to account balance."
         />
@@ -231,7 +230,7 @@ const TradesView = () => {
           value={`+${Number(peakRr || 0).toFixed(2)}`}
           valueLoading={coldUnhydrated}
           color="text-accent"
-          subValue={`Exit: ${formatTakeProfitDescriptor(config).compactText}`}
+          subValue={formatTakeProfitDescriptor(config).compactText}
           subValueLoading={coldUnhydrated}
           tooltipText="Maximum Reward-to-Risk ratio achieved across currently open positions."
         />
@@ -242,8 +241,8 @@ const TradesView = () => {
           valueLoading={coldUnhydrated}
           color="text-accent"
           subValue={activeTrades.length > 0
-            ? `${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'LONG').length}L · ${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'SHORT').length}S · Open`
-            : 'Standby · All slots free'}
+            ? `${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'LONG').length}L · ${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'SHORT').length}S`
+            : 'All slots free'}
           subValueLoading={coldUnhydrated}
           tooltipText={`Currently open trade slots: ${activeTrades.length} / ${config.max_open_trades || 5}`}
         />
@@ -385,10 +384,10 @@ const TradesView = () => {
 
               {/* Collapsible Mobile-First Filter Chip Groups */}
               <SmoothCollapse isOpen={filtersExpanded}>
-                <div className="pt-2.5 border-t border-border/25 grid grid-cols-1 md:grid-cols-2 lg:flex lg:flex-wrap items-stretch gap-2.5">
+                <div className="pt-2.5 border-t border-border/35 grid grid-cols-1 md:grid-cols-2 lg:flex lg:flex-wrap items-stretch gap-3">
                   {/* Strategy Filter */}
                   {availableStrategies.length > 1 && (
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 p-2 bg-background/60 border border-border/40 rounded-xl w-full lg:w-auto">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 px-2 py-1.5 bg-background/45 rounded-xl w-full lg:w-auto">
                       <span className="text-[11px] text-dim font-semibold px-1 shrink-0">Strategy</span>
                       <div className="flex flex-wrap items-center gap-1">
                         <button
@@ -397,7 +396,7 @@ const TradesView = () => {
                           aria-pressed={strategyFilter === 'ALL'}
                           className={cn(
                             "relative overflow-hidden min-h-[38px] sm:min-h-[30px] px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none whitespace-nowrap",
-                            strategyFilter === 'ALL' ? "text-white" : "text-dim hover:text-text hover:bg-surface/60"
+                            strategyFilter === 'ALL' ? "text-on-accent" : "text-dim hover:text-text hover:bg-surface-elevated/60"
                           )}
                         >
                           {strategyFilter === 'ALL' && (
@@ -413,7 +412,7 @@ const TradesView = () => {
                             aria-pressed={strategyFilter === st}
                             className={cn(
                               "relative overflow-hidden min-h-[38px] sm:min-h-[30px] px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none whitespace-nowrap",
-                              strategyFilter === st ? "text-white" : "text-dim hover:text-text hover:bg-surface/60"
+                              strategyFilter === st ? "text-on-accent" : "text-dim hover:text-text hover:bg-surface-elevated/60"
                             )}
                           >
                             {strategyFilter === st && (
@@ -427,7 +426,7 @@ const TradesView = () => {
                   )}
 
                   {/* Direction Filter */}
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 p-2 bg-background/60 border border-border/40 rounded-xl w-full md:w-auto">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 px-2 py-1.5 bg-background/45 rounded-xl w-full md:w-auto">
                     <span className="text-[11px] text-dim font-semibold px-1 shrink-0">Direction</span>
                     <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 w-full sm:w-auto">
                       {['ALL', 'LONG', 'SHORT'].map(d => (
@@ -437,8 +436,8 @@ const TradesView = () => {
                           onClick={() => handleDirectionFilterChange(d)}
                           aria-pressed={directionFilter === d}
                           className={cn(
-                            "relative overflow-hidden min-h-[38px] sm:min-h-[30px] px-3 py-1 rounded-lg text-[11px] font-semibold uppercase tracking-wider transition-colors duration-200 ease-[var(--ease-out-expo)] shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none whitespace-nowrap",
-                            directionFilter === d ? "text-white" : "text-dim hover:text-text hover:bg-surface/60"
+                            "relative overflow-hidden min-h-[38px] sm:min-h-[30px] px-3 py-1 rounded-lg text-[11px] font-semibold uppercase tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none whitespace-nowrap",
+                            directionFilter === d ? "text-on-accent" : "text-dim hover:text-text hover:bg-surface-elevated/60"
                           )}
                         >
                           {directionFilter === d && (
@@ -451,7 +450,7 @@ const TradesView = () => {
                   </div>
 
                   {/* Risk Status Filter */}
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 p-2 bg-background/60 border border-border/40 rounded-xl w-full md:w-auto">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 px-2 py-1.5 bg-background/45 rounded-xl w-full md:w-auto">
                     <span className="text-[11px] text-dim font-semibold px-1 shrink-0">Risk</span>
                     <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 w-full sm:w-auto">
                       {[
@@ -466,7 +465,7 @@ const TradesView = () => {
                           aria-pressed={riskFilter === r.id}
                           className={cn(
                             "relative overflow-hidden min-h-[38px] sm:min-h-[30px] px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors duration-200 ease-[var(--ease-out-expo)] shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none whitespace-nowrap",
-                            riskFilter === r.id ? "text-white" : "text-dim hover:text-text hover:bg-surface/60"
+                            riskFilter === r.id ? "text-on-accent" : "text-dim hover:text-text hover:bg-surface-elevated/60"
                           )}
                         >
                           {riskFilter === r.id && (
@@ -481,41 +480,35 @@ const TradesView = () => {
               </SmoothCollapse>
             </div>
 
-            <div className="flex items-center justify-between px-0.5">
-              <SectionLabel className="mb-0">
-                Live Tactical Map ({filteredTrades.length} / {(activeTrades || []).length})
-              </SectionLabel>
-            </div>
-
         {isEngineSwitching ? (
           <ActiveTradesSkeleton count={2} />
         ) : (!activeTrades || activeTrades.length === 0) ? (
           !initialStatusLoaded ? (
             <ActiveTradesSkeleton count={2} />
           ) : (
-          <div className="bg-surface/20 border border-border border-dashed rounded-3xl p-20 flex flex-col items-center justify-center text-center">
-            <div className="w-16 h-16 rounded-full bg-surface border border-border flex items-center justify-center mb-6 text-dim/20">
-              <Zap size={32} />
+          <div className="bg-surface/20 border border-border border-dashed rounded-3xl p-14 flex flex-col items-center justify-center text-center">
+            <div className="w-12 h-12 rounded-full bg-surface border border-border flex items-center justify-center mb-4 text-dim/30">
+              <Zap size={24} />
             </div>
-            <h3 className="text-lg font-bold mb-2">No Active Trades</h3>
-            <p className="text-dim text-sm max-w-xs mx-auto mb-8">
-              The engine is currently scanning for opportunities. New positions will appear here in real-time.
+            <h3 className="text-base font-bold mb-1">No Active Trades</h3>
+            <p className="text-dim text-xs max-w-xs mx-auto mb-6">
+              Scanning for entries.
             </p>
             <Btn
               variant="primary"
               onClick={() => window.dispatchEvent(new Event('toggle-scanner'))}
               icon={Zap}
-              className="px-8"
+              className="px-6"
             >
-              Open Live Scanner
+              Open Scanner
             </Btn>
           </div>
           )
         ) : filteredTrades.length === 0 ? (
           <div className="bg-surface/20 border border-border border-dashed rounded-3xl p-12 flex flex-col items-center justify-center text-center">
-            <h3 className="text-base font-bold mb-1">No Matching Active Positions</h3>
+            <h3 className="text-base font-bold mb-1">No Matching Positions</h3>
             <p className="text-dim text-xs max-w-xs mx-auto mb-4">
-              No open trades match your current filter parameters.
+              Adjust filters to view open trades.
             </p>
             <Btn
               variant="secondary"

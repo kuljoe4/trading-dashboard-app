@@ -126,7 +126,7 @@ export const ShortcutsModal = ({ isOpen, onClose }) => {
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="px-5 py-2 bg-accent text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-accent/90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-all active:scale-95 h-9 cursor-pointer"
+                className="px-5 py-2 bg-accent text-on-accent rounded-xl text-xs font-semibold hover:bg-accent/90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-all active:scale-95 h-9 cursor-pointer"
               >
                 Got It
               </button>

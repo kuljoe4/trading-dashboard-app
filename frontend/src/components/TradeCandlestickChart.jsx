@@ -2015,7 +2015,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           const projectedX2 =
             z.c2Idx !== null
               ? xOf(z.c2Idx) + bodyW * 0.65
-              : Math.min(padLeft + plotW - 4, xOf(z.c1Idx) + Math.max(barStep * 1.45, bodyW * 2));
+              : Math.min(padLeft + plotW - 4, xOf(z.c1Idx) + Math.max(slotW * 1.45, bodyW * 2));
           const boxW = Math.max(bodyW * 1.3, projectedX2 - x1);
 
           const yTop = yOf(z.upper);
@@ -2050,7 +2050,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           ctx.setLineDash([]);
 
           // Compact #1 / #2 badges (keep clean when zoomed far out)
-          if (barStep >= 4.5 || isLiveArmed) {
+          if (slotW >= 4.5 || isLiveArmed) {
             const c1Candle = candles[z.c1Idx];
             const c1X = xOf(z.c1Idx);
             const c1TagY = isLongZone

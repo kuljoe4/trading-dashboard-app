@@ -680,7 +680,7 @@ export const DecisionLog = React.memo(() => {
                     onClick={() => handleLimitChange(opt)}
                     className={cn(
                       "min-h-[36px] sm:min-h-[26px] px-2 py-1 rounded-lg text-[11px] font-mono font-semibold tabular-nums transition-all focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center justify-center whitespace-nowrap",
-                      active ? "bg-accent text-white shadow-xs" : "text-dim hover:text-text hover:bg-white/5"
+                      active ? "bg-accent text-on-accent shadow-xs" : "text-dim hover:text-text hover:bg-surface-elevated/60"
                     )}
                   >
                     {opt}
@@ -707,7 +707,7 @@ export const DecisionLog = React.memo(() => {
                 setIsAtTop(true)
               }}
               aria-label={newLogsCount > 0 ? `Scroll to top (${newLogsCount} new log${newLogsCount === 1 ? '' : 's'} above)` : 'Scroll to top \u2191'}
-              className="pointer-events-auto bg-accent/95 backdrop-blur-sm text-white px-4 py-1.5 rounded-full text-[10px] font-black tracking-wider shadow-2xl shadow-black/80 border border-white/15 animate-in fade-in zoom-in slide-in-from-top-2 duration-300 whitespace-nowrap hover:scale-105 active:scale-95 transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
+              className="pointer-events-auto bg-accent/95 backdrop-blur-sm text-on-accent px-4 py-1.5 rounded-full text-[11px] font-bold tracking-wide shadow-xl border border-border/30 animate-in fade-in zoom-in slide-in-from-top-2 duration-300 whitespace-nowrap hover:scale-105 active:scale-95 transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
             >
               {newLogsCount > 0 ? `${newLogsCount} new logs above ↑` : 'Scroll to top ↑'}
             </button>

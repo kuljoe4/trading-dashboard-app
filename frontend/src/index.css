@@ -34,18 +34,21 @@
 }
 
 @theme {
-  --color-background: var(--color-background-theme, #080b12);
-  --color-surface: var(--color-surface-theme, #0d121f);
-  --color-surface-elevated: var(--color-surface-elevated-theme, #141b2d);
-  --color-accent: var(--color-accent-theme, #4f46e5);
-  --color-accent-light: var(--color-accent-light-theme, #6366f1);
+  --color-background: var(--color-background-theme, #070a0f);
+  --color-surface: var(--color-surface-theme, #0f1520);
+  --color-surface-elevated: var(--color-surface-elevated-theme, #172033);
+  --color-accent: var(--color-accent-theme, #6b7eff);
+  --color-accent-light: var(--color-accent-light-theme, #8394ff);
+  --color-on-accent: var(--color-on-accent-theme, #080c14);
   --color-green: var(--color-green-theme, #10b981);
   --color-red: var(--color-red-theme, #f43f5e);
   --color-amber: var(--color-amber-theme, #f59e0b);
+  --color-purple: var(--color-purple-theme, #c084fc);
+  --color-blue: var(--color-blue-theme, #60a5fa);
   --color-text: var(--color-text-theme, #f8fafc);
-  --color-dim: var(--color-dim-theme, #94a3b8);
-  --color-border: var(--color-border-theme, #1c2436);
-  --color-border-hover: var(--color-border-hover-theme, #2e3a54);
+  --color-dim: var(--color-dim-theme, #9ab2d6);
+  --color-border: var(--color-border-theme, #24344d);
+  --color-border-hover: var(--color-border-hover-theme, #3b4e6b);
 
   --font-sans: 'Plus Jakarta Sans', 'Plus Jakarta Sans Fallback', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', 'JetBrains Mono Fallback', 'SF Mono', Menlo, Monaco, Consolas, monospace;
@@ -84,7 +87,7 @@ html[data-low-glare="true"] .animate-pulse {
   }
 
   body {
-    @apply bg-background text-text font-sans antialiased selection:bg-accent/30 selection:text-white;
+    @apply bg-background text-text font-sans antialiased selection:bg-accent/25 selection:text-text;
     background-color: var(--color-background);
     overflow-x: clip;
     -webkit-tap-highlight-color: transparent;

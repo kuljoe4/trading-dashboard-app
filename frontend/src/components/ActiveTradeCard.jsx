@@ -411,7 +411,7 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
       onMouseEnter={onMouseEnter}
       role="button"
       tabIndex={0}
-      className="bg-surface border border-border/80 rounded-xl p-2.5 sm:p-3 flex flex-col justify-between w-full min-h-[152px] h-full shadow-md shadow-black/20 cursor-pointer touch-manipulation hover:border-accent/40 transition-all focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden select-none shrink-0"
+      className="bg-surface border border-border/80 rounded-xl p-3 sm:p-3.5 flex flex-col justify-between gap-2 w-full min-h-[168px] h-full shadow-sm cursor-pointer touch-manipulation hover:border-accent/45 transition-all focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none group relative overflow-hidden select-none shrink-0"
       aria-label={ariaText}
     >
 
@@ -419,13 +419,13 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
       <div className="flex items-start justify-between gap-3 min-w-0 shrink-0">
         <div className="flex flex-col justify-center min-w-0 flex-1">
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap leading-tight">
-            <span className="text-xs sm:text-sm font-bold font-mono tracking-tight text-text leading-none shrink-0">
+            <span className="text-sm font-bold font-mono tracking-tight text-text leading-none shrink-0">
               {trade.symbol || '---'}
             </span>
-            <CopyButton value={trade.symbol} className="hidden sm:inline-flex opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity scale-75 -ml-1" />
+            <CopyButton value={trade.symbol} className="hidden sm:inline-flex opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity scale-90 -ml-0.5" />
 
             <span className={cn(
-              "text-[8.5px] font-bold font-mono tracking-wider uppercase shrink-0 leading-none",
+              "text-[10.5px] font-bold font-mono tracking-wide uppercase shrink-0 leading-none",
               isLong ? 'text-green' : 'text-red'
             )}>
               {isLong ? 'LONG' : 'SHORT'}
@@ -433,58 +433,58 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
 
             {trade.is_martingale && (
               <>
-                <span className="text-dim/40 text-[8.5px] leading-none shrink-0 hidden sm:inline">·</span>
-                <span className="text-[8.5px] text-purple font-mono font-bold uppercase tracking-wider flex items-center gap-0.5 shrink-0 leading-none bg-purple/10 px-1 py-0.5 rounded" title={`Martingale active: Step ${trade.martingale_step || 1}`}>
-                  🎲 M-GALE ({trade.martingale_multiplier}x)
+                <span className="text-dim/50 text-[10.5px] leading-none shrink-0 hidden sm:inline">·</span>
+                <span className="text-[10px] text-purple font-mono font-bold uppercase tracking-wide flex items-center gap-1 shrink-0 leading-none bg-purple/10 border border-purple/25 px-1.5 py-0.5 rounded" title={`Martingale active: Step ${trade.martingale_step || 1}`}>
+                  M-GALE ({trade.martingale_multiplier}x)
                 </span>
               </>
             )}
 
             {trade.martingale_threshold_reset && (
               <>
-                <span className="text-dim/40 text-[8.5px] leading-none shrink-0 hidden sm:inline">·</span>
-                <span className="text-[8.5px] text-red font-mono font-bold uppercase tracking-wider flex items-center gap-0.5 shrink-0 leading-none bg-red/10 px-1 py-0.5 rounded" title="Martingale limit reached, sequence reset or capped">
-                  ⚠️ M-CAPPED
+                <span className="text-dim/50 text-[10.5px] leading-none shrink-0 hidden sm:inline">·</span>
+                <span className="text-[10px] text-red font-mono font-bold uppercase tracking-wide flex items-center gap-1 shrink-0 leading-none bg-red/10 border border-red/25 px-1.5 py-0.5 rounded" title="Martingale limit reached, sequence reset or capped">
+                  <AlertTriangle size={10} className="shrink-0" /> M-CAPPED
                 </span>
               </>
             )}
 
             {trade.is_knife && (
               <>
-                <span className="text-dim/40 text-[8.5px] leading-none shrink-0 hidden sm:inline">·</span>
-                <span className="text-[8.5px] text-amber font-mono font-bold uppercase tracking-wider flex items-center gap-0.5 shrink-0 leading-none bg-amber/10 px-1 py-0.5 rounded">
-                  🔪 KNIFE
+                <span className="text-dim/50 text-[10.5px] leading-none shrink-0 hidden sm:inline">·</span>
+                <span className="text-[10px] text-amber font-mono font-bold uppercase tracking-wide flex items-center gap-1 shrink-0 leading-none bg-amber/10 border border-amber/25 px-1.5 py-0.5 rounded">
+                  <Zap size={10} className="shrink-0" /> KNIFE
                 </span>
               </>
             )}
 
-            <span className="text-dim/40 text-[8.5px]">·</span>
+            <span className="text-dim/50 text-[10.5px]">·</span>
 
-            <span className="text-[8.5px] font-mono text-dim tracking-tight shrink-0 leading-none">
+            <span className="text-[10.5px] font-mono text-dim tracking-tight shrink-0 leading-none">
               {trade.strategy_config?.scan_interval || trade.strategy_config?.interval || config?.scan_interval || '5m'}
             </span>
 
             {/* Risk Phase & Protection Unboxed Indicator */}
             {isRiskReleased ? (
               <>
-                <span className="text-dim/40 text-[8.5px]">·</span>
+                <span className="text-dim/50 text-[10.5px]">·</span>
                 <Tooltip content={
                   trade.risk_lock_reason === 'EST_PNL_THRESHOLD' || trade.risk_lock_reason === 'EST_PNL_BREAKEVEN'
                     ? `ESTIMATED P&L RISK RELEASE: Floor estimated P&L reached configured release threshold (${trade.risk_lock_reason}). Active risk is $0.00.`
                     : `INITIAL RISK PROTECTED: Stop Loss moved to entry or better (${trade.risk_lock_reason || 'SL_AT_BREAKEVEN'}). Initial risk is 0.00R.`
                 }>
-                  <span className="text-green text-[8.5px] font-semibold uppercase tracking-wider flex items-center gap-1 cursor-help shrink-0 font-mono leading-none">
-                    <Lock size={9} className="text-green shrink-0" />
+                  <span className="text-green text-[10.5px] font-semibold uppercase tracking-wide flex items-center gap-1 cursor-help shrink-0 font-mono leading-none">
+                    <Lock size={11} className="text-green shrink-0" />
                     <span>PROTECTED</span>
                   </span>
                 </Tooltip>
               </>
             ) : trade.initial_sl > 0 && Math.abs((trade.sl_price || sl) - trade.initial_sl) > 0.0000001 ? (
               <>
-                <span className="text-dim/40 text-[8.5px]">·</span>
+                <span className="text-dim/50 text-[10.5px]">·</span>
                 <Tooltip content={`Stop Loss ratcheted from ${fmtUSD(trade.initial_sl)} to ${fmtUSD(trade.sl_price || sl)}`}>
-                  <span className="text-amber text-[8.5px] font-semibold uppercase tracking-wider flex items-center gap-1 cursor-help shrink-0 font-mono leading-none">
-                    <ShieldCheck size={9} className="text-amber" />
+                  <span className="text-amber text-[10.5px] font-semibold uppercase tracking-wide flex items-center gap-1 cursor-help shrink-0 font-mono leading-none">
+                    <ShieldCheck size={11} className="text-amber shrink-0" />
                     <span>SL MOVED</span>
                   </span>
                 </Tooltip>
@@ -493,10 +493,10 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
 
             {diag.hasError && (
               <>
-                <span className="text-dim/40 text-[8.5px]">·</span>
+                <span className="text-dim/50 text-[10.5px]">·</span>
                 <Tooltip content={`CRITICAL DISCREPANCY: ${diag.issues.filter(i => i.type === 'error').map(i => i.title).join(', ')}`}>
-                  <span className="text-red text-[8.5px] font-bold uppercase tracking-wider flex items-center gap-0.5 cursor-help shrink-0 font-mono leading-none">
-                    <AlertTriangle size={9} className="text-red shrink-0" />
+                  <span className="text-red text-[10.5px] font-bold uppercase tracking-wide flex items-center gap-1 cursor-help shrink-0 font-mono leading-none">
+                    <AlertTriangle size={11} className="text-red shrink-0" />
                     <span>ISSUE</span>
                   </span>
                 </Tooltip>
@@ -520,7 +520,7 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
               const nearLimit = !disarmed && elapsedBars >= Math.ceil(maxCandles * 0.65);
               return (
                 <>
-                  <span className="text-dim/40 text-[8.5px]">·</span>
+                  <span className="text-dim/50 text-[10.5px]">·</span>
                   <Tooltip
                     content={
                       disarmed
@@ -531,12 +531,12 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
                     <span
                       data-testid="active-trade-time-stop-pill"
                       className={cn(
-                        'text-[8px] font-mono font-semibold uppercase tracking-tight px-1 py-0.5 rounded border cursor-help shrink-0 leading-none whitespace-nowrap',
+                        'text-[10px] font-mono font-semibold uppercase tracking-tight px-1.5 py-0.5 rounded border cursor-help shrink-0 leading-none whitespace-nowrap',
                         disarmed
                           ? 'text-green bg-green/10 border-green/30'
                           : nearLimit
                             ? 'text-amber bg-amber/10 border-amber/35'
-                            : 'text-dim bg-surface/70 border-border/50'
+                            : 'text-dim bg-surface-elevated/60 border-border/60'
                       )}
                     >
                       {disarmed
@@ -550,22 +550,20 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
 
             {config?.single_symbol_configs?.some(sc => sc.symbol === trade.symbol && sc.enabled) && (
               <>
-                <span className="text-dim/40 text-[8.5px]">·</span>
-                <MonitoredBadge className="opacity-90" />
+                <span className="text-dim/50 text-[10.5px]">·</span>
+                <MonitoredBadge className="opacity-95" />
               </>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 text-[8px] text-dim font-mono font-medium tabular-nums leading-none pt-1 min-w-0 flex-nowrap overflow-hidden">
-            <span className="inline-flex items-center gap-0.5 whitespace-nowrap shrink-0 min-w-[6.5ch]">
-              <Clock size={8} className="text-dim/70 shrink-0" /> {duration}
+          <div className="flex items-center gap-1.5 text-[10.5px] sm:text-[11px] text-dim font-mono font-medium tabular-nums leading-none pt-1.5 min-w-0 flex-nowrap overflow-hidden">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 min-w-[6.5ch]">
+              <Clock size={10} className="text-dim shrink-0" /> {duration}
             </span>
-            <span className="text-dim/40 shrink-0">·</span>
-            <span className="truncate min-w-0">Entry {fmtUSD(entry)}</span>
             {netFee !== 0 && (
               <>
-                <span className="text-dim/40 shrink-0">·</span>
-                <span className={cn("whitespace-nowrap shrink-0", netFee > 0 ? "text-red/70" : "text-green/70")}>Fee {fmtUSD(-netFee)}</span>
+                <span className="text-dim/50 shrink-0">·</span>
+                <span className={cn("whitespace-nowrap shrink-0", netFee > 0 ? "text-red" : "text-green")}>Fee {fmtUSD(-netFee)}</span>
               </>
             )}
           </div>
@@ -581,11 +579,11 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
               {trade.pnl != null && !isNaN(Number(trade.pnl)) ? fmtUSD(trade.pnl) : '$0.00'}
             </div>
           </Tooltip>
-          <div className="flex items-center gap-1.5 pt-1 text-[8.5px] font-bold font-mono tabular-nums leading-none">
+          <div className="flex items-center gap-1.5 pt-1.5 text-[11px] font-semibold font-mono tabular-nums leading-none">
             <span className={markR >= 0 ? "text-green" : "text-red"}>
               {markR >= 0 ? '+' : ''}{markR.toFixed(2)}R
             </span>
-            <span className="text-dim/40">·</span>
+            <span className="text-dim/50">·</span>
             <span className={markPercent >= 0 ? "text-green" : "text-red"}>
               {markPercent >= 0 ? '+' : ''}{markPercent.toFixed(2)}%
             </span>
@@ -594,61 +592,47 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
       </div>
 
       {/* TIER 2: Clean R-First Runway Track & Landmarks */}
-      <div className="flex flex-col justify-center min-h-[58px] min-w-0 my-0.5 relative shrink-0">
-        {/* Top Tick Landmark Labels (R-First Language) */}
-        <div className="flex justify-between items-end gap-1.5 text-[7.5px] font-black font-mono uppercase tracking-tight text-dim mb-1 leading-none min-w-0">
+      <div className="flex flex-col justify-center min-h-[48px] min-w-0 relative shrink-0">
+        {/* Top Tick Landmark Labels (1 crisp R-First line; full prices in tooltips) */}
+        <div className="flex justify-between items-center gap-2 text-[10px] sm:text-[10.5px] font-semibold font-mono tracking-tight text-dim mb-1 leading-none min-w-0 tabular-nums">
           {/* SL Landmark */}
           {(() => {
             const slDistPct = entry > 0 ? (Math.abs(sl - entry) / entry) * 100 : 0;
             const initialSlDistPct = entry > 0 ? (Math.abs(initialSl - entry) / entry) * 100 : 0;
             return (
               <Tooltip content={`Stop Loss: ${fmtUSD(sl)} (${slR >= 0 ? '+' : ''}${slR.toFixed(2)}R) • Current Dist: ${slDistPct.toFixed(2)}% • Initial SL: ${fmtUSD(initialSl)} (${initialSlDistPct.toFixed(2)}%)`}>
-                <div className="flex flex-col items-start cursor-help min-w-0">
-                  <span className={cn("text-red font-black whitespace-nowrap", slHighlight && "text-[#00f0ff]")}>
-                    SL {slR.toFixed(1)}R
-                  </span>
-                  <span className="text-[6.5px] text-dim/70 font-normal truncate max-w-full">{fmtUSD(sl)} ({slDistPct.toFixed(1)}%)</span>
-                </div>
+                <span className={cn("text-red font-bold whitespace-nowrap cursor-help", slHighlight && "text-accent")}>
+                  SL {slR.toFixed(1)}R
+                </span>
               </Tooltip>
             );
           })()}
 
           {/* ENTRY Landmark */}
           <Tooltip content={`Entry Price: ${fmtUSD(entry)} (0.00R)`}>
-            <div className="flex flex-col items-center cursor-help min-w-0">
-              <span className="text-dim font-black whitespace-nowrap">0R ENTRY</span>
-              <span className="text-[6.5px] text-dim/70 font-normal truncate max-w-full">{fmtUSD(entry)}</span>
-            </div>
+            <span className="text-dim font-bold whitespace-nowrap cursor-help">0R</span>
           </Tooltip>
 
           {/* PEAK Landmark (If active) */}
           {peakR >= 0.1 && (
             <Tooltip content={`Peak Profit Reached: +${peakR.toFixed(2)}R (${fmtUSD(peakPrice)})`}>
-              <div className="flex flex-col items-center cursor-help min-w-0">
-                <span className={cn("text-purple font-black whitespace-nowrap", peakHighlight && "text-[#00f0ff]")}>
-                  PEAK +{peakR.toFixed(1)}R
-                </span>
-                <span className="text-[6.5px] text-dim/70 font-normal truncate max-w-full">{fmtUSD(peakPrice)}</span>
-              </div>
+              <span className={cn("text-purple font-bold whitespace-nowrap cursor-help", peakHighlight && "text-accent")}>
+                PEAK +{peakR.toFixed(1)}R
+              </span>
             </Tooltip>
           )}
 
           {/* TP Landmark (Or Right Scale Target) */}
-          <Tooltip content={tp > 0 ? `Take Profit Target: ${fmtUSD(tp)} (+${tpR.toFixed(2)}R)` : `Target Scale: +${targetR.toFixed(1)}R`}>
-            <div className="flex flex-col items-end cursor-help min-w-0">
-              <span className="text-green font-black whitespace-nowrap">
-                {tp > 0 ? `TP +${tpR.toFixed(1)}R` : `+${targetR.toFixed(1)}R`}
-              </span>
-              <span className="text-[6.5px] text-dim/70 font-normal truncate max-w-full">
-                {fmtUSD(tp > 0 ? tp : (isLong ? entry + targetR * riskUnit : entry - targetR * riskUnit))}
-              </span>
-            </div>
+          <Tooltip content={tp > 0 ? `Take Profit Target: ${fmtUSD(tp)} (+${tpR.toFixed(2)}R)` : `Target Scale: +${targetR.toFixed(1)}R (${fmtUSD(isLong ? entry + targetR * riskUnit : entry - targetR * riskUnit)})`}>
+            <span className="text-green font-bold whitespace-nowrap cursor-help">
+              {tp > 0 ? `TP +${tpR.toFixed(1)}R` : `+${targetR.toFixed(1)}R`}
+            </span>
           </Tooltip>
         </div>
 
         {/* Tactical R Runway Bar */}
         <div
-          className="h-[6px] w-full rounded-full relative bg-surface border border-white/10 shadow-[inset_0_1px_2px_rgba(0,0,0,0.5)] my-1"
+          className="h-[7px] w-full rounded-full relative bg-background/70 border border-border/70 my-1.5"
           role="progressbar"
           aria-valuenow={Math.round(progress)}
           aria-valuemin="0"
@@ -673,7 +657,7 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
               key={`rtick-${t.r}`}
               className={cn(
                 "absolute top-0 bottom-0 w-px pointer-events-none z-10",
-                t.isAnchor ? "bg-white/25" : "bg-white/12"
+                t.isAnchor ? "bg-text/30" : "bg-text/15"
               )}
               style={{ left: `${t.pct}%` }}
               aria-hidden="true"
@@ -683,7 +667,7 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
           {/* Active PnL Progress Fill anchored strictly at Entry (0R): green right for profit, red left for loss */}
           <div
             className={cn(
-              "absolute top-0 bottom-0 rounded-full transition-[left,width,background-color] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] opacity-90 shadow-[0_0_6px_rgba(0,0,0,0.4)]",
+              "absolute top-0 bottom-0 rounded-full transition-[left,width,background-color] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]",
               markR >= 0 ? "bg-green" : "bg-red"
             )}
             style={{
@@ -694,7 +678,7 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
 
           {/* Entry Seam Marker Dot */}
           <div
-            className="absolute top-1/2 -translate-y-1/2 -ml-0.5 w-1 h-2 rounded-full bg-white/90 z-20 pointer-events-none shadow-[0_0_4px_rgba(255,255,255,0.9)]"
+            className="absolute top-1/2 -translate-y-1/2 -ml-0.5 w-1 h-2.5 rounded-full bg-text/85 z-20 pointer-events-none"
             style={{ left: `${entryMarkPos}%` }}
             aria-hidden="true"
           />
@@ -704,7 +688,7 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
             <div
               className={cn(
                 "absolute top-0 bottom-0 z-20 pointer-events-none transition-all duration-300 -ml-[1px]",
-                slHighlight ? "w-1 bg-[#00f0ff] shadow-[0_0_8px_#00f0ff]" : (trade.pnl < 0 ? "w-0.5 bg-text shadow-[0_0_2px_rgba(0,0,0,0.8)]" : "w-0.5 bg-red")
+                slHighlight ? "w-1 bg-accent" : (trade.pnl < 0 ? "w-0.5 bg-text" : "w-0.5 bg-red")
               )}
               style={{ left: `${slPos}%` }}
             />
@@ -716,14 +700,14 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
               className="absolute top-0 bottom-0 z-20 pointer-events-none transition-all duration-300 -ml-[1px] flex flex-col items-center"
               style={{ left: `${peakPos}%` }}
             >
-              <div className="w-0.5 h-full bg-purple shadow-[0_0_4px_rgba(168,85,247,0.8)]" />
+              <div className="w-0.5 h-full bg-purple" />
             </div>
           )}
 
           {/* Take Profit Target Line */}
           {tp > 0 && (
             <div
-              className="absolute top-0 bottom-0 z-20 pointer-events-none transition-all duration-300 -ml-[1px] w-0.5 bg-green shadow-[0_0_4px_rgba(34,197,94,0.8)]"
+              className="absolute top-0 bottom-0 z-20 pointer-events-none transition-all duration-300 -ml-[1px] w-0.5 bg-green"
               style={{ left: `${tpPos}%` }}
             />
           )}
@@ -741,60 +725,60 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
               const offSlot = m.offEdge === 'left' ? leftOffIdx++ : m.offEdge === 'right' ? rightOffIdx++ : 0;
 
               const dotStyle = m.fired
-                ? "bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.9)] animate-ping"
+                ? "bg-red ring-2 ring-red/40"
                 : isFast
-                ? "bg-cyan-400 border border-cyan-200 shadow-[0_0_6px_rgba(34,211,238,0.9)]"
+                ? "bg-blue border border-surface"
                 : isSlow
-                ? "bg-purple-400 border border-purple-200 shadow-[0_0_6px_rgba(168,85,247,0.9)]"
-                : "bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]";
+                ? "bg-purple border border-surface"
+                : "bg-amber border border-surface";
 
               const lineStyle = m.fired
-                ? "bg-rose-500/80 shadow-[0_0_4px_rgba(244,63,94,0.8)]"
+                ? "bg-red/80"
                 : isFast
-                ? "bg-cyan-400/80"
+                ? "bg-blue/80"
                 : isSlow
-                ? "bg-purple-400/80"
-                : "bg-amber-400/60";
+                ? "bg-purple/80"
+                : "bg-amber/70";
 
               const offEdgeTextTone = m.fired
-                ? "text-rose-400"
+                ? "text-red"
                 : isFast
-                ? "text-cyan-300"
+                ? "text-blue"
                 : isSlow
-                ? "text-purple-300"
-                : "text-amber-400";
+                ? "text-purple"
+                : "text-amber";
 
               return (
                 <Tooltip
                   key={`runway-sig-${m.key}`}
                   content={
-                    <div className="flex flex-col gap-0.5 text-[10px] font-sans text-left">
+                    <div className="flex flex-col gap-0.5 text-[11px] font-sans text-left">
                       <div className="font-bold flex items-center gap-1.5">
-                        <span className={m.fired ? "text-rose-400 font-black" : isFast ? "text-cyan-300 font-bold" : isSlow ? "text-purple-300 font-bold" : "text-amber-400 font-bold"}>
-                          ⚡ {m.label || 'Exit Signal'}
+                        <span className={cn("inline-flex items-center gap-1", m.fired ? "text-red font-bold" : isFast ? "text-blue font-bold" : isSlow ? "text-purple font-bold" : "text-amber font-bold")}>
+                          <Zap size={11} className="shrink-0" /> {m.label || 'Exit Signal'}
                         </span>
-                        {m.fired && <span className="bg-rose-500/20 text-rose-400 border border-rose-500/30 px-1 py-0.2 rounded text-[8px] font-black uppercase">CRITICAL</span>}
+                        {m.fired && <span className="bg-red/15 text-red border border-red/30 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase">CRITICAL</span>}
                       </div>
                       <div className="text-dim">
                         Level: <span className="text-text font-mono font-bold">{fmtUSD(m.price)}</span>
-                        {rFormatted && <span className="text-dim/80 font-mono"> ({rFormatted})</span>}
+                        {rFormatted && <span className="text-dim font-mono"> ({rFormatted})</span>}
                       </div>
                       {m.offEdge && (
-                        <div className="text-amber-300 font-mono text-[9px]">
+                        <div className="text-amber font-mono text-[10.5px]">
                           Off-scale {m.offEdge} of runway ({rFormatted})
                         </div>
                       )}
-                      <div className="text-dim">Status: <span className={m.fired ? "text-rose-400 font-semibold" : "text-accent font-semibold"}>{m.fired ? 'FIRED / ACTIVE' : 'MONITORING'}</span></div>
+                      <div className="text-dim">Status: <span className={m.fired ? "text-red font-semibold" : "text-accent font-semibold"}>{m.fired ? 'FIRED / ACTIVE' : 'MONITORING'}</span></div>
                     </div>
                   }
                 >
                   {m.offEdge ? (
                     <div
                       className={cn(
-                        "absolute top-1/2 -translate-y-1/2 z-25 cursor-help pointer-events-auto font-mono text-[9px] font-black leading-none px-0.5 rounded bg-surface/90 border border-white/15",
+                        "absolute top-1/2 -translate-y-1/2 z-25 cursor-help pointer-events-auto font-mono text-[10px] font-bold leading-none px-1 rounded bg-surface border border-border/70",
                         offEdgeTextTone
                       )}
-                      style={m.offEdge === 'left' ? { left: `${offSlot * 12}px` } : { right: `${offSlot * 12}px` }}
+                      style={m.offEdge === 'left' ? { left: `${offSlot * 14}px` } : { right: `${offSlot * 14}px` }}
                     >
                       {m.offEdge === 'left' ? '‹' : '›'}
                     </div>
@@ -805,7 +789,7 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
                     >
                       <div
                         className={cn(
-                          "w-1.5 h-1.5 rounded-full transition-transform group-hover/sig:scale-150 shadow-sm",
+                          "w-2 h-2 rounded-full transition-transform group-hover/sig:scale-125 shadow-xs",
                           dotStyle
                         )}
                       />
@@ -827,15 +811,15 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
             {trail && (
               <motion.div
                 key={trail.key}
-                initial={{ opacity: 0.85, scaleY: 1 }}
+                initial={{ opacity: 0.7, scaleY: 1 }}
                 animate={{ opacity: 0, scaleY: 0.3 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 1.5, ease: 'easeOut' }}
+                transition={{ duration: 1.2, ease: 'easeOut' }}
                 className={cn(
                   "absolute top-0 bottom-0 rounded-full pointer-events-none z-30",
                   trail.isUp
-                    ? "bg-gradient-to-r from-transparent via-[#00f0ff]/80 to-[#00f0ff]"
-                    : "bg-gradient-to-r from-[#f59e0b] via-[#f59e0b]/80 to-transparent"
+                    ? "bg-gradient-to-r from-transparent via-green/60 to-green"
+                    : "bg-gradient-to-r from-amber via-amber/60 to-transparent"
                 )}
                 style={{
                   left: `${trail.start}%`,
@@ -848,26 +832,24 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
           {/* Live Current Price Dot */}
           <div
             className={cn(
-              "absolute top-1/2 -translate-y-1/2 -ml-1.5 w-3 h-3 rounded-full z-30 transition-all duration-300 flex items-center justify-center pointer-events-none",
-              trade.pnl >= 0 ? "bg-green shadow-[0_0_8px_rgba(34,197,94,0.9)]" : "bg-red shadow-[0_0_8px_rgba(239,68,68,0.9)]"
+              "absolute top-1/2 -translate-y-1/2 -ml-1.5 w-3 h-3 rounded-full z-30 transition-all duration-300 flex items-center justify-center pointer-events-none border-2 border-surface shadow-xs",
+              trade.pnl >= 0 ? "bg-green" : "bg-red"
             )}
             style={{ left: `${progress}%` }}
-          >
-            <div className="w-1 h-1 rounded-full bg-white shadow-sm" />
-          </div>
+          />
         </div>
 
-        {/* Current Price Callout Bar below Runway */}
-        <div className="flex justify-between items-center gap-2 text-[7.5px] font-mono leading-none pt-0.5 min-w-0">
+        {/* Current Price Callout Bar below Runway (fixed min-h prevents tick CLS when Giveback toggles) */}
+        <div className="flex justify-between items-center gap-2 text-[10.5px] font-mono leading-none pt-0.5 min-h-[22px] min-w-0">
           <div className="flex items-center gap-1.5 text-dim min-w-0 truncate">
-            <span className="font-bold text-text truncate">NOW: {fmtUSD(mark)}</span>
+            <span className="font-semibold text-text truncate tabular-nums">Mark {fmtUSD(mark)}</span>
           </div>
 
           {/* Retracement Giveback Warning if active */}
           {isRetracing && (
             <Tooltip content={`Peak +${peakR.toFixed(2)}R retraced to +${markR.toFixed(2)}R. Profit giveback: -${givebackR.toFixed(2)}R (${givebackPctOfPeak.toFixed(0)}% of peak).`}>
-              <span className="text-amber font-black cursor-help flex items-center gap-0.5 bg-amber/10 border border-amber/20 px-1 py-0.2 rounded shrink-0 whitespace-nowrap">
-                <AlertTriangle size={7} /> Giveback -{givebackR.toFixed(2)}R ({givebackPctOfPeak.toFixed(0)}%)
+              <span className="text-amber font-semibold cursor-help flex items-center gap-1 bg-amber/10 border border-amber/25 px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap tabular-nums">
+                <AlertTriangle size={10} /> -{givebackR.toFixed(2)}R ({givebackPctOfPeak.toFixed(0)}%)
               </span>
             </Tooltip>
           )}
@@ -875,13 +857,13 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
       </div>
 
       {/* TIER 3: Strategy & Engine Telemetry Layer (Distance to Danger, Exit Engine Status) */}
-      <div className="flex items-center justify-between text-[7.5px] font-mono font-bold uppercase tracking-wider text-dim border-t border-white/5 pt-1.5 h-[26px] min-w-0 shrink-0">
+      <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono font-semibold text-dim border-t border-border/50 pt-2 min-h-[28px] min-w-0 shrink-0">
         {/* Left: Distance to Danger Metrics */}
-        <div className="flex items-center gap-1.5 min-w-0 truncate">
+        <div className="flex items-center gap-1.5 min-w-0 truncate tabular-nums">
           <Tooltip content={`Room to Stop Loss: ${roomToSlR.toFixed(2)}R (${fmtUSD(roomToSlUsdt)})`}>
-            <span className="cursor-help flex items-center gap-0.5 text-text">
-              <span className="text-dim">Room SL:</span>
-              <span className={cn("font-black", roomToSlR < 0.5 ? "text-red" : "text-amber")}>
+            <span className="cursor-help flex items-center gap-1 text-text">
+              <span className="text-dim">SL</span>
+              <span className={cn("font-bold", roomToSlR < 0.5 ? "text-red" : "text-amber")}>
                 {roomToSlR.toFixed(2)}R
               </span>
             </span>
@@ -889,11 +871,11 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
 
           {roomToTpR !== null && (
             <>
-              <span className="text-dim/40">·</span>
+              <span className="text-dim/50">·</span>
               <Tooltip content={`Room to Take Profit: ${roomToTpR.toFixed(2)}R (${fmtUSD(roomToTpUsdt)})`}>
-                <span className="cursor-help flex items-center gap-0.5 text-text">
-                  <span className="text-dim">Room TP:</span>
-                  <span className="font-black text-green">{roomToTpR.toFixed(2)}R</span>
+                <span className="cursor-help flex items-center gap-1 text-text">
+                  <span className="text-dim">TP</span>
+                  <span className="font-bold text-green">{roomToTpR.toFixed(2)}R</span>
                 </span>
               </Tooltip>
             </>
@@ -901,38 +883,38 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
         </div>
 
         {/* Right: Strategy Engine State */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {hasCrossedSignal || exitEst?.state === 'fired' ? (
             <Tooltip content="Strategy exit conditions triggered!">
-              <span className="text-red font-bold flex items-center gap-1 animate-pulse">
-                <Zap size={9} className="text-red shrink-0" />
+              <span className="text-red font-bold flex items-center gap-1 uppercase">
+                <Zap size={11} className="text-red shrink-0" />
                 <span>EXIT TRIGGERED</span>
               </span>
             </Tooltip>
           ) : exitEst?.state === 'blocked' ? (
             <Tooltip content={exitEst.description || "Exit signal blocked by MACD filter"}>
-              <span className="text-red/90 font-bold flex items-center gap-1 cursor-help">
+              <span className="text-red font-bold flex items-center gap-1 cursor-help uppercase">
                 <span>FILTER BLOCKED</span>
               </span>
             </Tooltip>
           ) : exitEst?.state === 'diverging' ? (
             <Tooltip content={exitEst.description || `Fast/Slow EMA moving apart (${exitToGoText}${exitDeltaText ? ` · ${exitDeltaText}` : ''})`}>
-              <span className="text-dim font-bold flex items-center gap-1 cursor-help tabular-nums">
+              <span className="text-dim font-semibold flex items-center gap-1 cursor-help tabular-nums uppercase">
                 {/* Alignment invariant: DIVERGING · {exitSignalProximity}% */}
                 <span>DIVERGING · {exitToGoText}</span>
               </span>
             </Tooltip>
           ) : hasDelayedSignal ? (
             <Tooltip content="Exit signal active but delay-gated">
-              <span className="text-amber font-bold flex items-center gap-1">
-                <Clock size={8} className="animate-spin" /> DELAYED
+              <span className="text-amber font-bold flex items-center gap-1 uppercase">
+                <Clock size={10} className="animate-spin" /> DELAYED
               </span>
             </Tooltip>
           ) : (
             <Tooltip content={
               exitEst ? (
-                <div className="flex flex-col gap-1 p-1 text-[10px]">
-                  <div className="font-bold border-b border-white/10 pb-0.5">
+                <div className="flex flex-col gap-1 p-1 text-[11px]">
+                  <div className="font-bold border-b border-border/50 pb-0.5">
                     Exit Monitor ({exitEst.selectedSignalKey || 'Composite'})
                   </div>
                   <div>State: <span className="font-bold text-accent">{exitEst.state?.toUpperCase()}</span></div>
@@ -946,15 +928,15 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
               ) : `Strategy Exit Engine actively monitoring position (${activeSignalCount} signal rules active, ${exitToGoText}${exitDeltaText ? ` · ${exitDeltaText}` : ''}, ${exitSignalProximity}% proximity)`
             }>
               <span className={cn(
-                "font-bold flex items-center gap-1 cursor-help tabular-nums",
+                "font-semibold flex items-center gap-1 cursor-help tabular-nums uppercase",
                 exitToGoPct <= 20 ? "text-red" :
                 exitToGoPct <= 50 ? "text-amber" :
-                "text-dim/80 hover:text-text transition-colors"
+                "text-dim hover:text-text transition-colors"
               )}>
-                <Activity size={8} className="shrink-0 text-accent" />
-                <span>MONITORING · {exitToGoText}</span>
+                <Activity size={11} className="shrink-0 text-accent" />
+                <span>EXIT · {exitToGoText}</span>
                 {exitEst?.etaCandles !== null && exitEst?.etaCandles !== undefined && (
-                  <span className="text-dim/60 font-normal">· ~{exitEst.etaCandles}c</span>
+                  <span className="text-dim/80 font-normal normal-case">· ~{exitEst.etaCandles}c</span>
                 )}
               </span>
             </Tooltip>
@@ -963,8 +945,8 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
           {/* Dual Indicator Markers Calculation & Rendering Retention (for tests & tooltips) */}
           {dualIndicatorMarkers.length > 0 && (
             <Tooltip content={
-              <div className="flex flex-col gap-1 text-[10px] p-1">
-                <div className="font-bold border-b border-white/10 pb-0.5">Dual Indicator Convergence</div>
+              <div className="flex flex-col gap-1 text-[11px] p-1">
+                <div className="font-bold border-b border-border/50 pb-0.5">Dual Indicator Convergence</div>
                 {dualIndicatorMarkers.map(m => {
                   const baseKey = String(m.key || '').replace(/-(fast|slow)$/, '');
                   const backendSigEst = exitEst?.signalEstimations?.[baseKey];
@@ -987,7 +969,7 @@ export const ActiveTradeCard = React.memo(({ trade, config, onTradeClose, onClic
                 })}
               </div>
             }>
-              <span className="bg-accent/10 border border-accent/20 text-accent px-1 py-0.2 rounded font-black cursor-help">
+              <span className="bg-accent/10 border border-accent/25 text-accent px-1.5 py-0.5 rounded font-bold cursor-help">
                 {dualIndicatorMarkers.length} IND
               </span>
             </Tooltip>

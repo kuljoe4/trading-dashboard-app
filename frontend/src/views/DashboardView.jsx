@@ -279,7 +279,7 @@ const MonthlyRevenueChart = React.memo(({
               </span>
               <span aria-hidden="true" className="text-dim/40 text-xs">·</span>
               <span className="text-[11px] text-dim font-medium shrink-0 tabular-nums">
-                Net <strong className={cn("font-mono font-semibold", showLoadingMetrics ? "text-dim/60" : pnlClass(totalRevenue))}>{showLoadingMetrics ? '--' : fmtUSD(totalRevenue)}</strong>
+                <strong className={cn("font-mono font-semibold", showLoadingMetrics ? "text-dim/60" : pnlClass(totalRevenue))}>{showLoadingMetrics ? '--' : fmtUSD(totalRevenue)}</strong>
               </span>
             </div>
 
@@ -350,8 +350,8 @@ const MonthlyRevenueChart = React.memo(({
                     className={cn(
                       "relative overflow-hidden min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-[11px] font-bold tracking-tight transition-colors duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent outline-none cursor-pointer whitespace-nowrap min-w-0 truncate flex items-center justify-center",
                       activeScope === 'all'
-                        ? "text-white"
-                        : "text-dim hover:text-text hover:bg-white/5"
+                        ? "text-on-accent"
+                        : "text-dim hover:text-text hover:bg-surface-elevated/60"
                     )}
                   >
                     {activeScope === 'all' && (
@@ -372,8 +372,8 @@ const MonthlyRevenueChart = React.memo(({
                       !hasSession
                         ? "text-dim/40 cursor-not-allowed"
                         : activeScope === 'session'
-                          ? "text-white cursor-pointer"
-                          : "text-dim hover:text-text hover:bg-white/5 cursor-pointer"
+                          ? "text-on-accent cursor-pointer"
+                          : "text-dim hover:text-text hover:bg-surface-elevated/60 cursor-pointer"
                     )}
                   >
                     {hasSession && activeScope === 'session' && (
@@ -420,10 +420,10 @@ const MonthlyRevenueChart = React.memo(({
                     aria-pressed={timeframe === tf.id}
                     onClick={(e) => { e.stopPropagation(); handleSelectTimeframe(tf.id); }}
                     className={cn(
-                      "relative overflow-hidden min-h-[36px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-[10.5px] font-bold tracking-tight transition-colors duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent outline-none cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center",
+                      "relative overflow-hidden min-h-[36px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-bold tracking-tight transition-colors duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent outline-none cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center",
                       timeframe === tf.id
-                        ? "text-white"
-                        : "text-dim hover:text-text hover:bg-white/5"
+                        ? "text-on-accent"
+                        : "text-dim hover:text-text hover:bg-surface-elevated/60"
                     )}
                   >
                     {timeframe === tf.id && (
@@ -511,9 +511,9 @@ const MonthlyRevenueChart = React.memo(({
 
             const tooltipCard = (
               <div className="flex flex-col items-center text-center py-0.5 px-1 font-mono tabular-nums">
-                <span className="text-[10px] font-bold uppercase text-accent tracking-wider">{b.label} ({b.subLabel})</span>
+                <span className="text-[11px] font-bold uppercase text-accent tracking-wide">{b.label} ({b.subLabel})</span>
                 <span className={cn("text-xs font-bold my-0.5", pnlClass(b.pnl))}>{b.pnl >= 0 ? '+' : ''}{fmtUSD(b.pnl)} ({barPct >= 0 ? '+' : ''}{barPct.toFixed(2)}%)</span>
-                <span className="text-[9px] text-dim font-medium">{b.tradesCount} trades ({winRate}% WR)</span>
+                <span className="text-[10.5px] text-dim font-medium">{b.tradesCount} trades ({winRate}% WR)</span>
               </div>
             );
             return (
@@ -524,7 +524,7 @@ const MonthlyRevenueChart = React.memo(({
                 <div
                   className={cn(
                     "flex-1 min-w-[22px] max-w-[56px] flex flex-col items-center h-full justify-end group relative cursor-pointer rounded-xl transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none p-1",
-                    isActive && "bg-white/[0.04]"
+                    isActive && "bg-surface-elevated/60"
                   )}
                   onMouseEnter={() => setHoveredIndex(idx)}
                   onMouseLeave={() => setHoveredIndex(null)}
@@ -542,18 +542,18 @@ const MonthlyRevenueChart = React.memo(({
                 >
                   {/* Bar Value Annotation on Top (constant font weight & size = zero reflow on hover) */}
                   <div className={cn(
-                    "text-[8px] sm:text-[9.5px] font-mono font-semibold mb-1.5 transition-opacity duration-150 leading-none truncate w-full text-center flex flex-col items-center gap-0.5 tabular-nums",
-                    isActive ? "opacity-100" : "opacity-75",
-                    isFlat ? "text-dim/60" : pnlClass(b.pnl)
+                    "text-[10px] font-mono font-semibold mb-1.5 transition-opacity duration-150 leading-tight truncate w-full text-center flex flex-col items-center gap-0.5 tabular-nums",
+                    isActive ? "opacity-100" : "opacity-85",
+                    isFlat ? "text-dim" : pnlClass(b.pnl)
                   )}>
                     <span className="truncate w-full">{isFlat ? '$0' : fmtUSD(b.pnl)}</span>
-                    <span className="text-[7px] opacity-80 font-normal">({barPct >= 0 ? '+' : ''}{barPct.toFixed(1)}%)</span>
+                    <span className="text-[9.5px] opacity-85 font-normal">({barPct >= 0 ? '+' : ''}{barPct.toFixed(1)}%)</span>
                   </div>
 
                   {/* Bar Container */}
                   <div className={cn(
                     "w-full max-w-[44px] h-[126px] [contain:layout_style] flex items-end justify-center rounded-lg bg-background/40 p-1 border transition-colors duration-150",
-                    isActive ? "border-accent/50 bg-background/60" : "border-border/30"
+                    isActive ? "border-accent/50 bg-background/60" : "border-border/35"
                   )}>
                     <motion.div
                       initial={{ height: 0 }}
@@ -564,8 +564,8 @@ const MonthlyRevenueChart = React.memo(({
                         isFlat
                           ? "bg-border/60"
                           : isPos
-                            ? cn("bg-gradient-to-t from-accent/85 to-green border-t border-white/25", isActive && "brightness-110")
-                            : cn("bg-gradient-to-t from-red/85 to-red-400 border-t border-white/20", isActive && "brightness-110")
+                            ? cn("bg-gradient-to-t from-accent/85 to-green border-t border-border/30", isActive && "brightness-110")
+                            : cn("bg-gradient-to-t from-red/85 to-red border-t border-border/30", isActive && "brightness-110")
                       )}
                     />
                   </div>
@@ -573,12 +573,12 @@ const MonthlyRevenueChart = React.memo(({
                   {/* Label (constant font-semibold = zero horizontal glyph jitter on hover) */}
                   <div className="flex flex-col items-center mt-2 leading-tight w-full">
                     <span className={cn(
-                      "text-[9px] sm:text-[11px] font-semibold uppercase tracking-wide transition-colors duration-150 font-mono truncate w-full text-center",
+                      "text-[10.5px] sm:text-[11px] font-semibold uppercase tracking-wide transition-colors duration-150 font-mono truncate w-full text-center",
                       isActive ? "text-text" : "text-dim"
                     )}>
                       {b.label}
                     </span>
-                    <span className="text-[7.5px] text-dim/60 font-mono hidden sm:inline truncate w-full text-center">
+                    <span className="text-[10px] text-dim font-mono hidden sm:inline truncate w-full text-center">
                       {b.subLabel}
                     </span>
                   </div>
@@ -975,32 +975,34 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
 
         if (isCompact) {
           return (
-            <div className="flex items-center gap-2 text-[10.5px] sm:text-[9.5px] font-mono tabular-nums text-dim bg-background/45 border border-border/25 rounded-lg px-2.5 py-1">
-              <span className="text-text/90 font-semibold">WR: {hitRate.toFixed(0)}%</span>
-              <span aria-hidden="true" className="opacity-35">·</span>
-              <span className="text-accent font-semibold">PF: {pfText}</span>
+            <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1 flex-nowrap overflow-hidden">
+              <span className="text-text font-semibold whitespace-nowrap">WR: {hitRate.toFixed(0)}%</span>
+              <span aria-hidden="true" className="opacity-40">·</span>
+              <span className="text-accent font-semibold whitespace-nowrap">PF: {pfText}</span>
             </div>
           );
         }
 
         return (
-          <div className="flex items-center gap-x-2 gap-y-1 flex-wrap text-[10.5px] sm:text-[9.5px] font-mono tabular-nums text-dim bg-background/45 border border-border/25 rounded-lg px-2.5 py-1.5 sm:py-1">
-            <span className="text-text/90 font-semibold">WR: {hitRate.toFixed(0)}% <span className="text-dim font-normal">({s.hitCount || 0}/{s.entryCount || 0})</span></span>
-            <span aria-hidden="true" className="opacity-35">·</span>
+          <div className="flex items-center gap-2 flex-nowrap overflow-hidden text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1">
+            <Tooltip content={`Win Rate: ${hitRate.toFixed(1)}% (${s.hitCount || 0} wins / ${s.entryCount || 0} trades)`}>
+              <span className="text-text font-semibold cursor-help whitespace-nowrap">WR: {hitRate.toFixed(0)}%</span>
+            </Tooltip>
+            <span aria-hidden="true" className="opacity-40">·</span>
             <Tooltip content="Profit Factor (Gross Wins / Gross Losses). Recommended: > 1.0 (Profitable), >= 2.0 (Strong)">
-              <span className="text-accent font-semibold cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Profit Factor: ${pfText}. Recommended greater than 1.0`}>
+              <span className="text-accent font-semibold cursor-help whitespace-nowrap focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Profit Factor: ${pfText}. Recommended greater than 1.0`}>
                 PF: {pfText}
               </span>
             </Tooltip>
-            <span aria-hidden="true" className="opacity-35">·</span>
+            <span aria-hidden="true" className="opacity-40 hidden sm:inline">·</span>
             <Tooltip content="Sharpe Ratio (Risk-Adjusted Return). Recommended: >= 1.0 (Acceptable), >= 1.5 (Good), >= 2.0 (Excellent)">
-              <span className="cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sharpe Ratio: ${sharpeText}. Recommended >= 1.0 Acceptable, >= 1.5 Good, >= 2.0 Excellent`}>
+              <span className="hidden sm:inline cursor-help whitespace-nowrap focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sharpe Ratio: ${sharpeText}. Recommended >= 1.0 Acceptable, >= 1.5 Good, >= 2.0 Excellent`}>
                 Sh: {sharpeText}
               </span>
             </Tooltip>
-            <span aria-hidden="true" className="opacity-35">·</span>
+            <span aria-hidden="true" className="opacity-40 hidden sm:inline">·</span>
             <Tooltip content="Sortino Ratio (Downside Risk-Adjusted Return). Recommended: >= 1.0 (Acceptable), >= 2.0 (Good), >= 3.0 (Excellent)">
-              <span className="cursor-help focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sortino Ratio: ${sortinoText}. Recommended >= 1.0 Acceptable, >= 2.0 Good, >= 3.0 Excellent`}>
+              <span className="hidden sm:inline cursor-help whitespace-nowrap focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sortino Ratio: ${sortinoText}. Recommended >= 1.0 Acceptable, >= 2.0 Good, >= 3.0 Excellent`}>
                 So: {sortinoText}
               </span>
             </Tooltip>
@@ -1009,14 +1011,14 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
       })()}
 
       {/* Responsive Financial Grid: 2-col P&L/Return + full-width Slots bar on mobile; 3-col on sm+ */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2.5 sm:gap-2.5 items-start pt-2.5 sm:pt-2 border-t border-border/25 mt-auto">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2.5 sm:gap-2.5 items-start pt-2.5 sm:pt-2 border-t border-border/30 mt-auto">
         <div className="flex flex-col min-w-0">
-          <span className="text-[10px] sm:text-[9px] text-dim font-semibold uppercase tracking-wider leading-none">Active P&amp;L</span>
-          <div className="flex items-baseline gap-1 mt-1.5 sm:mt-1 flex-wrap min-h-[18px] sm:min-h-[16px]">
-            <span className="font-black font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums" style={{ color: pnlColor(s.activePnl) }}>
+          <span className="text-[11px] text-dim font-semibold leading-none">Active P&amp;L</span>
+          <div className="flex items-baseline gap-1 mt-1.5 flex-nowrap whitespace-nowrap overflow-hidden min-h-[18px]">
+            <span className="font-bold font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums truncate" style={{ color: pnlColor(s.activePnl) }}>
               {fmtUSD(s.activePnl)}
             </span>
-            <span className="text-[10.5px] sm:text-[9px] font-bold font-mono tabular-nums" style={{ color: pnlColor(s.activePnl) }}>
+            <span className="text-[11px] font-semibold font-mono tabular-nums shrink-0" style={{ color: pnlColor(s.activePnl) }}>
               {(() => {
                 const currentAccBal = storeBalance || startingBalance;
                 const activePct = currentAccBal > 0 ? (s.activePnl / currentAccBal) * 100 : 0;
@@ -1025,7 +1027,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
             </span>
           </div>
           {!isCompact && (
-            <div className="flex items-center flex-wrap gap-x-1.5 text-[10px] sm:text-[9px] text-dim/80 font-mono leading-snug mt-1 min-h-[15px] sm:min-h-[12px] tabular-nums">
+            <div className="flex items-center flex-nowrap overflow-hidden gap-x-1.5 text-[10.5px] text-dim font-mono leading-snug mt-1 min-h-[15px] tabular-nums whitespace-nowrap">
               {(activeEstPnl !== 0 || totalEstToRealize !== 0) ? (
                 <>
                   <span>Est <strong className="font-bold" style={{ color: pnlColor(activeEstPnl) }}>{fmtUSD(activeEstPnl)}</strong></span>
@@ -1033,37 +1035,37 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
                   <span>Proj <strong className="font-bold" style={{ color: pnlColor(totalEstToRealize) }}>{fmtUSD(totalEstToRealize)}</strong></span>
                 </>
               ) : (
-                <span className="opacity-75 truncate">{formatTakeProfitDescriptor(config).compactText}</span>
+                <span className="truncate">{formatTakeProfitDescriptor(config).compactText}</span>
               )}
             </div>
           )}
         </div>
 
         <div className="flex flex-col items-end text-right sm:items-start sm:text-left min-w-0">
-          <span className="text-[10px] sm:text-[9px] text-dim font-semibold uppercase tracking-wider leading-none">Session Return</span>
-          <div className="flex items-baseline justify-end sm:justify-start gap-1 mt-1.5 sm:mt-1 flex-wrap min-h-[18px] sm:min-h-[16px]">
-            <span className="font-black font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums" style={{ color: pnlColor(s.totalPnl) }}>
+          <span className="text-[11px] text-dim font-semibold leading-none">Session</span>
+          <div className="flex items-baseline justify-end sm:justify-start gap-1 mt-1.5 flex-nowrap whitespace-nowrap overflow-hidden min-h-[18px]">
+            <span className="font-bold font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums truncate" style={{ color: pnlColor(s.totalPnl) }}>
               {fmtUSD(s.totalPnl)}
             </span>
-            <span className="text-[10.5px] sm:text-[9px] font-bold font-mono tabular-nums" style={{ color: pnlColor(s.totalPnl) }}>
+            <span className="text-[11px] font-semibold font-mono tabular-nums shrink-0" style={{ color: pnlColor(s.totalPnl) }}>
               ({sessionReturnPct >= 0 ? '+' : ''}{sessionReturnPct.toFixed(2)}%)
             </span>
           </div>
           {!isCompact && (
-            <span className="text-[10px] sm:text-[9px] text-dim/80 font-mono leading-snug mt-1 min-h-[15px] sm:min-h-[12px] tabular-nums">
-              Realized: <strong className="font-bold" style={{ color: pnlColor(closedPnl) }}>{fmtUSD(closedPnl)}</strong>
+            <span className="text-[10.5px] text-dim font-mono leading-snug mt-1 min-h-[15px] tabular-nums truncate max-w-full">
+              Closed <strong className="font-bold" style={{ color: pnlColor(closedPnl) }}>{fmtUSD(closedPnl)}</strong>
             </span>
           )}
         </div>
 
-        <div className="col-span-2 sm:col-span-1 flex flex-col sm:items-end sm:text-right min-w-0 pt-2 sm:pt-0 border-t border-border/20 sm:border-t-0">
+        <div className="col-span-2 sm:col-span-1 flex flex-col sm:items-end sm:text-right min-w-0 pt-2 sm:pt-0 border-t border-border/25 sm:border-t-0">
           <div className="flex items-center justify-between sm:flex-col sm:items-end gap-1 w-full">
-            <span className="text-[10px] sm:text-[9px] text-dim font-semibold uppercase tracking-wider leading-none">Slots</span>
+            <span className="text-[11px] text-dim font-semibold leading-none">Slots</span>
             <div className="flex items-baseline justify-end gap-1.5 sm:mt-1 min-h-[16px]">
-              <span className="font-black font-mono tracking-tight text-text/90 leading-none text-xs sm:text-sm tabular-nums">
+              <span className="font-bold font-mono tracking-tight text-text leading-none text-xs sm:text-sm tabular-nums">
                 {activeCount}/{maxOpen}
               </span>
-              <span className="text-[10px] font-mono text-dim sm:hidden">
+              <span className="text-[10.5px] font-mono text-dim sm:hidden">
                 {activeCount > 0 ? 'open' : 'standby'}
               </span>
             </div>
@@ -1242,9 +1244,8 @@ const ReconciliationCenter = React.memo(({ sessionActive, tradingMode, config, a
         duration={0.28}
       >
             <div className="bg-surface border border-border/40 rounded-2xl p-5 md:p-6 shadow-sm flex flex-col gap-4">
-              <div className="flex flex-col gap-1">
-                <div className="text-[10px] text-dim font-black uppercase tracking-widest">Exchange Reconciliation Console</div>
-                <div className="text-xs font-bold text-text/80">Manage active exchange positions belonging to other instances or orphaned runs. Select the appropriate strategy configuration below to adopt and protect them.</div>
+              <div className="flex flex-col gap-0.5">
+                <div className="text-xs font-semibold text-text">Adopt untracked exchange positions.</div>
               </div>
 
               {untrackedPositions.length === 0 ? (
@@ -2299,7 +2300,6 @@ export function DashboardView({ initialStrategy }) {
         {/* Header Bar (hideMetricsNumbers avoids duplicating the 4 Global Metrics cards right below) */}
         <ViewHeader
           title="Overview"
-          subTitle="Real-time strategy management & market oversight"
           sticky={true}
           hideMetricsNumbers={true}
           hideAlertBar={true}
@@ -2319,14 +2319,14 @@ export function DashboardView({ initialStrategy }) {
                     onClick={() => setThrottled(!isThrottled)}
                     aria-label={isThrottled ? "Disable Eco Mode" : "Enable Eco Mode (Power Saver)"}
                     className={cn(
-                      "h-7 min-w-[28px] px-2 rounded-lg border transition-colors active:scale-95 inline-flex items-center justify-center gap-1.5 focus-visible:ring-2 focus-visible:ring-accent outline-none cursor-pointer",
+                      "h-8 min-w-[32px] px-2.5 rounded-lg border transition-colors active:scale-95 inline-flex items-center justify-center gap-1.5 focus-visible:ring-2 focus-visible:ring-accent outline-none cursor-pointer",
                       isThrottled
-                        ? "bg-green/10 border-green/30 text-green shadow-[0_0_15px_rgba(0,229,160,0.1)]"
-                        : "bg-surface border-border/60 text-dim hover:text-accent hover:border-accent/40"
+                        ? "bg-green/10 border-green/35 text-green"
+                        : "bg-surface border-border/70 text-dim hover:text-accent hover:border-accent/40"
                     )}
                   >
-                    <Leaf size={12} fill={isThrottled ? "currentColor" : "none"} />
-                    <span className="hidden md:inline text-[9px] font-bold uppercase tracking-widest">
+                    <Leaf size={13} fill={isThrottled ? "currentColor" : "none"} />
+                    <span className="hidden md:inline text-[11px] font-semibold">
                       {isThrottled ? "Eco Active" : "Eco Mode"}
                     </span>
                   </button>
@@ -2338,10 +2338,10 @@ export function DashboardView({ initialStrategy }) {
                       type="button"
                       onClick={() => setConfirmStop(true)}
                       disabled={loading}
-                      className="h-7 w-7 inline-flex items-center justify-center bg-red/10 border border-red/20 text-red rounded-lg hover:bg-red/20 active:scale-90 transition-colors focus-visible:ring-2 focus-visible:ring-red outline-none cursor-pointer"
+                      className="h-8 w-8 inline-flex items-center justify-center bg-red/10 border border-red/25 text-red rounded-lg hover:bg-red/20 active:scale-90 transition-colors focus-visible:ring-2 focus-visible:ring-red outline-none cursor-pointer"
                       aria-label={selectedEngine ? `Stop ${selectedEngine === 'live' ? 'Live' : 'Paper'}` : "Terminate Session"}
                     >
-                      <XCircle size={13} />
+                      <XCircle size={14} />
                     </button>
                   </Tooltip>
                 )}
@@ -2390,16 +2390,16 @@ export function DashboardView({ initialStrategy }) {
                 aria-controls="temporal-risk-grid"
                 aria-label={showTemporalRisk ? "Collapse Temporal Risk section" : "Expand Temporal Risk section"}
                 className={cn(
-                  "h-7 sm:h-6 px-2 sm:px-2.5 rounded-md flex items-center justify-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider transition-[background-color,border-color,color,box-shadow] duration-200 whitespace-nowrap min-w-0 shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none border",
+                  "h-7 sm:h-6 px-2 sm:px-2.5 rounded-md flex items-center justify-center gap-1.5 text-[11px] font-semibold transition-[background-color,border-color,color,box-shadow] duration-200 whitespace-nowrap min-w-0 shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none border",
                   showTemporalRisk
                     ? "bg-accent/15 border-accent/35 text-accent shadow-xs"
                     : "border-transparent text-dim hover:text-text hover:bg-background/60"
                 )}
               >
-                <ShieldCheck size={11} className="text-accent shrink-0" />
+                <ShieldCheck size={12} className="text-accent shrink-0" />
                 <span className="truncate">Risk Limits</span>
-                <span className="opacity-70 tabular-nums shrink-0">({config.max_open_trades})</span>
-                <ChevronDown size={11} className={cn("shrink-0 transition-transform duration-200", showTemporalRisk && "rotate-180")} />
+                <span className="font-mono text-[10.5px] opacity-80 tabular-nums shrink-0">({config.max_open_trades})</span>
+                <ChevronDown size={12} className={cn("shrink-0 transition-transform duration-200", showTemporalRisk && "rotate-180")} />
               </button>
               <button
                 type="button"
@@ -2407,14 +2407,14 @@ export function DashboardView({ initialStrategy }) {
                 aria-expanded={globalMetricsExpanded}
                 aria-label={globalMetricsExpanded ? "Collapse secondary global metrics" : "Expand secondary global metrics"}
                 className={cn(
-                  "h-7 sm:h-6 px-2 sm:px-2.5 rounded-md flex items-center justify-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider transition-[background-color,border-color,color,box-shadow] duration-200 whitespace-nowrap min-w-0 shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none border",
+                  "h-7 sm:h-6 px-2 sm:px-2.5 rounded-md flex items-center justify-center gap-1.5 text-[11px] font-semibold transition-[background-color,border-color,color,box-shadow] duration-200 whitespace-nowrap min-w-0 shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none border",
                   globalMetricsExpanded
                     ? "bg-background/90 border-border/60 text-text shadow-xs"
                     : "border-transparent text-dim hover:text-text hover:bg-background/60"
                 )}
               >
                 <span>{globalMetricsExpanded ? "Compact" : "Expand"}</span>
-                <ChevronDown size={11} className={cn("shrink-0 transition-transform duration-200", globalMetricsExpanded && "rotate-180")} />
+                <ChevronDown size={12} className={cn("shrink-0 transition-transform duration-200", globalMetricsExpanded && "rotate-180")} />
               </button>
             </div>
           </div>
@@ -2591,13 +2591,13 @@ export function DashboardView({ initialStrategy }) {
           </SmoothCollapse>
         </div>
 
-        {/* Primary Workspace: Active Strategy Cards Promoted to Top */}
-        <div className="bg-surface border border-border rounded-2xl sm:rounded-xl p-2.5 sm:p-3.5 flex flex-col shadow-sm mb-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2 sm:mb-2.5 min-h-[34px] sm:min-h-[30px]">
+        {/* Primary Workspace: Active Strategy Cards Promoted to Top (Unboxed single-level elevation) */}
+        <section className="flex flex-col mb-3" aria-label="Active Strategy">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-h-[34px] sm:min-h-[30px]">
             <SectionLabel className="mb-0 flex items-center gap-1.5 shrink-0">
               <Zap size={13} className="text-accent" /> Active Strategy
             </SectionLabel>
-            <div className="inline-flex items-center bg-background/60 border border-border/40 p-0.5 rounded-xl sm:rounded-lg shrink-0" role="tablist" aria-label="Strategy card view mode selection">
+            <div className="inline-flex items-center bg-surface border border-border/60 p-0.5 rounded-xl sm:rounded-lg shrink-0" role="tablist" aria-label="Strategy card view mode selection">
               {[
                 { id: 'detailed', label: 'Detailed', aria: 'Detailed strategy cards view' },
                 { id: 'compact', label: 'Compact', aria: 'Compact strategy cards view' },
@@ -2613,8 +2613,8 @@ export function DashboardView({ initialStrategy }) {
                     aria-controls="active-strategy-cards-container"
                     onClick={() => handleCardViewModeChange(tab.id)}
                     className={cn(
-                      "relative overflow-hidden min-h-[34px] sm:min-h-[26px] px-3 sm:px-2.5 rounded-lg sm:rounded-md text-[10px] sm:text-[9px] font-bold uppercase tracking-wider inline-flex items-center justify-center whitespace-nowrap shrink-0 transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none",
-                      isSelectedTab ? "text-white" : "text-dim hover:text-text"
+                      "relative overflow-hidden min-h-[34px] sm:min-h-[28px] px-3 sm:px-2.5 rounded-lg sm:rounded-md text-[11px] font-semibold inline-flex items-center justify-center whitespace-nowrap shrink-0 transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none",
+                      isSelectedTab ? "text-on-accent" : "text-dim hover:text-text"
                     )}
                     aria-label={tab.aria}
                   >
@@ -2761,26 +2761,43 @@ export function DashboardView({ initialStrategy }) {
                 })()}
               </>
             ) : (isEngineSwitching || !initialStatusLoaded || (sessionsLoading && !lastSession && (!sessionList || sessionList.length === 0))) ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 col-span-1 md:col-span-2" role="status" aria-busy="true" aria-label="Checking session status">
+              <div
+                className={cn(
+                  "grid gap-2.5 sm:gap-3",
+                  cardViewMode === 'list' ? "grid-cols-1 col-span-1" : "grid-cols-1 md:grid-cols-2 col-span-1 md:col-span-2"
+                )}
+                role="status"
+                aria-busy="true"
+                aria-label="Checking session status"
+              >
                 {[0, 1].map((i) => (
-                  <div key={i} className="min-h-[168px] sm:min-h-[132px] rounded-2xl sm:rounded-xl bg-background/50 border border-border/35 p-3.5 flex flex-col justify-between gap-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex flex-col gap-1.5 flex-1">
-                        <SkeletonBlock className="w-36 h-4 rounded" />
-                        <SkeletonBlock className="w-24 h-3 rounded opacity-70" />
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <SkeletonBlock className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg opacity-70" />
-                        <SkeletonBlock className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg opacity-70" />
+                  cardViewMode === 'list' ? (
+                    <div key={i} className="min-h-[58px] sm:min-h-[46px] rounded-xl bg-surface border border-border px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <SkeletonBlock className="w-36 h-4 rounded" />
+                      <div className="flex items-center gap-3">
+                        <SkeletonBlock className="w-16 h-4 rounded" />
+                        <SkeletonBlock className="w-16 h-4 rounded opacity-75" />
                       </div>
                     </div>
-                    <SkeletonBlock className="w-full h-6 rounded-lg opacity-55" />
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-border/20">
-                      <SkeletonBlock className="h-9 rounded-lg opacity-70" />
-                      <SkeletonBlock className="h-9 rounded-lg opacity-70" />
-                      <SkeletonBlock className="col-span-2 sm:col-span-1 h-6 sm:h-9 rounded-lg opacity-65" />
+                  ) : (
+                    <div key={i} className="min-h-[132px] rounded-xl bg-surface border border-border p-3.5 flex flex-col justify-between gap-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-col gap-1.5 flex-1">
+                          <SkeletonBlock className="w-36 h-4 rounded" />
+                          <SkeletonBlock className="w-24 h-3 rounded opacity-70" />
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <SkeletonBlock className="w-8 h-8 rounded-lg opacity-70" />
+                          <SkeletonBlock className="w-8 h-8 rounded-lg opacity-70" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-border/20">
+                        <SkeletonBlock className="h-8 rounded-lg opacity-70" />
+                        <SkeletonBlock className="h-8 rounded-lg opacity-70" />
+                        <SkeletonBlock className="col-span-2 sm:col-span-1 h-6 sm:h-8 rounded-lg opacity-65" />
+                      </div>
                     </div>
-                  </div>
+                  )
                 ))}
               </div>
             ) : (
@@ -2796,10 +2813,10 @@ export function DashboardView({ initialStrategy }) {
                     (loading || apiStatus?.isBanned || apiStatus?.isGeoBlocked) ? "opacity-30 grayscale cursor-not-allowed pointer-events-none" : "hover:text-accent hover:border-accent/40 hover:bg-accent/5"
                   )}
                 >
-                  <div className="w-8 h-8 rounded-full bg-surface border border-border flex items-center justify-center group-hover:bg-accent group-hover:text-white transition-colors duration-200 shadow-xs">
+                  <div className="w-8 h-8 rounded-full bg-surface border border-border flex items-center justify-center group-hover:bg-accent group-hover:text-on-accent transition-colors duration-200 shadow-xs">
                     <Plus size={16} />
                   </div>
-                  <span className="text-[10px] font-bold uppercase tracking-widest">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide">
                     {apiStatus?.isGeoBlocked ? 'Disabled (Geo-Restricted)' : (apiStatus?.isBanned ? 'Strategy Launch Disabled (API Ban)' : (selectedEngine ? `Start ${selectedEngine === 'live' ? 'Live' : 'Paper'}` : 'New Strategy'))}
                   </span>
                 </button>
@@ -2814,14 +2831,14 @@ export function DashboardView({ initialStrategy }) {
                       (loading || apiStatus?.isBanned || apiStatus?.isGeoBlocked) ? "opacity-30 grayscale cursor-not-allowed pointer-events-none" : "hover:text-accent hover:border-accent/40 hover:bg-accent/5"
                     )}
                   >
-                    <div className="w-8 h-8 rounded-full bg-surface border border-border flex items-center justify-center group-hover:bg-accent group-hover:text-white transition-colors duration-200 shadow-xs">
+                    <div className="w-8 h-8 rounded-full bg-surface border border-border flex items-center justify-center group-hover:bg-accent group-hover:text-on-accent transition-colors duration-200 shadow-xs">
                       <History size={16} />
                     </div>
                     <div className="flex flex-col items-center">
-                      <span className="text-[10px] font-bold uppercase tracking-widest">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide">
                         {apiStatus?.isGeoBlocked ? 'Resume Disabled (Geo-Blocked)' : (apiStatus?.isBanned ? 'Resume Disabled (API Ban)' : 'Resume Last')}
                       </span>
-                      <span className="text-[8.5px] text-dim/60 font-medium uppercase mt-0.5 truncate max-w-[150px]">
+                      <span className="text-[10.5px] text-dim font-medium mt-0.5 truncate max-w-[180px]">
                         {lastSession.config?.strategy_label || lastSession.strategyLabel || 'Previous Session'}
                       </span>
                     </div>
@@ -2830,7 +2847,7 @@ export function DashboardView({ initialStrategy }) {
               </div>
             )}
             </motion.div>
-        </div>
+        </section>
 
         {/* Full-Width Secondary Drawers: Periodic P&L + Collapsible Session Logs */}
         <div className="flex flex-col gap-2 sm:gap-2.5 w-full">
@@ -2871,10 +2888,10 @@ export function DashboardView({ initialStrategy }) {
               <div className="flex items-center gap-2 min-w-0">
                 <Grid3X3 size={14} className="text-accent shrink-0" />
                 <h3 className="text-[11px] sm:text-xs font-bold tracking-tight text-text truncate group-hover:text-accent transition-colors">
-                  Multi-Timeframe Correlation Matrix
+                  Correlation Matrix
                 </h3>
                 <span className="text-[10px] text-dim font-mono hidden sm:inline">
-                  15m · 1h · 4h · Optional
+                  15m · 1h · 4h
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -2882,7 +2899,7 @@ export function DashboardView({ initialStrategy }) {
                   "text-[10px] font-mono",
                   showMtfMatrix ? "text-accent" : "text-dim"
                 )}>
-                  {showMtfMatrix ? 'Enabled' : 'Off'}
+                  {showMtfMatrix ? 'On' : 'Off'}
                 </span>
                 <div className={cn(
                   "p-1 rounded-md border border-border/40 bg-surface/50 text-dim group-hover:text-accent group-hover:border-accent/40 transition-[transform,color,border-color,background-color] duration-200",
@@ -2933,10 +2950,9 @@ export function DashboardView({ initialStrategy }) {
             >
               <div className="flex items-center gap-2 min-w-0">
                 <Activity size={14} className="text-accent shrink-0" />
-                <h3 className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-text truncate group-hover:text-accent transition-colors">
+                <h3 className="text-xs font-bold tracking-tight text-text truncate group-hover:text-accent transition-colors">
                   Session Logs
                 </h3>
-                <span className="text-[9px] text-dim font-mono uppercase tracking-wider">Buffer: 500</span>
               </div>
               <div className={cn(
                 "p-1 rounded-md border border-border/40 bg-surface/50 text-dim group-hover:text-accent group-hover:border-accent/40 transition-[transform,color,border-color,background-color] duration-200",
@@ -3025,7 +3041,7 @@ export function DashboardView({ initialStrategy }) {
             whileTap={{ scale: 0.9 }}
             onClick={() => setShowScanner(true)}
             aria-label="Open Market Scanner"
-            className="w-10 h-10 rounded-full bg-accent text-white shadow-2xl flex items-center justify-center"
+            className="w-11 h-11 rounded-full bg-accent text-on-accent shadow-xl flex items-center justify-center"
           >
             <Zap size={20} />
           </motion.button>

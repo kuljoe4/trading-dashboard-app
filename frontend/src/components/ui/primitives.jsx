@@ -130,32 +130,32 @@ export const InteractiveLimitCard = React.memo(({ label, value, unit = "", onInc
       {syncing && (
         <div className="absolute inset-0 bg-accent/5 animate-pulse pointer-events-none" />
       )}
-      <div className="flex flex-col flex-1 justify-between gap-1 w-full relative z-10">
-        <div className="flex items-start w-full">
-          <div className="flex items-center gap-1.5 flex-grow overflow-hidden mr-1">
+      <div className="flex flex-col flex-1 justify-between gap-1.5 w-full relative z-10">
+        <div className="flex items-center justify-between w-full gap-1">
+          <div className="flex items-center gap-1.5 flex-grow overflow-hidden">
             {tooltip ? (
               <Tooltip content={tooltip}>
-                <div className="text-[9px] md:text-[10px] text-dim tracking-wider uppercase font-bold leading-tight hover:text-dim/90 transition-colors cursor-help border-b border-dashed border-dim/30">
+                <div className="text-[11px] text-dim font-semibold leading-tight hover:text-text transition-colors cursor-help border-b border-dashed border-dim/40 truncate">
                   {label}
                 </div>
               </Tooltip>
             ) : (
-              <div className="text-[9px] md:text-[10px] text-dim tracking-wider uppercase font-bold leading-tight hover:text-dim/90 transition-colors">
+              <div className="text-[11px] text-dim font-semibold leading-tight truncate">
                 {label}
               </div>
             )}
             {indicator === 'amber' && (
-              <div className="w-1.5 h-1.5 rounded-full bg-amber animate-pulse shrink-0" />
+              <div className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
             )}
           </div>
           <Tooltip content={isLocked ? "Unlock Controls" : "Lock Controls"}>
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); setIsLocked(!isLocked); }}
-              className={cn("p-1 rounded-md transition-colors shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer", isLocked ? "text-dim/40 hover:text-dim" : "text-accent")}
+              className={cn("w-7 h-7 rounded-md flex items-center justify-center transition-colors shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer", isLocked ? "text-dim/70 hover:text-text hover:bg-surface-elevated/60" : "text-accent bg-accent/10")}
               aria-label={isLocked ? "Unlock controls" : "Lock controls"}
             >
-              {isLocked ? <Lock size={11} /> : <Unlock size={11} />}
+              {isLocked ? <Lock size={12} /> : <Unlock size={12} />}
             </button>
           </Tooltip>
         </div>
@@ -163,13 +163,13 @@ export const InteractiveLimitCard = React.memo(({ label, value, unit = "", onInc
           <div className="flex flex-col flex-grow min-w-0">
             <div className={cn(
               "text-sm md:text-base lg:text-xl font-bold font-mono tabular-nums tracking-tight transition-all duration-300 truncate",
-              isLocked ? "text-dim/70" : "text-text",
+              isLocked ? "text-text/85" : "text-text",
               syncing && "opacity-40 blur-[1px]"
             )}>
               {value}{unit}
             </div>
             {subValue && (
-              <div className="text-[8px] md:text-[8.5px] font-semibold text-dim font-mono tracking-wider mt-0.5 truncate">{subValue}</div>
+              <div className="text-[10.5px] md:text-[11px] font-medium text-dim font-mono mt-0.5 truncate">{subValue}</div>
             )}
           </div>
           <div className="flex items-center gap-1">
@@ -180,12 +180,12 @@ export const InteractiveLimitCard = React.memo(({ label, value, unit = "", onInc
               className={cn(
                 "w-9 h-9 sm:w-10 sm:h-10 rounded-lg border flex items-center justify-center transition-all active:scale-95 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
                 isLocked
-                  ? "bg-transparent border-transparent text-dim/20"
-                  : "bg-surface-elevated border-border text-dim hover:text-text hover:border-accent/40 shadow-xs"
+                  ? "bg-background/40 border-border/50 text-dim/60 hover:border-border-hover hover:text-dim"
+                  : "bg-surface-elevated border-border text-text hover:border-accent/50 shadow-xs"
               )}
               aria-label={isLocked ? "Tap to unlock" : `Decrease ${label}`}
             >
-              <Minus size={18} />
+              <Minus size={16} />
             </button>
             <button
               type="button"
@@ -194,12 +194,12 @@ export const InteractiveLimitCard = React.memo(({ label, value, unit = "", onInc
               className={cn(
                 "w-9 h-9 sm:w-10 sm:h-10 rounded-lg border flex items-center justify-center transition-all active:scale-95 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
                 isLocked
-                  ? "bg-transparent border-transparent text-dim/20"
-                  : "bg-surface-elevated border-border text-dim hover:text-text hover:border-accent/40 shadow-xs"
+                  ? "bg-background/40 border-border/50 text-dim/60 hover:border-border-hover hover:text-dim"
+                  : "bg-surface-elevated border-border text-text hover:border-accent/50 shadow-xs"
               )}
               aria-label={isLocked ? "Tap to unlock" : `Increase ${label}`}
             >
-              <Plus size={18} />
+              <Plus size={16} />
             </button>
           </div>
         </div>
@@ -245,10 +245,10 @@ export const StatCard = React.memo(({
   const content = (
     <div
       className={cn(
-        "bg-surface border border-border rounded-xl hover:border-border-hover hover:bg-white/[0.02] transition-all group relative overflow-hidden flex flex-col items-start h-full w-full min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset focus-visible:outline-none",
+        "bg-surface border border-border rounded-xl hover:border-border-hover hover:bg-surface-elevated/40 transition-all group relative overflow-hidden flex flex-col items-start h-full w-full min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset focus-visible:outline-none",
         compact
-          ? "p-2.5 min-h-[48px] md:min-h-[56px]"
-          : "p-3.5 md:p-4 min-h-[64px] md:min-h-[76px]",
+          ? "p-3 min-h-[56px] md:min-h-[62px]"
+          : "p-3.5 md:p-4 min-h-[68px] md:min-h-[80px]",
         className
       )}
       role="region"
@@ -258,42 +258,41 @@ export const StatCard = React.memo(({
     >
       <div className="flex flex-col items-start justify-between self-start w-full h-full gap-1.5 min-w-0">
         <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
-          <div className={cn("text-dim tracking-wider uppercase font-bold leading-snug flex-1 min-w-0 truncate flex items-center gap-1.5", compact ? "text-[8.5px] md:text-[9px]" : "text-[9px] md:text-[10px]")} aria-hidden="true">
+          <div className={cn("text-dim font-semibold leading-snug flex-1 min-w-0 truncate flex items-center gap-1.5", compact ? "text-[11px]" : "text-xs")} aria-hidden="true">
             <span className="truncate">{label}</span>
             {syncing && !valueLoading && (
               <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse shrink-0" />
             )}
           </div>
-          {tooltipText && <Info size={compact ? 9 : 11} className="text-dim/40 group-hover:text-accent group-focus-visible:text-accent transition-colors shrink-0 cursor-help" />}
+          {tooltipText && <Info size={compact ? 11 : 12} className="text-dim/65 group-hover:text-accent group-focus-visible:text-accent transition-colors shrink-0 cursor-help" />}
         </div>
         <div className="flex flex-col items-start w-full min-w-0 mt-auto">
           {valueLoading ? (
             <span
               aria-hidden="true"
               className={cn(
-                "inline-block rounded-md bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none",
+                "inline-block rounded-md bg-surface-elevated/70 border border-border/35 skeleton-shimmer motion-reduce:animate-none",
                 compact ? "h-4 md:h-[18px] w-20" : "h-5 md:h-6 w-24"
               )}
             />
           ) : (
             <div className={cn(
-              "font-bold font-mono tabular-nums tracking-tight transition-colors duration-200 leading-tight w-full",
-              wrapSubValue ? "whitespace-normal break-words" : "truncate",
+              "font-bold font-mono tabular-nums tracking-tight transition-colors duration-200 leading-tight w-full truncate whitespace-nowrap",
               color,
-              compact ? "text-xs md:text-sm lg:text-base" : "text-sm md:text-base lg:text-xl"
+              compact ? "text-sm md:text-base" : "text-base md:text-lg lg:text-xl"
             )}>
               {sanitizedValue}
             </div>
           )}
           {subValue !== undefined && subValue !== null && (
             <div className={cn(
-              "text-dim font-mono tabular-nums font-medium flex items-start gap-1.5 min-w-0 w-full min-h-[14px] mt-1",
-              wrapSubValue ? "text-[10px] leading-relaxed" : (compact ? "text-[7.5px] md:text-[8px] leading-tight" : "text-[8.5px] md:text-[9.5px] leading-tight")
+              "text-dim font-mono tabular-nums font-medium flex items-start gap-1.5 min-w-0 w-full min-h-[16px] mt-1",
+              wrapSubValue ? "text-[11px] leading-relaxed" : "text-[10.5px] md:text-[11px] leading-tight"
             )}>
               {subValueLoading ? (
                 <span
                   aria-hidden="true"
-                  className="inline-block h-2.5 w-24 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none"
+                  className="inline-block h-3 w-24 rounded bg-surface-elevated/70 border border-border/35 skeleton-shimmer motion-reduce:animate-none"
                 />
               ) : (
                 <div className={cn("min-w-0 w-full", wrapSubValue ? "whitespace-normal break-words" : "truncate whitespace-nowrap")}>
@@ -316,7 +315,7 @@ export const StatCard = React.memo(({
 
 // --- Section Label ---
 export const SectionLabel = ({ children, className }) => (
-  <div className={cn("text-[11px] text-dim tracking-widest mb-3 uppercase font-bold flex items-center gap-2", className)}>
+  <div className={cn("text-xs text-dim tracking-wide mb-3 font-semibold flex items-center gap-2", className)}>
     {children}
   </div>
 )
@@ -324,10 +323,12 @@ export const SectionLabel = ({ children, className }) => (
 // --- Button ---
 export const Btn = React.forwardRef(({ children, variant = "primary", type = "button", onClick, className, disabled, loading, icon: Icon, ...props }, ref) => {
   const variants = {
-    success: "bg-green/15 text-green border border-green/30 hover:bg-green/25",
-    danger: "bg-red/15 text-red border border-red/30 hover:bg-red/25",
-    primary: "bg-accent text-white hover:bg-accent/90 shadow-sm",
-    ghost: "bg-transparent text-dim hover:text-text hover:bg-surface border border-border hover:border-border-hover"
+    success: "bg-green/15 text-green border border-green/35 hover:bg-green/25",
+    danger: "bg-red/15 text-red border border-red/35 hover:bg-red/25",
+    primary: "bg-accent text-on-accent hover:bg-accent/90 shadow-sm",
+    ghost: "bg-transparent text-dim hover:text-text hover:bg-surface-elevated/60 border border-border hover:border-border-hover",
+    secondary: "bg-surface-elevated text-text border border-border hover:border-border-hover",
+    outline: "bg-transparent text-text border border-border hover:border-border-hover hover:bg-surface-elevated/50",
   }
 
   return (
@@ -338,7 +339,7 @@ export const Btn = React.forwardRef(({ children, variant = "primary", type = "bu
       disabled={disabled || loading}
       className={cn(
         "px-4 py-2 rounded-lg font-semibold text-xs tracking-wide transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 active:scale-95 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none whitespace-nowrap shrink-0 cursor-pointer",
-        variants[variant],
+        variants[variant] || variants.primary,
         className
       )}
       {...props}
@@ -356,10 +357,10 @@ export const StatusBadge = ({ status }) => {
   
   return (
     <span className={cn(
-      "inline-flex items-center gap-1.5 text-[9.5px] font-bold uppercase tracking-wider font-mono transition-colors whitespace-nowrap shrink-0",
+      "inline-flex items-center gap-1.5 text-[11px] font-semibold font-mono transition-colors whitespace-nowrap shrink-0",
       active ? "text-green" : "text-dim"
     )}>
-      <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", active ? "bg-green animate-pulse" : "bg-dim/40")} />
+      <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", active ? "bg-green" : "bg-dim/50")} />
       {active ? "Active" : "Stopped"}
     </span>
   )
@@ -367,7 +368,7 @@ export const StatusBadge = ({ status }) => {
 
 // --- Mode Badges (Zero-Pill Typography) ---
 export const PaperBadge = () => (
-  <span className="inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-amber font-mono whitespace-nowrap shrink-0">
+  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber font-mono whitespace-nowrap shrink-0">
     <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
     Paper
   </span>
@@ -397,38 +398,38 @@ export const EcoBadge = () => {
 
   return (
     <span className={cn(
-      "inline-flex items-center gap-1.5 h-4 leading-none text-[9px] font-bold uppercase tracking-wider font-mono transition-colors whitespace-nowrap shrink-0",
+      "inline-flex items-center gap-1.5 h-4 leading-none text-[11px] font-semibold font-mono transition-colors whitespace-nowrap shrink-0",
       showResumingFeedback ? "text-accent" : "text-green"
     )}>
-      <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", showResumingFeedback ? "bg-accent animate-spin" : "bg-green animate-pulse")} />
+      <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", showResumingFeedback ? "bg-accent animate-pulse" : "bg-green")} />
       {showResumingFeedback ? 'Resuming' : 'Eco'}
     </span>
   );
 }
 
 export const DemoBadge = () => (
-  <span className="inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-purple-400 font-mono whitespace-nowrap shrink-0">
-    <span className="w-1.5 h-1.5 rounded-full bg-purple-400 shrink-0" />
+  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-purple font-mono whitespace-nowrap shrink-0">
+    <span className="w-1.5 h-1.5 rounded-full bg-purple shrink-0" />
     Testnet
   </span>
 )
 
 export const LiveBadge = () => (
-  <span className="inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-green font-mono whitespace-nowrap shrink-0">
-    <span className="w-1.5 h-1.5 rounded-full bg-green shrink-0 animate-pulse" />
+  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-green font-mono whitespace-nowrap shrink-0">
+    <span className="w-1.5 h-1.5 rounded-full bg-green shrink-0" />
     Live
   </span>
 )
 
 export const BacktestBadge = () => (
-  <span className="inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-cyan-400 font-mono whitespace-nowrap shrink-0">
-    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue font-mono whitespace-nowrap shrink-0">
+    <span className="w-1.5 h-1.5 rounded-full bg-blue shrink-0" />
     Backtest
   </span>
 )
 
 export const MonitoredBadge = React.memo(({ className, label = "Monitored" }) => (
-  <span className={cn("inline-flex items-center gap-1 text-[8.5px] font-semibold text-accent font-mono tracking-wider", className)}>
+  <span className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-accent font-mono", className)}>
     <ShieldCheck size={11} className="text-accent shrink-0" />
     <span>{label}</span>
   </span>
@@ -436,16 +437,16 @@ export const MonitoredBadge = React.memo(({ className, label = "Monitored" }) =>
 MonitoredBadge.displayName = 'MonitoredBadge'
 
 export const InPosBadge = React.memo(({ className, label = "In Pos" }) => (
-  <span className={cn("inline-flex items-center gap-1 text-[8.5px] font-semibold text-green font-mono tracking-wider", className)}>
-     <Zap size={10} className="text-green shrink-0" />
+  <span className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-green font-mono", className)}>
+     <Zap size={11} className="text-green shrink-0" />
      <span>{label}</span>
   </span>
 ))
 InPosBadge.displayName = 'InPosBadge'
 
 export const SmartCandidateBadge = React.memo(({ className, label = "Predictive" }) => (
-  <span className={cn("inline-flex items-center gap-1 text-[8.5px] font-semibold text-purple-400 font-mono tracking-wider", className)}>
-    <Activity size={10} className="text-purple-400 shrink-0" />
+  <span className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-purple font-mono", className)}>
+    <Activity size={11} className="text-purple shrink-0" />
     <span>{label}</span>
   </span>
 ))
@@ -664,8 +665,8 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
           }
         }}
         className={cn(
-          "group relative overflow-hidden pointer-events-auto cursor-pointer flex items-center justify-between gap-2 bg-surface/90 hover:bg-surface border border-border hover:border-accent/40 rounded-lg text-text transition-colors duration-200 select-none w-full min-w-0 shadow-xs focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-          compact ? "h-[26px] px-2 text-[9px]" : "h-[32px] px-2.5 text-[10px]"
+          "group relative overflow-hidden pointer-events-auto cursor-pointer flex items-center justify-between gap-2 bg-surface/95 hover:bg-surface border border-border hover:border-accent/40 rounded-lg text-text transition-colors duration-200 select-none w-full min-w-0 shadow-xs focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+          compact ? "h-[30px] px-2.5 text-[11px]" : "h-[34px] px-3 text-xs"
         )}
         title="Click to view all recent alerts"
         aria-expanded={showDropdown}
@@ -675,7 +676,7 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
           <AlertRipple key={triggerRippleKey} level={lastProcessedAlert?.level} />
         )}
 
-        <div className="flex items-center min-w-0 flex-1 relative overflow-hidden h-[18px]">
+        <div className="flex items-center min-w-0 flex-1 relative overflow-hidden h-[20px]">
           <AnimatePresence mode="wait">
             <motion.div
               key={activeAlert.id + '-' + activeAlert.count}
@@ -686,24 +687,24 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
               className="flex items-center gap-1.5 min-w-0 w-full h-full"
             >
               <span className={cn(
-                "w-1.5 h-1.5 rounded-full shrink-0 animate-pulse",
+                "w-1.5 h-1.5 rounded-full shrink-0",
                 activeAlert.level === 'error' ? "bg-red" :
                 activeAlert.level === 'warn' ? "bg-amber" :
                 activeAlert.level === 'success' ? "bg-green" :
                 "bg-accent"
               )} />
-              <span className="font-black uppercase tracking-wider shrink-0 opacity-90 text-[8.5px] text-white truncate max-w-[90px] sm:max-w-[160px]">
+              <span className="font-semibold shrink-0 text-[11px] text-text truncate max-w-[110px] sm:max-w-[180px]">
                 {activeAlert.title || 'Alert'}
               </span>
-              <span className="opacity-30 shrink-0 font-black">|</span>
-              <span className="font-semibold truncate text-text/90 group-hover:text-text transition-colors min-w-0 flex-1">
+              <span className="text-border shrink-0" aria-hidden="true">·</span>
+              <span className="font-medium truncate text-dim group-hover:text-text transition-colors min-w-0 flex-1 text-[11px]">
                 {activeAlert.message}
               </span>
               {activeAlert.count > 1 && (
-                <span className="bg-white/10 px-1 py-0.2 rounded text-[7.5px] font-black shrink-0 tabular-nums">x{activeAlert.count}</span>
+                <span className="bg-surface-elevated px-1.5 py-0.5 rounded text-[10px] font-semibold text-text shrink-0 tabular-nums">x{activeAlert.count}</span>
               )}
               {alerts.length > 1 && (
-                <span className="hidden xs:inline text-[8px] font-bold font-mono text-dim shrink-0 tabular-nums">
+                <span className="hidden xs:inline text-[10.5px] font-semibold font-mono text-dim shrink-0 tabular-nums">
                   +{alerts.length - 1}
                 </span>
               )}
@@ -719,10 +720,10 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
             updateStats({ alerts: nextAlerts });
             if (nextAlerts.length === 0) setShowDropdown(false);
           }}
-          className="p-1 rounded-md text-dim hover:text-red hover:bg-white/5 transition-colors shrink-0 focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none z-10 cursor-pointer"
+          className="p-1.5 rounded-md text-dim hover:text-red hover:bg-surface-elevated transition-colors shrink-0 focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none z-10 cursor-pointer"
           aria-label="Dismiss this alert"
         >
-          <X size={11} />
+          <X size={12} />
         </button>
       </div>
 
@@ -730,33 +731,33 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
       {showDropdown && (
         <>
           <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowDropdown(false); }} />
-          <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:top-full sm:mt-1.5 sm:right-0 bg-surface/98 border border-border/80 shadow-2xl rounded-2xl p-3 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-64 overflow-y-auto no-scrollbar z-50 animate-in fade-in slide-in-from-top-2 pointer-events-auto">
-            <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-border/30">
-              <span className="text-[9px] font-black uppercase tracking-widest text-dim">Recent Alerts ({alerts.length})</span>
+          <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:top-full sm:mt-1.5 sm:right-0 bg-surface border border-border shadow-2xl rounded-2xl p-3 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-64 overflow-y-auto no-scrollbar z-50 animate-in fade-in slide-in-from-top-2 pointer-events-auto">
+            <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-border/50">
+              <span className="text-[11px] font-semibold text-dim">Recent Alerts ({alerts.length})</span>
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); updateStats({ alerts: [] }); setShowDropdown(false); }}
-                className="text-[8.5px] font-black text-red hover:text-red-400 uppercase tracking-widest transition-colors focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none rounded px-1 cursor-pointer"
+                className="text-[11px] font-semibold text-red hover:opacity-80 transition-opacity focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none rounded px-1.5 py-0.5 cursor-pointer"
               >
                 Clear All
               </button>
             </div>
             <div className="flex flex-col gap-1.5">
               {alerts.map(a => (
-                <div key={a.id} className="flex items-start justify-between gap-2 p-2 bg-background/40 hover:bg-background/80 border border-border/30 rounded-xl transition-all">
-                  <div className="min-w-0 flex-1 text-[9.5px]">
-                    <div className="flex items-center gap-1.5 font-black uppercase tracking-wider text-white">
+                <div key={a.id} className="flex items-start justify-between gap-2 p-2.5 bg-background/60 hover:bg-background border border-border/50 rounded-xl transition-all">
+                  <div className="min-w-0 flex-1 text-[11px]">
+                    <div className="flex items-center gap-1.5 font-semibold text-text">
                       <span className={cn(
-                        "w-1 h-1 rounded-full shrink-0",
+                        "w-1.5 h-1.5 rounded-full shrink-0",
                         a.level === 'error' ? "bg-red" :
                         a.level === 'warn' ? "bg-amber" :
                         a.level === 'success' ? "bg-green" :
                         "bg-accent"
                       )} />
                       {a.title || 'System Alert'}
-                      {a.count > 1 && <span className="text-[7.5px] bg-white/10 px-1 py-0.2 rounded text-text/80">x{a.count}</span>}
+                      {a.count > 1 && <span className="text-[10px] bg-surface-elevated px-1.5 py-0.5 rounded text-text font-mono">x{a.count}</span>}
                     </div>
-                    <p className="font-semibold text-dim mt-0.5 leading-normal break-words">{a.message}</p>
+                    <p className="font-medium text-dim mt-0.5 leading-normal break-words">{a.message}</p>
                   </div>
                   <button
                     type="button"
@@ -766,10 +767,10 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
                       updateStats({ alerts: nextAlerts });
                       if (nextAlerts.length === 0) setShowDropdown(false);
                     }}
-                    className="p-1 rounded text-dim hover:text-red hover:bg-white/5 transition-all shrink-0 focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none cursor-pointer"
+                    className="p-1.5 rounded text-dim hover:text-red hover:bg-surface-elevated transition-all shrink-0 focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none cursor-pointer"
                     aria-label="Dismiss"
                   >
-                    <X size={10} />
+                    <X size={12} />
                   </button>
                 </div>
               ))}
@@ -880,81 +881,81 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
     <div className="flex items-center justify-between gap-2 flex-nowrap h-[22px] min-h-[22px] w-full min-w-0">
             {/* Live Metrics Strip or Quiet Telemetry Baseline when hideMetricsNumbers is active */}
             {!hideMetricsNumbers ? (
-            <div className="flex items-center gap-2 sm:gap-3 font-mono text-[9.5px] sm:text-[10px] tabular-nums font-bold flex-nowrap overflow-x-auto no-scrollbar min-w-0 flex-1">
-              <div className="flex items-center gap-1 text-dim shrink-0">
-                <span className="text-[8.5px] uppercase tracking-wider opacity-60 font-sans">BAL</span>
+            <div className="flex items-center gap-2 sm:gap-3 font-mono text-[11px] tabular-nums font-semibold flex-nowrap overflow-x-auto no-scrollbar min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-dim shrink-0">
+                <span className="text-[10.5px] font-sans font-semibold text-dim">Bal</span>
                 {coldUnhydrated ? (
-                  <span aria-hidden="true" className="inline-block h-2.5 w-14 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none" />
+                  <span aria-hidden="true" className="inline-block h-3 w-14 rounded bg-surface-elevated/70 border border-border/35 skeleton-shimmer motion-reduce:animate-none" />
                 ) : (
-                  <span className="text-text font-black">${netBal.toFixed(2)}</span>
+                  <span className="text-text font-bold">${netBal.toFixed(2)}</span>
                 )}
               </div>
-              <span className="text-border/40 select-none">|</span>
-              <div className="flex items-center gap-1 shrink-0">
-                <span className="text-[8.5px] uppercase tracking-wider text-dim opacity-60 font-sans">PNL</span>
+              <span className="text-border select-none" aria-hidden="true">·</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10.5px] font-sans font-semibold text-dim">P&amp;L</span>
                 {coldUnhydrated ? (
-                  <span aria-hidden="true" className="inline-block h-2.5 w-16 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none" />
+                  <span aria-hidden="true" className="inline-block h-3 w-16 rounded bg-surface-elevated/70 border border-border/35 skeleton-shimmer motion-reduce:animate-none" />
                 ) : (
                   <span className={cn(
-                    "font-black",
+                    "font-bold",
                     netPnlVal > 0 ? "text-green" : netPnlVal < 0 ? "text-red" : "text-text"
                   )}>
                     {netPnlVal >= 0 ? '+' : ''}${netPnlVal.toFixed(2)} ({netPnlVal >= 0 ? '+' : ''}{pnlPct.toFixed(2)}%)
                   </span>
                 )}
               </div>
-              <span className="text-border/40 select-none hidden xs:inline">|</span>
-              <div className="flex items-center gap-1 shrink-0 hidden xs:flex">
-                <span className="text-[8.5px] uppercase tracking-wider text-dim opacity-60 font-sans">POS</span>
+              <span className="text-border select-none hidden xs:inline" aria-hidden="true">·</span>
+              <div className="flex items-center gap-1.5 shrink-0 hidden xs:flex">
+                <span className="text-[10.5px] font-sans font-semibold text-dim">Pos</span>
                 {coldUnhydrated ? (
-                  <span aria-hidden="true" className="inline-block h-2.5 w-8 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none" />
+                  <span aria-hidden="true" className="inline-block h-3 w-8 rounded bg-surface-elevated/70 border border-border/35 skeleton-shimmer motion-reduce:animate-none" />
                 ) : (
                   <>
-                    <span className="text-text font-black">{openPositions.length}/{maxOpen}</span>
+                    <span className="text-text font-bold">{openPositions.length}/{maxOpen}</span>
                     {openPositions.length > 0 && (
-                      <span className={cn("text-[9px] font-black", activePnlSum >= 0 ? "text-green" : "text-red")}>
+                      <span className={cn("text-[11px] font-bold", activePnlSum >= 0 ? "text-green" : "text-red")}>
                         ({activePnlSum >= 0 ? '+' : ''}${activePnlSum.toFixed(2)})
                       </span>
                     )}
                   </>
                 )}
               </div>
-              <span className="text-border/40 select-none hidden sm:inline">|</span>
-              <div className="flex items-center gap-1 shrink-0 hidden sm:flex">
-                <span className="text-[8.5px] uppercase tracking-wider text-dim opacity-60 font-sans">RISK</span>
+              <span className="text-border select-none hidden sm:inline" aria-hidden="true">·</span>
+              <div className="flex items-center gap-1.5 shrink-0 hidden sm:flex">
+                <span className="text-[10.5px] font-sans font-semibold text-dim">Risk</span>
                 {coldUnhydrated ? (
-                  <span aria-hidden="true" className="inline-block h-2.5 w-8 rounded bg-surface/70 border border-border/25 skeleton-shimmer motion-reduce:animate-none" />
+                  <span aria-hidden="true" className="inline-block h-3 w-8 rounded bg-surface-elevated/70 border border-border/35 skeleton-shimmer motion-reduce:animate-none" />
                 ) : (
-                  <span className="text-text font-black">{liveRisk.toFixed(1)}%</span>
+                  <span className="text-text font-bold">{liveRisk.toFixed(1)}%</span>
                 )}
               </div>
-              <span className="text-border/40 select-none hidden md:inline">|</span>
-              <div className="flex items-center gap-1 shrink-0 hidden md:flex">
-                <span className="text-[8.5px] uppercase tracking-wider text-dim opacity-60 font-sans">GATE</span>
-                <span className={cn("font-black uppercase text-[9px]", gate === 'ACTIVE' ? "text-green" : "text-amber")}>
+              <span className="text-border select-none hidden md:inline" aria-hidden="true">·</span>
+              <div className="flex items-center gap-1.5 shrink-0 hidden md:flex">
+                <span className="text-[10.5px] font-sans font-semibold text-dim">Gate</span>
+                <span className={cn("font-bold text-[11px]", gate === 'ACTIVE' ? "text-green" : "text-amber")}>
                   {gate}
                 </span>
               </div>
             </div>
             ) : (
-            <div className="flex items-center gap-1.5 sm:gap-2 font-mono text-[9px] sm:text-[9.5px] tabular-nums font-bold shrink-0 min-w-0 max-w-full">
+            <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums font-semibold shrink-0 min-w-0 max-w-full">
               <div className="flex items-center gap-1.5 shrink-0">
                 <PulseDot color={!visualResuming && !displayWsIssue ? "bg-green" : "bg-amber"} />
-                <span className={cn("text-[8.5px] uppercase tracking-wider font-bold whitespace-nowrap", !visualResuming && !displayWsIssue ? "text-dim" : "text-amber")}>
+                <span className={cn("text-[11px] font-sans font-semibold whitespace-nowrap", !visualResuming && !displayWsIssue ? "text-dim" : "text-amber")}>
                   {displayWsIssue ? 'Reconnecting' : visualResuming ? 'Syncing Feed' : 'Stream Live'}
                 </span>
               </div>
-              <span className="text-border/40 select-none shrink-0">|</span>
-              <div className="flex items-center gap-1 shrink-0">
-                <span className="text-[8.5px] uppercase tracking-wider text-dim opacity-60 font-sans">GATE</span>
-                <span className={cn("font-black uppercase text-[9px] whitespace-nowrap", gate === 'ACTIVE' ? "text-green" : "text-amber")}>
+              <span className="text-border select-none shrink-0" aria-hidden="true">·</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10.5px] font-sans font-semibold text-dim">Gate</span>
+                <span className={cn("font-bold text-[11px] whitespace-nowrap", gate === 'ACTIVE' ? "text-green" : "text-amber")}>
                   {gate}
                 </span>
               </div>
               {subTitle && backAction && (
                 <>
-                  <span className="text-border/40 select-none sm:hidden shrink-0">|</span>
-                  <span className="text-[8.5px] text-dim uppercase tracking-wider truncate sm:hidden opacity-80 font-sans min-w-0">
+                  <span className="text-border select-none sm:hidden shrink-0" aria-hidden="true">·</span>
+                  <span className="text-[11px] text-dim truncate sm:hidden font-sans min-w-0">
                     {subTitle}
                   </span>
                 </>
@@ -973,19 +974,18 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
         tabIndex={0}
         className={cn(
           "z-40 max-w-full overflow-x-clip outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset py-1 sm:py-1.5 px-2.5 sm:px-3 [overflow-anchor:none] transition-[background-color,border-color,box-shadow,border-radius] duration-200",
-          hasSplitStickyMetrics ? "mb-0" : (mobileOneRow ? "mb-1.5 md:mb-2" : "mb-1.5 lg:mb-2"),
+          hasSplitStickyMetrics ? "mb-0" : (mobileOneRow ? "mb-1.5 md:mb-2" : "mb-1.5 md:mb-2"),
           hasSplitStickyMetrics && !isScrolled ? "rounded-t-2xl" : "rounded-2xl",
           sticky && "sticky top-[3px] backdrop-blur-xl border-b",
           sticky && isScrolled
-            ? "bg-background/95 border-border/40 shadow-md shadow-black/30"
-            : "bg-background/60 border-border/20 shadow-none"
+            ? "bg-background/95 border-border/60 shadow-md shadow-black/25"
+            : "bg-background/70 border-border/35 shadow-none"
         )}
       >
         {/* ROW 1: Brand / Title / Navigation & Action Controls */}
         <div className={cn(
           "flex flex-row items-center justify-between gap-1.5 sm:gap-2 relative w-full max-w-full overflow-x-hidden min-h-[34px] sm:min-h-[34px] sm:h-[34px] min-w-0",
-          mobileOneRow && "flex-nowrap min-h-[34px]",
-          mobileOneRow && "h-[34px] sm:h-[34px]"
+          mobileOneRow && "flex-nowrap min-h-[34px]"
         )}>
           {/* Left Side: Title, Icon and Badges */}
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
@@ -995,37 +995,31 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
                 onClick={backAction}
                 aria-label="Go back"
                 className={cn(
-                  "hover:bg-surface border border-border/60 rounded-xl transition-all active:scale-95 group shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center justify-center",
-                  mobileOneRow ? "min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:min-w-[32px] p-1" : "p-1"
+                  "hover:bg-surface border border-border/70 rounded-xl transition-all active:scale-95 group shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer flex items-center justify-center",
+                  mobileOneRow ? "min-h-[34px] min-w-[34px] sm:min-h-[32px] sm:min-w-[32px] p-1" : "p-1.5"
                 )}
               >
-                <ChevronLeft size={mobileOneRow ? 15 : 14} className="text-dim group-hover:text-text" />
+                <ChevronLeft size={16} className="text-dim group-hover:text-text" />
               </button>
             )}
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
               {Icon && (
                 <div className={cn(
-                  "w-6 h-6 sm:w-7 sm:h-7 rounded-xl bg-accent/10 border border-accent/20 items-center justify-center shrink-0 transition-all",
+                  "w-6 h-6 sm:w-7 sm:h-7 rounded-xl bg-accent/10 border border-accent/25 items-center justify-center shrink-0 transition-all",
                   mobileOneRow && backAction ? "hidden sm:flex" : "flex"
                 )}>
-                  <Icon size={13} className="text-accent" />
+                  <Icon size={14} className="text-accent" />
                 </div>
               )}
               <div className="flex flex-col justify-center min-w-0 flex-1 h-[34px]">
                 <div className={cn(
-                  "flex items-center gap-1.5 sm:gap-2 min-w-0 h-[18px]",
+                  "flex items-center gap-1.5 sm:gap-2 min-w-0",
                   mobileOneRow ? "flex-nowrap" : "flex-wrap sm:flex-nowrap"
                 )}>
-                  <h1 className={cn(
-                    "font-black tracking-tight truncate uppercase text-text min-w-0 leading-none",
-                    mobileOneRow ? "text-[12.5px] sm:text-xs md:text-sm" : "text-xs md:text-sm"
-                  )}>
+                  <h1 className="font-bold tracking-tight truncate text-text min-w-0 leading-tight text-sm md:text-base">
                     {title}
                   </h1>
-                  <div className={cn(
-                    "flex items-center gap-1 shrink-0 origin-left flex-nowrap h-4",
-                    mobileOneRow ? "scale-[0.86] sm:scale-100" : "scale-90 sm:scale-100"
-                  )}>
+                  <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
                     {tradingMode === 'paper' && <PaperBadge />}
                     {tradingMode === 'testnet' && <DemoBadge />}
                     {tradingMode === 'live' && <LiveBadge />}
@@ -1038,18 +1032,18 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
                     "items-center gap-2 min-w-0 h-[14px] transition-opacity duration-200",
                     !backAction ? "flex" : "hidden sm:flex"
                   )}>
-                    <p className="text-[8.5px] sm:text-[9px] text-dim font-bold uppercase tracking-wider sm:tracking-widest truncate opacity-80 leading-none">
+                    <p className="text-[11px] text-dim font-medium truncate leading-tight">
                       {subTitle}
                     </p>
                     {(displayWsIssue || visualResuming) && (
-                      <div className="hidden sm:flex items-center gap-1.5 shrink-0 opacity-80 scale-[0.85] origin-left whitespace-nowrap">
-                        <span className="text-[9px] font-bold font-mono tracking-widest uppercase text-accent">
-                          {displayWsIssue ? 'Reconnecting' : 'Resuming Feed...'}
+                      <div className="hidden sm:flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                        <span className="text-[11px] font-semibold font-mono text-accent">
+                          {displayWsIssue ? 'Reconnecting' : 'Resuming Feed…'}
                         </span>
                         {displayWsIssue && (
                           <button
                             onClick={() => window.location.reload()}
-                            className="text-[9px] font-bold font-mono tracking-widest uppercase text-amber hover:text-white underline transition-colors cursor-pointer"
+                            className="text-[11px] font-semibold font-mono text-amber hover:text-text underline transition-colors cursor-pointer"
                             aria-label="Retry connection"
                           >
                             Retry
@@ -1149,14 +1143,14 @@ export const ModalAlertTicker = React.memo(() => {
       <div className="relative w-full max-w-[540px]">
         <div
           onClick={() => setShowDropdown(!showDropdown)}
-          className="group relative pointer-events-auto cursor-pointer flex items-center justify-between gap-2 px-3.5 py-1.5 bg-surface/30 hover:bg-surface/60 border border-border/40 hover:border-accent/30 rounded-full text-[10px] text-text w-full transition-all duration-300 select-none animate-in fade-in"
+          className="group relative pointer-events-auto cursor-pointer flex items-center justify-between gap-2 px-3.5 py-1.5 bg-surface/80 hover:bg-surface border border-border hover:border-accent/40 rounded-full text-[11px] text-text w-full transition-all duration-300 select-none animate-in fade-in"
           title="Click to view all recent alerts"
         >
           {triggerRippleKey > 0 && (
             <AlertRipple key={triggerRippleKey} level={lastProcessedAlert?.level} />
           )}
 
-          <div className="flex items-center min-w-0 flex-1 relative overflow-hidden h-[18px]">
+          <div className="flex items-center min-w-0 flex-1 relative overflow-hidden h-[20px]">
             <AnimatePresence mode="wait">
               <motion.div
                 key={activeAlert.id + '-' + activeAlert.count}
@@ -1167,24 +1161,24 @@ export const ModalAlertTicker = React.memo(() => {
                 className="flex items-center gap-1.5 min-w-0 w-full h-full"
               >
                 <span className={cn(
-                  "w-1.5 h-1.5 rounded-full shrink-0 animate-pulse",
+                  "w-1.5 h-1.5 rounded-full shrink-0",
                   activeAlert.level === 'error' ? "bg-red" :
                   activeAlert.level === 'warn' ? "bg-amber" :
                   activeAlert.level === 'success' ? "bg-green" :
                   "bg-accent"
                 )} />
-                <span className="font-black uppercase tracking-wider shrink-0 opacity-80 text-[8.5px] text-white">
+                <span className="font-semibold shrink-0 text-[11px] text-text">
                   {activeAlert.title || 'Alert'}
                 </span>
-                <span className="opacity-30 shrink-0 font-black">|</span>
-                <span className="font-semibold truncate text-dim group-hover:text-text transition-colors">
+                <span className="text-border shrink-0" aria-hidden="true">·</span>
+                <span className="font-medium truncate text-dim group-hover:text-text transition-colors">
                   {activeAlert.message}
                 </span>
                 {activeAlert.count > 1 && (
-                  <span className="bg-white/10 px-1 py-0.2 rounded text-[7px] font-black shrink-0">x{activeAlert.count}</span>
+                  <span className="bg-surface-elevated px-1.5 py-0.5 rounded text-[10px] font-semibold text-text shrink-0 tabular-nums">x{activeAlert.count}</span>
                 )}
                 {alerts.length > 1 && (
-                  <span className="text-[7.5px] font-bold text-accent shrink-0 uppercase tracking-tighter ml-auto">
+                  <span className="text-[10.5px] font-semibold text-accent shrink-0 ml-auto tabular-nums">
                     +{alerts.length - 1} more
                   </span>
                 )}
@@ -1199,10 +1193,10 @@ export const ModalAlertTicker = React.memo(() => {
               updateStats({ alerts: nextAlerts })
               if (nextAlerts.length === 0) setShowDropdown(false)
             }}
-            className="p-0.5 rounded text-dim hover:text-red hover:bg-white/5 transition-all shrink-0 focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none z-10"
+            className="p-1 rounded text-dim hover:text-red hover:bg-surface-elevated transition-all shrink-0 focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none z-10 cursor-pointer"
             aria-label="Dismiss this alert"
           >
-            <X size={10} />
+            <X size={12} />
           </button>
         </div>
 
@@ -1210,33 +1204,33 @@ export const ModalAlertTicker = React.memo(() => {
         {showDropdown && (
           <>
             <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowDropdown(false); }} />
-            <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 bg-surface/95 border border-border/80 shadow-2xl rounded-2xl p-3 w-[min(20rem,calc(100vw-2rem))] max-h-56 overflow-y-auto no-scrollbar z-50 animate-in fade-in slide-in-from-top-2 pointer-events-auto">
-              <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-border/30">
-                <span className="text-[9px] font-black uppercase tracking-widest text-dim">Recent Alerts ({alerts.length})</span>
+            <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 bg-surface border border-border shadow-2xl rounded-2xl p-3 w-[min(20rem,calc(100vw-2rem))] max-h-56 overflow-y-auto no-scrollbar z-50 animate-in fade-in slide-in-from-top-2 pointer-events-auto">
+              <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-border/50">
+                <span className="text-[11px] font-semibold text-dim">Recent Alerts ({alerts.length})</span>
                 <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); updateStats({ alerts: [] }); setShowDropdown(false); }}
-                  className="text-[8.5px] font-black text-red hover:text-red-400 uppercase tracking-widest transition-colors focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none rounded px-1"
+                  className="text-[11px] font-semibold text-red hover:opacity-80 transition-opacity focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none rounded px-1.5 py-0.5 cursor-pointer"
                 >
                   Clear All
                 </button>
               </div>
               <div className="flex flex-col gap-1.5">
                 {alerts.map(a => (
-                  <div key={a.id} className="flex items-start justify-between gap-2 p-2 bg-background/40 hover:bg-background/80 border border-border/30 rounded-xl transition-all">
-                    <div className="min-w-0 flex-1 text-[9.5px]">
-                      <div className="flex items-center gap-1.5 font-black uppercase tracking-wider text-white">
+                  <div key={a.id} className="flex items-start justify-between gap-2 p-2.5 bg-background/60 hover:bg-background border border-border/50 rounded-xl transition-all">
+                    <div className="min-w-0 flex-1 text-[11px]">
+                      <div className="flex items-center gap-1.5 font-semibold text-text">
                         <span className={cn(
-                          "w-1 h-1 rounded-full shrink-0",
+                          "w-1.5 h-1.5 rounded-full shrink-0",
                           a.level === 'error' ? "bg-red" :
                           a.level === 'warn' ? "bg-amber" :
                           a.level === 'success' ? "bg-green" :
                           "bg-accent"
                         )} />
                         {a.title || 'System Alert'}
-                        {a.count > 1 && <span className="text-[7.5px] bg-white/10 px-1 py-0.2 rounded text-text/80">x{a.count}</span>}
+                        {a.count > 1 && <span className="text-[10px] bg-surface-elevated px-1.5 py-0.5 rounded text-text font-mono">x{a.count}</span>}
                       </div>
-                      <p className="font-semibold text-dim mt-0.5 leading-normal break-words">{a.message}</p>
+                      <p className="font-medium text-dim mt-0.5 leading-normal break-words">{a.message}</p>
                     </div>
                     <button
                       type="button"
@@ -1246,10 +1240,10 @@ export const ModalAlertTicker = React.memo(() => {
                         updateStats({ alerts: nextAlerts })
                         if (nextAlerts.length === 0) setShowDropdown(false)
                       }}
-                      className="p-1 rounded text-dim hover:text-red hover:bg-white/5 transition-all shrink-0 focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none"
+                      className="p-1.5 rounded text-dim hover:text-red hover:bg-surface-elevated transition-all shrink-0 focus-visible:ring-1 focus-visible:ring-red focus-visible:outline-none cursor-pointer"
                       aria-label="Dismiss"
                     >
-                      <X size={10} />
+                      <X size={12} />
                     </button>
                   </div>
                 ))}
@@ -1402,19 +1396,16 @@ export const ToastItem = React.memo(React.forwardRef(({ alert, onDismiss }, ref)
         config.colorClass
       )}
     >
-      <div className="flex gap-3.5 p-4 items-start relative z-10">
-        {/* Left Side: Indicator Line & Icon */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className={cn("w-1 h-8 rounded-full", config.accentClass)} />
-          <div className={cn("w-6 h-6 rounded-lg bg-surface/40 flex items-center justify-center shrink-0 border border-white/5 shadow-sm", config.iconColor)}>
-            <IconComponent size={14} />
-          </div>
+      <div className="flex gap-3 p-4 items-start relative z-10">
+        {/* Left Side: Icon */}
+        <div className={cn("w-7 h-7 rounded-lg bg-surface-elevated/80 flex items-center justify-center shrink-0 border border-border/50", config.iconColor)}>
+          <IconComponent size={15} />
         </div>
 
         {/* Center: Title and Message */}
         <div className="flex-grow min-w-0 pr-1 select-text">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <h4 className="text-[11px] font-black uppercase tracking-wider text-text leading-tight truncate">
+            <h4 className="text-xs font-bold text-text leading-tight truncate">
               {alert.title || (alert.level === 'error' ? 'Error' : 'System Notice')}
             </h4>
             <AnimatePresence mode="popLayout">
@@ -1424,14 +1415,14 @@ export const ToastItem = React.memo(React.forwardRef(({ alert, onDismiss }, ref)
                   initial={{ scale: 0.6, opacity: 0 }}
                   animate={{ scale: 1, opacity: 1 }}
                   exit={{ scale: 0.6, opacity: 0 }}
-                  className="bg-white/10 text-white border border-white/10 px-1.5 py-0.5 rounded-full text-[8px] font-black shrink-0 tracking-tight leading-none min-w-[16px] text-center"
+                  className="bg-surface-elevated text-text border border-border px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 leading-none min-w-[18px] text-center tabular-nums"
                 >
                   x{alert.count}
                 </motion.span>
               )}
             </AnimatePresence>
           </div>
-          <p className="text-[10px] font-semibold text-dim mt-1 leading-relaxed break-words max-h-24 overflow-y-auto no-scrollbar">
+          <p className="text-xs font-medium text-dim mt-1 leading-relaxed break-words max-h-24 overflow-y-auto no-scrollbar">
             {alert.message}
           </p>
         </div>
@@ -1444,17 +1435,17 @@ export const ToastItem = React.memo(React.forwardRef(({ alert, onDismiss }, ref)
             onDismiss(alert.id)
           }}
           className={cn(
-            "p-1.5 rounded-lg transition-all shrink-0 text-dim/60 hover:text-red hover:bg-white/5",
-            "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+            "p-1.5 rounded-lg transition-all shrink-0 text-dim hover:text-red hover:bg-surface-elevated",
+            "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           )}
           aria-label={`Dismiss notification: ${alert.title || ''}`}
         >
-          <X size={12} />
+          <X size={14} />
         </button>
       </div>
 
       {/* Bottom Progress Bar: Draining over time, pausing when hovered/focused */}
-      <div className="h-[2px] w-full bg-white/5 absolute bottom-0 left-0 right-0 z-20">
+      <div className="h-[2px] w-full bg-border/40 absolute bottom-0 left-0 right-0 z-20">
         <div
           className={cn("h-full transition-all duration-[40ms] ease-linear", config.accentClass)}
           style={{ width: `${progress}%` }}

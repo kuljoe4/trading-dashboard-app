@@ -1062,10 +1062,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             className={cn(
               'w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-6 rounded-xl text-xs font-bold tracking-wide transition-[background-color,transform,opacity] duration-200 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
               isExecuting
-                ? 'bg-accent/50 text-white cursor-wait'
+                ? 'bg-accent/50 text-on-accent cursor-wait'
                 : selectedSymbols.length === 0
-                  ? 'bg-accent/35 text-white/60 cursor-not-allowed'
-                  : 'bg-accent text-white hover:bg-accent-light active:scale-[0.98]'
+                  ? 'bg-accent/35 text-on-accent/70 cursor-not-allowed'
+                  : 'bg-accent text-on-accent hover:bg-accent-light active:scale-[0.98]'
             )}
           >
             {isExecuting ? (
@@ -1793,7 +1793,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                 }}
                                 className={cn(
                                   'p-1.5 rounded-lg border transition-[background-color,border-color,color] duration-200 cursor-pointer inline-flex items-center justify-center',
-                                  isSelected ? 'bg-accent text-white border-accent' : 'bg-background border-border/50 text-dim hover:text-accent hover:border-accent/40'
+                                  isSelected ? 'bg-accent text-on-accent border-accent' : 'bg-background border-border/50 text-dim hover:text-accent hover:border-accent/40'
                                 )}
                                 title="Inspect trade chart"
                                 aria-label={`Inspect candlestick chart for ${trade.symbol}`}

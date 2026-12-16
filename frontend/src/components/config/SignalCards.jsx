@@ -276,17 +276,21 @@ export const EntrySignalCard = React.memo(({
   onToggle,
   onAddLayer,
   onRemoveLayer,
-  onUpdateLayer
+  onUpdateLayer,
+  selectionMode = 'multi',
+  hasExclusiveConflict = false,
+  onKeepOnly = null
 }) => {
   const [key, label, desc] = signal;
   const [expanded, setExpanded] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
+  const isExclusive = selectionMode === 'exclusive';
 
   return (
-    <div className={cn("signal-stack-row flex flex-col gap-2 p-2.5 bg-transparent border-b rounded-none hover:border-border-hover transition-all", active ? "border-accent/30 bg-accent/[0.01]" : "border-border")}>
+    <div className={cn("signal-stack-row flex flex-col gap-2 p-2.5 bg-transparent border-b rounded-none hover:border-border-hover transition-all", active ? (hasExclusiveConflict ? "border-amber/40 bg-amber/[0.03]" : "border-accent/30 bg-accent/[0.01]") : "border-border")}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span className={cn("text-xs font-bold break-words leading-snug", active ? "text-accent" : "text-text")}>{label}</span>
+          <span className={cn("text-xs font-bold break-words leading-snug", active ? (hasExclusiveConflict ? "text-amber" : "text-accent") : "text-text")}>{label}</span>
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); setShowInfo(v => !v); }}
@@ -300,14 +304,52 @@ export const EntrySignalCard = React.memo(({
             <Info size={13} />
           </button>
         </div>
-        <Switch.Root
-          checked={active}
-          onCheckedChange={() => onToggle(key, active)}
-          className={cn("h-6 w-11 rounded-full transition-colors relative outline-none shrink-0 focus-visible:ring-2 focus-visible:ring-accent", active ? "bg-accent" : "bg-border")}
-          aria-label={`Toggle ${label} entry signal`}
-        >
-          <Switch.Thumb className={cn("block h-5 w-5 rounded-full bg-white transition-transform duration-100", active ? "translate-x-5" : "translate-x-0.5")} />
-        </Switch.Root>
+        <div className="flex items-center gap-2 shrink-0">
+          {isExclusive && active && hasExclusiveConflict && typeof onKeepOnly === 'function' && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onKeepOnly(); }}
+              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber/15 text-amber border border-amber/30 hover:bg-amber/25 transition-colors cursor-pointer whitespace-nowrap"
+              title={`Keep only ${label} in this group`}
+            >
+              Keep only
+            </button>
+          )}
+          {isExclusive ? (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={active}
+              onClick={() => onToggle(key, active)}
+              aria-label={`Select ${label} entry signal (single-select group)`}
+              title={active ? `Disable ${label}` : `Select ${label} (replaces other signal in this group)`}
+              className={cn(
+                "h-6 w-6 rounded-full border-2 flex items-center justify-center transition-colors outline-none shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent",
+                active
+                  ? (hasExclusiveConflict ? "border-amber bg-amber/15" : "border-accent bg-accent/15")
+                  : "border-border hover:border-dim bg-transparent"
+              )}
+            >
+              <span
+                className={cn(
+                  "h-2.5 w-2.5 rounded-full transition-transform duration-100",
+                  active
+                    ? (hasExclusiveConflict ? "bg-amber scale-100" : "bg-accent scale-100")
+                    : "bg-transparent scale-0"
+                )}
+              />
+            </button>
+          ) : (
+            <Switch.Root
+              checked={active}
+              onCheckedChange={() => onToggle(key, active)}
+              className={cn("h-6 w-11 rounded-full transition-colors relative outline-none shrink-0 focus-visible:ring-2 focus-visible:ring-accent", active ? "bg-accent" : "bg-border")}
+              aria-label={`Toggle ${label} entry signal`}
+            >
+              <Switch.Thumb className={cn("block h-5 w-5 rounded-full bg-white transition-transform duration-100", active ? "translate-x-5" : "translate-x-0.5")} />
+            </Switch.Root>
+          )}
+        </div>
       </div>
 
       {showInfo && (

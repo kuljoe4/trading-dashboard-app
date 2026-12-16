@@ -21,6 +21,11 @@ import { shallow } from 'zustand/shallow'
 const EMPTY_ARRAY = Object.freeze([]);
 const EMPTY_OBJECT = Object.freeze({});
 import { isSignalLayer } from '../utils/signalIdentity.js'
+import {
+  toggleEntrySignalWithExclusivity,
+  trimExclusiveGroupToSingle,
+  groupSignalsForDisplay,
+} from '../utils/entrySignalGroups.js'
 import { analyzeConfigPatch, isLikelyPartialConfigPatch } from '../utils/configPatch.js'
 import { resolveStrategyConfig } from '../utils/strategyConfig.js'
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
@@ -199,7 +204,9 @@ const SignalListWithCollapse = React.memo(({
   signals,
   activeSet,
   commonSet,
-  renderCard
+  renderCard,
+  grouped = false,
+  onTrimExclusiveGroup = null
 }) => {
   const [showAll, setShowAll] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -341,9 +348,82 @@ const SignalListWithCollapse = React.memo(({
         )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {visibleSignals.map(signal => renderCard(signal))}
-      </div>
+      {grouped ? (
+        <div className="flex flex-col gap-3">
+          {groupSignalsForDisplay(visibleSignals, activeSet).map((group) => {
+            const activeCount = group.activeItems.length;
+            const hasConflict = group.exclusive && activeCount > 1;
+            const activeLabel = activeCount === 1 ? group.activeItems[0][1] : null;
+            return (
+              <div
+                key={group.id}
+                data-signal-group={group.id}
+                data-exclusive={group.exclusive ? 'true' : 'false'}
+                className={cn(
+                  "rounded-xl border p-2.5 sm:p-3 flex flex-col gap-2 transition-colors",
+                  hasConflict
+                    ? "border-amber/40 bg-amber/[0.03]"
+                    : group.exclusive
+                      ? "border-border/60 bg-surface/25"
+                      : "border-border/40 bg-surface/15"
+                )}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-border/40">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] font-bold text-text tracking-tight truncate">
+                      {group.label}
+                    </span>
+                    <span className={cn(
+                      "text-[10px] font-semibold uppercase tracking-wider shrink-0",
+                      hasConflict ? "text-amber" : group.exclusive ? "text-accent/90" : "text-dim"
+                    )}>
+                      {group.exclusive ? 'Pick 1' : 'Multi'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {hasConflict ? (
+                      <>
+                        <span className="text-[10px] font-semibold text-amber">
+                          {activeCount} active
+                        </span>
+                        {typeof onTrimExclusiveGroup === 'function' && (
+                          <button
+                            type="button"
+                            onClick={() => onTrimExclusiveGroup(group.id, group.activeItems[0][0])}
+                            className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber/15 text-amber border border-amber/30 hover:bg-amber/25 transition-colors cursor-pointer"
+                            title={`Keep ${group.activeItems[0][1]} and disable the other ${activeCount - 1} in ${group.label}`}
+                          >
+                            Keep 1
+                          </button>
+                        )}
+                      </>
+                    ) : group.exclusive ? (
+                      <span className={cn("text-[10px] font-semibold truncate max-w-[160px]", activeLabel ? "text-accent" : "text-dim/70")}>
+                        {activeLabel || 'Off'}
+                      </span>
+                    ) : activeCount > 0 ? (
+                      <span className="text-[10px] font-semibold text-accent">
+                        {activeCount} active
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1">
+                  {group.items.map(signal => renderCard(signal, {
+                    exclusive: group.exclusive,
+                    hasConflict,
+                    groupId: group.id,
+                  }))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {visibleSignals.map(signal => renderCard(signal))}
+        </div>
+      )}
 
       {visibleSignals.length === 0 && (
         <div className="p-6 text-center text-xs text-dim bg-surface/30 rounded-xl border border-dashed border-border/40 font-medium">
@@ -5345,33 +5425,15 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     suppressDraftSaveRef.current = false;
     setIsDirty(true);
     setHasPendingSessionChanges(true);
-    setCfg(prev => {
-      const next = { ...prev };
-      const currentEntrySignals = Array.isArray(prev.enabled_signals) ? prev.enabled_signals : [];
+    setCfg(prev => toggleEntrySignalWithExclusivity(prev, baseKey, active, { getSignalParamsSchema }));
+  }, []);
 
-      if (active) {
-        next.enabled_signals = currentEntrySignals.filter(sig => sig !== baseKey && !isSignalLayer(sig, baseKey));
-
-        const nextTimeframes = { ...(prev.signal_timeframes || {}) };
-        delete nextTimeframes[baseKey];
-        Object.keys(nextTimeframes).forEach(k => {
-          if (isSignalLayer(k, baseKey)) delete nextTimeframes[k];
-        });
-
-        next.signal_timeframes = nextTimeframes;
-      } else {
-        next.enabled_signals = [...currentEntrySignals, baseKey];
-        next.signal_timeframes = { ...(prev.signal_timeframes || {}), [baseKey]: 'default' };
-
-        const schema = getSignalParamsSchema(baseKey, baseKey, true, (prev.exit_signals || []).includes(baseKey));
-        schema.forEach(field => {
-          if (next[field.key] === undefined) {
-            next[field.key] = field.defaultValue;
-          }
-        });
-      }
-      return next;
-    });
+  const handleTrimExclusiveGroup = React.useCallback((groupId, keepBaseKey = null) => {
+    hasUserLocalOverrideRef.current = true;
+    suppressDraftSaveRef.current = false;
+    setIsDirty(true);
+    setHasPendingSessionChanges(true);
+    setCfg(prev => trimExclusiveGroupToSingle(prev, groupId, keepBaseKey));
   }, []);
 
   const handleAddEntryLayer = React.useCallback((baseKey) => {
@@ -8506,7 +8568,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 signals={SIGNALS}
                 activeSet={new Set(cfg.enabled_signals || [])}
                 commonSet={new Set(['momentum_pct', 'momentum_pullback', 'ema_dual_cross', 'supertrend', 'engulfing', 'htf_breakout', 'efficiency_ratio', 'noise_band', 'adx', 'choppiness', 'ema_slope', 'atr_percentile', 'relative_volume', 'vwap_filter'])}
-                renderCard={(signal) => (
+                grouped
+                onTrimExclusiveGroup={handleTrimExclusiveGroup}
+                renderCard={(signal, groupMeta) => (
                   <EntrySignalCard
                     key={signal[0]}
                     signal={signal}
@@ -8521,6 +8585,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     onAddLayer={handleAddEntryLayer}
                     onRemoveLayer={handleRemoveEntryLayer}
                     onUpdateLayer={handleUpdateEntryLayer}
+                    selectionMode={groupMeta?.exclusive ? 'exclusive' : 'multi'}
+                    hasExclusiveConflict={Boolean(groupMeta?.hasConflict)}
+                    onKeepOnly={groupMeta?.hasConflict ? () => handleTrimExclusiveGroup(groupMeta.groupId, signal[0]) : null}
                   />
                 )}
               />

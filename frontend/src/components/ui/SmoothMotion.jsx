@@ -36,6 +36,7 @@ export const SmoothCollapse = ({
     <AnimatePresence initial={false}>
       {isOpen && (
         <motion.div
+          key={id || 'smooth-collapse-content'}
           id={id}
           initial={{ height: 0, opacity: 0 }}
           animate={{

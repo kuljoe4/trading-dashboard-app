@@ -8,6 +8,7 @@ import { sessionAPI, presetsAPI } from '../api/client'
 import { useTradingStore, normalizeTrade } from '../store/trading'
 import { useSelectedEngine } from '../hooks/useSelectedEngine'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
+import { readPersistedJson, writePersistedJson } from '../utils/filterPersistence.js'
 import {
   resolveAdaptiveHistoryTradeLimit,
   resolveAdaptiveSessionLimit,
@@ -1690,9 +1691,9 @@ const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspec
             </div>
             <div className="flex flex-col gap-0.5 min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <a href={`#/history?session=${session.id}`} onClick={(e) => e.stopPropagation()} className="text-[13.5px] sm:text-[15px] font-bold tracking-tight text-text hover:text-accent transition-colors truncate">
+                <span className="text-[13.5px] sm:text-[15px] font-bold tracking-tight text-text group-hover:text-accent transition-colors truncate">
                   {label}
-                </a>
+                </span>
                 {isCurrent && (
                   <span className="text-[9.5px] font-bold uppercase tracking-wider text-green shrink-0">
                     Active
@@ -2354,6 +2355,12 @@ export const HistoryView = () => {
       try {
         localStorage.setItem('history_trade_mode', selectedEngine)
       } catch (_) {}
+      const persistedIds = readPersistedJson(
+        engineStorageKey('history_expanded_session_ids', selectedEngine),
+        [],
+        (raw) => (Array.isArray(raw) ? raw.filter((id) => typeof id === 'string') : [])
+      )
+      setExpandedSessionIds(new Set(persistedIds))
     }
   }, [selectedEngine])
   const [promotionPresets, setPromotionPresets] = useState([])
@@ -2762,8 +2769,42 @@ export const HistoryView = () => {
     localStorage.setItem('history_sort_by', val);
   };
 
-  // Controlled expansion state for sessions
-  const [expandedSessionIds, setExpandedSessionIds] = useState(new Set())
+  // Controlled expansion state for sessions (persisted per engine, all collapsed by default)
+  const [expandedSessionIds, setExpandedSessionIds] = useState(() => {
+    const saved = readPersistedJson(
+      engineStorageKey('history_expanded_session_ids'),
+      [],
+      (raw) => (Array.isArray(raw) ? raw.filter((id) => typeof id === 'string') : [])
+    );
+    return new Set(saved);
+  });
+
+  const persistExpandedSessionIds = React.useCallback((nextSet) => {
+    writePersistedJson(
+      engineStorageKey('history_expanded_session_ids'),
+      Array.from(nextSet).slice(-100)
+    );
+  }, []);
+
+  // Past Sessions group collapsed-by-default toggle with localStorage persistence
+  const [pastSessionsExpanded, setPastSessionsExpanded] = usePersistedFilter('history_past_sessions_expanded', false);
+  const [pastSessionsSearchOverride, setPastSessionsSearchOverride] = useState(null);
+  useEffect(() => {
+    setPastSessionsSearchOverride(null);
+  }, [search]);
+
+  const handleTogglePastSessions = React.useCallback((e) => {
+    if (shouldIgnoreTapClick(e)) {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      return;
+    }
+    if (search.trim().length > 0) {
+      setPastSessionsSearchOverride((prev) => !(prev !== null ? prev : true));
+    } else {
+      setPastSessionsExpanded((prev) => !prev);
+    }
+  }, [search, setPastSessionsExpanded]);
 
   // Analytics panel collapsed-by-default toggle + secondary deep-dive sub-drawers (all collapsed by default)
   const [analyticsExpanded, setAnalyticsExpanded] = useState(() => {
@@ -2825,9 +2866,10 @@ export const HistoryView = () => {
       } else {
         next.add(id);
       }
+      persistExpandedSessionIds(next);
       return next;
     });
-  }, []);
+  }, [persistExpandedSessionIds]);
 
   const searchInputRef = React.useRef(null)
 
@@ -3083,13 +3125,6 @@ export const HistoryView = () => {
     fetchTradeHistory('all', nextTradeStepInfo.nextLimit);
   }, [timeRange, nextTradeStepInfo, fetchTradeHistory]);
 
-  const handleExpandAll = () => {
-    setExpandedSessionIds(new Set(sessionsToRender.map(s => s.id)));
-  };
-
-  const handleCollapseAll = () => {
-    setExpandedSessionIds(new Set());
-  };
 
   const orphans = useMemo(() => {
     // BOLT OPTIMIZATION: Loop-fused single-pass set population and filtering (no intermediate array allocations)
@@ -3119,7 +3154,29 @@ export const HistoryView = () => {
   }, [sessionList, sessionListCounts, tradeHistory])
 
   const [deletingOrphans, setDeletingOrphans] = useState(false)
-  const [orphansExpanded, setOrphansExpanded] = useState(false)
+  const [orphansExpanded, setOrphansExpanded] = usePersistedFilter('history_orphans_expanded', false)
+
+  const handleExpandAll = React.useCallback(() => {
+    const next = new Set(sessionsToRender.map(s => s.id));
+    setExpandedSessionIds(next);
+    persistExpandedSessionIds(next);
+    setPastSessionsExpanded(true);
+    setPastSessionsSearchOverride(null);
+    if (orphans.length > 0) {
+      setOrphansExpanded(true);
+    }
+  }, [sessionsToRender, persistExpandedSessionIds, setPastSessionsExpanded, orphans.length, setOrphansExpanded]);
+
+  const handleCollapseAll = React.useCallback(() => {
+    const empty = new Set();
+    setExpandedSessionIds(empty);
+    persistExpandedSessionIds(empty);
+    setPastSessionsExpanded(false);
+    if (search.trim().length > 0) {
+      setPastSessionsSearchOverride(false);
+    }
+    setOrphansExpanded(false);
+  }, [persistExpandedSessionIds, setPastSessionsExpanded, search, setOrphansExpanded]);
 
   const handleDeleteOrphans = async () => {
     setDeletingOrphans(true)
@@ -3333,22 +3390,29 @@ export const HistoryView = () => {
     })
   }, [fetchLifetimeAnalytics, lifetimeMode])
 
-  // Handle URL hash query param auto-expansion
+  const lastAutoExpandedUrlSessionRef = React.useRef(null);
+
+  // Handle URL hash query param auto-expansion (once per URL session ID so it never overrides Collapse All)
   useEffect(() => {
     if (loading) return
     const params = new URLSearchParams((window.location.hash.split('?')[1] || '').split('#')[0])
     const sessionId = params.get('session')
-    if (sessionId) {
+    if (sessionId && lastAutoExpandedUrlSessionRef.current !== sessionId) {
+      lastAutoExpandedUrlSessionRef.current = sessionId
+      if (!currentSession || currentSession.id !== sessionId) {
+        setPastSessionsExpanded(true)
+      }
       setExpandedSessionIds(prev => {
         const next = new Set(prev)
         next.add(sessionId)
+        persistExpandedSessionIds(next)
         return next
       })
       setTimeout(() => {
         document.getElementById(`session-${sessionId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       }, 300)
     }
-  }, [loading, sessionsToRender.length])
+  }, [loading, sessionsToRender.length, currentSession, setPastSessionsExpanded, persistExpandedSessionIds])
 
   return (
     <div className={cn(
@@ -3779,19 +3843,45 @@ export const HistoryView = () => {
           </div>
         )}
 
-        {/* 2. PAST SESSIONS / SESSION-CENTRIC RECORDS */}
+        {/* 2. PAST SESSIONS / SESSION-CENTRIC RECORDS (Collapsed by Default, Persisted) */}
+        {(() => {
+          const isSearchingSessions = search.trim().length > 0;
+          const isPastSessionsOpen = isSearchingSessions
+            ? (pastSessionsSearchOverride !== null ? pastSessionsSearchOverride : true)
+            : pastSessionsExpanded;
+          return (
         <div className="mb-4">
           <div className="flex flex-col gap-2 mb-3 pb-2 border-b border-border/15">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2 flex-wrap">
-                <SectionLabel className="mb-0">{currentSession ? 'Past Sessions' : 'Session-Centric Records'}</SectionLabel>
-                <span className="text-[11px] text-dim font-mono tabular-nums">
-                  {sessionsToRender.length} of {filteredSessionsCount} sessions
-                  {hiddenEmptyCount > 0 ? ` · ${hiddenEmptyCount} empty hidden` : ''}
-                  {' · '}
-                  {modeTrades.length} trades
+              <button
+                type="button"
+                onClick={handleTogglePastSessions}
+                aria-expanded={isPastSessionsOpen}
+                aria-controls="history-past-sessions-panel"
+                data-testid="history-past-sessions-toggle"
+                className="flex items-center justify-between sm:justify-start gap-2 flex-wrap text-left py-1 px-1.5 -mx-1.5 rounded-lg hover:bg-surface/45 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <div className="flex items-center gap-2 flex-wrap min-w-0">
+                  <ChevronDown
+                    size={14}
+                    aria-hidden="true"
+                    className={cn(
+                      "shrink-0 text-dim transition-transform duration-200 group-hover:text-text",
+                      isPastSessionsOpen ? "rotate-0" : "-rotate-90"
+                    )}
+                  />
+                  <SectionLabel className="mb-0">{currentSession ? 'Past Sessions' : 'Session-Centric Records'}</SectionLabel>
+                  <span className="text-[11px] text-dim font-mono tabular-nums">
+                    {sessionsToRender.length} of {filteredSessionsCount} sessions
+                    {hiddenEmptyCount > 0 ? ` · ${hiddenEmptyCount} empty hidden` : ''}
+                    {' · '}
+                    {modeTrades.length} trades
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono text-dim/75 group-hover:text-text transition-colors shrink-0">
+                  {isPastSessionsOpen ? 'Hide' : 'Show'}
                 </span>
-              </div>
+              </button>
               {allSessionsWithTrades.length > 0 && (
                 <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 w-full sm:w-auto">
                   {(hiddenEmptyCount > 0 || !hideEmptySessions) && (
@@ -3849,6 +3939,7 @@ export const HistoryView = () => {
             </div>
           </div>
 
+          <SmoothCollapse isOpen={isPastSessionsOpen} id="history-past-sessions-panel" duration={0.22}>
           {isEngineSwitching ? (
             <HistorySessionsSkeleton count={3} />
           ) : allSessionsWithTrades.length === 0 && orphans.length === 0 ? (
@@ -3864,13 +3955,11 @@ export const HistoryView = () => {
             )
           ) : (
             <div className="flex flex-col gap-2">
-              <AnimatePresence initial={false}>
                 {pastSessionsToRender.length === 0 && !currentSession && hiddenEmptyCount > 0 ? (
                   <motion.div
                     key="history-empty-sessions-hidden"
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.98 }}
                     transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
                     className="flex flex-col items-center justify-center py-10 px-4 text-center bg-surface/15 border border-border/40 border-dashed rounded-2xl gap-2.5"
                   >
@@ -3906,7 +3995,6 @@ export const HistoryView = () => {
                     key="history-no-results"
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.98 }}
                     transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
                     className="flex flex-col items-center justify-center py-12 text-center bg-surface/10 border border-border/40 border-dashed rounded-2xl"
                   >
@@ -3984,6 +4072,7 @@ export const HistoryView = () => {
 
                 {orphans.length > 0 && (
                   <motion.div
+                    key="history-orphans-card"
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
@@ -3997,9 +4086,9 @@ export const HistoryView = () => {
                         aria-controls="orphans-list"
                         onClick={(e) => {
                           if (shouldIgnoreTapClick(e)) { e.preventDefault(); e.stopPropagation(); return; }
-                          setOrphansExpanded(!orphansExpanded);
+                          setOrphansExpanded((prev) => !prev);
                         }}
-                        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setOrphansExpanded(!orphansExpanded))}
+                        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setOrphansExpanded((prev) => !prev))}
                         className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-surface/50 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset group"
                       >
                         <div className="flex items-center gap-3">
@@ -4040,10 +4129,12 @@ export const HistoryView = () => {
                     </SmoothCollapse>
                   </motion.div>
                 )}
-              </AnimatePresence>
             </div>
           )}
+          </SmoothCollapse>
         </div>
+          );
+        })()}
 
         {/* 3. LIFETIME ANALYTICS & INSIGHTS (Collapsed by Default, Heavy Panels in Secondary Sub-Drawers) */}
         <div className="mb-3.5">

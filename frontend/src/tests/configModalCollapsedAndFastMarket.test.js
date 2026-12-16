@@ -22,12 +22,16 @@ test('Config Modal Default Collapsed State & Fast Market Indications Verificatio
     'ConfigModal must default openSectionId to null so fresh section panels are collapsed by default'
   );
   assert.ok(
-    configModalCode.includes("const [recentExpanded, setRecentExpanded] = useState(false);"),
-    'ConfigModal must initialize recentExpanded to false by default'
+    configModalCode.includes("const [activeGroupExpanded, setActiveGroupExpanded] = usePersistedFilter('presets_group_active_expanded', true);"),
+    'ConfigModal must persist activeGroupExpanded with default true'
   );
   assert.ok(
-    configModalCode.includes("const [libraryExpanded, setLibraryExpanded] = useState(false);"),
-    'ConfigModal must initialize libraryExpanded to false by default'
+    configModalCode.includes("const [recentExpanded, setRecentExpanded] = usePersistedFilter('presets_group_recent_expanded', false);"),
+    'ConfigModal must initialize and persist recentExpanded to false by default'
+  );
+  assert.ok(
+    configModalCode.includes("const [libraryExpanded, setLibraryExpanded] = usePersistedFilter('presets_group_other_expanded', false);"),
+    'ConfigModal must initialize and persist libraryExpanded to false by default'
   );
   assert.ok(
     configModalCode.includes("data-testid={`preset-group-toggle-${group.id}`}") &&
@@ -55,3 +59,50 @@ test('Config Modal Default Collapsed State & Fast Market Indications Verificatio
     'ScannerOverlay fast market alert bar must include Focus Movers filter toggle'
   );
 });
+
+test('HistoryView Past Sessions Default Collapsed, Collapse All, Clickable Header, and Persistence', () => {
+  const historyViewPath = path.resolve(__dirname, '../views/HistoryView.jsx');
+  const smoothMotionPath = path.resolve(__dirname, '../components/ui/SmoothMotion.jsx');
+
+  const historyCode = fs.readFileSync(historyViewPath, 'utf8');
+  const smoothMotionCode = fs.readFileSync(smoothMotionPath, 'utf8');
+
+  assert.ok(
+    smoothMotionCode.includes("key={id || 'smooth-collapse-content'}"),
+    'SmoothCollapse must provide an explicit key on motion.div inside AnimatePresence'
+  );
+
+  assert.ok(
+    historyCode.includes("const [pastSessionsExpanded, setPastSessionsExpanded] = usePersistedFilter('history_past_sessions_expanded', false);"),
+    'HistoryView must default Past Sessions to collapsed (false) and persist it in localStorage'
+  );
+  assert.ok(
+    historyCode.includes("engineStorageKey('history_expanded_session_ids'") &&
+    historyCode.includes('readPersistedJson(') &&
+    historyCode.includes('writePersistedJson('),
+    'HistoryView must persist expandedSessionIds per engine in localStorage'
+  );
+  assert.ok(
+    historyCode.includes("const [orphansExpanded, setOrphansExpanded] = usePersistedFilter('history_orphans_expanded', false)"),
+    'HistoryView must default orphansExpanded to false and persist it in localStorage'
+  );
+  assert.ok(
+    historyCode.includes('data-testid="history-past-sessions-toggle"') &&
+    historyCode.includes('onClick={handleTogglePastSessions}') &&
+    historyCode.includes('aria-expanded={isPastSessionsOpen}') &&
+    historyCode.includes('<SmoothCollapse isOpen={isPastSessionsOpen} id="history-past-sessions-panel"'),
+    'HistoryView Past Sessions header must be clickable and toggle SmoothCollapse'
+  );
+  assert.ok(
+    historyCode.includes('const handleCollapseAll = React.useCallback(() => {') &&
+    historyCode.includes('persistExpandedSessionIds(empty);') &&
+    historyCode.includes('setPastSessionsExpanded(false);') &&
+    historyCode.includes('setOrphansExpanded(false);'),
+    'HistoryView handleCollapseAll must collapse and persist sessions, Past Sessions, and orphans'
+  );
+  assert.ok(
+    !historyCode.includes('href={`#/history?session=${session.id}`}'),
+    'SessionGroup title must not swallow header clicks with a stopPropagation anchor link'
+  );
+});
+

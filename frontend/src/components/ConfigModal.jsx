@@ -4636,9 +4636,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   const [compareModalState, setCompareModalState] = useState({ open: false, leftId: '__active__', rightId: '', activeSnapshot: null });
   const [presetSearch, setPresetSearch] = useState('');
   const [presetSearchOpen, setPresetSearchOpen] = useState(false);
-  const [activeGroupExpanded, setActiveGroupExpanded] = useState(true);
-  const [libraryExpanded, setLibraryExpanded] = useState(false);
-  const [recentExpanded, setRecentExpanded] = useState(false);
+  const [activeGroupExpanded, setActiveGroupExpanded] = usePersistedFilter('presets_group_active_expanded', true);
+  const [libraryExpanded, setLibraryExpanded] = usePersistedFilter('presets_group_other_expanded', false);
+  const [recentExpanded, setRecentExpanded] = usePersistedFilter('presets_group_recent_expanded', false);
   const [searchGroupOverrides, setSearchGroupOverrides] = useState({});
   useEffect(() => {
     setSearchGroupOverrides({});

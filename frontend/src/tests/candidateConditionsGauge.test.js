@@ -1980,6 +1980,28 @@ test('CandidateConditionsGauge helper suite', async (t) => {
     assert.strictEqual(divModel.barsAgo, 2);
     assert.strictEqual(divModel.sideMatched, true);
 
+    const backendDivModel = buildMacdDivConvModel({
+      sigKey: 'macd_divergence',
+      signalDetail: {
+        fired: false,
+        value: 60,
+        threshold: 65,
+        macd_pattern: {
+          pattern: 'bullish_hidden',
+          category: 'hidden',
+          direction: 'LONG',
+          score: 60,
+          barsAgo: 5,
+        },
+      },
+      isLong: true,
+    });
+    assert.ok(backendDivModel);
+    assert.strictEqual(backendDivModel.type, 'hidden');
+    assert.strictEqual(backendDivModel.typeLabel, 'Hidden Div');
+    assert.strictEqual(backendDivModel.barsAgo, 5);
+    assert.strictEqual(backendDivModel.hasPattern, true);
+
     // Supertrend waitClose vs staleCross
     const stWait = buildSupertrendModel({
       sigKey: 'supertrend',

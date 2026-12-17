@@ -1580,7 +1580,11 @@ export function buildMacdDivConvModel({
   const score = Number.isFinite(Number(raw?.score ?? signalDetail.value)) ? Number(raw?.score ?? signalDetail.value) : 0;
   const expectedDir = isExit ? (isLong ? 'SHORT' : 'LONG') : (isLong ? 'LONG' : 'SHORT');
   const detectedDir = raw?.direction ? String(raw.direction).toUpperCase() : null;
-  const typeRaw = raw?.type ? String(raw.type).toLowerCase() : null;
+  const rawTypeSource =
+    raw?.type ??
+    raw?.category ??
+    (raw?.pattern ? String(raw.pattern).replace(/^(bullish|bearish)_/i, '') : null);
+  const typeRaw = rawTypeSource ? String(rawTypeSource).toLowerCase() : null;
   const typeLabel = typeRaw === 'regular'
     ? 'Regular Div'
     : typeRaw === 'hidden'

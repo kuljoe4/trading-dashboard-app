@@ -2027,6 +2027,17 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
   const closedGap = formatGap(closeConfirm.closedDeltaPct);
   const liveGap = formatGap(closeConfirm.liveDeltaPct);
   const compOp = closeConfirm.wantUpper ? '>' : '<';
+  const resolveRelOp = (val, target) => {
+    if (val === null || val === undefined || target === null || target === undefined) return compOp;
+    const v = Number(val);
+    const t = Number(target);
+    if (!Number.isFinite(v) || !Number.isFinite(t)) return compOp;
+    if (v > t) return '>';
+    if (v < t) return '<';
+    return '=';
+  };
+  const closedOp = resolveRelOp(closeConfirm.closedVal, closeConfirm.closedTarget);
+  const liveOp = resolveRelOp(closeConfirm.liveVal, closeConfirm.liveTarget);
   void changeInfo;
 
   const isUnpopulated = isWarming || (closeConfirm.closedValText === '---' && closeConfirm.liveValText === '---');
@@ -2069,7 +2080,7 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
             <span className="text-dim shrink-0">Closed:</span>
             <div className="flex items-center gap-1.5 min-w-0 truncate">
               <span className={cn('truncate', closeConfirm.closedAligned ? 'text-green font-semibold' : 'text-dim')}>
-                {closeConfirm.closedSubjectLabel} {closeConfirm.closedValText} {compOp} {closeConfirm.closedTargetLabel} {closeConfirm.closedTargetText}
+                {closeConfirm.closedSubjectLabel} {closeConfirm.closedValText} {closedOp} {closeConfirm.closedTargetLabel} {closeConfirm.closedTargetText}
               </span>
               <span className={cn('font-bold shrink-0', closeConfirm.closedAligned ? 'text-green' : 'text-dim')}>
                 {closeConfirm.closedAligned ? '✓' : '✕'}{closedGap ? ` ${closedGap}` : ''}
@@ -2081,7 +2092,7 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
             <span className="text-dim shrink-0">Live:</span>
             <div className="flex items-center gap-1.5 min-w-0 truncate">
               <span className={cn('truncate', isWaitClose ? 'text-accent font-semibold' : closeConfirm.liveAligned ? 'text-green' : closeConfirm.pullingBack ? 'text-amber' : 'text-dim')}>
-                {closeConfirm.liveValText} {compOp} {closeConfirm.liveTargetText}
+                {closeConfirm.liveValText} {liveOp} {closeConfirm.liveTargetText}
               </span>
               <span className={cn('font-bold shrink-0 whitespace-nowrap', isWaitClose ? 'text-accent' : closeConfirm.liveAligned ? 'text-green' : closeConfirm.pullingBack ? 'text-amber' : 'text-dim')}>
                 {isWaitClose

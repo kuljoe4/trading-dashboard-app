@@ -336,6 +336,73 @@ export const GUIDE_BOOK_CHAPTERS = [
       },
     ],
   },
+  {
+    id: 'lln-low-risk',
+    number: '08',
+    title: 'Law of Large Numbers, Low Risk & Expectancy Math',
+    summary: 'Mathematical proof of how high trade count (LLN) and very low fractional risk protect thin edges from volatility drag, collapse drawdown risk exponentially, and scale across concurrent slots — plus the exact fee-drag limit.',
+    sections: [
+      {
+        heading: '8.1 Strong Law of Large Numbers (LLN) & Required Sample Size',
+        paragraphs: [
+          'Let each closed trade produce a net R-multiple R_i = Net PnL_i / Initial Risk_i with true mean expectancy μ_R = p·W − (1 − p)·L − c_R and standard deviation σ_R. By the Strong Law of Large Numbers, the sample mean R̄_N = (1/N)·Σ R_i converges almost surely to μ_R as N → ∞, with standard error σ_R / √N and t-statistic Z_N = √N · (μ_R / σ_R).',
+          'Critical No-Free-Edge rule: neither high trade count nor tiny position size can turn μ_R ≤ 0 into a positive strategy. Small risk slows losses per trade, but if μ_R ≤ 0 after fees, LLN guarantees convergence toward zero or negative expectancy. Once μ_R > 0, however, large N and low risk unlock statistical certainty and geometric compounding.',
+        ],
+        table: {
+          columns: ['Quantity', 'Formula', 'What It Proves'],
+          rows: [
+            ['Net Expectancy (μ_R)', 'p·W − (1 − p)·L − c_R', 'Must exceed 0 after fees/slippage (c_R); LLN cannot rescue μ_R ≤ 0.'],
+            ['Signal-to-Noise (Z_N)', '√N · (μ_R / σ_R)', 'Confidence grows with √N — doubling edge is worth 4× more trades.'],
+            ['95% Confidence Sample (N_95)', '(1.96 · σ_R / μ_R)²', 'Thin PF 1.04 (μ_R ≈ +0.019R) needs ~7,000 trades; PF 1.35 (μ_R ≈ +0.15R) needs ~150–300 trades.'],
+          ],
+        },
+      },
+      {
+        heading: '8.2 Geometric Compounding, Volatility Drag & Why Low Risk Matters',
+        paragraphs: [
+          'Because live capital compounds multiplicatively — W_N = W_0 · ∏ (1 + f·R_i) at fractional risk f per trade — LLN governs the average log-growth rate g(f) = E[ln(1 + f·R_i)] ≈ f·μ_R − ½·f²·σ_R².',
+          'Notice the scaling asymmetry: expected return grows linearly in f, while volatility drag grows quadratically in f². Drag consumes 0% of your edge only as f → 0, reaches 50% at full Kelly f* ≈ μ_R / σ_R², and consumes 100% of your edge at 2·f* = 2·μ_R / σ_R² (above which g(f) turns negative and LLN drives equity toward zero even when Profit Factor > 1).',
+        ],
+        example: {
+          title: 'Worked Proof: Small Positive Edge (μ_R = +0.04R, σ_R = 1.0R, PF = 1.083, Kelly f* = 4.0%)',
+          meta: 'Compounding growth g(f) ≈ f·μ_R − ½·f²·σ_R² and 10% drawdown probability P(DD ≥ 10%) ≈ exp(−2·f*·0.10 / f)',
+          columns: ['Risk / Trade (f)', 'Kelly Multiple (f / f*)', 'Geometric Growth g(f) / trade', 'P(Max DD ≥ 10%)'],
+          rows: [
+            ['0.25%', '0.06× Kelly', '+0.0097% (97% edge efficiency)', '4.1%'],
+            ['0.50%', '0.125× Kelly', '+0.0188% (94% edge efficiency)', '20.1%'],
+            ['1.00%', '0.25× Kelly', '+0.0350% (88% edge efficiency)', '44.9%'],
+            ['2.00%', '0.50× Kelly', '+0.0600% (75% edge efficiency)', '67.0%'],
+            ['5.00% (Over-Kelly)', '1.25× Kelly', 'Unstable high-drag zone (>8% → negative)', '85.2%'],
+          ],
+          note: 'Because f sits in the denominator of the negative exponent exp(−2·f*·D / f), halving risk per trade squares your drawdown protection (e.g., dropping risk from 0.50% to 0.25% cuts 10%-drawdown odds from 20.1% to 4.1%).',
+        },
+      },
+      {
+        heading: '8.3 Multi-Slot Concurrency: Scaling LLN Across Uncorrelated Pairs',
+        paragraphs: [
+          'Running low per-trade risk (e.g., f = 0.25%–0.50%) inside a capped portfolio risk budget (e.g., max_total_risk_pct = 2.5% across 5 open slots) converts cross-pair scanning into an algebraic Sharpe multiplier.',
+          'For M simultaneous trades with average pairwise correlation ρ ∈ [0, 1), portfolio drift scales by M while portfolio standard deviation scales by √(M · (1 + (M − 1)·ρ)), lifting portfolio Sharpe by √(M / (1 + (M − 1)·ρ)). With M = 5 and ρ = 0.25, Sharpe rises 1.58× and cuts required LLN convergence time by 2.5×.',
+        ],
+      },
+      {
+        heading: '8.4 Fee & Slippage Drag in R-Units (Stop Distance Scaling)',
+        paragraphs: [
+          'Before LLN can compound a thin edge, net expectancy μ_R must stay strictly above exchange friction. On Binance Futures (default 0.04% taker fee per side = 0.08% round-trip), fee cost measured in R-units scales inversely with structural stop-loss width s_SL:',
+          'c_R = (Round-Trip Fee % + Slippage %) / s_SL. A 0.37% stop-loss turns a 0.08% round-trip fee into −0.216R per trade (plus slippage), whereas a 2.70% stop-loss incurs only −0.030R — over 7× smaller fee drag per unit of risk.',
+        ],
+      },
+      {
+        heading: '8.5 Operational Checklist for Applying LLN + Very Low Risk',
+        steps: [
+          'Verify gross expectancy is comfortably positive after realistic fees (target Paper Profit Factor ≥ 1.25–1.50 before scaling Live).',
+          'Size trades in the 0.25%–0.50% risk band (or enable Fractional Kelly at 0.25×) so volatility drag ½·f²·σ_R² stays negligible relative to f·μ_R.',
+          'Respect SL floors (sl_min_pct) on tight timeframes so taker fees and spread do not consume >10–15% of 1R per trade.',
+          'Spread the low risk budget across multiple low-correlation setups (max_slots + Anti-Whipsaw) to harvest independent samples faster.',
+          'Track realized R̄_N and Z_N across 200–300+ trades in History → Analytics rather than reacting to 10-trade variance clusters.',
+        ],
+      },
+    ],
+  },
 ];
 
 function escapeHtml(str) {

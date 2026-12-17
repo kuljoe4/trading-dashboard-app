@@ -60,10 +60,44 @@ export const GUIDE_BOOK_CHAPTERS = [
     id: 'widgets',
     number: '02',
     title: 'Reading Conditional Widgets & Signal Gates',
-    summary: 'Visual guide to every live condition strip — including Engulfing Max Expansion Cap, MACD sub-gates, Knife Catch dual gates, Supertrend close confirmation, and In-Position runways.',
+    summary: 'Visual guide to reading the Cockpit header, 6-stage pipeline, header vs. dial percentages, Engulfing Max Expansion Cap, Close Confirm pullbacks, MACD troughs, Div/Conv scores, ±0% magnitude gates, and Multi-Gate signals.',
     sections: [
       {
-        heading: '2.1 Engulfing Pattern & Max Expansion Cap',
+        heading: '2.1 Reading the Cockpit Header, 6-Stage Strip & Live Scanner',
+        paragraphs: [
+          'The Strategy Cockpit gives a top-to-bottom diagnostic view of what your strategy is waiting on before placing an order. Header metrics track isolated session Active P&L, Risk & Slots (open positions / max slots, live portfolio risk % vs cap, and $/trade), Win Rate, and Profit Factor against your configured goals.',
+          'Directly beneath the summary bar, tabs switch between Rules, Log, Perf, Live (all tracked pairs with live readiness %), Snaps (saved condition snapshots), and TF Sync (showing loaded timeframes such as 10/10 TF).',
+        ],
+        table: {
+          columns: ['Cockpit Element', 'What It Shows', 'How To Read It'],
+          rows: [
+            ['Stage 1/6 → 6/6 Strip', 'Current pipeline stage plus fired signal fraction (e.g., Stage 2/6 · Signals · 5/7 Fired).', 'Stages advance sequentially: Regime/Gate → Signal Setup → Trigger Arms → Risk/SL Check → Order Execution → Position Management.'],
+            ['Auto / Cycle / Pin', 'Controls which candidate pair populates the Entry Conditions dial stack.', 'Auto locks onto the closest candidate; Cycle rotates through active candidates; Pin freezes one pair (e.g., Pinned on NOT) even if another rises higher.'],
+            ['Live Pair Chips', 'Each monitored symbol paired with its current opportunity readiness % (e.g., MON 12%, NOT 69%).', 'Gives an instant ranking across the whole watchlist so you can spot which pair is warming up next.'],
+            ['Recent Skips', 'Most recent rule rejections emitted during evaluation (with exact numeric cause).', 'Explains why a pair is sitting at 0% — e.g., Red bar count is 9 (Entry Window: 1–2) or MACD zero-line troughs is #4 (Max: 2).'],
+          ],
+        },
+      },
+      {
+        heading: '2.2 Header Readiness % vs. Entry Conditions Dial % (ALL / ANY / COMBO)',
+        paragraphs: [
+          'You will sometimes see two different percentages for the exact same candidate — for example, Closest candidate: NOTUSDT (69% ready) in the header chip alongside NEAR · 88% on the Entry Conditions composite dial. Both numbers measure proximity to entry accurately, using two complementary scales:',
+        ],
+        example: {
+          title: 'Worked Reading: Why Header Shows 69% While Dial Shows 88% (or 12%)',
+          meta: 'NOTUSDT · ema_dual gap = -0.37% | MONUSDT · ALL mode with 5/7 signals PASS and macd_impulse at 12%',
+          columns: ['Readout Location', 'How It Calculates %', 'What It Tells You'],
+          rows: [
+            ['Header / Live Chip (e.g., 69%)', 'Weighted opportunity proximity curve across pending signals (emphasizes final approach steepness).', 'Cross-pair watchlist rank: a 0.37% EMA gap scores ~69% ready so you can compare NOT against every other coin.'],
+            ['Composite Dial in ALL Mode (e.g., 88% or 12%)', 'Equals the single weakest pending signal scaled against its local tolerance band (e.g., -0.37% inside a 3% scale = 88%).', 'Strict bottleneck check: in ALL mode, even if 5/7 signals PASS and Div/Conv is 60/65 pts, macd_impulse at 12% holds the composite at 12%.'],
+            ['Composite Dial in ANY / COMBO Mode', 'ANY tracks the strongest qualifying branch; COMBO combines REQ (mandatory) and OPT (weighted) signals.', 'Lets you separate hard structural requirements from optional confluence boosters.'],
+            ['GATE Cards (Scanner & SL Check)', 'Non-directional pre-checks rendered above/below signal cards (e.g., Scanner ±0.00%, SL Check 0.37% / 0.80% max).', 'Shows whether volatility and stop-loss room allow trading; Action previews ENTER LONG · SL · R:R ladder before entry triggers.'],
+          ],
+          note: 'Watch the Action & Anti-Whipsaw footer beneath Composite: "Action: ENTER LONG · 0.37% SL (46% max) · 2–20R ladder" previews the exact order template that will fire once the last bottleneck signal turns PASS.',
+        },
+      },
+      {
+        heading: '2.3 Engulfing Pattern & Max Expansion Cap',
         paragraphs: [
           'The Engulfing strip tracks three live requirements in sequence: (1) streak candles building toward the target count, (2) engulfing breakout above/below the trigger extreme plus optional Volume confirmation (Vol ✓ / ✕), and (3) the Max Expansion Cap meter (engulfing_max_expansion_pct).',
           'Why the Max Expansion Cap matters: if a sudden spike pushes price +2.10% beyond the engulfing reference while your cap is 1.50%, chasing that candle gives poor risk/reward. The widget flips to OVER CAP (blocked) and stops entry even if the engulfing level and volume both passed.',
@@ -82,7 +116,23 @@ export const GUIDE_BOOK_CHAPTERS = [
         },
       },
       {
-        heading: '2.2 Multi-Gate Signals Quick Reference',
+        heading: '2.4 Reading Live Signal Telemetry: Close Confirm, MACD Troughs, Div/Conv & ±0% Gates',
+        paragraphs: [
+          'Individual signal cards show two rows of truth: the top Live / Target comparison with signed delta (Past target vs. To go), and a specialized telemetry strip below explaining candle-close state, sub-gates, or magnitude rules.',
+        ],
+        table: {
+          columns: ['Card Pattern', 'Live Example Reading', 'Exact Meaning'],
+          rows: [
+            ['Close Confirm · CONFIRMED + ↻ Pullback', 'Closed: $0.008374 > EMA $0.0083636 (✓) | Live: $0.0083403 < $0.0083605 (↻ Pullback -0.24%)', 'The previous closed candle confirmed above the EMA so the Close Confirm rule is PASS for this bar, while live intra-bar price has pulled back below the live EMA value.'],
+            ['Close Confirm · ⏳ Wait close', 'Live crossed target, but Closed row still shows pre-cross bar.', 'Intra-bar price satisfies the rule, but entry waits for the candle close countdown (e.g., 2m 06s) to prevent fakeouts.'],
+            ['MACD Impulse / PBC Troughs & Micro-Histogram', 'Troughs · EMA(14/50) 5m #2 / 2 | Live / Target -0.0000060 / -0.0000062', 'Counts zero-line MACD troughs since the EMA(14/50) anchor cross (#3+ triggers a Skip). Micro-values format up to 7 significant decimals so negative histogram slope improvement (-0.0000060 > -0.0000062) is clearly visible.'],
+            ['MACD Div / Conv Score Card', 'Regular Div · 5b ago · 60/65 pts (NEAR · -5.00pts)', 'Identifies the active divergence/convergence pattern and bar freshness, plus how many pattern-strength points remain to hit the threshold.'],
+            ['Magnitude Gates at ±0.00% (Scanner / momentum_pct)', 'Target ±0% · Live -0.2200% → PASS · Past target +0.22%', 'A ±0% threshold tests absolute magnitude (|-0.22%| >= 0%), so negative dips pass volatility checks while directional cards (EMA Dual, MACD PBC) enforce LONG/SHORT side.'],
+          ],
+        },
+      },
+      {
+        heading: '2.5 Multi-Gate Signals Quick Reference',
         paragraphs: [
           'Each complex indicator exposes its internal sub-gates directly beneath the primary dial so you never wonder why a seemingly close signal did not fire:',
         ],
@@ -90,10 +140,10 @@ export const GUIDE_BOOK_CHAPTERS = [
           columns: ['Signal Widget', 'What Is Visualized', 'Common "Why Didn’t It Enter?" Clue'],
           rows: [
             ['HTF Breakout Ladder', '1:1 proportional price ladder showing Entry/Current, Breakout Level, Structural SL, and Max Cap (or Cap Off).', 'Price crossed the breakout line, but SL Check exceeded sl_max_pct or price exceeded breakout cap.'],
-            ['MACD PBC / Impulse', 'Live histogram sparkline + 2-column sub-gate grid (Trend EMA, Pullback, Slope, Window, Strict Expansion).', 'Histogram color is right, but Slope or Continuation Window sub-gate is still pending.'],
-            ['MACD Div / Conv', 'Pattern type (Regular / Hidden / Convergence), freshness age (bars ago vs window), and score progress.', 'Pattern was detected earlier, but barsAgo exceeded the fresh window.'],
+            ['MACD PBC / Impulse', 'Live histogram sparkline + 2-column sub-gate grid (Trend EMA, Pullback, Slope, Window, 2nd Engulf, Troughs #/Max).', 'Histogram color is right, but Window, 2nd Engulf, Slope, or Troughs after EMA cross is holding the card in WAITING.'],
+            ['MACD Div / Conv', 'Pattern category (Regular Div / Hidden Div / Convergence), freshness age (bars ago vs window), and score progress (pts).', 'Pattern was detected earlier, but barsAgo exceeded the fresh window or score is just under the min points threshold (e.g., 60/65 pts).'],
             ['Knife Catch', 'Dual independent gates: ROC % drop/spike AND Wick % rejection ratio.', 'ROC % hits 100%, but Wick % has not met wick_threshold yet (dial is intentionally capped below 100%).'],
-            ['Supertrend', 'Mode (Trend vs Crossover), Closed vs Live alignment, WAIT CLOSE countdown, and STALE crossover flag.', 'Live candle flipped green, but closed candle has not confirmed yet (WAIT CLOSE), or crossover already happened earlier (STALE).'],
+            ['Supertrend / EMA Close', 'Mode (Trend vs Crossover / Close Confirm), Closed vs Live alignment, WAIT CLOSE countdown, and STALE crossover flag.', 'Live candle flipped green, but closed candle has not confirmed yet (WAIT CLOSE), or crossover already happened earlier (STALE).'],
             ['Trigger Candle Exit', 'Boundary side, evaluation mode (Close vs Wick), candle offset (±N), buffer %, and Lock SL vs Close action.', 'Exit condition fired, but remaining confirmation delay countdown has not reached 0s yet.'],
           ],
         },
@@ -236,6 +286,8 @@ export const GUIDE_BOOK_CHAPTERS = [
             ['ALREADY CROSSED / STALE', 'Crossover signal occurred earlier; current bar is not a fresh cross.', 'Wait for the next fresh crossover event or switch Supertrend to Trend mode if you want continuation entries.'],
             ['WARMING', 'Insufficient klines loaded for lookback SL or EMA period (e.g., 0/28 candles).', 'Wait for sequential kline warmup to complete (jittered to protect exchange IP weight).'],
             ['SL CHECK BLOCKED', 'Calculated structural SL distance is below sl_min_pct or above sl_max_pct.', 'Normal risk filter. Adjust sl_max_pct or sl_out_of_bounds_action if too restrictive.'],
+            ['CLOSE CONFIRMED · ↻ PULLBACK', 'Previous bar closed past EMA (PASS), while live price is momentarily back inside EMA.', 'Normal intra-bar pullback behavior; the card stays PASS until a candle actually closes on the wrong side.'],
+            ['TROUGHS # > MAX / WINDOW SKIP', 'MACD zero-line troughs after EMA(14/50) cross or red-bar count exceeded configured entry cap.', 'Intentional anti-late-entry protection visible in Recent Skips; wait for a fresh EMA reset or adjust Max Troughs / Window.'],
             ['CLOSE BLOCKED / ILLIQUID', '5 automated close attempts failed (e.g., PERCENT_PRICE / thin book).', 'Inspect position immediately on exchange and close manually or via limit order; protective SL remains armed.'],
             ['API 418 / 429 ALERT', 'Exchange IP rate-limit warning or temporary ban detected.', 'Pause restarts, keep Eco Mode enabled, and let the cooldown timer expire automatically.'],
           ],

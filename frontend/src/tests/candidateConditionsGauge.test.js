@@ -2089,5 +2089,38 @@ test('CandidateConditionsGauge helper suite', async (t) => {
     assert.ok(gaugeSrc.includes('data-testid="runway-ratchet-marker"'), 'PositionRunwayBar must render ratchet rung markers');
     assert.ok(!gaugeSrc.includes('key={`${idx}-${n}`}'), 'MacdFilterStrip must use stable key={idx} instead of float-value keys');
     assert.ok(gaugeSrc.includes('requestAnimationFrame'), 'HtfBreakoutLadder ResizeObserver must throttle with rAF');
+
+    // Micro-value histogram precision + LONG negative-threshold sign (macd_pbc) + ±0% momentum_pct magnitude
+    const notUsdtModel = buildCandidateConditionsModel({
+      opp: {
+        symbol: 'NOTUSDT',
+        dir: 'long',
+        pct: -2.18,
+        close: 0.0003227,
+        signalResult: {
+          allFired: false,
+          signals: {
+            momentum_pct: { fired: true, value: -0.22, threshold: 0, unit: '%' },
+            macd_pbc: { fired: true, value: -0.000006, threshold: -0.0000062, unit: 'histogram' },
+          },
+        },
+      },
+      strategyConfig: {
+        scan_interval: '1h',
+        scan_pct_threshold: 0,
+        entry_side: 'long',
+        enabled_signals: ['momentum_pct', 'macd_pbc'],
+        sl_type: 'pct',
+        sl_distance_pct: 2.7,
+      },
+    });
+    const momItem = notUsdtModel.conditions.find((c) => c.key === 'momentum_pct');
+    const pbcItem = notUsdtModel.conditions.find((c) => c.key === 'macd_pbc');
+    assert.ok(momItem && pbcItem);
+    assert.strictEqual(momItem.stateLabel, 'PASS');
+    assert.ok(momItem.meterReadout.includes('past'), `Expected positive past readout for ±0% momentum_pct, got: ${momItem.meterReadout}`);
+    assert.strictEqual(pbcItem.stateLabel, 'PASS');
+    assert.ok(pbcItem.liveText.includes('-0.000006'), `Expected 6-decimal precision in liveText, got: ${pbcItem.liveText}`);
+    assert.ok(pbcItem.meterReadout.includes('past'), `Expected positive past readout when LONG currHist > prevHist < 0, got: ${pbcItem.meterReadout}`);
   });
 });

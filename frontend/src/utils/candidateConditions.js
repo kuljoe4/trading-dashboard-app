@@ -24,7 +24,12 @@ function formatCompactValue(val, unit, thresholdIsPrice) {
   if (val === undefined || val === null || Number.isNaN(Number(val))) return '---';
   const num = Number(val);
   if (thresholdIsPrice) return fmtPrice(num);
-  const decimals = Math.abs(num) >= 100 ? 2 : Math.abs(num) >= 1 ? 3 : 4;
+  const abs = Math.abs(num);
+  if (abs > 0 && abs < 0.001) {
+    const subDecimals = abs >= 0.00001 ? 6 : 8;
+    return `${num.toFixed(subDecimals).replace(/(\.\d*?[1-9])0+$/, '$1')}${unit || ''}`;
+  }
+  const decimals = abs >= 100 ? 2 : abs >= 1 ? 3 : 4;
   return `${num.toFixed(decimals)}${unit || ''}`;
 }
 
@@ -34,6 +39,10 @@ function formatSignedDeltaValue(delta, unit, thresholdIsPrice) {
   const abs = Math.abs(delta);
   if (thresholdIsPrice) {
     return `${sign}${fmtPrice(abs)}`;
+  }
+  if (abs > 0 && abs < 0.001) {
+    const subDecimals = abs >= 0.00001 ? 6 : 8;
+    return `${sign}${abs.toFixed(subDecimals).replace(/(\.\d*?[1-9])0+$/, '$1')}${unit || ''}`;
   }
   const decimals = abs >= 100 ? 2 : abs >= 1 ? 2 : abs >= 0.01 ? 3 : 4;
   return `${sign}${abs.toFixed(decimals)}${unit || ''}`;
@@ -1020,7 +1029,7 @@ export function computeConditionMeter({
     rawRatio = signedDelta >= 0 ? 1.15 : (safeProx / 100);
   } else {
     if (isLong) {
-      signedDelta = thr > 0 ? (val - thr) : (thr - val);
+      signedDelta = val - thr;
     } else {
       if (thr < 0) {
         signedDelta = thr - val;
@@ -3054,8 +3063,16 @@ export function buildCandidateConditionsModel({
       tone = 'accent';
     }
 
+    const meterValue =
+      baseType === 'momentum_pct' &&
+      effectiveValue !== undefined &&
+      effectiveValue !== null &&
+      !Number.isNaN(Number(effectiveValue))
+        ? Math.abs(Number(effectiveValue))
+        : effectiveValue;
+
     let meter = computeConditionMeter({
-      value: effectiveValue,
+      value: meterValue,
       threshold: effectiveThreshold,
       thresholdIsPrice: effectiveThresholdIsPrice,
       unit: s.unit || '',

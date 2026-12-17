@@ -243,6 +243,47 @@ export const GUIDE_BOOK_CHAPTERS = [
       },
     ],
   },
+  {
+    id: 'what-if',
+    number: '07',
+    title: 'What-If Timelines & Candlestick Diff Replay',
+    summary: 'How to branch equity curves from custom points (including drawdown peaks), test alternate entry signals via Market Replay, compare pinned timelines, and inspect entry/exit candlestick diffs.',
+    sections: [
+      {
+        heading: '7.1 Choosing Filter Replay vs. Market Replay',
+        paragraphs: [
+          'Open the What-If simulator from the Strategy Performance Overlay chart toolbar. Two complementary modes keep simulations both instant and accurate:',
+        ],
+        table: {
+          columns: ['Mode', 'Speed & Scope', 'Best Used For'],
+          rows: [
+            ['Filter Replay', 'Instant (0ms, client-side over closed trades)', 'Testing stricter Logic (ALL/ANY), Side (Long/Short), Required/Excluded observed signals, Cap Respected, Min Score, TP Cap, SL Floor, Breakeven Ratchet, or Risk Scaling.'],
+            ['Market Replay', 'Streaming candle replay scoped from Branch Point to End', 'Adding brand-new entry signals (such as EMA Dual, EMA Dual Cross, or Supertrend), switching timeframes, or changing SL % / TP R:R across top traded pairs.'],
+          ],
+        },
+      },
+      {
+        heading: '7.2 Branching from a Custom Point & Pinning Alternate Timelines',
+        paragraphs: [
+          'Instead of re-running an entire strategy history, you can branch directly from the moment performance started slipping. All trades before the branch point remain locked to your Actual baseline while post-branch trades diverge cleanly on the same Y-axis.',
+        ],
+        steps: [
+          'Click What-If on the Strategy Performance Overlay chart to open the simulator drawer.',
+          'In the Branch Point bar, click an auto-detected preset (Drawdown Start, Drawdown Bottom, or Loss Streak Start) or click Pick on Chart and tap any point directly on the equity curve.',
+          'Configure rules in Filter Replay or switch to Market Replay to add/remove entry signals (for example, toggling EMA Dual and selecting Logic ALL or ANY) and click Run Market Replay.',
+          'Click Pin Timeline (up to 3 pinned timelines) to keep multiple counterfactual curves on the chart with side-by-side PnL, Delta, Win Rate, Avg R, and Max Drawdown metrics.',
+          'Click Stage Draft whenever a scenario beats baseline to carry the validated rule changes into Strategy Config.',
+        ],
+      },
+      {
+        heading: '7.3 Inspecting Symbols & Entry/Exit Candlestick Diffs',
+        paragraphs: [
+          'Click any timeline row in the Alternate Timelines table to focus it, then switch to the Symbols tab to see which pairs gained or lost the most under that scenario. Clicking a symbol jumps straight into the filtered Timeline tab.',
+          'Click Candles on any trade diff row (or the Candles button in the chart readout strip) to open the lazy-loaded Candlestick Diff Viewer: solid markers show Actual execution while dashed violet levels, diamond markers, and crossed skip rings show the What-If alternate entry, exit, or avoided trade.',
+        ],
+      },
+    ],
+  },
 ];
 
 function escapeHtml(str) {

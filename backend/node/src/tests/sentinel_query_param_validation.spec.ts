@@ -29,12 +29,12 @@ describe("SessionController Query Parameter Validation", () => {
     it("should accept valid UUID sessionId", async () => {
       const validUuid = "123e4567-e89b-12d3-a456-426614174000";
       await expect(controller.getHistory(new SessionIdPipe().transform(validUuid, { type: 'query' } as any))).resolves.not.toThrow();
-      expect(mockSessionService.getHistory).toHaveBeenCalledWith(validUuid, undefined);
+      expect(mockSessionService.getHistory).toHaveBeenCalledWith(validUuid, undefined, false, undefined);
     });
 
     it("should accept 'all' as sessionId", async () => {
       await expect(controller.getHistory(new SessionIdPipe().transform("all", { type: 'query' } as any))).resolves.not.toThrow();
-      expect(mockSessionService.getHistory).toHaveBeenCalledWith("all", undefined);
+      expect(mockSessionService.getHistory).toHaveBeenCalledWith("all", undefined, false, undefined);
     });
 
     it("should reject non-string array sessionId query parameter", async () => {

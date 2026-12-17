@@ -4,6 +4,7 @@ import { X, Clock, ArrowUpRight, ArrowDownRight } from 'lucide-react'
 import { cn, CopyButton, VisuallyHidden, Tooltip, ModalAlertTicker } from './ui/primitives'
 import { formatDuration } from '../lib/formatters'
 import { TradeDetailContent } from './trade/TradeDetailContent'
+import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../store/trading'
 import { RefreshCw } from 'lucide-react'
 import { useDelayedActive } from '../hooks/useDelayedActive'
@@ -18,7 +19,7 @@ export const TradeDetailModal = memo(({ trade, isOpen, onClose, onTradeClose }) 
     isSyncingOnResume: state.isSyncingOnResume,
     sessionActive: state.sessionActive,
     config: state.config
-  }));
+  }), shallow);
 
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume;
   const showDelayedResuming = useDelayedActive(sessionActive && isResuming, 1500);

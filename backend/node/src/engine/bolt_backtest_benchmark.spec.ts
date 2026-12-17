@@ -34,7 +34,7 @@ describe('Bolt BacktestService Performance Benchmark & Parity', () => {
         {
           provide: BinanceClientFactory,
           useValue: {
-            genericRequest: jest.fn(),
+            genericRequest: jest.fn(async (fn: any) => (typeof fn === 'function' ? fn() : undefined)),
           },
         },
       ],

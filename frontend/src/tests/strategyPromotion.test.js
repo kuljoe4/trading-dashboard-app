@@ -23,6 +23,7 @@ import {
 import { computeSlAdjustmentPlan } from '../utils/slSensitivity.js';
 import { buildPromotionEventPayload } from '../utils/promotionTimeline.js';
 import { CONFIG_LIMITS } from '../constants/configLimits.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -469,8 +470,8 @@ describe('Past 7 Days Strategy Promotion (2x Risk)', () => {
 
   test('PastWeekPromotionPanel, HistoryView, and ConfigModal follow accessibility and promotion/demotion wiring contracts', () => {
     const panelSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/PastWeekPromotionPanel.jsx'), 'utf-8');
-    const historySrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'views/HistoryView.jsx'), 'utf-8');
-    const configModalSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/ConfigModal.jsx'), 'utf-8');
+    const historySrc = readFileOrModuleTree(path.join(FRONTEND_SRC_DIR, 'views/HistoryView.jsx'));
+    const configModalSrc = readFileOrModuleTree(path.join(FRONTEND_SRC_DIR, 'components/ConfigModal.jsx'));
 
     assert.ok(panelSrc.includes('<Dialog.Title'), 'Confirmation dialog must render Dialog.Title');
     assert.ok(panelSrc.includes('<Dialog.Description'), 'Confirmation dialog must render Dialog.Description');

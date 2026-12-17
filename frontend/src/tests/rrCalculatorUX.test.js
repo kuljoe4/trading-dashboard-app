@@ -3,13 +3,14 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 test('RrWinRateCalculator header accessibility & WCAG keyboard standard', () => {
   const historyViewPath = path.join(__dirname, '../views/HistoryView.jsx');
-  const code = fs.readFileSync(historyViewPath, 'utf-8');
+  const code = readFileOrModuleTree(historyViewPath);
 
   // Verify RrWinRateCalculator header trigger includes role="button"
   assert.ok(

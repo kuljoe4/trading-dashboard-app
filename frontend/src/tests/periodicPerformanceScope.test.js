@@ -19,6 +19,7 @@ import {
 } from '../utils/periodicPerformance.js';
 import { useTradingStore } from '../store/trading.js';
 import { sessionAPI } from '../api/client.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -178,7 +179,7 @@ describe('Periodic Performance Consistency, Adaptive Limits & Scope Isolation', 
   });
 
   test('HistoryView enforces adaptive session/trade limits, lazy collapsed computation, and mobile-first clean cards', () => {
-    const src = fs.readFileSync(path.join(__dirname, '../views/HistoryView.jsx'), 'utf-8');
+    const src = readFileOrModuleTree(path.join(__dirname, '../views/HistoryView.jsx'));
     assert.ok(src.includes('resolveAdaptiveHistoryTradeLimit'));
     assert.ok(src.includes('resolveAdaptiveSessionLimit'));
     assert.ok(src.includes('use adaptive session history limit'.toLowerCase()) || src.includes('Use adaptive session history limit'));
@@ -243,9 +244,9 @@ describe('Periodic Performance Consistency, Adaptive Limits & Scope Isolation', 
       assert.strictEqual(useTradingStore.getState().tradeHistory.length, 2);
       assert.strictEqual(useTradingStore.getState().tradeHistoryCounts['1Y'], 6420);
 
-      // Subsequent call without explicit limit uses actual known total (6420)
+      // Subsequent call without explicit limit pages at <= 1000 per request (keyset cursor pagination)
       await useTradingStore.getState().fetchTradeHistory('all');
-      assert.strictEqual(historyCalls[1].limit, 6420);
+      assert.strictEqual(historyCalls[1].limit, 1000);
 
       // Session-scoped fetch stores into sessionTradeHistory & sessionTradeHistoryCounts without clobbering global tradeHistory
       await useTradingStore.getState().fetchTradeHistory('sess-cur', 15);

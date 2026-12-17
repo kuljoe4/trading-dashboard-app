@@ -36,6 +36,32 @@ export class TickerCacheService {
   // We only invalidate the cache when a brand new symbol (a new key) is added to the tickers Map.
   private latestTickersCache: Ticker[] | null = null;
 
+  // Ref-counted filter for TICKER_PRICE_UPDATED emissions so high-frequency ticks only dispatch
+  // events for symbols with active positions (supports shared-market live+paper engines).
+  private readonly watchedPriceSymbols: Map<string, number> = new Map();
+  private priceWatchFilterEnabled = false;
+
+  enablePriceWatchFilter(): void {
+    this.priceWatchFilterEnabled = true;
+  }
+
+  watchPriceSymbol(symbol: string): void {
+    if (!symbol) return;
+    this.priceWatchFilterEnabled = true;
+    this.watchedPriceSymbols.set(symbol, (this.watchedPriceSymbols.get(symbol) || 0) + 1);
+  }
+
+  unwatchPriceSymbol(symbol: string): void {
+    if (!symbol) return;
+    const count = this.watchedPriceSymbols.get(symbol);
+    if (!count) return;
+    if (count <= 1) {
+      this.watchedPriceSymbols.delete(symbol);
+    } else {
+      this.watchedPriceSymbols.set(symbol, count - 1);
+    }
+  }
+
   /**
    * BOLT OPTIMIZATION: Optimized to use object reuse and avoid redundant parseFloat.
    * Reduces GC pressure by avoiding ~18,000 object allocations per minute in the hot loop.
@@ -121,7 +147,12 @@ export class TickerCacheService {
     }
 
     const effectivePrice = (mp !== undefined && !Number.isNaN(mp) && mp > 0) ? mp : ((p !== undefined && !Number.isNaN(p) && p > 0) ? p : undefined);
-    if (effectivePrice && this.eventEmitter && this.eventEmitter.listenerCount(ENGINE_EVENTS.TICKER_PRICE_UPDATED) > 0) {
+    if (
+      effectivePrice &&
+      this.eventEmitter &&
+      (!this.priceWatchFilterEnabled || this.watchedPriceSymbols.has(symbol)) &&
+      this.eventEmitter.listenerCount(ENGINE_EVENTS.TICKER_PRICE_UPDATED) > 0
+    ) {
       this.eventEmitter.emit(ENGINE_EVENTS.TICKER_PRICE_UPDATED, { symbol, price: effectivePrice });
     }
   }

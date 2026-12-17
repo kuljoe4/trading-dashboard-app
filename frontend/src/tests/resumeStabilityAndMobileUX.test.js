@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createResumeBarrier, createFrameCoalescer } from '../utils/resumeSyncGuard.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../..');
 
-const readRepoFile = (relPath) =>
-  fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+const readRepoFile = (relPath) => readFileOrModuleTree(path.join(repoRoot, relPath));
 
 // ---------------------------------------------------------------------------
 // 1. Unit tests: Android Resume Sync Barrier & Monotonic Clock Guard

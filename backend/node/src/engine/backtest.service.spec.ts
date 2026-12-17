@@ -37,7 +37,7 @@ describe('BacktestService', () => {
         {
           provide: BinanceClientFactory,
           useValue: {
-            genericRequest: jest.fn(),
+            genericRequest: jest.fn(async (fn: any) => (typeof fn === 'function' ? fn() : undefined)),
           },
         },
       ],
@@ -263,7 +263,7 @@ describe('BacktestService', () => {
           {
             provide: BinanceClientFactory,
             useValue: {
-              genericRequest: jest.fn(),
+              genericRequest: jest.fn(async (fn: any) => (typeof fn === 'function' ? fn() : undefined)),
               proxyFetch: proxyFetchMock,
             },
           },

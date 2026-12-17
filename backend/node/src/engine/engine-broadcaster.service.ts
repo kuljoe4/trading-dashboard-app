@@ -312,7 +312,14 @@ export class EngineBroadcasterService {
    * BOLT OPTIMIZATION: High-performance serialization for the broadcast tick.
    * Avoids double-allocations and redundant mapping by returning TickTradeDto directly.
    */
-  public serializeTickTrade(trade: Trade, config: SessionConfig, current: number, pnlValue: number, rrValue: number): TickTradeDto {
+  public serializeTickTrade(
+    trade: Trade,
+    config: SessionConfig,
+    current: number,
+    pnlValue: number,
+    rrValue: number,
+    precomputedSigJson?: string,
+  ): TickTradeDto {
     const direction = (trade.direction || 'LONG').toString().toUpperCase() as 'LONG' | 'SHORT';
     const entry = trade.entry_price ?? 0;
 
@@ -401,9 +408,11 @@ export class EngineBroadcasterService {
       _thin: true,
       _sl_len: trade.sl_adjustments?.length || 0,
       active_trade_events: trade.active_trade_events || [],
-      _sig_json: (trade.exit_signals_status && Object.keys(trade.exit_signals_status).length > 0)
-        ? JSON.stringify(trade.exit_signals_status)
-        : (trade._sig_json || '{}'),
+      _sig_json: precomputedSigJson !== undefined
+        ? precomputedSigJson
+        : ((trade.exit_signals_status && Object.keys(trade.exit_signals_status).length > 0)
+            ? JSON.stringify(trade.exit_signals_status)
+            : (trade._sig_json || '{}')),
       live_rr_sequence: (trade.live_rr_sequence && trade.live_rr_sequence.length > 0) ? trade.live_rr_sequence : (trade.strategy_config?.live_rr_sequence || config?.live_rr_sequence || EMPTY_ARRAY),
       exit_rr_sequence: (trade.exit_rr_sequence && trade.exit_rr_sequence.length > 0) ? trade.exit_rr_sequence : (trade.strategy_config?.exit_rr_sequence || config?.exit_rr_sequence || EMPTY_ARRAY),
       exit_estimation: exitEst,
@@ -656,7 +665,7 @@ export class EngineBroadcasterService {
       }
 
       if (tradeChanged) {
-        const thin = this.serializeTickTrade(trade, config, current, pnlValue, rrValue);
+        const thin = this.serializeTickTrade(trade, config, current, pnlValue, rrValue, currentSigJson);
         trades.push(thin);
         currentTickSentTrades.set(trade.id, thin);
       } else if (prevTrade) {

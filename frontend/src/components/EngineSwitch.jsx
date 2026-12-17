@@ -25,9 +25,12 @@ export const EngineSwitch = ({ running = null, className = '' }) => {
     if (!selectedEngine) return undefined;
     const controller = new AbortController();
     let pending = false;
+    let lastRefreshAt = 0;
     const refresh = async () => {
       if (pending) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       pending = true;
+      lastRefreshAt = Date.now();
       try {
         const { data } = await sessionAPI.engineStatus(otherEngine, controller.signal);
         if (!controller.signal.aborted) {
@@ -44,9 +47,20 @@ export const EngineSwitch = ({ running = null, className = '' }) => {
     };
     refresh();
     const timer = setInterval(refresh, 15000);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden && Date.now() - lastRefreshAt >= 5000) {
+        refresh();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       controller.abort();
       clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [otherEngine, selectedEngine]);
 

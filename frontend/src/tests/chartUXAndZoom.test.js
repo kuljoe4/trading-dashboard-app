@@ -69,5 +69,72 @@ describe('Chart Smart Hierarchical Time Axis, Exact Crosshairs, Touch Zoom & Ful
     assert.ok(detailSrc.includes('data-testid="perf-overlay-header-streaks"'), 'StrategyDetailView must expose Streaks toggle');
     assert.ok(detailSrc.includes('showStreaks={showStreaks}'), 'StrategyDetailView must pass showStreaks to StrategyPerformanceOverlayChart');
   });
+
+  test('Zoomed charts keep crosshairs responsive via tap/hold/click and disallow accidental one-hand zoom-in', () => {
+    assert.ok(
+      analyticsSource.includes('if (e.ctrlKey || e.metaKey || e.shiftKey)'),
+      'StrategyPerformanceOverlayChart wheel listener must require Ctrl/Meta/Shift modifier to zoom'
+    );
+    assert.ok(
+      !analyticsSource.includes('if (isFullscreen || e.ctrlKey || e.metaKey || span < 99.8)'),
+      'StrategyPerformanceOverlayChart must not auto-zoom on plain vertical wheel scroll'
+    );
+    assert.ok(
+      analyticsSource.includes("g.mode = 'crosshair'") &&
+      analyticsSource.includes('handleInteractionRef.current?.(e.changedTouches[0].clientX)') &&
+      analyticsSource.includes('handleZoomByFactor(0.68, zoomAnchorFrac)'),
+      'StrategyPerformanceOverlayChart must support zoomed tap/hold crosshairs and crosshair-anchored zoom buttons'
+    );
+    assert.ok(
+      analyticsSource.includes('ds.abortedScroll = true') &&
+      analyticsSource.includes('if (currentWidth >= 99.5) return;'),
+      'StrategyPerformanceOverlayChart brush slider must ignore accidental vertical thumb swipes and unzoomed track taps'
+    );
+
+    const activitySrc = fs.readFileSync(path.join(__dirname, '../components/TradeActivityConfigChart.jsx'), 'utf-8');
+    assert.ok(
+      activitySrc.includes('if (e.ctrlKey || e.metaKey || e.shiftKey)') &&
+      !activitySrc.includes('if (isFullscreen || e.ctrlKey || e.metaKey || span < 0.999)'),
+      'TradeActivityConfigChart wheel listener must require Ctrl/Meta/Shift modifier to zoom'
+    );
+    assert.ok(
+      activitySrc.includes("g.mode = 'crosshair'") &&
+      activitySrc.includes('handlePointerScrubRef.current?.(e.changedTouches[0].clientX, el)') &&
+      activitySrc.includes('handleZoomByFactor(0.68, zoomAnchorFrac)'),
+      'TradeActivityConfigChart must support zoomed tap/hold crosshairs and crosshair-anchored zoom buttons'
+    );
+
+    const candleSrc = fs.readFileSync(path.join(__dirname, '../components/TradeCandlestickChart.jsx'), 'utf-8');
+    assert.ok(
+      !candleSrc.includes('now - g.lastTapTs < 300'),
+      'TradeCandlestickChart must not zoom on single-finger double-tap'
+    );
+  });
+
+  test('CandidateConditionsGauge eliminates vertical stretch bloat on sparse condition cards', () => {
+    const gaugeSrc = fs.readFileSync(path.join(__dirname, '../components/ui/CandidateConditionsGauge.jsx'), 'utf-8');
+    assert.ok(
+      !gaugeSrc.includes('auto-rows-fr items-stretch'),
+      'Condition cards grid must not stretch sparse cards to match tall sibling cards'
+    );
+    assert.ok(
+      gaugeSrc.includes('totalGridSlots') &&
+      gaugeSrc.includes("'grid items-start gap-2'"),
+      'Condition cards grid must pack dynamically around actual metrics with items-start'
+    );
+  });
+
+  test('Calendar modal trade rows and mobile inline candlestick chart prevent flex-shrink clipping and multi-row HUD bloat', () => {
+    assert.ok(
+      analyticsSource.includes('rounded-xl bg-background/55 border border-border/35 overflow-hidden shrink-0'),
+      'Calendar Details modal trade rows must include shrink-0 so inline charts never squish sibling rows'
+    );
+    const candleSrc = fs.readFileSync(path.join(__dirname, '../components/TradeCandlestickChart.jsx'), 'utf-8');
+    assert.ok(
+      candleSrc.includes("'rounded-xl border border-[#2b3139] shrink-0'") &&
+      candleSrc.includes("flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar"),
+      'TradeCandlestickChart must include shrink-0 and compact single-row scrollable mobile toolbar/legend strips'
+    );
+  });
 });
 

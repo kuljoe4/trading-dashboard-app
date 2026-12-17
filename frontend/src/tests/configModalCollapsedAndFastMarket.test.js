@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -11,7 +12,7 @@ test('Config Modal Default Collapsed State & Fast Market Indications Verificatio
   const dashboardPath = path.resolve(__dirname, '../views/DashboardView.jsx');
   const scannerOverlayPath = path.resolve(__dirname, '../components/ScannerOverlay.jsx');
 
-  const configModalCode = fs.readFileSync(configModalPath, 'utf8');
+  const configModalCode = readFileOrModuleTree(configModalPath);
   const dashboardCode = fs.readFileSync(dashboardPath, 'utf8');
   const overlayCode = fs.readFileSync(scannerOverlayPath, 'utf8');
 
@@ -64,7 +65,7 @@ test('HistoryView Past Sessions Default Collapsed, Collapse All, Clickable Heade
   const historyViewPath = path.resolve(__dirname, '../views/HistoryView.jsx');
   const smoothMotionPath = path.resolve(__dirname, '../components/ui/SmoothMotion.jsx');
 
-  const historyCode = fs.readFileSync(historyViewPath, 'utf8');
+  const historyCode = readFileOrModuleTree(historyViewPath);
   const smoothMotionCode = fs.readFileSync(smoothMotionPath, 'utf8');
 
   assert.ok(

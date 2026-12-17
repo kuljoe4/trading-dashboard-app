@@ -5,6 +5,7 @@ import * as ProgressPrimitive from "@radix-ui/react-progress"
 import * as TooltipPrimitive from "@radix-ui/react-tooltip"
 import { CheckCircle2, AlertCircle, AlertTriangle, Loader2, Zap, Copy, ChevronLeft, Plus, Minus, Lock, Unlock, Info, RefreshCw, ShieldCheck, Activity, X } from 'lucide-react'
 import { Sparkline as SparklineChart, CandlestickChart as CandlestickChartBase } from '../DataCharts'
+import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../../store/trading'
 import { useTooltipContext, Tooltip } from './tooltip'
 import { useDelayedActive } from '../../hooks/useDelayedActive'
@@ -784,7 +785,26 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
 AlertLogBar.displayName = 'AlertLogBar';
 
 export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false }) => {
-  const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isEcoMode, isSyncingOnResume, isEngineSwitching, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs } = useTradingStore()
+  const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isSyncingOnResume, isEngineSwitching, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs } = useTradingStore(
+    (state) => ({
+      balance: state.balance,
+      totalPnl: state.totalPnl,
+      activePnl: state.activePnl,
+      lastKnownPnl: state.lastKnownPnl,
+      activeTrades: state.activeTrades,
+      gateState: state.gateState,
+      totalRiskPct: state.totalRiskPct,
+      config: state.config,
+      wsStatus: state.wsStatus,
+      isThrottled: state.isThrottled,
+      isSyncingOnResume: state.isSyncingOnResume,
+      isEngineSwitching: state.isEngineSwitching,
+      sessionActive: state.sessionActive,
+      initialStatusLoaded: state.initialStatusLoaded,
+      lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs,
+    }),
+    shallow
+  )
   const tradingMode = config.trading_mode || 'paper'
   const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs || isEngineSwitching
 
@@ -1098,7 +1118,13 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
 
 // --- Modal Alert Ticker ---
 export const ModalAlertTicker = React.memo(() => {
-  const { alerts, updateStats } = useTradingStore()
+  const { alerts, updateStats } = useTradingStore(
+    (state) => ({
+      alerts: state.alerts,
+      updateStats: state.updateStats,
+    }),
+    shallow
+  )
   const [alertIndex, setAlertIndex] = React.useState(0)
   const [showDropdown, setShowDropdown] = React.useState(false)
 
@@ -1299,41 +1325,38 @@ export const CandlestickChart = CandlestickChartBase;
 
 // --- Global Toaster & Toast Item ---
 export const ToastItem = React.memo(React.forwardRef(({ alert, onDismiss }, ref) => {
-  const [progress, setProgress] = React.useState(100)
   const [isPaused, setIsPaused] = React.useState(false)
   const duration = alert.id?.startsWith('playwright-') ? 60000 : (alert.level === 'error' ? 10000 : 6000) // Test toasts stay 60s, error 10s, others 6s
-  const startTime = React.useRef(Date.now())
-  const remainingTime = React.useRef(duration)
-  const lastTick = React.useRef(Date.now())
+  const remainingTimeRef = React.useRef(duration)
+  const startedAtRef = React.useRef(Date.now())
 
+  // Reset countdown if the alert ts updates (due to debouncing count increment)
   React.useEffect(() => {
-    if (isPaused) return
-
-    lastTick.current = Date.now()
-    const interval = setInterval(() => {
-      const now = Date.now()
-      const delta = now - lastTick.current
-      lastTick.current = now
-
-      remainingTime.current = Math.max(0, remainingTime.current - delta)
-      const nextProgress = (remainingTime.current / duration) * 100
-      setProgress(nextProgress)
-
-      if (remainingTime.current <= 0) {
-        clearInterval(interval)
-        onDismiss(alert.id)
-      }
-    }, 40)
-
-    return () => clearInterval(interval)
-  }, [isPaused, alert.id, onDismiss, duration])
-
-  // Reset countdown and progress if the alert ts updates (due to debouncing count increment)
-  React.useEffect(() => {
-    remainingTime.current = duration
-    setProgress(100)
-    lastTick.current = Date.now()
+    remainingTimeRef.current = duration
+    startedAtRef.current = Date.now()
   }, [alert.ts, duration])
+
+  React.useEffect(() => {
+    if (isPaused) return undefined
+
+    startedAtRef.current = Date.now()
+    const remaining = Math.max(0, remainingTimeRef.current)
+    if (remaining <= 0) {
+      onDismiss(alert.id)
+      return undefined
+    }
+
+    const timer = setTimeout(() => {
+      remainingTimeRef.current = 0
+      onDismiss(alert.id)
+    }, remaining)
+
+    return () => {
+      clearTimeout(timer)
+      const elapsed = Date.now() - startedAtRef.current
+      remainingTimeRef.current = Math.max(0, remainingTimeRef.current - elapsed)
+    }
+  }, [isPaused, alert.id, alert.ts, onDismiss, duration])
 
   const configByLevel = {
     success: {
@@ -1444,11 +1467,15 @@ export const ToastItem = React.memo(React.forwardRef(({ alert, onDismiss }, ref)
         </button>
       </div>
 
-      {/* Bottom Progress Bar: Draining over time, pausing when hovered/focused */}
-      <div className="h-[2px] w-full bg-border/40 absolute bottom-0 left-0 right-0 z-20">
+      {/* Bottom Progress Bar: GPU-composited CSS scaleX drain, paused on hover/focus */}
+      <div className="h-[2px] w-full bg-border/40 absolute bottom-0 left-0 right-0 z-20 overflow-hidden">
         <div
-          className={cn("h-full transition-all duration-[40ms] ease-linear", config.accentClass)}
-          style={{ width: `${progress}%` }}
+          key={`${alert.id}-${alert.ts ?? 0}`}
+          className={cn("h-full w-full origin-left toast-progress-drain", config.accentClass)}
+          style={{
+            animationDuration: `${duration}ms`,
+            animationPlayState: isPaused ? 'paused' : 'running',
+          }}
         />
       </div>
     </motion.div>

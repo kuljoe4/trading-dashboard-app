@@ -10,11 +10,12 @@ import {
   writePersistedJson,
   sanitizeLogFilters,
 } from '../utils/filterPersistence.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const readSrc = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf-8');
+const readSrc = (rel) => readFileOrModuleTree(path.join(__dirname, '..', rel));
 
 test('filterPersistence helpers validate booleans, numbers, allowlists, and JSON safely', () => {
   const backing = new Map();

@@ -798,8 +798,9 @@ describe('SessionService Validation', () => {
         last_price: 50050,
         exit_signals_status: { 'EMA_CROSS': { fired: false, active: true } },
         last_close_attempt_ts: 1624250300000,
-        _sig_json: '{"EMA_CROSS":{"fired":false,"active":true}}'
       }));
+      const savedArg = mockTradeRepository.save.mock.calls[0][0];
+      expect(savedArg._sig_json).toBeUndefined();
     });
   });
 
@@ -1418,16 +1419,17 @@ describe('SessionService Validation', () => {
       }
     });
 
-    it('getHistory returns exact closedCounts per horizon and caps takeLimit at 50000', async () => {
+    it('getHistory returns exact closedCounts per horizon, excludes entry_signal_snapshot by default, and uses 1000-row keyset cursor pagination', async () => {
       const listQb = {
         leftJoin: jest.fn().mockReturnThis(),
         select: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
         take: jest.fn().mockReturnThis(),
         getMany: jest.fn().mockResolvedValue([
-          { id: 't-1', symbol: 'BTCUSDT', status: 'CLOSED_TP', pnl: 50, session: { id: 's1', tradingMode: 'paper', paperMode: true } }
+          { id: 't-1', symbol: 'BTCUSDT', status: 'CLOSED_TP', pnl: 50, exit_ts: new Date('2026-07-15T10:00:00Z'), session: { id: 's1', tradingMode: 'paper', paperMode: true } }
         ]),
       };
       const countQb = {
@@ -1453,8 +1455,11 @@ describe('SessionService Validation', () => {
       };
 
       const res = await service.getHistory('all', 80000);
-      expect(listQb.take).toHaveBeenCalledWith(50000);
+      expect(listQb.take).toHaveBeenCalledWith(1001);
+      expect(listQb.select.mock.calls[0][0]).not.toContain('trade.entry_signal_snapshot');
       expect(res.totalCount).toBe(6420);
+      expect(res.hasMore).toBe(false);
+      expect(res.nextCursor).toBeNull();
       expect(res.closedCounts).toEqual({
         total: 6420,
         '7D': 140,

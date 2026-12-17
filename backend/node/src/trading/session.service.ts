@@ -54,6 +54,35 @@ import {
   EXIT_REASONS,
   ENGINE_CONSTANTS,
 } from "../models/constants";
+import {
+  validateSessionConfig,
+  sanitizeSavedConfigForResume as sanitizeSavedConfigForResumeHelper,
+  deepMergeConfig,
+} from "./session-config.helper";
+import {
+  finalizeOrphanedTradeHelper,
+  discoverPositionStrategyHelper,
+  hasMatchingOrProtectiveOrderHelper,
+  getUntrackedPositionsHelper,
+  adoptPositionManuallyHelper,
+  handleAdoptPositionsHelper,
+  adoptExchangePositionsHelper,
+} from "./session-adoption.helper";
+import {
+  getAnalyticsHelper,
+  getStartingBalanceForSessionHelper,
+  getLifetimeAnalyticsHelper,
+  cleanupOldDataHelper,
+  getHistoryHelper,
+} from "./session-analytics.helper";
+import {
+  resolveLiveBinanceCredentialsHelper,
+  pickTradFiProbeSymbolHelper,
+  checkTradFiAgreementStatusHelper,
+  signTradFiAgreementHelper,
+  recordPromotionEventHelper,
+  getPromotionEventsHelper,
+} from "./session-compliance.helper";
 
 @Injectable()
 export class SessionService implements OnModuleInit, OnModuleDestroy {
@@ -273,7 +302,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
             const session = await queryRunner.manager.findOne(SessionEntity, {
               where: { id: sessionId },
               lock: { mode: "pessimistic_write" },
-              select: ["id", "tradingMode", "paperMode", "config"],
+              select: ["id", "tradingMode", "paperMode", "config"] as any,
             });
 
             if (session) {
@@ -442,6 +471,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
           });
         } else {
           const persistenceTrade = { ...trade };
+          delete (persistenceTrade as any)._sig_json;
           persistenceTrade.pnl = Number(trade.pnl || 0);
           persistenceTrade.pnl_pct = 0;
 
@@ -459,7 +489,6 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
             last_close_attempt_ts: trade.last_close_attempt_ts,
             close_blocked: !!trade.close_blocked,
             illiquid_blocked: !!trade.illiquid_blocked,
-            _sig_json: trade._sig_json,
             sessionId,
           });
 
@@ -499,7 +528,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       const session = await queryRunner.manager.findOne(SessionEntity, {
         where: { id: sessionId },
         lock: { mode: "pessimistic_write" },
-        select: ["id", "tradingMode", "paperMode", "config"],
+        select: ["id", "tradingMode", "paperMode", "config"] as any,
       });
 
       if (!session) {
@@ -507,6 +536,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       }
 
       const persistenceTrade = { ...trade };
+      delete (persistenceTrade as any)._sig_json;
 
       const tradeEntity = this.tradeRepository.create({
         ...persistenceTrade,
@@ -522,7 +552,6 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         last_close_attempt_ts: trade.last_close_attempt_ts,
         close_blocked: !!trade.close_blocked,
         illiquid_blocked: !!trade.illiquid_blocked,
-        _sig_json: trade._sig_json,
         sessionId,
       });
       await queryRunner.manager.save(TradeEntity, tradeEntity);
@@ -603,409 +632,11 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   }
 
   private validateConfig(config: Partial<SessionConfig>) {
-    if (!config) throw new BadRequestException("Configuration is required");
-
-    // SENTINEL: Recursively validate nested strategy variants and guard against duplicate strategy labels
-    if (config.strategy_variants && Array.isArray(config.strategy_variants)) {
-      const baseLabel = config.strategy_label || "Momentum Strategy";
-      const seenLabels = new Set<string>([baseLabel]);
-
-      for (const variant of config.strategy_variants) {
-        if (variant) {
-          if (variant.strategy_label) {
-            if (seenLabels.has(variant.strategy_label)) {
-              throw new BadRequestException(
-                `Duplicate strategy_label "${variant.strategy_label}" detected between base strategy and strategy_variants`
-              );
-            }
-            seenLabels.add(variant.strategy_label);
-          }
-          const mergedVariant = {
-            ...variant,
-            strategy_variants: [],
-            signal_params: {
-              ...(config.signal_params || {}),
-              ...(variant.signal_params || {}),
-            },
-          };
-          this.validateConfig(mergedVariant);
-        }
-      }
-    }
-
-    if (config.single_symbol_configs && Array.isArray(config.single_symbol_configs)) {
-      for (const ssc of config.single_symbol_configs) {
-        if (ssc && ssc.use_custom_config && ssc.custom_config) {
-          const mergedCustomConfig = {
-            ...ssc.custom_config,
-            strategy_variants: [],
-            signal_params: {
-              ...(config.signal_params || {}),
-              ...(ssc.custom_config.signal_params || {}),
-            },
-          };
-          this.validateConfig(mergedCustomConfig);
-        }
-      }
-    }
-
-    // 1. Scan Mode Dependencies
-    if (config.scan_mode === "active_window") {
-      if (!config.scan_window_duration_sec)
-        throw new BadRequestException(
-          "Window duration is required for Active Window mode",
-        );
-      if (!config.scan_check_interval_sec)
-        throw new BadRequestException(
-          "Check interval is required for Active Window mode",
-        );
-    }
-
-    // 2. Stop Loss Dependencies
-    if (config.sl_type === "lookback_low/high") {
-      if (
-        config.sl_lookback_period === undefined ||
-        config.sl_lookback_period === null ||
-        !Number.isFinite(Number(config.sl_lookback_period)) ||
-        config.sl_lookback_period < 0
-      ) {
-        throw new BadRequestException(
-          "Valid lookback period is required for Lookback SL type",
-        );
-      }
-    }
-
-    // 3. Take Profit Dependencies
-    if (config.tp_mode === "exp_rr_seq" || config.tp_mode === "exp_rr_seq_switch") {
-      if (!config.live_rr_sequence || config.live_rr_sequence.length === 0) {
-        throw new BadRequestException(
-          "Live RR sequence is required for Exponential RR mode",
-        );
-      }
-      if (
-        !config.exit_rr_sequence ||
-        config.exit_rr_sequence.length !== config.live_rr_sequence.length
-      ) {
-        throw new BadRequestException(
-          "Exit RR sequence must match Live RR sequence length",
-        );
-      }
-    }
-
-    if (config.tp_mode === "exp_rr_seq_switch") {
-      if (config.peak_rr_switch_threshold === undefined || config.peak_rr_switch_threshold <= 0) {
-        throw new BadRequestException(
-          "Peak RR Switch Threshold must be > 0 for Dynamic RR Milestone (Switch) mode",
-        );
-      }
-    }
-
-    // 4. Signal Parameter Dependencies
-    const signalParams = config.signal_params || {};
-
-    const allEnabled = [
-      ...(config.enabled_signals || []),
-      ...(config.exit_signals || []),
-    ];
-
-    const getBaseSignalType = (sig: string): string => {
-      if (sig === "ema_dual" || sig === "ema_dual_cross" || sig === "ema_dual_close") return sig;
-      const lastUnderscore = sig.lastIndexOf("_");
-      if (lastUnderscore > 0) {
-        const base = sig.substring(0, lastUnderscore);
-        if (base === "ema_dual" || base === "ema_dual_cross" || base === "ema_dual_close") return base;
-      }
-      return sig;
-    };
-
-    const resolveDualEmaPeriods = (sig: string, purpose: "entry" | "exit") => {
-      const baseType = getBaseSignalType(sig);
-      const suffix = sig === baseType ? "" : sig.substring(baseType.length);
-
-      const resolveKey = (key: string): string | undefined => {
-        if (!signalParams) return undefined;
-        if (suffix) {
-          const suffixedKey = `${key}${suffix}`;
-          if (
-            signalParams[suffixedKey] !== undefined &&
-            signalParams[suffixedKey] !== null &&
-            String(signalParams[suffixedKey]).trim() !== ""
-          ) {
-            return String(signalParams[suffixedKey]);
-          }
-          if (key.startsWith(baseType)) {
-            const replacedKey = sig + key.substring(baseType.length);
-            if (
-              signalParams[replacedKey] !== undefined &&
-              signalParams[replacedKey] !== null &&
-              String(signalParams[replacedKey]).trim() !== ""
-            ) {
-              return String(signalParams[replacedKey]);
-            }
-          }
-        }
-        if (
-          signalParams[key] !== undefined &&
-          signalParams[key] !== null &&
-          String(signalParams[key]).trim() !== ""
-        ) {
-          return String(signalParams[key]);
-        }
-        return undefined;
-      };
-
-      const isEntry = purpose === "entry";
-      const primaryFastKey = isEntry ? "entry_ema_fast" : "exit_ema_fast";
-      const fallbackFastKey = isEntry ? "exit_ema_fast" : "entry_ema_fast";
-
-      const primarySlowKey = isEntry ? "entry_ema_slow" : "exit_ema_slow";
-      const fallbackSlowKey = isEntry ? "exit_ema_slow" : "entry_ema_slow";
-
-      const fastStr =
-        resolveKey(primaryFastKey) ??
-        resolveKey(fallbackFastKey) ??
-        resolveKey("ema_fast") ??
-        resolveKey(`${baseType}_fast`) ??
-        resolveKey("fast_ema") ??
-        "9";
-
-      const slowStr =
-        resolveKey(primarySlowKey) ??
-        resolveKey(fallbackSlowKey) ??
-        resolveKey("ema_slow") ??
-        resolveKey(`${baseType}_slow`) ??
-        resolveKey("slow_ema") ??
-        "21";
-
-      return {
-        fast: parseInt(fastStr, 10),
-        slow: parseInt(slowStr, 10),
-      };
-    };
-
-    const enabledEntries = config.enabled_signals || [];
-    const enabledExits = config.exit_signals || [];
-
-    const validateDualEma = (sig: string, purpose: "entry" | "exit") => {
-      const { fast, slow } = resolveDualEmaPeriods(sig, purpose);
-      if (isNaN(fast) || fast <= 0 || isNaN(slow) || slow <= 0) {
-        throw new BadRequestException(
-          "EMA Dual requires both fast and slow periods (e.g., 9 and 21)",
-        );
-      }
-      if (fast >= slow) {
-        throw new BadRequestException(
-          "EMA Dual: Fast period must be less than slow period",
-        );
-      }
-    };
-
-    for (const sig of enabledEntries) {
-      const base = getBaseSignalType(sig);
-      if (base === "ema_dual" || base === "ema_dual_cross" || base === "ema_dual_close") {
-        validateDualEma(sig, "entry");
-      }
-    }
-
-    for (const sig of enabledExits) {
-      const base = getBaseSignalType(sig);
-      if (base === "ema_dual" || base === "ema_dual_cross" || base === "ema_dual_close") {
-        validateDualEma(sig, "exit");
-      }
-    }
-
-    if (allEnabled.includes("ma") && !signalParams.ma_period) {
-      throw new BadRequestException(
-        "MA Cross signal requires ma_period in signal_params",
-      );
-    }
-
-    if (
-      (allEnabled.includes("ema") || allEnabled.includes("ema_close")) &&
-      !signalParams.ema_period &&
-      !signalParams.entry_ema_period &&
-      !signalParams.exit_ema_period
-    ) {
-      throw new BadRequestException(
-        "EMA signals require an EMA period to be defined",
-      );
-    }
-
-    // DATA-02: Indicator Convergence validation
-    const maxCandles = parseInt(process.env.KLINE_MAX_CANDLES || "200", 10);
-
-    // Proactively scan all keys in signalParams for any indicator periods to protect against convergence failures
-    const indicatorPeriods: number[] = [];
-    for (const [key, val] of Object.entries(signalParams)) {
-      const lowerKey = key.toLowerCase();
-      const isPeriodKey = lowerKey.includes("period") || lowerKey.includes("slow") || lowerKey.includes("fast") || lowerKey.includes("_ema");
-      if (isPeriodKey) {
-        const parsed = parseInt(String(val), 10);
-        if (!isNaN(parsed)) {
-          indicatorPeriods.push(parsed);
-
-          // If this is a supertrend period (including layered supertrend like supertrend_2_period), enforce the 5x warmup limit
-          if (lowerKey.includes("supertrend")) {
-            if (parsed * 5 >= maxCandles) {
-              throw new BadRequestException(
-                `Supertrend ATR period ${parsed} is too large for current KLINE_MAX_CANDLES (${maxCandles}). The required warmup (${parsed * 5} candles) exceeds or equals KLINE_MAX_CANDLES. Please use an ATR Period < ${Math.floor(maxCandles / 5)} or increase KLINE_MAX_CANDLES.`,
-              );
-            }
-          }
-        }
-      }
-    }
-
-    for (const p of indicatorPeriods) {
-      if (p >= maxCandles * 0.5) {
-        throw new BadRequestException(
-          `Indicator period ${p} is too large for current KLINE_MAX_CANDLES (${maxCandles}). Values may not converge for reliable signals. Use a period < ${Math.floor(maxCandles * 0.5)} or increase KLINE_MAX_CANDLES.`,
-        );
-      }
-    }
-
-    if (config.slippage_warning_threshold != null &&
-      (!Number.isFinite(config.slippage_warning_threshold) || config.slippage_warning_threshold < 0 || config.slippage_warning_threshold > 1)) {
-      throw new BadRequestException('Slippage warning threshold must be between 0 and 1 (0–100%). Repair the saved threshold before applying this configuration.');
-    }
-
-    if (config.max_fee_drag_pct != null &&
-      (!Number.isFinite(config.max_fee_drag_pct) || config.max_fee_drag_pct < 0 || config.max_fee_drag_pct > 50)) {
-      throw new BadRequestException('Max fee drag (% of 1R) must be between 0 (disabled) and 50.');
-    }
-
-    // 5. Risk Constraints
-    const riskPerTrade = config.risk_pct_per_trade ?? 0;
-    const maxTotalRisk = config.max_total_risk_pct ?? 100;
-    if (riskPerTrade > maxTotalRisk) {
-      throw new BadRequestException(
-        "Risk per trade cannot exceed maximum total risk",
-      );
-    }
-
-    if (
-      config.slippage_abort_threshold != null &&
-      config.slippage_abort_threshold > CONFIG_LIMITS.SLIPPAGE_ABORT_MAX
-    ) {
-      throw new BadRequestException(
-        `Slippage abort threshold cannot exceed ${CONFIG_LIMITS.SLIPPAGE_ABORT_MAX * 100}%`,
-      );
-    }
-
-    // SENTINEL: Validate Record properties to prevent Stored XSS, injection, or DoS
-    const validateRecord = (
-      name: string,
-      record: any,
-      maxKeys: number,
-      valueValidator: (val: any) => boolean,
-      valError: string
-    ) => {
-      if (!record || typeof record !== "object" || Array.isArray(record)) return;
-      const keys = Object.keys(record);
-      if (keys.length > maxKeys) {
-        throw new BadRequestException(`${name} cannot exceed ${maxKeys} entries`);
-      }
-      for (const k of keys) {
-        if (k.length > 50 || !/^[a-zA-Z0-9_\-]*$/.test(k) || /<[a-zA-Z!/]/.test(k)) {
-          throw new BadRequestException(`Invalid key format in ${name}`);
-        }
-        if (!valueValidator(record[k])) {
-          throw new BadRequestException(`${valError} for key "${k}"`);
-        }
-      }
-    };
-
-    validateRecord(
-      "exit_signal_delays",
-      config.exit_signal_delays,
-      50,
-      (v) => (typeof v === "number" && !isNaN(v) && v >= 0 && v <= 86400) || (typeof v === "string" && /^\d+c$/.test(v)),
-      "exit_signal_delays values must be numbers between 0 and 86400 or a valid candle delay format like '3c'"
-    );
-
-    validateRecord(
-      "exit_signal_actions",
-      config.exit_signal_actions,
-      50,
-      (v) => v === "close" || v === "lock_sl",
-      "exit_signal_actions values must be 'close' or 'lock_sl'"
-    );
-
-    validateRecord(
-      "signal_timeframes",
-      config.signal_timeframes,
-      50,
-      (v) => typeof v === "string" && v.length <= 10 && /^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|3d|1w|1M|default)$/.test(v),
-      "signal_timeframes values must be valid Binance kline intervals"
-    );
-
-    validateRecord(
-      "scanner_weights",
-      config.scanner_weights,
-      10,
-      (v) => typeof v === "number" && !isNaN(v) && v >= 0 && v <= 100,
-      "scanner_weights values must be numbers between 0 and 100"
-    );
-
-    if (config.signal_params && typeof config.signal_params === "object" && !Array.isArray(config.signal_params)) {
-      const keys = Object.keys(config.signal_params);
-      if (keys.length > 200) {
-        throw new BadRequestException("signal_params cannot exceed 200 entries");
-      }
-      const valPrimitive = (v: any): boolean => {
-        if (v === null || v === undefined) return true;
-        const t = typeof v;
-        if (t === "boolean" || t === "number") return !isNaN(v);
-        if (t === "string") return v.length <= 100 && !/<[a-zA-Z!/]/.test(v);
-        return false;
-      };
-      for (const k of keys) {
-        if (k.length > 50 || !/^[a-zA-Z0-9_\-]*$/.test(k) || /<[a-zA-Z!/]/.test(k)) {
-          throw new BadRequestException("Invalid key format in signal_params");
-        }
-        const v = config.signal_params[k];
-        if (Array.isArray(v)) {
-          if (v.length > 50) throw new BadRequestException(`Array values in signal_params for key "${k}" cannot exceed 50 items`);
-          for (const item of v) {
-            if (!valPrimitive(item)) throw new BadRequestException(`Invalid value in signal_params array for key "${k}"`);
-          }
-        } else if (v && typeof v === "object") {
-          throw new BadRequestException(`Nested objects in signal_params are not allowed for key "${k}"`);
-        } else {
-          if (!valPrimitive(v)) throw new BadRequestException(`Invalid value in signal_params for key "${k}"`);
-        }
-      }
-    }
+    return validateSessionConfig(config);
   }
 
   private sanitizeSavedConfigForResume(rawConfig: any, mode: string, paperMode: boolean) {
-    const clean = rawConfig && typeof rawConfig === "object" ? { ...rawConfig } : {};
-    clean.trading_mode = mode;
-    clean.paper_mode = paperMode;
-    clean.scan_interval = clean.scan_interval || "5m";
-    clean.strategy_label = clean.strategy_label || "Momentum Strategy";
-
-    for (const mapKey of ["signal_timeframes", "exit_signal_delays", "exit_signal_actions", "scanner_weights"] as const) {
-      if (clean[mapKey] && typeof clean[mapKey] === "object" && !Array.isArray(clean[mapKey])) {
-        const filtered: Record<string, any> = {};
-        for (const [k, v] of Object.entries(clean[mapKey])) {
-          if (v !== null && v !== undefined && v !== "") {
-            filtered[k] = v;
-          }
-        }
-        clean[mapKey] = filtered;
-      }
-    }
-
-    if (typeof clean.signal_params === "string") {
-      try {
-        clean.signal_params = JSON.parse(clean.signal_params || "{}");
-      } catch {
-        clean.signal_params = {};
-      }
-    }
-
-    return clean;
+    return sanitizeSavedConfigForResumeHelper(rawConfig, mode, paperMode);
   }
 
   @Optional() @Inject(ENGINE_MODE)
@@ -1211,7 +842,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
           "binance_testnet_api_key",
           "binance_testnet_api_secret",
           "proxy_url"
-        ],
+        ] as any,
       });
       if (!settings)
         throw new NotFoundException(
@@ -1928,89 +1559,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getUntrackedPositions() {
-    if (!this.sessionRunning || !this.currentSessionId) {
-      return { positions: [] };
-    }
-
-    const session = await this.sessionRepository.findOne({
-      where: { id: this.currentSessionId },
-      select: ["id", "tradingMode", "paperMode", "config"],
-    });
-    if (!session) return { positions: [] };
-
-    const mode = session.tradingMode || (session.paperMode ? "paper" : "live");
-    if (mode === "paper") {
-      return { positions: [] }; // No exchange positions in paper mode
-    }
-
-    try {
-      const allExchangePositions = await this.tradingSessionService.fetchAllPositions();
-      const activeExPositions = allExchangePositions.filter(
-        (p) => Math.abs(parseFloat(p.positionAmt)) > 0,
-      );
-
-      const localOpenTrades = this.tradingSessionService.getActiveTradesRaw();
-      const localSymbols = new Set(localOpenTrades.map((t) => t.symbol));
-
-      const untracked: Array<{
-        symbol: string;
-        amount: number;
-        entryPrice: number;
-        markPrice: number;
-        notional: number;
-        startedByUs: boolean;
-        suggestedStrategyLabel: string | null;
-        currentSl: number | null;
-      }> = [];
-      const allOpenOrders = await this.orderManager.fetchAllOpenOrders();
-      const ordersBySymbol = new Map<string, any[]>();
-      for (const o of allOpenOrders) {
-        const list = ordersBySymbol.get(o.symbol) || [];
-        list.push(o);
-        ordersBySymbol.set(o.symbol, list);
-      }
-
-      for (const p of activeExPositions) {
-        if (!localSymbols.has(p.symbol)) {
-          const qty = Math.abs(parseFloat(p.positionAmt));
-          const entryPrice = parseFloat(p.entryPrice);
-          const notional = qty * entryPrice;
-          if (notional < 0.1) continue; // Dust check based on Notional Value instead of raw quantity
-
-          const symOrders = ordersBySymbol.get(p.symbol) || [];
-          const discovery = await this.discoverPositionStrategy(p.symbol, symOrders);
-
-          const isSl = (o: any) => {
-            const type = ((o as any).type || (o as any).algoType || "").toUpperCase();
-            return type.includes("STOP");
-          };
-          const isReduce = (o: any) =>
-            o.reduceOnly === true ||
-            o.reduceOnly === "true" ||
-            o.closePosition === true ||
-            o.closePosition === "true";
-
-          const slOrder = symOrders.find((o) => isSl(o) && isReduce(o));
-          const currentSl = slOrder ? parseFloat(slOrder.stopPrice || slOrder.triggerPrice || "0") : null;
-
-          untracked.push({
-            symbol: p.symbol,
-            amount: parseFloat(p.positionAmt),
-            entryPrice: entryPrice,
-            markPrice: parseFloat(p.markPrice),
-            notional,
-            startedByUs: discovery.startedByUs,
-            suggestedStrategyLabel: discovery.strategyLabel || null,
-            currentSl: currentSl && currentSl > 0 ? currentSl : null,
-          });
-        }
-      }
-
-      return { positions: untracked };
-    } catch (e: any) {
-      this.logger.error(`Failed to fetch untracked positions: ${e.message}`);
-      throw new BadRequestException(`Failed to fetch untracked positions: ${e.message}`);
-    }
+    return getUntrackedPositionsHelper(this as any);
   }
 
   async adoptPositionManually(
@@ -2021,159 +1570,20 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     ip?: string,
     userAgent?: string,
   ) {
-    if (!this.sessionRunning || !this.currentSessionId) {
-      throw new BadRequestException("No active trading session running");
-    }
-
-    const session = await this.sessionRepository.findOne({
-      where: { id: this.currentSessionId },
-      select: ["id", "tradingMode", "paperMode", "config"],
-    });
-    if (!session) throw new NotFoundException("Active session not found");
-
-    const mode = session.tradingMode || (session.paperMode ? "paper" : "live");
-    if (mode === "paper") {
-      throw new BadRequestException("Cannot manually adopt exchange positions in Paper mode");
-    }
-
-    // Check if symbol is already tracked
-    const isTracked = this.tradingSessionService.getActiveTradesRaw().some(t => t.symbol === symbol);
-    if (isTracked) {
-      throw new ConflictException(`Symbol ${symbol} is already tracked by this session`);
-    }
-
-    // Resolve target strategy config
-    let targetConfig = session.config;
-    if (strategyLabel !== (session.config.strategy_label || "Momentum Strategy")) {
-      const variant = (session.config.strategy_variants || []).find(
-        (v: any) => v && (v.strategy_label === strategyLabel),
-      );
-      if (variant) {
-        targetConfig = {
-          ...session.config,
-          ...variant,
-        };
-      }
-    }
-
-    try {
-      // Fetch specific symbol position from exchange
-      const position = await this.orderManager.fetchPosition(symbol, { forceFresh: true });
-      if (!position || Math.abs(parseFloat(position.positionAmt)) === 0) {
-        throw new NotFoundException(`No active position found on exchange for symbol ${symbol}`);
-      }
-
-      const activeOrders = await this.orderManager.fetchOpenOrders(symbol, { forceFresh: true });
-
-      // Run adoption with bypassStartedByUsCheck = true and overrides
-      const imported = await this.adoptExchangePositions(
-        [position],
-        mode,
-        targetConfig,
-        activeOrders,
-        true, // bypassStartedByUsCheck
-        initialSl,
-        currentSl,
-      );
-
-      if (imported.length === 0) {
-        throw new BadRequestException(`Failed to adopt position for ${symbol}`);
-      }
-
-      const t = imported[0];
-      const tradeModel = plainToInstance(Trade, t);
-
-      // Hot-add adopted trade to the running engine
-      this.tradingSessionService.addTrade(tradeModel as any);
-      this.eventEmitter.emit(ENGINE_EVENTS.TRADE_UPDATED, { trade: tradeModel });
-
-      // Seed and broadcast updates
-      this.tradingSessionService.seedActiveTrades(this.tradingSessionService.getActiveTradesRaw());
-      this.eventEmitter.emit(ENGINE_EVENTS.WATCHLIST_NEEDS_UPDATE);
-      this.eventEmitter.emit(ENGINE_EVENTS.RISK_GATES_UPDATED);
-
-      await this.auditLog.log({
-        action: "MANUAL_POSITION_ADOPT",
-        resourceId: t.id,
-        actor: ip,
-        ip,
-        userAgent,
-        details: { symbol, direction: t.direction, qty: t.qty, entryPrice: t.entry_price, strategyLabel },
-      });
-
-      return { status: "adopted", trade: t };
-    } catch (e: any) {
-      this.logger.error(`Manual adoption failed for ${symbol}: ${e.message}`);
-      if (e instanceof ConflictException || e instanceof NotFoundException || e instanceof BadRequestException) {
-        throw e;
-      }
-      throw new BadRequestException(`Manual adoption failed for ${symbol}: ${e.message}`);
-    }
+    return adoptPositionManuallyHelper(
+      this as any,
+      symbol,
+      strategyLabel,
+      initialSl,
+      currentSl,
+      ip,
+      userAgent,
+    );
   }
 
   @OnEvent("reconciliation.adopt_positions")
   async handleAdoptPositions(payload: { positions: any[]; orders: any[] }) {
-    if (!this.sessionRunning || !this.currentSessionId) return;
-
-    const session = await this.sessionRepository.findOne({
-      where: { id: this.currentSessionId },
-      select: ["id", "tradingMode", "paperMode", "config"],
-    });
-
-    if (!session) return;
-    const mode = session.tradingMode || (session.paperMode ? "paper" : "live");
-
-    const positionsToAdopt = (payload.positions || []).filter(
-      (p) => p && p.symbol && !this.adoptingSymbols.has(p.symbol)
-    );
-
-    if (positionsToAdopt.length === 0) {
-      this.logger.debug(
-        `[Reconciliation] All positions in adoption request are already being adopted. Skipping.`
-      );
-      return;
-    }
-
-    for (const p of positionsToAdopt) {
-      this.adoptingSymbols.add(p.symbol);
-    }
-
-    this.logger.warn(
-      `[Reconciliation] Processing adoption request for ${positionsToAdopt.length} positions.`,
-    );
-
-    try {
-      const imported = await this.adoptExchangePositions(
-        positionsToAdopt,
-        mode,
-        session.config,
-        payload.orders,
-      );
-
-      // Hot-add adopted trades to the running engine
-      for (const t of imported) {
-        const tradeModel = plainToInstance(Trade, t);
-        // BOLT: Use addTrade to ensure PositionTracker correctly initializes milestone state
-        this.tradingSessionService.addTrade(tradeModel as any);
-
-        this.eventEmitter.emit(ENGINE_EVENTS.TRADE_UPDATED, {
-          trade: tradeModel,
-        });
-      }
-
-      if (imported.length > 0) {
-        // BOLT: Synchronize active trades state and trigger watchlist update for newly adopted trades
-        this.tradingSessionService.seedActiveTrades(
-          this.tradingSessionService.getActiveTradesRaw(),
-        );
-        this.eventEmitter.emit(ENGINE_EVENTS.WATCHLIST_NEEDS_UPDATE);
-        this.eventEmitter.emit(ENGINE_EVENTS.RISK_GATES_UPDATED);
-      }
-    } finally {
-      for (const p of positionsToAdopt) {
-        this.adoptingSymbols.delete(p.symbol);
-      }
-    }
+    return handleAdoptPositionsHelper(this as any, payload);
   }
 
   private async finalizeOrphanedTrade(
@@ -2188,144 +1598,11 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       orderId?: string;
       verifiedExchangeFill?: boolean;
     },
-    contextReason?: string
+    contextReason?: string,
   ): Promise<Partial<TradeEntity>> {
-    const ctx = (contextOrPrice && typeof contextOrPrice === "object")
-      ? contextOrPrice
-      : { price: typeof contextOrPrice === "number" ? contextOrPrice : 0, reason: contextReason };
-    const recoveredReason = ctx.reason ?? contextReason;
-    const exitPriceToUse = (ctx.price && ctx.price > 0) ? ctx.price : Number(trade.entry_price || 0);
-
-    const entryPx = Number(trade.entry_price || 0);
-    const initSl = Number(trade.initial_sl || 0);
-    const risk = Math.abs(entryPx - initSl);
-    const calcQty = (risk > 0 && Number(trade.initial_risk_usdt) > 0)
-      ? (Number(trade.initial_risk_usdt) / risk)
-      : Number(trade.qty || 1);
-    const initialQty = Number(trade.qty) > 0 ? Number(trade.qty) : calcQty;
-    const existingFee = Number(trade.realized_fee || 0);
-
-    let finalizedMaxRr = Number(trade.max_rr_achieved || 0);
-    if (!Number.isFinite(finalizedMaxRr)) finalizedMaxRr = 0;
-    let finalizedMinRr = Number(trade.min_rr_achieved || 0);
-    if (!Number.isFinite(finalizedMinRr)) finalizedMinRr = 0;
-    let finalizedExitRr = Number(trade.exit_rr || 0);
-    if (!Number.isFinite(finalizedExitRr)) finalizedExitRr = 0;
-
-    const isLong = String(trade.direction || "LONG").toUpperCase() === "LONG";
-    if (risk > 0 && entryPx > 0) {
-      const currentSl = Number(trade.current_sl || 0);
-      if (currentSl > 0) {
-        const slReward = isLong ? currentSl - entryPx : entryPx - currentSl;
-        if (slReward > 0) finalizedMaxRr = Math.max(finalizedMaxRr, slReward / risk);
-      }
-      if (exitPriceToUse > 0) {
-        const exitReward = isLong ? exitPriceToUse - entryPx : entryPx - exitPriceToUse;
-        finalizedExitRr = exitReward / risk;
-        if (exitReward > 0) finalizedMaxRr = Math.max(finalizedMaxRr, exitReward / risk);
-        if (exitReward < 0) finalizedMinRr = Math.min(finalizedMinRr, exitReward / risk);
-      }
-    }
-
-    const isExchangeVerified = mode !== "paper" && (
-      Boolean(ctx.verifiedExchangeFill) ||
-      Boolean(
-        ctx.price &&
-        ctx.price > 0 &&
-        recoveredReason &&
-        recoveredReason !== "CLOSED_ORPHANED" &&
-        recoveredReason !== EXIT_REASONS.EXCHANGE_SYNC &&
-        recoveredReason !== EXIT_REASONS.EXCHANGE_SYNC_RECOVERY
-      )
-    );
-
-    if (isExchangeVerified) {
-      const feeRate = 0.0004;
-      const exitCommission = (ctx.commission !== undefined && Number.isFinite(ctx.commission) && ctx.commission >= 0)
-        ? roundEight(ctx.commission)
-        : (exitPriceToUse > 0 && initialQty > 0 ? roundEight(exitPriceToUse * initialQty * feeRate) : 0);
-      const totalRealizedFee = roundEight(existingFee + exitCommission);
-      const fundingFee = Number(trade.funding_fee || 0);
-      const grossPnl = (ctx.realizedPnl !== undefined && Number.isFinite(ctx.realizedPnl))
-        ? ctx.realizedPnl
-        : (exitPriceToUse > 0 && entryPx > 0
-            ? (isLong ? (exitPriceToUse - entryPx) * initialQty : (entryPx - exitPriceToUse) * initialQty)
-            : 0);
-      const netPnl = roundEight(grossPnl - totalRealizedFee - fundingFee);
-      const notional = entryPx * initialQty;
-      const pnlPct = notional > 0 ? roundEight((netPnl / notional) * 100) : 0;
-
-      const effectiveExitReason = recoveredReason || trade.exit_reason || EXIT_REASONS.EXCHANGE_SL_OR_MANUAL;
-      let terminalStatus: TradeEntity["status"] = "CLOSED";
-      let exitSignalType = "EXCHANGE_MANUAL";
-      if (
-        effectiveExitReason.startsWith(EXIT_REASONS.SL_HIT) ||
-        effectiveExitReason === EXIT_REASONS.AUTO_RECONCILED_SL ||
-        effectiveExitReason === EXIT_REASONS.ENTRY_AT_OR_PAST_SL ||
-        effectiveExitReason === EXIT_REASONS.ENTRY_TOO_CLOSE_TO_SL ||
-        effectiveExitReason === EXIT_REASONS.SL_PLACEMENT_FAILURE
-      ) {
-        terminalStatus = "CLOSED_SL";
-        exitSignalType = "STOP_LOSS";
-      } else if (
-        effectiveExitReason === EXIT_REASONS.TP_HIT ||
-        effectiveExitReason === EXIT_REASONS.AUTO_RECONCILED_TP
-      ) {
-        terminalStatus = "CLOSED_TP";
-        exitSignalType = "TAKE_PROFIT";
-      } else if (effectiveExitReason === EXIT_REASONS.TRAILING_STOP) {
-        terminalStatus = "CLOSED_SIGNAL";
-        exitSignalType = "TRAILING_STOP";
-      } else if (effectiveExitReason.startsWith(EXIT_REASONS.SIGNAL)) {
-        terminalStatus = "CLOSED_SIGNAL";
-        exitSignalType = "SIGNAL";
-      } else if (effectiveExitReason === EXIT_REASONS.MANUAL_CLOSE) {
-        terminalStatus = "CLOSED";
-        exitSignalType = "MANUAL";
-      }
-
-      const exitTs = (ctx.exitTime && Number.isFinite(ctx.exitTime) && ctx.exitTime > 0)
-        ? new Date(ctx.exitTime)
-        : new Date();
-      const exitSignalReason = trade.exit_signal_reason
-        || `${effectiveExitReason.replace(/_/g, " ")} at ${exitPriceToUse}`;
-
-      return {
-        status: terminalStatus,
-        exit_price: exitPriceToUse,
-        exit_ts: exitTs,
-        is_reconciliation: Boolean(trade.is_reconciliation),
-        pnl: Number.isFinite(netPnl) ? netPnl : 0,
-        pnl_pct: Number.isFinite(pnlPct) ? pnlPct : 0,
-        qty: initialQty,
-        realized_fee: totalRealizedFee,
-        max_rr_achieved: roundEight(finalizedMaxRr),
-        min_rr_achieved: roundEight(finalizedMinRr),
-        exit_rr: roundEight(finalizedExitRr),
-        exit_reason: effectiveExitReason,
-        exit_signal_type: exitSignalType,
-        exit_signal_reason: exitSignalReason,
-      };
-    }
-
-    // SRE: Fix History inaccuracy by not fabricating PnL for unverified or paper orphaned trades
-    return {
-      status: "CLOSED_ORPHANED",
-      exit_price: exitPriceToUse,
-      exit_ts: new Date(),
-      is_reconciliation: true,
-      pnl: 0,
-      pnl_pct: 0,
-      qty: initialQty,
-      realized_fee: existingFee,
-      max_rr_achieved: roundEight(finalizedMaxRr),
-      exit_reason: recoveredReason || trade.exit_reason || "CLOSED_ORPHANED",
-    };
+    return finalizeOrphanedTradeHelper(trade, mode, contextOrPrice, contextReason);
   }
 
-  /**
-   * Checks if an exchange position was started by this app instance.
-   */
   private async isPositionStartedByUs(
     symbol: string,
     openOrdersOfSymbol: any[],
@@ -2334,133 +1611,24 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     return res.startedByUs;
   }
 
-  /**
-   * Discovers the strategy label and app instance ownership of a position based on exchange active order mappings.
-   */
   private async discoverPositionStrategy(
     symbol: string,
     openOrdersOfSymbol: any[],
   ): Promise<{ startedByUs: boolean; strategyLabel?: string | null }> {
-    // 1. Is there an active open trade in our database for this symbol?
-    const openTrade = await this.tradeRepository.findOne({
-      where: { symbol, status: "OPEN" as any },
-      select: ["id", "strategy_label"],
-    });
-    if (openTrade) return { startedByUs: true, strategyLabel: openTrade.strategy_label };
-
-    // 2. If no open trade, check if there are any open orders for this symbol.
-    if (!openOrdersOfSymbol || openOrdersOfSymbol.length === 0) {
-      return { startedByUs: false };
-    }
-
-    // Load all trades for this symbol (both open and closed) to match clientOrderIds
-    const allSymbolTrades = await this.tradeRepository.find({
-      where: { symbol },
-      select: ["id", "strategy_label"],
-    });
-    if (allSymbolTrades.length === 0) {
-      return { startedByUs: false };
-    }
-
-    // Build sets and maps of possible identifiers from our trade records
-    const tradeIds = new Set(allSymbolTrades.map(t => t.id.toLowerCase()));
-    const tradeIdsNoHyphens = new Set(allSymbolTrades.map(t => t.id.replace(/-/g, '').toLowerCase()));
-
-    const idToStrategyMap = new Map(allSymbolTrades.map(t => [t.id.toLowerCase(), t.strategy_label]));
-    const idNoHyphensToStrategyMap = new Map(allSymbolTrades.map(t => [t.id.replace(/-/g, '').toLowerCase(), t.strategy_label]));
-
-    // Check if any open order's clientOrderId points to one of our trade IDs
-    for (const order of openOrdersOfSymbol) {
-      const clientOrderId = (order.clientOrderId || order.clientAlgoId || "").toLowerCase();
-      if (!clientOrderId) continue;
-
-      // Stop Loss pattern: sl-${trade.id.substring(0, 8)}
-      if (clientOrderId.startsWith("sl-")) {
-        const prefix = clientOrderId.substring(3, 11);
-        for (const id of tradeIds) {
-          if (id.startsWith(prefix)) {
-            return { startedByUs: true, strategyLabel: idToStrategyMap.get(id) };
-          }
-        }
-      }
-
-      // Entry pattern: ent-${trade.id.replace(/-/g, '').substring(0, 20)}
-      if (clientOrderId.startsWith("ent-")) {
-        const prefix = clientOrderId.substring(4, 24);
-        for (const idNoHyphen of tradeIdsNoHyphens) {
-          if (idNoHyphen.startsWith(prefix)) {
-            return { startedByUs: true, strategyLabel: idNoHyphensToStrategyMap.get(idNoHyphen) };
-          }
-        }
-      }
-
-      // Limit close pattern: cls-lim-${trade.id.replace(/-/g, '').substring(0, 16)}
-      if (clientOrderId.startsWith("cls-lim-")) {
-        const prefix = clientOrderId.substring(8, 24);
-        for (const idNoHyphen of tradeIdsNoHyphens) {
-          if (idNoHyphen.startsWith(prefix)) {
-            return { startedByUs: true, strategyLabel: idNoHyphensToStrategyMap.get(idNoHyphen) };
-          }
-        }
-      }
-
-      // Other close patterns: cls-..., tp-..., sig-... (e.g. prefix-${trade.id.replace(/-/g, '').substring(0, 20)})
-      const genericPrefixes = ["cls-", "tp-", "sig-"];
-      for (const p of genericPrefixes) {
-        if (clientOrderId.startsWith(p) && !clientOrderId.startsWith("cls-lim-")) {
-          const prefix = clientOrderId.substring(p.length, p.length + 20);
-          for (const idNoHyphen of tradeIdsNoHyphens) {
-            if (idNoHyphen.startsWith(prefix)) {
-              return { startedByUs: true, strategyLabel: idNoHyphensToStrategyMap.get(idNoHyphen) };
-            }
-          }
-        }
-      }
-    }
-
-    return { startedByUs: false };
+    return discoverPositionStrategyHelper(
+      this.tradeRepository,
+      symbol,
+      openOrdersOfSymbol,
+    );
   }
 
   private hasMatchingOrProtectiveOrder(
     trade: Partial<TradeEntity>,
     symbolOrders: any[],
   ): boolean {
-    if (!symbolOrders || symbolOrders.length === 0) return false;
-    const expectedSlPrefix = trade.id ? `sl-${trade.id.substring(0, 8)}`.toLowerCase() : "";
-    const expectedCloseSide = trade.direction === "LONG" ? "SELL" : "BUY";
-
-    return symbolOrders.some((o) => {
-      const oOrderId = (o as any).orderId !== undefined && (o as any).orderId !== null ? String((o as any).orderId) : "";
-      const oAlgoId = (o as any).algoId !== undefined && (o as any).algoId !== null ? String((o as any).algoId) : "";
-      const oClientId = String((o as any).clientOrderId || (o as any).clientAlgoId || "");
-      const oClientIdLower = oClientId.toLowerCase();
-      const orderType = String((o as any).type || (o as any).algoType || "").toUpperCase();
-      const isSlType = orderType.includes("STOP") || orderType === "CONDITIONAL";
-      const isReduceOrClosePos =
-        (o as any).reduceOnly === true ||
-        String((o as any).reduceOnly) === "true" ||
-        (o as any).closePosition === true ||
-        String((o as any).closePosition) === "true" ||
-        (o as any).cp === true;
-      const oSide = String((o as any).side || (o as any).S || "").toUpperCase();
-      const sideMatchesClose = !oSide || oSide === expectedCloseSide;
-
-      return (
-        (Boolean(trade.binance_order_id) && (oOrderId === String(trade.binance_order_id) || oAlgoId === String(trade.binance_order_id))) ||
-        (Boolean(trade.binance_stop_order_id) &&
-          (oOrderId === String(trade.binance_stop_order_id) ||
-            oAlgoId === String(trade.binance_stop_order_id) ||
-            oClientId === String(trade.binance_stop_order_id))) ||
-        (Boolean(expectedSlPrefix) && oClientIdLower.startsWith(expectedSlPrefix)) ||
-        (isSlType && isReduceOrClosePos && sideMatchesClose)
-      );
-    });
+    return hasMatchingOrProtectiveOrderHelper(trade, symbolOrders);
   }
 
-  /**
-   * SRE: Adopts exchange positions by creating local synthetic trade records.
-   * Ensures that "ghost" trades are brought under system protection and UI visibility.
-   */
   private async adoptExchangePositions(
     ghostPositions: any[],
     mode: string,
@@ -2470,326 +1638,16 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     manualInitialSl?: number,
     manualCurrentSl?: number,
   ): Promise<TradeEntity[]> {
-    const imported: TradeEntity[] = [];
-    if (ghostPositions.length === 0) return imported;
-
-    // PERF: Smart Audit for ghost positions.
-    // If few ghosts, fetch orders individually (Weight 1 per sym).
-    // If many, fetch bulk (Weight 40).
-    let allOrdersMap = new Map<string, any[]>();
-    const useBulkAudit = ghostPositions.length > 5 && !preFetchedOrders;
-
-    try {
-      if (preFetchedOrders) {
-        for (const o of preFetchedOrders) {
-          const list = allOrdersMap.get(o.symbol) || [];
-          list.push(o);
-          allOrdersMap.set(o.symbol, list);
-        }
-      } else if (useBulkAudit) {
-        this.logger.log(
-          `[Reconciliation] Performing fresh bulk open order audit for ${ghostPositions.length} ghost positions...`,
-        );
-        const allExOrders = await this.orderManager.fetchAllOpenOrders();
-        for (const o of allExOrders) {
-          const list = allOrdersMap.get(o.symbol) || [];
-          list.push(o);
-          allOrdersMap.set(o.symbol, list);
-        }
-      }
-      // If not bulk and not prefetched, we fetch per symbol in the loop below
-    } catch (e) {
-      this.logger.warn(
-        `[Reconciliation] Failed to prepare orders for adoption: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-
-    for (const exPos of ghostPositions) {
-      try {
-        const amt = parseFloat(exPos.positionAmt);
-        const entryPrice = parseFloat(exPos.entryPrice);
-        const direction = amt > 0 ? "LONG" : "SHORT";
-        const qty = Math.abs(amt);
-        const positionSide = exPos.positionSide || "BOTH";
-
-        // SRE: Dust Threshold Guard. Ignore ghost positions with negligible notional value (e.g. < 0.10 USDT)
-        // to avoid unnecessary alarms and "Nuclear Options" for residual precision dust.
-        const notional = qty * entryPrice;
-        if (notional < 0.1) {
-          this.logger.debug(
-            `[Reconciliation] Skipping adoption for ${exPos.symbol}: negligible notional value (${notional.toFixed(4)} USDT)`,
-          );
-          continue;
-        }
-
-        // SRE: Resilience against Hedge Mode leftovers.
-        // We only support One-Way mode (BOTH).
-        if (positionSide !== "BOTH") {
-          this.logger.warn(
-            `[Reconciliation] Skipping adoption for ${exPos.symbol}: Position side is ${positionSide} (Expected BOTH). Engine only supports One-Way mode.`,
-          );
-          continue;
-        }
-
-        // Fetch/get open orders of this symbol to verify if we started the position
-        let exOrders = allOrdersMap.get(exPos.symbol);
-        if (!exOrders && !useBulkAudit && !preFetchedOrders) {
-          this.logger.debug(
-            `[Reconciliation] Fetching targeted orders for ghost ${exPos.symbol}`,
-          );
-          try {
-            exOrders = await this.orderManager.fetchOpenOrders(exPos.symbol);
-            allOrdersMap.set(exPos.symbol, exOrders);
-          } catch (err) {
-            this.logger.warn(`[Reconciliation] Failed to fetch orders for ${exPos.symbol} during safety check: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-        exOrders = exOrders || [];
-
-        const startedByUs = bypassStartedByUsCheck || await this.isPositionStartedByUs(exPos.symbol, exOrders);
-        if (!startedByUs) {
-          this.logger.warn(
-            `[Reconciliation] Ghost position ${exPos.symbol} was NOT started by this app instance. Skipping adoption/reconciliation to prevent multi-user interference.`,
-          );
-          continue;
-        }
-
-        // RESEARCH: Attempt to discover existing SL/TP protection on exchange for this position
-        let slPrice = 0;
-        let slId: string | undefined = undefined;
-        let slType: string | undefined = undefined;
-        let tpPrice = 0;
-
-        try {
-          // COMPLIANCE: Recognize more SL/TP order types during adoption
-          const isSl = (o: any) => {
-            const type = (o.type || o.algoType || "").toUpperCase();
-            return type.includes("STOP");
-          };
-          const isTp = (o: any) => {
-            const type = (o.type || o.algoType || "").toUpperCase();
-            return type.includes("TAKE_PROFIT");
-          };
-          const isReduce = (o: any) =>
-            o.reduceOnly === true ||
-            o.reduceOnly === "true" ||
-            o.closePosition === true ||
-            o.closePosition === "true";
-
-          const slOrder = exOrders.find((o) => isSl(o) && isReduce(o));
-          const tpOrder = exOrders.find((o) => isTp(o) && isReduce(o));
-
-          if (slOrder) {
-            slPrice = parseFloat(
-              slOrder.stopPrice || slOrder.triggerPrice || "0",
-            );
-            slId = String(slOrder.algoId || slOrder.orderId);
-            slType = slOrder.algoId || slOrder.algoType || /^300000\d{10,}$/.test(slId) ? "algo" : "standard";
-            this.logger.log(
-              `[Reconciliation] Found existing SL for ${exPos.symbol}: ${slId} @ ${slPrice}`,
-            );
-          }
-          if (tpOrder) {
-            tpPrice = parseFloat(
-              tpOrder.stopPrice || tpOrder.triggerPrice || "0",
-            );
-            this.logger.log(
-              `[Reconciliation] Found existing TP for ${exPos.symbol} @ ${tpPrice}`,
-            );
-          }
-
-          if (!slOrder) {
-            this.logger.debug(
-              `[Reconciliation] No SL order found for ghost position ${exPos.symbol} in initial set. Performing exhaustive check...`,
-            );
-
-            // SRE: Exhaustive SL Discovery.
-            // Standard fetchOpenOrders (via bulk or symbol) might miss algo orders if not explicitly polled.
-            // We force a fresh algo-specific check to ensure no ghost SLs remain orphaned.
-            try {
-              const freshAlgoOrders =
-                await this.orderManager.fetchOpenAlgoOrders(exPos.symbol, {
-                  forceFresh: true,
-                });
-              const freshSlOrder = freshAlgoOrders.find(
-                (o) => isSl(o) && isReduce(o),
-              );
-
-              if (freshSlOrder) {
-                slPrice = parseFloat(
-                  freshSlOrder.stopPrice || freshSlOrder.triggerPrice || "0",
-                );
-                slId = String(freshSlOrder.algoId || freshSlOrder.orderId);
-                slType = "algo";
-                this.logger.log(
-                  `[Reconciliation] Found exhaustive ghost SL for ${exPos.symbol}: ${slId} @ ${slPrice}`,
-                );
-              }
-            } catch (freshErr) {
-              this.logger.debug(
-                `[Reconciliation] Exhaustive algo check failed for ${exPos.symbol}: ${freshErr instanceof Error ? freshErr.message : String(freshErr)}`,
-              );
-            }
-          }
-
-          if (!slOrder && !slId) {
-            this.logger.debug(
-              `[Reconciliation] No SL order found for ghost position ${exPos.symbol}. Total orders checked for symbol: ${exOrders.length}`,
-            );
-          }
-        } catch (orderErr) {
-          this.logger.warn(
-            `[Reconciliation] Failed to fetch existing orders for ${exPos.symbol}: ${orderErr instanceof Error ? orderErr.message : String(orderErr)}`,
-          );
-        }
-
-        const msg = `CRITICAL: Found exchange-only position for ${exPos.symbol} (${direction} ${qty} @ ${entryPrice}). ${slId ? "Discovered existing SL at " + slPrice : "No SL found"}. Importing as synthetic trade. Mode: ${mode.toUpperCase()}`;
-        this.logger.error(msg);
-        await this.logMessage(msg, "error");
-
-        // DATA-07: Restore full state of the trade including exit strategy baseline.
-        // Use session's sl_distance_pct to estimate a more realistic initial_sl if none exists,
-        // providing a better baseline for ratcheting RR calculations.
-        const slDistPct = config?.sl_distance_pct || 2.0;
-        const estimatedInitialSl =
-          entryPrice *
-          (direction === "LONG" ? 1 - slDistPct / 100 : 1 + slDistPct / 100);
-
-        // Intelligence: If the exchange SL is further away than our estimate, it's likely the true initial SL.
-        let initialSl = manualInitialSl !== undefined && manualInitialSl !== null && manualInitialSl > 0
-          ? manualInitialSl
-          : estimatedInitialSl;
-
-        if (!(manualInitialSl !== undefined && manualInitialSl > 0) && slPrice > 0) {
-          const isFurther =
-            direction === "LONG"
-              ? slPrice < estimatedInitialSl
-              : slPrice > estimatedInitialSl;
-          if (isFurther) initialSl = slPrice;
-        }
-
-        const activeSl = manualCurrentSl !== undefined && manualCurrentSl !== null && manualCurrentSl > 0
-          ? manualCurrentSl
-          : slPrice;
-
-        let rrSequenceIndex = -1;
-        let maxRrAchieved = 0;
-        const markPriceVal = parseFloat(exPos.markPrice || "0") || entryPrice;
-        const unitRisk = Math.abs(entryPrice - initialSl);
-        if (unitRisk > 0) {
-          if (activeSl > 0) {
-            const slReward = direction === "LONG" ? activeSl - entryPrice : entryPrice - activeSl;
-            if (slReward > 0) maxRrAchieved = Math.max(maxRrAchieved, slReward / unitRisk);
-          }
-          if (markPriceVal > 0) {
-            const liveReward = direction === "LONG" ? markPriceVal - entryPrice : entryPrice - markPriceVal;
-            if (liveReward > 0) maxRrAchieved = Math.max(maxRrAchieved, liveReward / unitRisk);
-          }
-        }
-        if (activeSl > 0 && config) {
-          const tempTrade = {
-            symbol: exPos.symbol,
-            direction,
-            entry_price: entryPrice,
-            initial_sl: initialSl,
-            current_sl: activeSl,
-            mark_price: markPriceVal,
-            rr_sequence_index: -1,
-            max_rr_achieved: roundEight(maxRrAchieved),
-          } as Trade;
-          rrSequenceIndex = this.tradingSessionService.reconcileMilestoneFromSl(
-            tempTrade,
-            activeSl,
-            config,
-          );
-          maxRrAchieved = roundEight(Math.max(maxRrAchieved, Number(tempTrade.max_rr_achieved || 0)));
-          this.logger.log(
-            `[Reconciliation] Adopted ${exPos.symbol} reconciled milestone index: ${rrSequenceIndex}, peak RR: ${maxRrAchieved}`,
-          );
-        } else {
-          maxRrAchieved = roundEight(maxRrAchieved);
-        }
-
-        let finalStopOrderId: string | undefined = slId;
-        let finalStopOrderType: string | undefined = slType;
-        let finalSlPrice = manualCurrentSl !== undefined && manualCurrentSl !== null && manualCurrentSl > 0
-          ? manualCurrentSl
-          : (slPrice || initialSl);
-
-        const tradeId = uuid();
-
-        if (!slId && mode !== "paper") {
-          this.logger.log(`[Reconciliation] Proactively placing Stop Loss order on exchange for adopted ${exPos.symbol} @ ${finalSlPrice}`);
-          try {
-            const tempTrade = {
-              id: tradeId,
-              symbol: exPos.symbol,
-              direction,
-              entry_price: entryPrice,
-              qty,
-              initial_sl: initialSl,
-              current_sl: finalSlPrice,
-              binance_order_id: "RECON-" + tradeId.substring(0, 8),
-              is_reconciliation: true,
-            } as any;
-            const slResult = await this.orderManager.placeStopLoss(tempTrade, finalSlPrice, entryPrice);
-            if (slResult && slResult.orderId) {
-              finalStopOrderId = String(slResult.orderId);
-              finalStopOrderType = "algo";
-              finalSlPrice = slResult.price;
-              this.logger.log(`[Reconciliation] Successfully placed proactive SL on exchange for adopted ${exPos.symbol}: ${finalStopOrderId} @ ${finalSlPrice}`);
-            }
-          } catch (slPlaceErr) {
-            this.logger.error(`[Reconciliation] Failed to place proactive SL on exchange for adopted ${exPos.symbol}: ${slPlaceErr instanceof Error ? slPlaceErr.message : String(slPlaceErr)}`);
-          }
-        }
-
-        // Create synthetic trade for tracking/protection
-        const syntheticTrade = this.tradeRepository.create({
-          id: tradeId,
-          symbol: exPos.symbol,
-          direction,
-          entry_price: entryPrice,
-          qty,
-          initial_sl: initialSl,
-          current_sl: finalSlPrice,
-          tp: tpPrice || null,
-          rr_sequence_index: rrSequenceIndex,
-          max_rr_achieved: maxRrAchieved,
-          status: "OPEN" as any,
-          sessionId: this.currentSessionId,
-          entry_ts: new Date(),
-          is_reconciliation: true,
-          strategy_label: config?.strategy_label || "Exchange Reconciliation",
-          strategy_config: {
-            ...config,
-            trading_mode: mode,
-            paper_mode: mode === "paper",
-          },
-          close_attempts: 0,
-          close_blocked: false,
-          illiquid_blocked: false,
-          binance_order_id: "RECON-" + uuid().substring(0, 8),
-          binance_stop_order_id: finalStopOrderId,
-          binance_stop_order_type: finalStopOrderType as any,
-          pnl: 0,
-          risk_usdt: roundEight(Math.abs(entryPrice - initialSl) * qty),
-          initial_risk_usdt: roundEight(Math.abs(entryPrice - initialSl) * qty),
-          mark_price: parseFloat(exPos.markPrice || "0") || entryPrice,
-          last_price: entryPrice,
-          updated_at: new Date(),
-        });
-
-        await this.tradeRepository.save(syntheticTrade);
-
-        imported.push(syntheticTrade);
-      } catch (innerErr) {
-        this.logger.error(
-          `[Reconciliation] Failed to adopt position for ${exPos.symbol}: ${innerErr instanceof Error ? innerErr.message : String(innerErr)}`,
-        );
-      }
-    }
-    return imported;
+    return adoptExchangePositionsHelper(
+      this as any,
+      ghostPositions,
+      mode,
+      config,
+      preFetchedOrders,
+      bypassStartedByUsCheck,
+      manualInitialSl,
+      manualCurrentSl,
+    );
   }
 
   private updateSessionPromiseChains: Map<string, Promise<any>> = new Map();
@@ -2894,7 +1752,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       const session = await queryRunner.manager.findOne(SessionEntity, {
         where: { id },
         lock: { mode: "pessimistic_write" },
-        select: ["id", "tradingMode", "paperMode", "config"],
+        select: ["id", "tradingMode", "paperMode", "config"] as any,
       });
 
       if (!session) throw new NotFoundException("Session not found");
@@ -3241,7 +2099,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   }
 
   async deleteOrphanedTrades(actor?: string, userAgent?: string) {
-    const sessions = await this.sessionRepository.find({ select: ["id"] });
+    const sessions = await this.sessionRepository.find({ select: ["id"] as any });
     const sessionIds = sessions.map((s) => s.id);
 
     const queryBuilder = this.tradeRepository
@@ -3285,7 +2143,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         "startTime",
         "endTime",
         "config"
-      ],
+      ] as any,
       order: { startTime: "DESC" },
       take: takeLimit,
     });
@@ -3470,7 +2328,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
 
     const logs = includeLogs
       ? await this.logRepository.find({
-          select: ["id", "sessionId", "ts", "level", "msg"],
+          select: ["id", "sessionId", "ts", "level", "msg"] as any,
           where: { sessionId: session.id },
           order: { ts: "DESC" },
           take: 100,
@@ -3562,7 +2420,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
 
     const takeAmount = limit === 0 ? 1000 : Math.min(Math.max(limit, 1), 1000);
     const logs = await this.logRepository.find({
-      select: ["id", "sessionId", "ts", "level", "msg"],
+      select: ["id", "sessionId", "ts", "level", "msg"] as any,
       where: { sessionId: sid },
       order: { ts: "DESC" },
       take: takeAmount,
@@ -3570,296 +2428,29 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     return logs;
   }
 
-  async getHistory(sessionId?: string, limit?: number) {
-    // If no sessionId is provided, we default to the current session ID if one is running.
-    // If we want GLOBAL history (all sessions), we must explicitly pass 'all' or similar.
-    const filterId =
-      sessionId === "all" ? undefined : sessionId || this.currentSessionId;
-
-    const takeLimit = typeof limit === 'number' && limit > 0 ? Math.min(limit, 50000) : 1000;
-    const validClosedStatuses = TERMINAL_STATUSES.filter((s) => s !== "ENTRY_FAILED");
-    const nowMs = Date.now();
-    // +1 day cushion guarantees server UTC counts cover the user's local calendar window regardless of timezone offset
-    const cutoff7d = new Date(nowMs - 8 * 86400_000);
-    const cutoff14d = new Date(nowMs - 15 * 86400_000);
-    const cutoff30d = new Date(nowMs - 31 * 86400_000);
-    const cutoff6m = new Date(nowMs - 186 * 86400_000);
-    const cutoff1y = new Date(nowMs - 367 * 86400_000);
-
-    if (typeof (this.tradeRepository as any).createQueryBuilder === "function") {
-      const qb = (this.tradeRepository as any)
-        .createQueryBuilder("trade")
-        .leftJoin("trade.session", "session")
-        .select([
-          "trade.id",
-          "trade.symbol",
-          "trade.direction",
-          "trade.entry_price",
-          "trade.qty",
-          "trade.initial_sl",
-          "trade.current_sl",
-          "trade.max_rr_achieved",
-          "trade.min_rr_achieved",
-          "trade.time_to_mae_ms",
-          "trade.time_to_mfe_ms",
-          "trade.exit_rr",
-          "trade.entry_ts",
-          "trade.tp",
-          "trade.pnl",
-          "trade.realized_fee",
-          "trade.funding_fee",
-          "trade.status",
-          "trade.exit_ts",
-          "trade.exit_price",
-          "trade.entry_signal_type",
-          "trade.entry_signal_reason",
-          "trade.entry_reason",
-          "trade.entry_signal_snapshot",
-          "trade.initial_risk_usdt",
-          "trade.exit_reason",
-          "trade.exit_signal_type",
-          "trade.exit_signal_reason",
-          "trade.pnl_pct",
-          "trade.entry_daily_change_pct",
-          "trade.sessionId",
-          "trade.strategy_label",
-          "trade.is_reconciliation",
-          "trade.is_knife",
-          "trade.is_martingale",
-          "trade.martingale_multiplier",
-          "trade.martingale_step",
-          "trade.martingale_threshold_reset",
-          "session.id",
-          "session.tradingMode",
-          "session.paperMode",
-        ])
-        .where("trade.status IN (:...statuses)", { statuses: validClosedStatuses });
-
-      if (filterId) {
-        qb.andWhere("trade.sessionId = :filterId", { filterId });
-      }
-
-      const countQb = (this.tradeRepository as any)
-        .createQueryBuilder("trade")
-        .select("COUNT(*)", "total")
-        .addSelect("SUM(CASE WHEN trade.exit_ts >= :d7 THEN 1 ELSE 0 END)", "d7")
-        .addSelect("SUM(CASE WHEN trade.exit_ts >= :d14 THEN 1 ELSE 0 END)", "d14")
-        .addSelect("SUM(CASE WHEN trade.exit_ts >= :d30 THEN 1 ELSE 0 END)", "d30")
-        .addSelect("SUM(CASE WHEN trade.exit_ts >= :m6 THEN 1 ELSE 0 END)", "m6")
-        .addSelect("SUM(CASE WHEN trade.exit_ts >= :y1 THEN 1 ELSE 0 END)", "y1")
-        .where("trade.status IN (:...statuses)", { statuses: validClosedStatuses })
-        .setParameters({
-          d7: cutoff7d,
-          d14: cutoff14d,
-          d30: cutoff30d,
-          m6: cutoff6m,
-          y1: cutoff1y,
-        });
-
-      if (filterId) {
-        countQb.andWhere("trade.sessionId = :filterId", { filterId });
-      }
-
-      const [rows, countRow] = await Promise.all([
-        qb.orderBy("trade.exit_ts", "DESC").take(takeLimit).getMany(),
-        typeof countQb.getRawOne === "function" ? countQb.getRawOne().catch(() => null) : Promise.resolve(null),
-      ]);
-
-      const trades = rows.map((t: any) => {
-        const sess = t.session;
-        const trading_mode = sess?.tradingMode || (sess?.paperMode === false ? "live" : "paper");
-        const paper_mode = sess?.paperMode ?? (trading_mode === "paper");
-        const { session: _session, ...rest } = t;
-        return {
-          ...rest,
-          trading_mode,
-          paper_mode,
-        };
-      });
-
-      const d30Count = Number(countRow?.d30 ?? 0) || 0;
-      const totalCount = countRow ? (Number(countRow.total ?? 0) || 0) : trades.length;
-      const closedCounts = countRow
-        ? {
-            total: totalCount,
-            '7D': Number(countRow.d7 ?? 0) || 0,
-            '14D': Number(countRow.d14 ?? 0) || 0,
-            '4W': d30Count,
-            '30D': d30Count,
-            '6M': Number(countRow.m6 ?? 0) || 0,
-            '1Y': Number(countRow.y1 ?? 0) || 0,
-          }
-        : undefined;
-
-      return { trades, totalCount, ...(closedCounts ? { closedCounts } : {}) };
-    }
-
-    // WISP OPTIMIZATION: Sparse column selection prevents loading heavy JSON configurations like strategy_config and exit_signals_status, reducing memory and bandwidth.
-    const closedTrades = await this.tradeRepository.find({
-      select: [
-        "id",
-        "symbol",
-        "direction",
-        "entry_price",
-        "qty",
-        "initial_sl",
-        "current_sl",
-        "max_rr_achieved",
-        "min_rr_achieved",
-        "time_to_mae_ms",
-        "time_to_mfe_ms",
-        "exit_rr",
-        "entry_ts",
-        "tp",
-        "pnl",
-        "realized_fee",
-        "funding_fee",
-        "status",
-        "exit_ts",
-        "exit_price",
-        "entry_signal_type",
-        "entry_signal_reason",
-        "entry_reason",
-        "entry_signal_snapshot",
-        "initial_risk_usdt",
-        "exit_reason",
-        "exit_signal_type",
-        "exit_signal_reason",
-        "pnl_pct",
-        "entry_daily_change_pct",
-        "sessionId",
-        "strategy_label",
-        "is_reconciliation",
-        "is_knife",
-        "is_martingale",
-        "martingale_multiplier",
-        "martingale_step",
-        "martingale_threshold_reset"
-      ],
-      where: {
-        status: In(validClosedStatuses as any),
-        ...(filterId ? { sessionId: filterId } : {}),
-      },
-      order: { exit_ts: "DESC" },
-      take: takeLimit,
-    });
-
-    return { trades: closedTrades, totalCount: closedTrades.length };
+  async getHistory(
+    sessionId?: string,
+    limit?: number,
+    includeSnapshot = false,
+    cursor?: string,
+  ) {
+    return getHistoryHelper(
+      this as any,
+      sessionId,
+      limit,
+      includeSnapshot,
+      cursor,
+    );
   }
 
   async getAnalytics() {
-    const now = Date.now();
-    if (
-      this.analyticsCache &&
-      now - this.analyticsCache.ts < this.CACHE_TTL_MS
-    ) {
-      return this.analyticsCache.data;
-    }
-
-    // WISP OPTIMIZATION: Bypassed the heavy this.getStatus() method inside getAnalytics() to retrieve only the lightweight session and settings metadata directly.
-    // This eliminates a redundant database query (OPEN trades) and avoids compiling and serializing complex, high-frequency engine status structures
-    // (such as activeTrades and scannerResults) that are immediately discarded, reducing memory footprint and CPU overhead safely.
-    let sessionId = this.currentSessionId;
-    if (!sessionId) {
-      const activeSession = await this.sessionRepository.findOne({
-        where: { running: true },
-        order: { startTime: "DESC" },
-        select: ["id"],
-      });
-      if (activeSession) {
-        sessionId = activeSession.id;
-        this.currentSessionId = sessionId;
-        this.sessionRunning = true;
-      }
-    }
-
-    let config: any = null;
-    let balance = 10000;
-
-    if (sessionId) {
-      const session = await this.sessionRepository.findOne({
-        where: { id: sessionId },
-        select: ["id", "balance", "config", "tradingMode", "paperMode"],
-      });
-      if (session) {
-        config = session.config;
-        const engineStatus = this.tradingSessionService.getStatus();
-        balance = engineStatus.running
-          ? session.paperMode
-            ? engineStatus.balance_paper
-            : engineStatus.balance_live
-          : session.balance;
-      }
-    } else {
-      const lastSession = await this.sessionRepository.findOne({
-        where: {},
-        order: { startTime: "DESC" },
-        select: ["id", "config", "tradingMode", "paperMode"],
-      });
-      const settings = await this.settingsRepository.findOne({
-        where: { id: "default" },
-        select: ["id", "paper_balance", "testnet_balance", "live_balance"],
-      });
-
-      const mode = lastSession?.tradingMode || (lastSession?.paperMode === false ? "live" : "paper");
-      if (settings) {
-        if (mode === "paper") balance = Number(settings.paper_balance);
-        else if (mode === "testnet") balance = Number(settings.testnet_balance);
-        else if (mode === "live") balance = Number(settings.live_balance);
-      }
-      config = lastSession?.config || null;
-    }
-
-    const trades = await this.tradeRepository.find({
-      select: [
-        "id", "pnl", "exit_ts", "status", "max_rr_achieved", "min_rr_achieved", "time_to_mae_ms", "time_to_mfe_ms", "exit_rr",
-        "is_reconciliation", "initial_risk_usdt", "risk_usdt", "entry_price", "current_sl", "initial_sl", "qty"
-      ],
-      where: {
-        status: In(TERMINAL_STATUSES as any),
-        ...(sessionId ? { sessionId } : {}),
-      },
-    });
-
-    const startingBalance = sessionId
-      ? (config?.paper_mode
-          ? config?.paper_starting_balance
-          : config?.live_starting_balance) || await this.getStartingBalanceForSession(sessionId)
-      : undefined;
-
-    // SRE: Provide stable fallback startingBalance (10000) if undefined to prevent metrics/drawdowns from being distorted by deposits/withdrawals.
-    const result = this.analyticsService.calculateAnalytics(
-      trades as any,
-      startingBalance || 10000,
-      balance,
-    );
-
-    // BOLT: Add RR optimization data to analytics response
-    try {
-      result.rrOptimization =
-        this.rrOptimizationService.calculateRrOptimization(trades as any);
-    } catch (e) {
-      this.logger.warn(
-        `Failed to calculate RR optimization: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-    this.analyticsCache = { data: result, ts: now };
-    return result;
+    return getAnalyticsHelper(this as any);
   }
 
   private async getStartingBalanceForSession(
     sessionId: string,
   ): Promise<number | undefined> {
-    const session = await this.sessionRepository.findOne({
-      where: { id: sessionId },
-      select: ["config", "tradingMode", "paperMode"],
-    });
-    if (!session || !session.config) return undefined;
-    const mode = session.tradingMode || (session.paperMode ? "paper" : "live");
-    if (mode === "paper") return session.config.paper_starting_balance;
-    if (mode === "testnet")
-      return (session.config as any).testnet_starting_balance;
-    return session.config.live_starting_balance;
+    return getStartingBalanceForSessionHelper(this.sessionRepository, sessionId);
   }
 
   async getBinanceRateLimit() {
@@ -3924,163 +2515,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
    * Cleanup task for old database records (Logs and closed Trades)
    */
   private async cleanupOldData() {
-    try {
-      const settings = await this.settingsRepository.findOne({
-        where: { id: "default" },
-      });
-      const logRetentionDays = (settings as any)?.log_retention_days || 2;
-      const tradeRetentionDays = (settings as any)?.trade_retention_days || 30;
-      const klineRetentionDays = (settings as any)?.kline_retention_days || 1;
-
-      const logCutoff = new Date(
-        Date.now() - logRetentionDays * 24 * 60 * 60 * 1000,
-      );
-      const tradeCutoff = new Date(
-        Date.now() - tradeRetentionDays * 24 * 60 * 60 * 1000,
-      );
-
-      const deletedLogs = await this.logRepository
-        .createQueryBuilder()
-        .delete()
-        .where("ts < :cutoff", { cutoff: logCutoff.toISOString() })
-        .execute();
-
-      const deletedTrades = await this.tradeRepository
-        .createQueryBuilder()
-        .delete()
-        .where("exit_ts < :cutoff", { cutoff: tradeCutoff })
-        .andWhere("status IN (:...statuses)", { statuses: TERMINAL_STATUSES })
-        .execute();
-
-      const balanceCutoff = new Date(
-        Date.now() - 3 * 24 * 60 * 60 * 1000,
-      );
-      const deletedBalanceHistory = await this.balanceHistoryRepository
-        .createQueryBuilder()
-        .delete()
-        .where("timestamp < :cutoff", { cutoff: balanceCutoff })
-        .execute();
-
-      // SEC-02: Tiered interval-aware kline cleanup aligned with the 200-candle warmup horizon
-      // Prevents multi-million row table/index bloat in PostgreSQL shared_buffers & OS page cache:
-      // - 1m, 3m, 5m: klineRetentionDays (default 1 day; 200 * 5m = 16.6h)
-      // - 15m, 30m: 4 days (200 * 30m = 4.1d)
-      // - 1h, 2h: 10 days (200 * 1h = 8.3d)
-      // - 4h, 6h, 8h, 12h: 35 days (200 * 4h = 33.3d, preserves HTF EMA Cross Ranking)
-      // - 1d+: 60 days
-      const dayMs = 24 * 60 * 60 * 1000;
-      const nowMs = Date.now();
-      const cutoffShort = nowMs - Math.min(Math.max(klineRetentionDays, 1), 3) * dayMs;
-      const cutoffMed = nowMs - 4 * dayMs;
-      const cutoffHourly = nowMs - 10 * dayMs;
-      const cutoff4h = nowMs - 35 * dayMs;
-      const cutoffDaily = nowMs - 60 * dayMs;
-
-      const deletedKlines = await this.sessionRepository.manager
-        .createQueryBuilder()
-        .delete()
-        .from("klines")
-        .where(
-          "interval = '1m' OR " +
-          "(interval IN ('3m', '5m') AND time < :cutoffShort) OR " +
-          "(interval IN ('15m', '30m') AND time < :cutoffMed) OR " +
-          "(interval IN ('1h', '2h') AND time < :cutoffHourly) OR " +
-          "(interval IN ('4h', '6h', '8h', '12h') AND time < :cutoff4h) OR " +
-          "(interval NOT IN ('1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h') AND time < :cutoffDaily)",
-          {
-            cutoffShort,
-            cutoffMed,
-            cutoffHourly,
-            cutoff4h,
-            cutoffDaily,
-          },
-        )
-        .execute();
-
-      // SENTINEL: Also cleanup audit logs periodically
-      const auditRetentionDays = (settings as any)?.audit_retention_days || 90;
-      const deletedAudit = await this.auditLog.cleanup(auditRetentionDays);
-
-      // SENTINEL: Implement memory cleanup for session-specific trackers to prevent memory exhaustion
-      // Iterate through the maps and remove entries for sessions that are no longer running.
-      const runningSessions = await this.sessionRepository.find({
-        where: { running: true },
-        select: ["id"],
-      });
-      const runningIds = new Set(runningSessions.map((s) => s.id));
-      if (this.currentSessionId) runningIds.add(this.currentSessionId);
-
-      let logRateLimitCleared = 0;
-      for (const sid of this.logRateLimits.keys()) {
-        if (!runningIds.has(sid)) {
-          this.logRateLimits.delete(sid);
-          logRateLimitCleared++;
-        }
-      }
-
-      let sessionLogCountCleared = 0;
-      for (const sid of this.sessionLogCounts.keys()) {
-        if (!runningIds.has(sid)) {
-          this.sessionLogCounts.delete(sid);
-          sessionLogCountCleared++;
-        }
-      }
-
-      // Reclaim PostgreSQL OS page cache & WAL files if klines or log heap exceeds 25MB on disk.
-      // Avoids running routine VACUUM (ANALYZE) on every hourly tick, which scans & dirties pages into OS cache.
-      if (typeof (this.sessionRepository as any).query === "function") {
-        try {
-          await (this.sessionRepository as any).query(`SET work_mem = '4MB'; SET maintenance_work_mem = '16MB';`);
-          const sizeRows = await (this.sessionRepository as any).query(
-            `SELECT pg_total_relation_size('klines') AS klines_bytes, pg_total_relation_size('log') AS log_bytes`,
-          );
-          const klinesBytes = Number(sizeRows?.[0]?.klines_bytes || 0);
-          const logBytes = Number(sizeRows?.[0]?.log_bytes || 0);
-
-          if (klinesBytes > 25 * 1024 * 1024) {
-            await (this.sessionRepository as any).query(`DROP TABLE IF EXISTS "_klines_compact_keep"`);
-            await (this.sessionRepository as any).query(`
-              CREATE TEMP TABLE "_klines_compact_keep" AS
-              SELECT "id", "symbol", "interval", "time", "open", "high", "low", "close", "volume"
-              FROM (
-                SELECT
-                  "id", "symbol", "interval", "time", "open", "high", "low", "close", "volume",
-                  ROW_NUMBER() OVER (PARTITION BY "symbol", "interval" ORDER BY "time" DESC) AS rn
-                FROM "klines"
-                WHERE "interval" <> '1m'
-              ) ranked
-              WHERE ranked.rn <= 150
-            `);
-            await (this.sessionRepository as any).query(`TRUNCATE TABLE "klines"`);
-            try {
-              await (this.sessionRepository as any).query(`ALTER TABLE "klines" SET UNLOGGED`);
-            } catch {}
-            await (this.sessionRepository as any).query(`
-              INSERT INTO "klines" ("id", "symbol", "interval", "time", "open", "high", "low", "close", "volume")
-              SELECT "id", "symbol", "interval", "time", "open", "high", "low", "close", "volume"
-              FROM "_klines_compact_keep"
-              ON CONFLICT ("id") DO NOTHING
-            `);
-            await (this.sessionRepository as any).query(`DROP TABLE IF EXISTS "_klines_compact_keep"`);
-            await (this.sessionRepository as any).query(`CHECKPOINT`);
-            this.logger.log(`[DB Memory] Compacted bloated klines relation (${Math.round(klinesBytes / 1048576)}MB -> <3MB) and freed OS page cache.`);
-          } else if (logBytes > 25 * 1024 * 1024) {
-            await (this.sessionRepository as any).query(`VACUUM FULL ANALYZE "log"`);
-            await (this.sessionRepository as any).query(`CHECKPOINT`);
-          }
-        } catch (compactErr: any) {
-          this.logger.debug(
-            `Periodic DB size check/compaction skipped: ${compactErr?.message || compactErr}`,
-          );
-        }
-      }
-
-      this.logger.log(
-        `Cleanup completed: ${deletedLogs.affected || 0} logs, ${deletedTrades.affected || 0} trades, ${deletedBalanceHistory.affected || 0} balance history, ${deletedKlines.affected || 0} klines, and ${deletedAudit || 0} audit entries removed. Tracker memory cleared for ${logRateLimitCleared + sessionLogCountCleared} stale sessions.`,
-      );
-    } catch (e: any) {
-      this.logger.error(`Data cleanup failed: ${e.message}`);
-    }
+    return cleanupOldDataHelper(this as any);
   }
 
   // BOLT OPTIMIZATION: Non-blocking asynchronous log write buffer flush
@@ -4107,7 +2542,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
           if (count >= 2000) {
             try {
               const pruneCutoff = await this.logRepository.find({
-                select: ["id"],
+                select: ["id"] as any,
                 where: { sessionId: sid },
                 order: { ts: "ASC" },
                 take: 200,
@@ -4350,95 +2785,11 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getLifetimeAnalytics(mode: "paper" | "testnet" | "live" = "paper") {
-    // 1. WISP OPTIMIZATION: Filter trades by trading mode directly at the database level using an innerJoin on the session table.
-    // This avoids fetching potentially thousands of trades with heavy strategy_config JSON blocks into memory, optimizing memory footprint and SQL speed.
-    const filteredTrades = await this.tradeRepository
-      .createQueryBuilder("trade")
-      .innerJoin("trade.session", "session")
-      .select([
-        "trade.id",
-        "trade.pnl",
-        "trade.exit_ts",
-        "trade.status",
-        "trade.max_rr_achieved",
-        "trade.min_rr_achieved",
-        "trade.time_to_mae_ms",
-        "trade.time_to_mfe_ms",
-        "trade.exit_rr",
-        "trade.is_reconciliation",
-        "trade.initial_risk_usdt",
-        "trade.risk_usdt",
-        "trade.entry_price",
-        "trade.current_sl",
-        "trade.initial_sl",
-        "trade.qty",
-        "trade.strategy_label",
-        "trade.is_knife",
-        "trade.is_martingale",
-        "trade.martingale_multiplier",
-        "trade.martingale_step",
-        "trade.martingale_threshold_reset",
-      ])
-      .where("trade.status IN (:...statuses)", { statuses: TERMINAL_STATUSES })
-      .andWhere("session.tradingMode = :mode", { mode })
-      .orderBy("trade.exit_ts", "ASC")
-      .getMany();
-
-    // 2. Fetch the oldest balance history snapshot to establish startingBalance
-    const firstHistory = await this.balanceHistoryRepository.findOne({
-      where: { tradingMode: mode as any },
-      order: { timestamp: "ASC" },
-    });
-
-    // 3. Calculate analytics using the full trade set
-    // We assume the very first starting balance was 10000 for paper, and 10000 for live if history is empty, to prevent division-by-zero or astronomical drawdowns.
-    const startingBalance =
-      mode === "paper"
-        ? 10000
-        : firstHistory
-          ? Number(firstHistory.balance) - Number(firstHistory.pnl)
-          : 10000;
-    const analytics = this.analyticsService.calculateAnalytics(
-      filteredTrades as any,
-      startingBalance,
-    );
-
-    // BOLT: Add RR optimization data to lifetime analytics
-    try {
-      analytics.rrOptimization =
-        this.rrOptimizationService.calculateRrOptimization(
-          filteredTrades as any,
-        );
-    } catch (e) {
-      this.logger.warn(
-        `Failed to calculate lifetime RR optimization: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-
-    // 4. Skip overriding cumulative PnL with h.balance to prevent exchange deposits/withdrawals from distorting metrics and charts.
-    // The trade-by-trade cumulative PnL calculated above is purely performance-based and completely immune to funding changes.
-
-    return analytics;
+    return getLifetimeAnalyticsHelper(this as any, mode);
   }
 
   private deepMerge(target: any, source: any): any {
-    if (!source || typeof source !== 'object' || Array.isArray(source)) return source;
-    if (!target || typeof target !== 'object' || Array.isArray(target)) return source;
-
-    const output = { ...target };
-    Object.keys(source).forEach(key => {
-      if (key === "__proto__" || key === "constructor" || key === "prototype") return;
-      if (source[key] instanceof Object && !Array.isArray(source[key])) {
-        if (key in target) {
-          output[key] = this.deepMerge(target[key], source[key]);
-        } else {
-          output[key] = this.deepMerge({}, source[key]);
-        }
-      } else {
-        output[key] = source[key];
-      }
-    });
-    return output;
+    return deepMergeConfig(target, source);
   }
 
   async getAvailableSymbols(includeNonUsdt = false, includeHtfCross = false) {
@@ -4459,96 +2810,21 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async resolveLiveBinanceCredentials(): Promise<{ apiKey: string; apiSecret: string; proxyUrl?: string } | null> {
-    let apiKey = "";
-    let apiSecret = "";
-    let proxyUrl: string | undefined;
-
-    try {
-      const settings = await this.settingsRepository.findOne({
-        where: { id: "default" },
-        select: ["id", "binance_api_key", "binance_api_secret", "proxy_url"] as any,
-      });
-      if (settings?.binance_api_key) apiKey = decrypt(settings.binance_api_key) || "";
-      if (settings?.binance_api_secret) apiSecret = decrypt(settings.binance_api_secret) || "";
-      if (settings?.proxy_url) proxyUrl = settings.proxy_url.trim();
-    } catch (_) {
-      // Fallback to environment variables below
-    }
-
-    if (!apiKey) apiKey = (process.env.BINANCE_API_KEY || "").trim();
-    if (!apiSecret) apiSecret = (process.env.BINANCE_API_SECRET || "").trim();
-    if (!proxyUrl) proxyUrl = (process.env.PROXY_URL || process.env.HTTPS_PROXY || "").trim() || undefined;
-
-    if (!apiKey || !apiSecret) return null;
-    return { apiKey: apiKey.trim(), apiSecret: apiSecret.trim(), proxyUrl };
+    return resolveLiveBinanceCredentialsHelper(this.settingsRepository);
   }
 
   private async pickTradFiProbeSymbol(): Promise<string> {
-    try {
-      const catalog = await this.marketFeed.getAvailableSymbols({ includeNonUsdt: false });
-      return pickTradFiProbeSymbolFromCatalog(catalog);
-    } catch (_) {
-      return "XAUUSDT";
-    }
+    return pickTradFiProbeSymbolHelper(this.marketFeed);
   }
 
-  /**
-   * Verifies whether Binance's TradFi-Perps agreement is signed on the configured live account
-   * using Binance's zero-execution POST /fapi/v1/order/test dry-run endpoint.
-   * Error -4411 ("Please sign TradFi-Perps agreement contract fapi.") definitively confirms unsigned.
-   */
   async checkTradFiAgreementStatus() {
-    const creds = await this.resolveLiveBinanceCredentials();
-    const probeSymbol = creds ? await this.pickTradFiProbeSymbol() : "XAUUSDT";
-    return checkTradFiAgreementWithBinance({
-      creds,
-      probeSymbol,
-      binanceClientFactory: this.binanceClientFactory,
-      onStatusResolved: (required) => this.tradingSessionService.setTradFiAgreementRequired(required),
-    });
+    return checkTradFiAgreementStatusHelper(this as any);
   }
 
-  /**
-   * Explicitly signs Binance's TradFi-Perps agreement contract via POST /fapi/v1/stock/contract
-   * when triggered by the user, then immediately re-verifies status.
-   */
   async signTradFiAgreement(clientIp?: string, userAgent?: string) {
-    const creds = await this.resolveLiveBinanceCredentials();
-    if (!creds) {
-      throw new BadRequestException("No live Binance API key/secret configured.");
-    }
-
-    const signResult = await signTradFiAgreementWithBinance({
-      creds,
-      binanceClientFactory: this.binanceClientFactory,
-    });
-    if (!signResult.ok) {
-      throw new BadRequestException(
-        `Binance rejected TradFi-Perps contract signing: ${signResult.errorMessage || `HTTP ${signResult.status}`}`,
-      );
-    }
-
-    await this.auditLog.log({
-      action: "SIGN_TRADFI_AGREEMENT",
-      ip: clientIp,
-      userAgent,
-      details: { status: "signed" },
-    });
-
-    this.tradingSessionService.setTradFiAgreementRequired(false);
-    const verification = await this.checkTradFiAgreementStatus();
-    return {
-      ...verification,
-      signedViaApi: true,
-    };
+    return signTradFiAgreementHelper(this as any, clientIp, userAgent);
   }
 
-  /**
-   * Records a compact strategy promotion (2x), demotion (0.5x), or config_change diff event
-   * into audit_logs so full multi-month timeline & dwell durations survive restarts.
-   * Rapid consecutive config edits on the same (mode, strategy_label) within 10 minutes
-   * coalesce in-place to keep timeline & chart markers clean.
-   */
   async recordPromotionEvent(
     payload: {
       action: "promote" | "demote" | "config_change";
@@ -4581,325 +2857,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     clientIp?: string,
     userAgent?: string,
   ) {
-    const resolvedAction: "promote" | "demote" | "config_change" =
-      payload.action === "demote"
-        ? "demote"
-        : payload.action === "config_change"
-          ? "config_change"
-          : "promote";
-    const auditAction =
-      resolvedAction === "demote"
-        ? "STRATEGY_DEMOTION"
-        : resolvedAction === "config_change"
-          ? "STRATEGY_CONFIG_CHANGE"
-          : "STRATEGY_PROMOTION";
-    const tsMs =
-      typeof payload.timestamp === "number" && Number.isFinite(payload.timestamp)
-        ? payload.timestamp
-        : Date.now();
-    const strategyLabel = String(payload.strategy_label || "Momentum Strategy")
-      .replace(/[<>]/g, "")
-      .trim()
-      .slice(0, 100) || "Momentum Strategy";
-    const mode = payload.mode === "live" || payload.mode === "testnet" ? payload.mode : "paper";
-
-    const SECRET_FIELD_RE = /(secret|api_?key|token|password|credential|private)/i;
-    const VALID_CATEGORIES = new Set(["risk", "exit", "signals", "scope"]);
-    const sanitizeText = (v: unknown, maxLen: number) =>
-      String(v ?? "").replace(/[<>]/g, "").trim().slice(0, maxLen);
-
-    if (resolvedAction === "config_change") {
-      const rawChanges = Array.isArray(payload.changes) ? payload.changes : [];
-      const sanitizedChanges: Array<{
-        field: string;
-        label: string;
-        category: "risk" | "exit" | "signals" | "scope";
-        before: string;
-        after: string;
-      }> = [];
-
-      for (const item of rawChanges) {
-        if (!item || typeof item !== "object") continue;
-        const field = sanitizeText(item.field, 64);
-        const label = sanitizeText(item.label, 64);
-        const category = String(item.category || "").toLowerCase();
-        const before = sanitizeText(item.before, 80);
-        const after = sanitizeText(item.after, 80);
-        if (!field || !label || !VALID_CATEGORIES.has(category)) continue;
-        if (SECRET_FIELD_RE.test(field) || SECRET_FIELD_RE.test(label)) continue;
-        if (before === after) continue;
-        sanitizedChanges.push({
-          field,
-          label,
-          category: category as "risk" | "exit" | "signals" | "scope",
-          before,
-          after,
-        });
-        if (sanitizedChanges.length >= 20) break;
-      }
-
-      if (sanitizedChanges.length === 0) {
-        throw new BadRequestException(
-          "Config change events require at least one valid parameter diff.",
-        );
-      }
-
-      const categories = Array.from(new Set(sanitizedChanges.map((c) => c.category)));
-      const COALESCE_WINDOW_MS = 10 * 60 * 1000;
-
-      // Coalesce rapid consecutive config edits on the same (mode, strategy_label) within 10 minutes
-      const recentList = await this.auditLog.findPromotionEvents({
-        mode,
-        strategyLabel,
-        action: "config_change",
-        limit: 1,
-      });
-      const latest = recentList[0];
-      if (
-        latest &&
-        latest.action === "config_change" &&
-        tsMs >= latest.timestamp &&
-        tsMs - latest.timestamp <= COALESCE_WINDOW_MS
-      ) {
-        const byField = new Map<
-          string,
-          { field: string; label: string; category: "risk" | "exit" | "signals" | "scope"; before: string; after: string }
-        >();
-        for (const c of latest.changes || []) {
-          byField.set(c.field, { ...c });
-        }
-        for (const c of sanitizedChanges) {
-          const prev = byField.get(c.field);
-          if (prev) {
-            if (prev.before === c.after) {
-              byField.delete(c.field);
-            } else {
-              byField.set(c.field, {
-                ...prev,
-                label: c.label,
-                category: c.category,
-                after: c.after,
-              });
-            }
-          } else {
-            byField.set(c.field, { ...c });
-          }
-        }
-        const mergedChanges = Array.from(byField.values()).slice(0, 20);
-        const finalChanges = mergedChanges.length > 0 ? mergedChanges : sanitizedChanges;
-        const mergedCategories = Array.from(new Set(finalChanges.map((c) => c.category)));
-        const nextEditCount = (Number(latest.edit_count) || 1) + 1;
-        const mergedNote = finalChanges
-          .slice(0, 2)
-          .map((c) => `${c.label} ${c.before}→${c.after}`)
-          .join(" · ")
-          .concat(finalChanges.length > 2 ? ` +${finalChanges.length - 2} more` : "")
-          .slice(0, 240);
-
-        const mergedDetails: Record<string, any> = {
-          action: "config_change",
-          strategy_label: strategyLabel,
-          mode,
-          timestamp: tsMs,
-          multiplier: 1,
-          prev_risk_pct_per_trade:
-            Number.isFinite(Number(latest.prev_risk_pct_per_trade))
-              ? Number(latest.prev_risk_pct_per_trade)
-              : Number(payload.prev_risk_pct_per_trade ?? 0),
-          next_risk_pct_per_trade:
-            Number.isFinite(Number(payload.next_risk_pct_per_trade))
-              ? Number(payload.next_risk_pct_per_trade)
-              : Number(latest.next_risk_pct_per_trade ?? 0),
-          prev_max_total_risk_pct:
-            Number.isFinite(Number(latest.prev_max_total_risk_pct))
-              ? Number(latest.prev_max_total_risk_pct)
-              : Number(payload.prev_max_total_risk_pct ?? 0),
-          next_max_total_risk_pct:
-            Number.isFinite(Number(payload.next_max_total_risk_pct))
-              ? Number(payload.next_max_total_risk_pct)
-              : Number(latest.next_max_total_risk_pct ?? 0),
-          edit_count: nextEditCount,
-          categories: mergedCategories,
-          changes: finalChanges,
-          ...(Array.isArray(payload.applied_targets)
-            ? {
-                applied_targets: payload.applied_targets
-                  .slice(0, 6)
-                  .map((t) => sanitizeText(t, 40)),
-              }
-            : latest.applied_targets
-              ? { applied_targets: latest.applied_targets }
-              : {}),
-          source: sanitizeText(payload.source || latest.source || "config_modal", 32),
-          note: mergedNote,
-        };
-
-        await this.auditLog.updateAuditDetails(latest.id, mergedDetails, new Date(tsMs));
-        const coalescedRecord = AuditLogService.toPromotionEventRecord({
-          id: latest.id,
-          action: "STRATEGY_CONFIG_CHANGE",
-          resourceId: strategyLabel,
-          timestamp: new Date(tsMs),
-          details: mergedDetails,
-        });
-        return { event: coalescedRecord, coalesced: true };
-      }
-
-      const compactConfigDetails: Record<string, any> = {
-        action: "config_change",
-        strategy_label: strategyLabel,
-        mode,
-        timestamp: tsMs,
-        multiplier: 1,
-        prev_risk_pct_per_trade: Number.isFinite(Number(payload.prev_risk_pct_per_trade))
-          ? Number(payload.prev_risk_pct_per_trade)
-          : 0,
-        next_risk_pct_per_trade: Number.isFinite(Number(payload.next_risk_pct_per_trade))
-          ? Number(payload.next_risk_pct_per_trade)
-          : 0,
-        prev_max_total_risk_pct: Number.isFinite(Number(payload.prev_max_total_risk_pct))
-          ? Number(payload.prev_max_total_risk_pct)
-          : 0,
-        next_max_total_risk_pct: Number.isFinite(Number(payload.next_max_total_risk_pct))
-          ? Number(payload.next_max_total_risk_pct)
-          : 0,
-        edit_count: Math.max(1, Math.min(100, Number(payload.edit_count) || 1)),
-        categories,
-        changes: sanitizedChanges,
-        ...(Array.isArray(payload.applied_targets)
-          ? {
-              applied_targets: payload.applied_targets
-                .slice(0, 6)
-                .map((t) => sanitizeText(t, 40)),
-            }
-          : {}),
-        source: sanitizeText(payload.source || "config_modal", 32),
-        note: sanitizeText(
-          payload.note ||
-            sanitizedChanges
-              .slice(0, 2)
-              .map((c) => `${c.label} ${c.before}→${c.after}`)
-              .join(" · "),
-          240,
-        ),
-      };
-
-      const saved = await this.auditLog.log({
-        action: "STRATEGY_CONFIG_CHANGE",
-        actor: clientIp || "USER",
-        ip: clientIp,
-        userAgent,
-        resourceId: strategyLabel,
-        details: compactConfigDetails,
-        level: "INFO",
-        timestamp: new Date(tsMs),
-      });
-
-      const record = AuditLogService.toPromotionEventRecord({
-        id: saved?.id || `cfg-${tsMs}-${Math.random().toString(36).slice(2, 8)}`,
-        action: "STRATEGY_CONFIG_CHANGE",
-        resourceId: strategyLabel,
-        timestamp: new Date(tsMs),
-        details: compactConfigDetails,
-      });
-      return { event: record };
-    }
-
-    // Validate required risk percentages for promote/demote events
-    const prevRisk = Number(payload.prev_risk_pct_per_trade);
-    const nextRisk = Number(payload.next_risk_pct_per_trade);
-    const prevMax = Number(payload.prev_max_total_risk_pct);
-    const nextMax = Number(payload.next_max_total_risk_pct);
-    if (
-      !Number.isFinite(prevRisk) ||
-      !Number.isFinite(nextRisk) ||
-      !Number.isFinite(prevMax) ||
-      !Number.isFinite(nextMax) ||
-      prevRisk <= 0 ||
-      nextRisk <= 0 ||
-      prevMax <= 0 ||
-      nextMax <= 0 ||
-      prevRisk > 100 ||
-      nextRisk > 100 ||
-      prevMax > 100 ||
-      nextMax > 100
-    ) {
-      throw new BadRequestException(
-        "Promotion/demotion events require valid risk percentages between 0.01 and 100.",
-      );
-    }
-
-    const compactDetails: Record<string, any> = {
-      action: resolvedAction,
-      strategy_label: strategyLabel,
-      mode,
-      timestamp: tsMs,
-      multiplier:
-        typeof payload.multiplier === "number" && Number.isFinite(payload.multiplier)
-          ? payload.multiplier
-          : resolvedAction === "demote"
-            ? 0.5
-            : 2,
-      prev_risk_pct_per_trade: prevRisk,
-      next_risk_pct_per_trade: nextRisk,
-      prev_max_total_risk_pct: prevMax,
-      next_max_total_risk_pct: nextMax,
-      ...(payload.prev_concurrent_slots !== undefined
-        ? { prev_concurrent_slots: Number(payload.prev_concurrent_slots) }
-        : {}),
-      ...(payload.next_concurrent_slots !== undefined
-        ? { next_concurrent_slots: Number(payload.next_concurrent_slots) }
-        : {}),
-      ...(typeof payload.paused_strategy === "boolean"
-        ? { paused_strategy: payload.paused_strategy }
-        : {}),
-      ...(Array.isArray(payload.applied_targets)
-        ? { applied_targets: payload.applied_targets.slice(0, 6).map((t) => sanitizeText(t, 40)) }
-        : {}),
-      ...(payload.source ? { source: sanitizeText(payload.source, 32) } : {}),
-      window_days: Number(payload.window_days) || 7,
-      ...(payload.note ? { note: sanitizeText(payload.note, 240) } : {}),
-      ...(payload.metrics && typeof payload.metrics === "object"
-        ? {
-            metrics: {
-              ...(Number.isFinite(Number(payload.metrics.net_pnl)) ? { net_pnl: Number(payload.metrics.net_pnl) } : {}),
-              ...(Number.isFinite(Number(payload.metrics.win_rate)) ? { win_rate: Number(payload.metrics.win_rate) } : {}),
-              ...(Number.isFinite(Number(payload.metrics.profit_factor)) ? { profit_factor: Number(payload.metrics.profit_factor) } : {}),
-              ...(Number.isFinite(Number(payload.metrics.trades_count)) ? { trades_count: Number(payload.metrics.trades_count) } : {}),
-              ...(Number.isFinite(Number(payload.metrics.wins)) ? { wins: Number(payload.metrics.wins) } : {}),
-              ...(Number.isFinite(Number(payload.metrics.losses)) ? { losses: Number(payload.metrics.losses) } : {}),
-              ...(Number.isFinite(Number(payload.metrics.scratches)) ? { scratches: Number(payload.metrics.scratches) } : {}),
-              ...(payload.metrics.avg_r === null || Number.isFinite(Number(payload.metrics.avg_r))
-                ? { avg_r: payload.metrics.avg_r === null ? null : Number(payload.metrics.avg_r) }
-                : {}),
-              ...(Number.isFinite(Number(payload.metrics.gross_profit)) ? { gross_profit: Number(payload.metrics.gross_profit) } : {}),
-              ...(Number.isFinite(Number(payload.metrics.gross_loss)) ? { gross_loss: Number(payload.metrics.gross_loss) } : {}),
-              ...(Number.isFinite(Number(payload.metrics.rank)) ? { rank: Number(payload.metrics.rank) } : {}),
-            },
-          }
-        : {}),
-    };
-
-    const saved = await this.auditLog.log({
-      action: auditAction,
-      actor: clientIp || "USER",
-      ip: clientIp,
-      userAgent,
-      resourceId: strategyLabel,
-      details: compactDetails,
-      level: "INFO",
-      timestamp: new Date(tsMs),
-    });
-
-    const record = AuditLogService.toPromotionEventRecord({
-      id: saved?.id || `promo-${tsMs}-${Math.random().toString(36).slice(2, 8)}`,
-      action: auditAction,
-      resourceId: strategyLabel,
-      timestamp: new Date(tsMs),
-      details: compactDetails,
-    });
-
-    return { event: record };
+    return recordPromotionEventHelper(this.auditLog, payload, clientIp, userAgent);
   }
 
   async getPromotionEvents(options: {
@@ -4908,10 +2866,6 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     action?: "promote" | "demote" | "config_change";
     limit?: number;
   } = {}) {
-    const events = await this.auditLog.findPromotionEvents(options);
-    return {
-      events,
-      total: events.length,
-    };
+    return getPromotionEventsHelper(this.auditLog, options);
   }
 }

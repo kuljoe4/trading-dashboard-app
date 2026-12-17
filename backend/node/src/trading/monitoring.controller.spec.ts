@@ -18,10 +18,16 @@ describe('MonitoringController', () => {
   let settingsRepository: any;
 
   let originalApiKey: string | undefined;
+  let originalProxyUrl: string | undefined;
+  let originalHttpsProxy: string | undefined;
 
   beforeEach(async () => {
     originalApiKey = process.env.ADMIN_API_KEY;
+    originalProxyUrl = process.env.PROXY_URL;
+    originalHttpsProxy = process.env.HTTPS_PROXY;
     process.env.ADMIN_API_KEY = 'test_key';
+    delete process.env.PROXY_URL;
+    delete process.env.HTTPS_PROXY;
     const module: TestingModule = await Test.createTestingModule({
       controllers: [MonitoringController],
       providers: [
@@ -74,6 +80,16 @@ describe('MonitoringController', () => {
       process.env.ADMIN_API_KEY = originalApiKey;
     } else {
       delete process.env.ADMIN_API_KEY;
+    }
+    if (originalProxyUrl !== undefined) {
+      process.env.PROXY_URL = originalProxyUrl;
+    } else {
+      delete process.env.PROXY_URL;
+    }
+    if (originalHttpsProxy !== undefined) {
+      process.env.HTTPS_PROXY = originalHttpsProxy;
+    } else {
+      delete process.env.HTTPS_PROXY;
     }
   });
 

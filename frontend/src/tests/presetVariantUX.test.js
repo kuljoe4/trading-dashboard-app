@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,7 +16,7 @@ test('Presets & Variant UX Verification', async (t) => {
     ? path.resolve(__dirname, '../views/DashboardView.jsx')
     : path.resolve('frontend/src/views/DashboardView.jsx');
 
-  const configModalContent = fs.readFileSync(configModalPath, 'utf8');
+  const configModalContent = readFileOrModuleTree(configModalPath);
   const dashboardViewContent = fs.readFileSync(dashboardViewPath, 'utf8');
 
   await t.test('1. Start Session / Apply Changes button is NOT overlapped by fixed bottom bar in Presets panel', () => {

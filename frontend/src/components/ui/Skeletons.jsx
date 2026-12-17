@@ -217,7 +217,7 @@ export const ConditionCardsSkeleton = ({ compact = false, count = 4 }) => {
       aria-busy="true"
       aria-label="Syncing live signal conditions"
       className={cn(
-        'grid auto-rows-fr items-stretch gap-2.5',
+        'grid items-start gap-2',
         compact
           ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 min-h-[120px]'
           : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 min-h-[168px]'
@@ -226,7 +226,7 @@ export const ConditionCardsSkeleton = ({ compact = false, count = 4 }) => {
       {Array.from({ length: safeCount }).map((_, idx) => (
         <div
           key={idx}
-          className="relative overflow-hidden rounded-xl border border-border/40 bg-surface/40 p-2.5 flex flex-col justify-between gap-2 min-h-[168px]"
+          className="relative overflow-hidden rounded-xl border border-border/40 bg-surface/40 p-2 sm:p-2.5 flex flex-col gap-1.5"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-1.5 min-w-0 flex-1">

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTapGuardController, TAP_GUARD_DEFAULTS } from '../utils/tapGuard.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -273,7 +274,7 @@ test('Regression: global tap guard is booted in main.jsx and wired across all sc
   ];
 
   for (const relPath of guardedFiles) {
-    const content = fs.readFileSync(path.join(FRONTEND_SRC, relPath), 'utf8');
+    const content = readFileOrModuleTree(path.join(FRONTEND_SRC, relPath));
     assert.match(
       content,
       /shouldIgnoreTapClick\(/,

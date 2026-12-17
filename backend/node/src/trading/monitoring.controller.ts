@@ -446,7 +446,7 @@ export class MonitoringController {
       try {
         const settings = await this.settingsRepository.findOne({
           where: { id: 'default' },
-          select: ['id', 'binance_api_key', 'binance_testnet_api_key'],
+          select: ['id', 'binance_api_key', 'binance_testnet_api_key'] as any,
         });
         if (!liveApiKey && settings?.binance_api_key) {
           liveApiKey = decrypt(settings.binance_api_key);

@@ -196,6 +196,7 @@ function drawRoundedRect(ctx, x, y, w, h, r = 3) {
 export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   symbol,
   trade = null,
+  compareTrade = null,
   opp = null,
   strategyConfig = null,
   contextLabel = '',
@@ -466,8 +467,12 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   }, [cleanSymbol, strategyDefaultInterval]);
 
   // Extract strictly primitive window parameters so live WebSocket ticks NEVER abort/restart kline fetches!
-  const exitTs = toTimestampMs(trade?.exit_ts_ms ?? trade?.exit_ts ?? trade?.closed_at);
-  const entryTs = toTimestampMs(trade?.entry_ts_ms ?? trade?.entry_ts ?? trade?.created_at);
+  const rawExitTs = toTimestampMs(trade?.exit_ts_ms ?? trade?.exit_ts ?? trade?.closed_at);
+  const rawEntryTs = toTimestampMs(trade?.entry_ts_ms ?? trade?.entry_ts ?? trade?.created_at);
+  const cmpExitTs = toTimestampMs(compareTrade?.exit_ts ?? compareTrade?.exit_ts_ms);
+  const cmpEntryTs = toTimestampMs(compareTrade?.entry_ts ?? compareTrade?.entry_ts_ms);
+  const exitTs = rawExitTs && cmpExitTs ? Math.max(rawExitTs, cmpExitTs) : (rawExitTs || cmpExitTs);
+  const entryTs = rawEntryTs && cmpEntryTs ? Math.min(rawEntryTs, cmpEntryTs) : (rawEntryTs || cmpEntryTs);
   const isSnapshot = Boolean(!trade && opp?.is_snapshot);
   const snapTs = isSnapshot ? toTimestampMs(opp?.snapshot_ts ?? opp?.ts ?? opp?.timestamp) : null;
   const isHistorical = Boolean(exitTs) || Boolean(isSnapshot && snapTs);
@@ -833,7 +838,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   // Clean trade/snapshot price levels & directional markers (keyed on stable primitives, not volatile refs)
   const markers = useMemo(
     () => {
-      const built = buildTradeChartMarkers({ trade, opp, candles });
+      const built = buildTradeChartMarkers({ trade, opp, candles, compareTrade });
       return {
         ...built,
         sortedLevels: [...built.levels].sort((a, b) => b.price - a.price),
@@ -855,6 +860,15 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       trade?.tp,
       trade?.pnl,
       trade?.exit_reason,
+      compareTrade?.status,
+      compareTrade?.label,
+      compareTrade?.direction,
+      compareTrade?.entry_price,
+      compareTrade?.exit_price,
+      compareTrade?.sl_price,
+      compareTrade?.tp_price,
+      cmpEntryTs,
+      cmpExitTs,
       entryTs,
       exitTs,
       isSnapshot,
@@ -1851,7 +1865,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     ctx.rect(padLeft, padTop, plotW, priceH);
     ctx.clip();
 
-    // 3. Subtle Entry <-> Exit shaded P&L band for closed trades
+    // 3. Subtle Entry <-> Exit shaded P&L band for closed trades (+ dashed violet What-If diff band)
     if (showMarkers) {
       const entryPin = markers.pins.find((p) => p.kind === 'entry');
       const exitPin = markers.pins.find((p) => p.kind === 'exit');
@@ -1866,6 +1880,31 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           const isWin = Number(trade?.pnl || 0) >= 0;
           ctx.fillStyle = isWin ? 'rgba(14, 203, 129, 0.07)' : 'rgba(246, 70, 93, 0.07)';
           ctx.fillRect(x1, Math.min(y1, y2), Math.max(4, x2 - x1), Math.max(2, Math.abs(y2 - y1)));
+        }
+      }
+
+      const altEntryPin = markers.pins.find((p) => p.kind === 'alt-entry') || entryPin;
+      const altExitPin = markers.pins.find((p) => p.kind === 'alt-exit');
+      if (altEntryPin && altExitPin) {
+        const ai1 = Math.min(altEntryPin.index, altExitPin.index);
+        const ai2 = Math.max(altEntryPin.index, altExitPin.index);
+        if (ai2 >= drawStart && ai1 <= drawEnd) {
+          const ax1 = xOf(ai1) - slotW * 0.35;
+          const ax2 = xOf(ai2) + slotW * 0.35;
+          const ay1 = Math.max(padTop, Math.min(padTop + priceH, yOf(altEntryPin.price)));
+          const ay2 = Math.max(padTop, Math.min(padTop + priceH, yOf(altExitPin.price)));
+          ctx.save();
+          ctx.fillStyle = 'rgba(167, 139, 250, 0.09)';
+          ctx.strokeStyle = 'rgba(167, 139, 250, 0.65)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          const rx = ax1;
+          const ry = Math.min(ay1, ay2);
+          const rw = Math.max(4, ax2 - ax1);
+          const rh = Math.max(2, Math.abs(ay2 - ay1));
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeRect(rx, ry, rw, rh);
+          ctx.restore();
         }
       }
     }
@@ -2209,8 +2248,10 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         const c = candles[pin.index];
         const x = xOf(pin.index);
         if (x < padLeft - 24 || x > padLeft + plotW + 24) continue;
-        const isEntry = pin.kind === 'entry';
-        const isExit = pin.kind === 'exit';
+        const isEntry = pin.kind === 'entry' || pin.kind === 'alt-entry';
+        const isExit = pin.kind === 'exit' || pin.kind === 'alt-exit';
+        const isAltDiamond = pin.kind === 'alt-entry' || pin.kind === 'alt-exit';
+        const isAltSkip = pin.kind === 'alt-skip';
         const placeBelow = isEntry ? pin.isLong : isExit ? !pin.isLong : pin.isLong;
 
         const anchorY = placeBelow
@@ -2219,20 +2260,38 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
 
         ctx.fillStyle = pin.color;
         ctx.beginPath();
-        if (isExit) {
+        if (isAltDiamond) {
+          ctx.moveTo(x, anchorY - 4.5);
+          ctx.lineTo(x + 4.5, anchorY);
+          ctx.lineTo(x, anchorY + 4.5);
+          ctx.lineTo(x - 4.5, anchorY);
+          ctx.closePath();
+          ctx.fill();
+        } else if (isAltSkip) {
+          ctx.strokeStyle = pin.color;
+          ctx.lineWidth = 1.5;
+          ctx.arc(x, anchorY, 4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(x - 2.6, anchorY - 2.6);
+          ctx.lineTo(x + 2.6, anchorY + 2.6);
+          ctx.stroke();
+        } else if (isExit) {
           ctx.arc(x, anchorY, 3.8, 0, Math.PI * 2);
+          ctx.fill();
         } else if (placeBelow) {
           ctx.moveTo(x, anchorY - 4.5);
           ctx.lineTo(x - 4, anchorY + 3.5);
           ctx.lineTo(x + 4, anchorY + 3.5);
           ctx.closePath();
+          ctx.fill();
         } else {
           ctx.moveTo(x, anchorY + 4.5);
           ctx.lineTo(x - 4, anchorY - 3.5);
           ctx.lineTo(x + 4, anchorY - 3.5);
           ctx.closePath();
+          ctx.fill();
         }
-        ctx.fill();
 
         const boxH = 13;
         ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -3023,21 +3082,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           launchKineticInertia();
         } else if (g.mode === 'undecided' && e.changedTouches.length > 0) {
           const t = e.changedTouches[0];
-          const now = Date.now();
-          const tappedIdx = setHoverAtClientPoint(t.clientX, t.clientY);
-          if (now - g.lastTapTs < 300) {
-            // Double-tap toggles smooth zoom in / reset
-            g.lastTapTs = 0;
-            const curSpan = floatViewRef.current.span || viewRangeRef.current.end - viewRangeRef.current.start + 1;
-            const n = candlesLenRef.current;
-            if (curSpan < Math.min(n, 48)) {
-              handleResetViewRef.current();
-            } else {
-              handleZoomRef.current(0.68, tappedIdx >= 0 ? tappedIdx : null, true);
-            }
-          } else {
-            g.lastTapTs = now;
-          }
+          setHoverAtClientPoint(t.clientX, t.clientY);
         }
         g.mode = 'idle';
       }
@@ -3106,7 +3151,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         'bg-[#0b0e11] overflow-hidden shadow-md select-none min-w-0 transition-all duration-200',
         isFullscreen
           ? 'flex-1 min-h-0 flex flex-col rounded-none sm:rounded-xl border-0 sm:border sm:border-[#2b3139]'
-          : 'rounded-xl border border-[#2b3139]',
+          : 'rounded-xl border border-[#2b3139] shrink-0',
         className
       )}
       data-testid="trade-candlestick-chart"
@@ -3156,9 +3201,9 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           </div>
         </div>
 
-        {/* Intervals + Right Controls (clean flex-wrap with shrink-0 items prevents all overlap on mobile/tablet) */}
-        <div className="flex items-center gap-1.5 flex-wrap sm:justify-end min-w-0">
-          <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0 max-w-full overflow-x-auto no-scrollbar">
+        {/* Intervals + Right Controls (single scrollable row on mobile so chart stays tall; clean wrap on desktop) */}
+        <div className="flex items-center gap-1.5 flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar sm:justify-end min-w-0">
+          <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0">
             {QUICK_INTERVALS.map((tf) => (
               <button
                 key={tf}
@@ -3378,40 +3423,40 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           {/* Row 1: Timestamp · Open · High · Low · Close · Change · Amplitude · Vol
               IMPORTANT: Ref-driven elements MUST stay childless in JSX so 60fps .textContent updates
               never detach React-managed text nodes (prevents NotFoundError: insertBefore on live ticks). */}
-          <div className="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap">
-            <span ref={statTimeRef} className="text-[#848e9c]" />
-            <span className="text-[#848e9c]">
+          <div className="flex items-center gap-x-2.5 gap-y-0.5 flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar whitespace-nowrap">
+            <span ref={statTimeRef} className="text-[#848e9c] shrink-0" />
+            <span className="text-[#848e9c] shrink-0">
               {'Open '}
               <strong ref={statORef} />
             </span>
-            <span className="text-[#848e9c]">
+            <span className="text-[#848e9c] shrink-0">
               {'High '}
               <strong ref={statHRef} />
             </span>
-            <span className="text-[#848e9c]">
+            <span className="text-[#848e9c] shrink-0">
               {'Low '}
               <strong ref={statLRef} />
             </span>
-            <span className="text-[#848e9c]">
+            <span className="text-[#848e9c] shrink-0">
               {'Close '}
               <strong ref={statCRef} />
             </span>
-            <span className="text-[#848e9c]">
+            <span className="text-[#848e9c] shrink-0">
               {'CHG '}
               <strong ref={statChgRef} />
             </span>
-            <span className="hidden sm:inline text-[#848e9c]">
+            <span className="hidden sm:inline text-[#848e9c] shrink-0">
               {'AMP '}
               <strong ref={statAmpRef} className="text-[#eaecef]" />
             </span>
-            <span className="hidden md:inline text-[#848e9c]">
+            <span className="hidden md:inline text-[#848e9c] shrink-0">
               {'Vol '}
               <strong ref={statVolRef} className="text-[#eaecef]" />
             </span>
           </div>
 
-          {/* Row 2: Strategy Indicator Values (clickable legend toggles) */}
-          <div className="flex items-center gap-x-2 gap-y-1 flex-wrap" data-testid="chart-indicators-legend">
+          {/* Row 2: Strategy Indicator Values (clickable single-line legend toggles) */}
+          <div className="flex items-center gap-1.5 flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar" data-testid="chart-indicators-legend">
             {indicators.overlays.map((ov) => {
               const enabled = !disabledOverlays[ov.id];
               return (
@@ -3422,7 +3467,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
                     setDisabledOverlays((prev) => ({ ...prev, [ov.id]: !prev[ov.id] }))
                   }
                   className={cn(
-                    'inline-flex items-center gap-1 text-[9.5px] font-mono transition-opacity cursor-pointer bg-[#161a1e]/75 px-1.5 py-0.5 rounded border border-[#2b3139]/70',
+                    'inline-flex items-center gap-1 text-[9.5px] font-mono transition-opacity cursor-pointer bg-[#161a1e]/75 px-1.5 py-0.5 rounded border border-[#2b3139]/70 whitespace-nowrap shrink-0',
                     enabled ? 'opacity-100' : 'opacity-40 line-through'
                   )}
                   title={`Click to toggle ${ov.label}`}
@@ -3447,7 +3492,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
                 type="button"
                 onClick={() => setShowOscillator((v) => !v)}
                 className={cn(
-                  'inline-flex items-center gap-1 text-[9.5px] font-mono transition-opacity cursor-pointer bg-[#161a1e]/75 px-1.5 py-0.5 rounded border border-[#2b3139]/70',
+                  'inline-flex items-center gap-1 text-[9.5px] font-mono transition-opacity cursor-pointer bg-[#161a1e]/75 px-1.5 py-0.5 rounded border border-[#2b3139]/70 whitespace-nowrap shrink-0',
                   showOscillator ? 'opacity-100' : 'opacity-40 line-through'
                 )}
                 title={`Click to toggle ${indicators.oscillator.label} sub-pane`}
@@ -3474,7 +3519,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
                   data-testid="chart-div-conv-badge"
                   title={activeDivConvPattern.description}
                   className={cn(
-                    'inline-flex items-center gap-1.5 text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-[#161a1e]/85 border',
+                    'inline-flex items-center gap-1.5 text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-[#161a1e]/85 border whitespace-nowrap shrink-0',
                     activeDivConvPattern.category === 'convergence'
                       ? 'border-purple-400/40 text-purple-300'
                       : activeDivConvPattern.direction === 'LONG'
@@ -3494,7 +3539,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
               ) : (
                 <span
                   data-testid="chart-div-conv-empty"
-                  className="inline-flex items-center text-[9.5px] font-mono text-[#848e9c] bg-[#161a1e]/65 px-1.5 py-0.5 rounded"
+                  className="inline-flex items-center text-[9.5px] font-mono text-[#848e9c] bg-[#161a1e]/65 px-1.5 py-0.5 rounded whitespace-nowrap shrink-0"
                 >
                   No active Div/Conv ({interval})
                 </span>
@@ -3505,7 +3550,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
       )}
 
       {/* Dual-Canvas Chart Viewport with Generous All-Around Space */}
-      <div className={cn('px-1.5 sm:px-2 py-1 bg-[#0b0e11]', isFullscreen && 'flex-1 min-h-0 flex flex-col')}>
+      <div className={cn('px-1.5 sm:px-2 py-1 bg-[#0b0e11] shrink-0', isFullscreen && 'flex-1 min-h-0 flex flex-col')}>
         <div
           ref={containerRef}
           className={cn('relative w-full bg-[#0b0e11]', isFullscreen && 'flex-1 min-h-[240px]')}

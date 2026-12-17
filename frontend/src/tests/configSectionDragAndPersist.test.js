@@ -19,6 +19,7 @@ import {
   reconcileSectionOrdersWithServer,
   createDebouncedSectionOrderSaver,
 } from '../utils/configSectionOrder.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -114,7 +115,7 @@ describe('Config sections draggable ordering and persistence', () => {
 
   test('DraggableSectionList uses dedicated handle-only touch/pointer/keyboard controls (never nested inside toggle buttons)', () => {
     const draggableSrc = fs.readFileSync(path.resolve(__dirname, '../components/config/DraggableSectionList.jsx'), 'utf8');
-    const configModalSrc = fs.readFileSync(path.resolve(__dirname, '../components/ConfigModal.jsx'), 'utf8');
+    const configModalSrc = readFileOrModuleTree(path.resolve(__dirname, '../components/ConfigModal.jsx'));
     const summarySrc = fs.readFileSync(path.resolve(__dirname, '../components/config/ActiveSummaryPanel.jsx'), 'utf8');
 
     // Dedicated handle-only drag: dragListener={false} + touch-none on GripVertical handle

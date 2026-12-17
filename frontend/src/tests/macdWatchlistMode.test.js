@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sanitizeSessionConfig } from '../api/client.js';
 import { getWatchlistScopeDescriptor, generateSmartStrategyName } from '../utils/smartStrategyNaming.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -74,7 +75,7 @@ test('smartStrategyNaming describes MACD Div/Conv dynamic and static watchlists 
 });
 
 test('ConfigModal, WatchlistManager, SmartNamingAndScope, and trading store wire MACD Div/Conv for dynamic and static watchlists', () => {
-  const configModalSrc = fs.readFileSync(path.resolve(__dirname, '../components/ConfigModal.jsx'), 'utf8');
+  const configModalSrc = readFileOrModuleTree(path.resolve(__dirname, '../components/ConfigModal.jsx'));
   const watchlistMgrSrc = fs.readFileSync(path.resolve(__dirname, '../components/WatchlistManager.jsx'), 'utf8');
   const scopeSelectorSrc = fs.readFileSync(path.resolve(__dirname, '../components/config/SmartNamingAndScope.jsx'), 'utf8');
   const tradingSrc = fs.readFileSync(path.resolve(__dirname, '../store/trading.js'), 'utf8');

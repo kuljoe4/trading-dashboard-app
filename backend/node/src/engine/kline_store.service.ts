@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, MoreThanOrEqual, LessThanOrEqual, Between } from 'typeorm';
 import { Kline as KlineEntity } from '../models/entities/Kline.entity';
@@ -13,9 +13,11 @@ export interface Candle {
 }
 
 @Injectable()
-export class KlineStoreService {
+export class KlineStoreService implements OnApplicationShutdown {
   private readonly logger = new Logger(KlineStoreService.name);
   private klines: Map<string, Candle[]> = new Map();
+  // O(1) secondary index: symbol -> Set of `${symbol}_${interval}` keys in `this.klines`
+  private readonly symbolKeys: Map<string, Set<string>> = new Map();
   private readonly MAX_CANDLES = this.readMaxCandles();
 
   // BOLT OPTIMIZATION: Stable caches for completed candles to allow O(1) lookbacks
@@ -30,6 +32,21 @@ export class KlineStoreService {
   private readonly synthesizedKeys = new Set<string>();
   private readonly lastUpdatedMap = new Map<string, number>();
   private lastPersistErrLogTs = 0;
+  private readonly pendingPersistCandles = new Map<string, {
+    id: string;
+    symbol: string;
+    interval: string;
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }>();
+  private persistFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistFlushing = false;
+  private static readonly PERSIST_FLUSH_DELAY_MS = 1500;
+  private static readonly PERSIST_MAX_BATCH_BUFFER = 500;
   private static readonly DEFAULT_TTL_MS = 30 * 60 * 1000; // 30 minutes TTL for unmonitored candle buffers
   private static readonly SOFT_1M_RETENTION_MS = 20 * 60 * 1000; // Retain fresh off-watchlist 1m buffers in RAM up to 20m
   private static readonly SOFT_1M_MAX_OFF_WATCHLIST = 100;
@@ -38,6 +55,39 @@ export class KlineStoreService {
     @InjectRepository(KlineEntity)
     private readonly klineRepository: Repository<KlineEntity>,
   ) {}
+
+  async onApplicationShutdown(): Promise<void> {
+    await this.flushPendingPersists();
+  }
+
+  private setKlineBuffer(key: string, candles: Candle[]): void {
+    this.klines.set(key, candles);
+    const sep = key.lastIndexOf('_');
+    if (sep > 0) {
+      const symbol = key.slice(0, sep);
+      let keys = this.symbolKeys.get(symbol);
+      if (!keys) {
+        keys = new Set<string>();
+        this.symbolKeys.set(symbol, keys);
+      }
+      keys.add(key);
+    }
+  }
+
+  private deleteKlineBuffer(key: string): void {
+    this.klines.delete(key);
+    const sep = key.lastIndexOf('_');
+    if (sep > 0) {
+      const symbol = key.slice(0, sep);
+      const keys = this.symbolKeys.get(symbol);
+      if (keys) {
+        keys.delete(key);
+        if (keys.size === 0) {
+          this.symbolKeys.delete(symbol);
+        }
+      }
+    }
+  }
 
   private readMaxCandles(): number {
     const parsed = Number(process.env.KLINE_MAX_CANDLES || 200);
@@ -89,7 +139,7 @@ export class KlineStoreService {
     let existing = this.klines.get(key);
     if (!existing || this.synthesizedKeys.has(key)) {
       existing = [];
-      this.klines.set(key, existing);
+      this.setKlineBuffer(key, existing);
       this.synthesizedKeys.delete(key);
     }
 
@@ -176,14 +226,17 @@ export class KlineStoreService {
    */
   syncLivePrice(symbol: string, price: number): void {
     if (!symbol || !Number.isFinite(price) || price <= 0) return;
-    const prefix = `${symbol}_`;
+    const keys = this.symbolKeys.get(symbol);
+    if (!keys || keys.size === 0) return;
+    const prefixLen = symbol.length + 1;
     const now = Date.now();
-    for (const [key, candles] of this.klines.entries()) {
-      if (!key.startsWith(prefix) || !candles || candles.length === 0) continue;
+    for (const key of keys) {
+      const candles = this.klines.get(key);
+      if (!candles || candles.length === 0) continue;
       const last = candles[candles.length - 1];
       if (!last) continue;
 
-      const interval = key.slice(prefix.length);
+      const interval = key.slice(prefixLen);
       if (last.time > 1000000000000 && interval) {
         const intervalMs = this.parseIntervalToMs(interval);
         if (intervalMs > 0) {
@@ -277,7 +330,7 @@ export class KlineStoreService {
       return existingNative;
     }
 
-    this.klines.set(targetKey, synthesized);
+    this.setKlineBuffer(targetKey, synthesized);
     this.synthesizedKeys.add(targetKey);
 
     // Track metadata for lazy freshness validation
@@ -598,7 +651,7 @@ export class KlineStoreService {
 
     // Keep only the last N candles
     const trimmed = candles.slice(-this.MAX_CANDLES);
-    this.klines.set(key, trimmed);
+    this.setKlineBuffer(key, trimmed);
     this.synthesizedKeys.delete(key);
     this.lastUpdatedMap.set(key, Date.now());
     this.invalidateSymbolIntervalCaches(symbol, interval);
@@ -630,7 +683,7 @@ export class KlineStoreService {
         }));
 
         const key = `${symbol}_${interval}`;
-        this.klines.set(key, candles);
+        this.setKlineBuffer(key, candles);
         this.synthesizedKeys.delete(key);
         this.lastUpdatedMap.set(key, Date.now());
         this.invalidateSymbolIntervalCaches(symbol, interval);
@@ -692,21 +745,57 @@ export class KlineStoreService {
   }
 
   private async persistCandle(symbol: string, interval: string, candle: Candle) {
+    const id = `${symbol}_${interval}_${candle.time}`;
+    this.pendingPersistCandles.set(id, {
+      id,
+      symbol,
+      interval,
+      time: candle.time,
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+      volume: candle.volume,
+    });
+
+    if (this.pendingPersistCandles.size >= KlineStoreService.PERSIST_MAX_BATCH_BUFFER) {
+      await this.flushPendingPersists();
+      return;
+    }
+
+    if (!this.persistFlushTimer) {
+      this.persistFlushTimer = setTimeout(() => {
+        this.persistFlushTimer = null;
+        this.flushPendingPersists().catch(() => {});
+      }, KlineStoreService.PERSIST_FLUSH_DELAY_MS);
+      if (typeof (this.persistFlushTimer as any).unref === 'function') {
+        (this.persistFlushTimer as any).unref();
+      }
+    }
+  }
+
+  async flushPendingPersists(): Promise<void> {
+    if (this.persistFlushTimer) {
+      clearTimeout(this.persistFlushTimer);
+      this.persistFlushTimer = null;
+    }
+    if (this.persistFlushing || this.pendingPersistCandles.size === 0) return;
+    this.persistFlushing = true;
     try {
-      const id = `${symbol}_${interval}_${candle.time}`;
-      await this.klineRepository.upsert({
-        id,
-        symbol,
-        interval,
-        time: candle.time,
-        open: candle.open,
-        high: candle.high,
-        low: candle.low,
-        close: candle.close,
-        volume: candle.volume,
-      }, ['id']);
-    } catch (err) {
-      this.logPersistError('persist candle', symbol, interval, err);
+      while (this.pendingPersistCandles.size > 0) {
+        const batch = Array.from(this.pendingPersistCandles.values());
+        this.pendingPersistCandles.clear();
+        for (let i = 0; i < batch.length; i += 100) {
+          const chunk = batch.slice(i, i + 100);
+          try {
+            await this.klineRepository.upsert(chunk, ['id']);
+          } catch (err) {
+            this.logPersistError('flush batched candles', chunk[0]?.symbol || 'BATCH', chunk[0]?.interval || '*', err);
+          }
+        }
+      }
+    } finally {
+      this.persistFlushing = false;
     }
   }
 
@@ -765,7 +854,7 @@ export class KlineStoreService {
     const now = Date.now();
     const lastCandle = candles[candles.length - 1];
     if (lastCandle && lastCandle.time > 1000000000000 && (now - lastCandle.time) > intervalMs * 2.5) {
-      this.klines.delete(key);
+      this.deleteKlineBuffer(key);
       this.synthesizedKeys.delete(key);
       this.synthMeta.delete(key);
       this.lastUpdatedMap.delete(key);
@@ -776,7 +865,7 @@ export class KlineStoreService {
     for (let i = candles.length - 1; i >= 1; i--) {
       if ((candles[i].time - candles[i - 1].time) > intervalMs * 1.5) {
         const contiguousTail = candles.slice(i);
-        this.klines.set(key, contiguousTail);
+        this.setKlineBuffer(key, contiguousTail);
         this.invalidateSymbolIntervalCaches(symbol, interval);
         return true;
       }
@@ -814,7 +903,7 @@ export class KlineStoreService {
         }
       }
 
-      this.klines.delete(key);
+      this.deleteKlineBuffer(key);
       this.synthesizedKeys.delete(key);
       this.synthMeta.delete(key);
       this.lastUpdatedMap.delete(key);
@@ -859,7 +948,7 @@ export class KlineStoreService {
       if (protectedKeys && protectedKeys.has(key)) continue;
       const lastUpdated = this.lastUpdatedMap.get(key) ?? (candles.length > 0 ? candles[candles.length - 1].time : 0);
       if (now - lastUpdated > ttlMs) {
-        this.klines.delete(key);
+        this.deleteKlineBuffer(key);
         this.synthesizedKeys.delete(key);
         this.synthMeta.delete(key);
         this.lastUpdatedMap.delete(key);
@@ -890,10 +979,16 @@ export class KlineStoreService {
    */
   clear() {
     this.klines.clear();
+    this.symbolKeys.clear();
     this.synthesizedKeys.clear();
     this.hlStableCache.clear();
     this.synthMeta.clear();
     this.lastUpdatedMap.clear();
+    if (this.persistFlushTimer) {
+      clearTimeout(this.persistFlushTimer);
+      this.persistFlushTimer = null;
+    }
+    this.pendingPersistCandles.clear();
     this.logger.verbose('KlineStore cleared');
   }
 }

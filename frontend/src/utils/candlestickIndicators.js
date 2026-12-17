@@ -1066,7 +1066,7 @@ export function findNearestCandleIndex(candles = [], targetTs) {
  * Builds clean, non-cluttered price lines and candle-pinned event markers
  * for live trades, closed trades, and entry/exit snapshots.
  */
-export function buildTradeChartMarkers({ trade = null, opp = null, candles = [] } = {}) {
+export function buildTradeChartMarkers({ trade = null, opp = null, candles = [], compareTrade = null } = {}) {
   const levels = [];
   const pins = [];
 
@@ -1173,6 +1173,92 @@ export function buildTradeChartMarkers({ trade = null, opp = null, candles = [] 
     }
     if (estTp) {
       levels.push({ id: 'tp', label: 'Est TP', price: estTp, color: '#a855f7', dashed: true });
+    }
+  }
+
+  // What-If Counterfactual Diff Overlay (dashed violet levels + diamond/skip pins)
+  if (compareTrade && typeof compareTrade === 'object') {
+    const altStatus = compareTrade.status || 'modified';
+    const altDirRaw = String(compareTrade.direction || compareTrade.side || trade?.direction || 'LONG').toUpperCase();
+    const altIsLong = altDirRaw === 'LONG' || altDirRaw === 'BUY';
+    const altEntryPrice = toPosNum(compareTrade.entry_price ?? compareTrade.entryPrice);
+    const altExitPrice = toPosNum(compareTrade.exit_price ?? compareTrade.exitPrice);
+    const altSl = toPosNum(compareTrade.sl_price ?? compareTrade.initial_sl);
+    const altTp = toPosNum(compareTrade.tp_price);
+    const altEntryTs = toTs(compareTrade.entry_ts ?? compareTrade.entry_ts_ms ?? trade?.entry_ts_ms ?? trade?.entry_ts);
+    const altExitTs = toTs(compareTrade.exit_ts ?? compareTrade.exit_ts_ms ?? trade?.exit_ts_ms ?? trade?.exit_ts);
+
+    const actualEntryPrice = toPosNum(trade?.entry_price ?? trade?.price);
+    const actualExitPrice = toPosNum(trade?.exit_price);
+    const actualEntryTs = toTs(trade?.entry_ts_ms ?? trade?.entry_ts);
+    const actualExitTs = toTs(trade?.exit_ts_ms ?? trade?.exit_ts);
+
+    if (altStatus === 'skipped') {
+      const skipIdx = altEntryTs ? findNearestCandleIndex(candles, altEntryTs) : Math.max(0, candles.length - 1);
+      if (skipIdx >= 0) {
+        pins.push({
+          id: 'alt-skip-pin',
+          kind: 'alt-skip',
+          index: skipIdx,
+          price: altEntryPrice || actualEntryPrice || candles[skipIdx]?.close,
+          isLong: !altIsLong,
+          label: 'ALT SKIP',
+          color: '#a78bfa',
+          timestamp: altEntryTs || candles[skipIdx]?.time,
+        });
+      }
+    } else if (altStatus === 'modified') {
+      const entryChanged =
+        altEntryPrice &&
+        (!actualEntryPrice ||
+          Math.abs(altEntryPrice - actualEntryPrice) / actualEntryPrice > 0.0003 ||
+          (altEntryTs && actualEntryTs && Math.abs(altEntryTs - actualEntryTs) > 60000));
+      if (entryChanged) {
+        levels.push({ id: 'alt-entry', label: 'Alt Entry', price: altEntryPrice, color: '#a78bfa', dashed: true });
+        const idx = altEntryTs ? findNearestCandleIndex(candles, altEntryTs) : Math.max(0, candles.length - 1);
+        if (idx >= 0) {
+          pins.push({
+            id: 'alt-entry-pin',
+            kind: 'alt-entry',
+            index: idx,
+            price: altEntryPrice,
+            isLong: altIsLong,
+            label: altIsLong ? 'ALT LONG' : 'ALT SHORT',
+            color: '#a78bfa',
+            timestamp: altEntryTs || candles[idx]?.time,
+          });
+        }
+      }
+
+      const exitChanged =
+        altExitPrice &&
+        (!actualExitPrice ||
+          Math.abs(altExitPrice - actualExitPrice) / actualExitPrice > 0.0003 ||
+          (altExitTs && actualExitTs && Math.abs(altExitTs - actualExitTs) > 60000));
+      if (exitChanged) {
+        const shortLbl = compareTrade.label ? `Alt ${String(compareTrade.label).slice(0, 10)}` : 'Alt Exit';
+        levels.push({ id: 'alt-exit', label: shortLbl, price: altExitPrice, color: '#a78bfa', dashed: true });
+        const idx = altExitTs ? findNearestCandleIndex(candles, altExitTs) : Math.max(0, candles.length - 1);
+        if (idx >= 0) {
+          pins.push({
+            id: 'alt-exit-pin',
+            kind: 'alt-exit',
+            index: idx,
+            price: altExitPrice,
+            isLong: !altIsLong,
+            label: shortLbl.toUpperCase(),
+            color: '#a78bfa',
+            timestamp: altExitTs || candles[idx]?.time,
+          });
+        }
+      }
+
+      if (altSl) {
+        levels.push({ id: 'alt-sl', label: 'Alt SL', price: altSl, color: '#c084fc', dashed: true, subtle: true });
+      }
+      if (altTp) {
+        levels.push({ id: 'alt-tp', label: 'Alt TP', price: altTp, color: '#c084fc', dashed: true, subtle: true });
+      }
     }
   }
 

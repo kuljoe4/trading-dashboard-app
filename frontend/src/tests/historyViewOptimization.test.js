@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const historyViewContent = fs.readFileSync(path.join(__dirname, '../views/HistoryView.jsx'), 'utf-8');
+const historyViewContent = readFileOrModuleTree(path.join(__dirname, '../views/HistoryView.jsx'));
 
 test('HistoryView Optimization - sessionTopWins and sessionTopLosses bounded insertion sort check', () => {
     assert.ok(historyViewContent.includes('while (j < winsArr.length && pnlVal <= winsArr[j].pnlVal) j++;'), 'Bounded insertion sort for winsArr missing');

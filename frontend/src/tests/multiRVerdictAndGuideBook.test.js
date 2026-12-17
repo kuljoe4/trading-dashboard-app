@@ -109,6 +109,15 @@ test('Optional Multi-R Verdict, Guide Book, Internal SEO Isolation & Overflow Gu
     assert.ok(!settingsSrc.includes('settings-seo-growth-section'), 'Internal SEO/AEO section must NOT be rendered in public SettingsView');
     assert.ok(!settingsSrc.includes('momentum-seo-aeo-content-guide-book.html'), 'Internal SEO playbook link must NOT appear in public SettingsView');
 
+    const dashboardSrc = fs.readFileSync(new URL('../views/DashboardView.jsx', import.meta.url), 'utf-8');
+    assert.ok(dashboardSrc.includes('data-testid="cockpit-guide-book-btn"'), 'DashboardView header must include Guide Book link');
+    assert.ok(dashboardSrc.includes("new CustomEvent('open-guide-book')"), 'DashboardView header must dispatch open-guide-book');
+
+    const whatIfSrc = fs.readFileSync(new URL('../components/WhatIfOverlayDrawer.jsx', import.meta.url), 'utf-8');
+    assert.ok(whatIfSrc.includes('data-testid="whatif-guide-link"'), 'WhatIfOverlayDrawer must include direct Guide link');
+    assert.ok(whatIfSrc.includes("sectionId: 'what-if'"), 'WhatIfOverlayDrawer guide link must jump to Chapter 07 (what-if)');
+    assert.ok(GUIDE_BOOK_CHAPTERS.some((c) => c.id === 'what-if'), 'Guide Book must include Chapter 07 (what-if)');
+
     const modalSrc = fs.readFileSync(new URL('../components/GuideBookModal.jsx', import.meta.url), 'utf-8');
     assert.ok(modalSrc.includes('Dialog.Title') && modalSrc.includes('Dialog.Description'), 'GuideBookModal must satisfy Radix Dialog a11y');
     assert.ok(modalSrc.includes('data-testid="guide-book-download-html"'));

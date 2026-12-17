@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { SystemMetrics } from './SystemMetrics'
 import { LayoutDashboard, Briefcase, History, Settings as SettingsIcon, ChevronLeft, ChevronRight, Zap, Plus, Keyboard, BookOpen, Download } from 'lucide-react'
+import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../store/trading'
 import { cn, Tooltip } from './ui/primitives'
 import { MotionSegmentedPill } from './ui/SmoothMotion'
@@ -53,7 +54,23 @@ const NAV_ITEMS = [
 ]
 
 export const Sidebar = ({ selected, activeRoute }) => {
-  const { wsStatus, sidebarCollapsed: collapsed, toggleSidebar, monitoring, rateLimit, rateLimitLastSync, apiStatus, gateState, isEcoMode, isSyncing, sessionActive, activeTrades, config } = useTradingStore()
+  const { wsStatus, sidebarCollapsed: collapsed, toggleSidebar, monitoring, rateLimit, rateLimitLastSync, apiStatus, gateState, isEcoMode, isSyncing, activeTrades, config } = useTradingStore(
+    (state) => ({
+      wsStatus: state.wsStatus,
+      sidebarCollapsed: state.sidebarCollapsed,
+      toggleSidebar: state.toggleSidebar,
+      monitoring: state.monitoring,
+      rateLimit: state.rateLimit,
+      rateLimitLastSync: state.rateLimitLastSync,
+      apiStatus: state.apiStatus,
+      gateState: state.gateState,
+      isEcoMode: state.isEcoMode,
+      isSyncing: state.isSyncing,
+      activeTrades: state.activeTrades,
+      config: state.config,
+    }),
+    shallow
+  )
   const [isHovered, setIsHovered] = React.useState(false)
   const isExpanded = !collapsed || isHovered
   const isActive = useActiveHash(activeRoute)
@@ -256,7 +273,21 @@ export const Sidebar = ({ selected, activeRoute }) => {
 }
 
 export const MobileHealthBar = () => {
-  const { healthEnabled, monitoring, rateLimit, rateLimitLastSync, apiStatus, wsStatus, gateState, isEcoMode, activeTrades, config } = useTradingStore()
+  const { healthEnabled, monitoring, rateLimit, rateLimitLastSync, apiStatus, wsStatus, gateState, isEcoMode, activeTrades, config } = useTradingStore(
+    (state) => ({
+      healthEnabled: state.healthEnabled,
+      monitoring: state.monitoring,
+      rateLimit: state.rateLimit,
+      rateLimitLastSync: state.rateLimitLastSync,
+      apiStatus: state.apiStatus,
+      wsStatus: state.wsStatus,
+      gateState: state.gateState,
+      isEcoMode: state.isEcoMode,
+      activeTrades: state.activeTrades,
+      config: state.config,
+    }),
+    shallow
+  )
   if (!healthEnabled) return null
 
   const usedWeight = Number(rateLimit?.used_weight_1m ?? rateLimit?.used ?? 0)
@@ -290,7 +321,13 @@ export const MobileHealthBar = () => {
 }
 
 export const BottomNav = ({ selected, activeRoute }) => {
-  const { isSyncing, activeTrades } = useTradingStore()
+  const { isSyncing, activeTradesCount } = useTradingStore(
+    (state) => ({
+      isSyncing: state.isSyncing,
+      activeTradesCount: state.activeTrades?.length || 0,
+    }),
+    shallow
+  )
   const isActive = useActiveHash(activeRoute)
 
   return (
@@ -317,7 +354,7 @@ export const BottomNav = ({ selected, activeRoute }) => {
               onMouseEnter={() => preloadView(item.path)}
               onFocus={() => preloadView(item.path)}
               onTouchStart={() => preloadView(item.path)}
-              aria-label={item.path === '/trades' && activeTrades?.length > 0 ? `${item.label} (${activeTrades.length} active position${activeTrades.length === 1 ? '' : 's'})` : item.label}
+              aria-label={item.path === '/trades' && activeTradesCount > 0 ? `${item.label} (${activeTradesCount} active position${activeTradesCount === 1 ? '' : 's'})` : item.label}
               aria-current={active ? 'page' : undefined}
               className={cn(
                 "relative overflow-visible flex flex-col items-center justify-center w-full h-12 pt-1 gap-0.5 transition-colors duration-200 ease-[var(--ease-out-expo)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer rounded-xl",
@@ -332,9 +369,9 @@ export const BottomNav = ({ selected, activeRoute }) => {
               )}
               <div className="relative z-10 inline-flex items-center justify-center">
                 <item.icon size={20} />
-                {item.path === '/trades' && activeTrades?.length > 0 && (
+                {item.path === '/trades' && activeTradesCount > 0 && (
                   <span className="absolute -top-1.5 -right-2.5 bg-accent text-on-accent text-[10px] leading-none font-bold min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center border border-surface shadow-sm tabular-nums whitespace-nowrap">
-                    {activeTrades.length}
+                    {activeTradesCount}
                   </span>
                 )}
               </div>

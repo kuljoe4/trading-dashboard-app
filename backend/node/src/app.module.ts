@@ -42,11 +42,11 @@ export class AppModule {
             entities: [],
             synchronize: false, // Explicitly disable synchronize in all environments
             logging: false,
-            // PERFORMANCE: Optimize PostgreSQL for trading workloads (Reduce connection pool memory overhead)
+            // PERFORMANCE: Optimize PostgreSQL for trading workloads (configurable pool sizing prevents exhaustion under concurrent HTTP/WS/flush queries)
             extra: {
-              max: 3,
+              max: Math.max(2, Math.min(20, Number(configService.get<string>('DB_POOL_MAX')) || 6)),
               idleTimeoutMillis: 30000,
-              connectionTimeoutMillis: 2000,
+              connectionTimeoutMillis: 5000,
               // SRE: Optimize checkpoint behavior to protect the Node.js event loop from I/O stalls.
               // Note: These usually require superuser or postgresql.conf, but passing via connection parameters
               // where supported or documenting the requirement.

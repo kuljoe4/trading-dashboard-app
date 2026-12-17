@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,7 +59,7 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
   test('Metric grids enforce equal card heights with auto-rows-fr, items-stretch, and h-full StatCard', () => {
     const strategyDetailSource = fs.readFileSync(path.join(__dirname, '../views/StrategyDetailView.jsx'), 'utf-8');
     const tradesViewSource = fs.readFileSync(path.join(__dirname, '../views/TradesView.jsx'), 'utf-8');
-    const historyViewSource = fs.readFileSync(path.join(__dirname, '../views/HistoryView.jsx'), 'utf-8');
+    const historyViewSource = readFileOrModuleTree(path.join(__dirname, '../views/HistoryView.jsx'));
 
     assert.ok(primitivesSource.includes('flex flex-col items-start h-full w-full'), 'StatCard must stretch to full grid cell height');
     assert.ok(dashboardViewSource.includes('auto-rows-fr items-stretch'), 'DashboardView metric rows must enforce equal height');
@@ -101,7 +102,7 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
   });
 
   test('ConfigModal enforces mobile keyboard ergonomics, full-screen mobile sheet, Presets order after Risk, and compact Presets layout', () => {
-    const configModalSource = fs.readFileSync(path.join(__dirname, '../components/ConfigModal.jsx'), 'utf-8');
+    const configModalSource = readFileOrModuleTree(path.join(__dirname, '../components/ConfigModal.jsx'));
 
     assert.ok(
       configModalSource.includes('window.visualViewport') &&
@@ -192,7 +193,7 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
 
   test('ViewHeader Row 2 reserves constant min-height and TradesView/HistoryView enforce mobile-first alignment without hover translate shift', () => {
     const tradesViewSource = fs.readFileSync(path.join(__dirname, '../views/TradesView.jsx'), 'utf-8');
-    const historyViewSource = fs.readFileSync(path.join(__dirname, '../views/HistoryView.jsx'), 'utf-8');
+    const historyViewSource = readFileOrModuleTree(path.join(__dirname, '../views/HistoryView.jsx'));
 
     assert.ok(
       primitivesSource.includes('const shouldRenderSecondRow = !hideMetrics;') &&
@@ -218,7 +219,7 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
     const alertBannerSource = fs.readFileSync(path.join(__dirname, '../components/PersistentAlertBanner.jsx'), 'utf-8');
     const mainSource = fs.readFileSync(path.join(__dirname, '../main.jsx'), 'utf-8');
     const strategyDetailSource = fs.readFileSync(path.join(__dirname, '../views/StrategyDetailView.jsx'), 'utf-8');
-    const configModalSource = fs.readFileSync(path.join(__dirname, '../components/ConfigModal.jsx'), 'utf-8');
+    const configModalSource = readFileOrModuleTree(path.join(__dirname, '../components/ConfigModal.jsx'));
 
     assert.ok(
       alertBannerSource.includes('data-banner-layout="inline"') &&
@@ -304,7 +305,7 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
     const scannerPreviewSource = fs.readFileSync(path.join(__dirname, '../components/ScannerPreview.jsx'), 'utf-8');
     const tradesViewSource = fs.readFileSync(path.join(__dirname, '../views/TradesView.jsx'), 'utf-8');
     const tradeDetailSource = fs.readFileSync(path.join(__dirname, '../views/TradeDetailView.jsx'), 'utf-8');
-    const historyViewSource = fs.readFileSync(path.join(__dirname, '../views/HistoryView.jsx'), 'utf-8');
+    const historyViewSource = readFileOrModuleTree(path.join(__dirname, '../views/HistoryView.jsx'));
 
     for (const exportName of [
       'SkeletonBlock',
@@ -370,7 +371,7 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
   test('Persistent App navigation shell, non-blanking transitions, and full-route skeletons are wired cleanly', () => {
     const mainSource = fs.readFileSync(path.join(__dirname, '../main.jsx'), 'utf-8');
     const smoothMotionSource = fs.readFileSync(path.join(__dirname, '../components/ui/SmoothMotion.jsx'), 'utf-8');
-    const historyViewSource = fs.readFileSync(path.join(__dirname, '../views/HistoryView.jsx'), 'utf-8');
+    const historyViewSource = readFileOrModuleTree(path.join(__dirname, '../views/HistoryView.jsx'));
     const tradesViewSource = fs.readFileSync(path.join(__dirname, '../views/TradesView.jsx'), 'utf-8');
     const backtestSource = fs.readFileSync(path.join(__dirname, '../components/BacktestPanel.jsx'), 'utf-8');
     const settingsSource = fs.readFileSync(path.join(__dirname, '../views/SettingsView.jsx'), 'utf-8');
@@ -534,9 +535,9 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
     const alertBannerSource = fs.readFileSync(path.join(__dirname, '../components/PersistentAlertBanner.jsx'), 'utf-8');
     const tradesViewSource = fs.readFileSync(path.join(__dirname, '../views/TradesView.jsx'), 'utf-8');
     const analyticsSource = fs.readFileSync(path.join(__dirname, '../components/Analytics.jsx'), 'utf-8');
-    const historyViewSource = fs.readFileSync(path.join(__dirname, '../views/HistoryView.jsx'), 'utf-8');
+    const historyViewSource = readFileOrModuleTree(path.join(__dirname, '../views/HistoryView.jsx'));
     const settingsViewSource = fs.readFileSync(path.join(__dirname, '../views/SettingsView.jsx'), 'utf-8');
-    const configModalSource = fs.readFileSync(path.join(__dirname, '../components/ConfigModal.jsx'), 'utf-8');
+    const configModalSource = readFileOrModuleTree(path.join(__dirname, '../components/ConfigModal.jsx'));
     const activeSummarySource = fs.readFileSync(path.join(__dirname, '../components/config/ActiveSummaryPanel.jsx'), 'utf-8');
     const backtestPanelSource = fs.readFileSync(path.join(__dirname, '../components/BacktestPanel.jsx'), 'utf-8');
     const tradeDetailModalSource = fs.readFileSync(path.join(__dirname, '../components/TradeDetailModal.jsx'), 'utf-8');

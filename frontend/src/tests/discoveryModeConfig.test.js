@@ -3,13 +3,14 @@ import test from 'node:test'
 import assert from 'node:assert'
 import fs from 'node:fs'
 import path from 'node:path'
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 test('ConfigModal includes discovery_mode input field and maps it to scan tab in TAB_ERROR_MAP', () => {
   const filePath = path.resolve(__dirname, '../components/ConfigModal.jsx')
-  const content = fs.readFileSync(filePath, 'utf8')
+  const content = readFileOrModuleTree(filePath)
 
   assert.ok(
     content.includes("discovery_mode: 'scan'"),

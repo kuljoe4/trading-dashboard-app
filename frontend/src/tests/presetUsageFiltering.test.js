@@ -12,6 +12,7 @@ import {
   formatStopLossDescriptor,
   formatTakeProfitDescriptor,
 } from '../utils/strategySummary.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -176,7 +177,7 @@ test('filterAndGroupPresets filters by usageFilter, composes with mode & search,
 
 test('ConfigModal wires mobile-first presets usage filter, grouped section headers, and recency updates', () => {
   const configPath = path.resolve(__dirname, '../components/ConfigModal.jsx');
-  const src = fs.readFileSync(configPath, 'utf8');
+  const src = readFileOrModuleTree(configPath);
 
   assert.ok(src.includes("from '../utils/presetFiltering.js'"), 'Imports presetFiltering helpers');
   assert.ok(src.includes('data-testid="presets-usage-filter"'), 'Renders presets usage filter strip');

@@ -1,0 +1,748 @@
+import React from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Check, ChevronDown, ClipboardPaste, Copy, Download, Edit3, Filter, GitCompareArrows, GitMerge, Layers, Plus, SlidersHorizontal, Upload } from 'lucide-react'
+import { cn, Btn } from '../../ui/primitives'
+import { SmoothCollapse } from '../../ui/SmoothMotion'
+import { lazyWithRetry } from '../../../lib/lazy'
+import { InlineSearchBar, InlineSearchTrigger } from '../../InlineExpandableSearch'
+import { CONFIG_LIMITS } from '../../../constants/configLimits'
+import { coerceAndSanitizeConfig } from '../configConstants'
+import { PresetItem } from '../PresetItem'
+
+const PastWeekPromotionPanel = lazyWithRetry(() => import('../../PastWeekPromotionPanel').then(m => ({ default: m.PastWeekPromotionPanel })))
+
+export function PresetsTab({
+  activeBasePresetName,
+  activeGroupExpanded,
+  activeVariants,
+  addAlert,
+  baseConfigBackup,
+  canonicalModalConfig,
+  cfg,
+  clearAllVariants,
+  duplicatePreset,
+  editingVariantIdx,
+  filteredPresets,
+  handleCopyActiveToClipboard,
+  handleCopySelectedPresets,
+  handleDeleteSelectedPresets,
+  handleExportSelectedPresets,
+  handleExportToFile,
+  handleFileImport,
+  handleOpenSaveAsNew,
+  handlePasteActiveFromClipboard,
+  handlePromotePastWeekFromModal,
+  handleRollbackTimelineFromModal,
+  handleSectionChange,
+  handleSelectAllPresets,
+  handleTogglePresetFilters,
+  isDirty,
+  lastEditedLabel,
+  lastEditedLocation,
+  libraryExpanded,
+  loadPreset,
+  loadedPresetName,
+  navigateToLastEdited,
+  openPatchOverlay,
+  openPresetCompare,
+  openSectionId,
+  presetFiltersExpanded,
+  presetPartition,
+  presetSearch,
+  presetSearchInputRef,
+  presetSearchOpen,
+  presetTabFilter,
+  presetUsageFilter,
+  presets,
+  promoteVariantToBaseByIndex,
+  promotingStrategyLabel,
+  promotionEvents,
+  promotionEventsLoading,
+  promotionPanelMode,
+  recentExpanded,
+  recordRecentlyUsed,
+  savePreset,
+  searchGroupOverrides,
+  selectedPresetNames,
+  sessionActive,
+  sessionList,
+  setActiveGroupExpanded,
+  setLibraryExpanded,
+  setOpenSectionId,
+  setPresetSearch,
+  setPresetSearchOpen,
+  setPresetTabFilter,
+  setPresetUsageFilter,
+  setPresetToDelete,
+  setRecentExpanded,
+  setSearchGroupOverrides,
+  setSelectedPresetNames,
+  startEditingVariant,
+  toggleSelectPreset,
+  toggleVariant,
+  tradeHistory,
+  updateVariantsList,
+}) {
+  return (
+          <div id="config-panel-presets"
+            role="tabpanel"
+            aria-labelledby="config-tab-presets"
+            className="flex flex-col gap-0"
+          >
+            {/* Compact Single-Row Sticky Toolbar flush against Config header (standard expandable inline search) */}
+            <div className="sticky top-0 z-20 bg-surface flex flex-col gap-1 px-2.5 sm:px-4 py-1 border-b border-border/45">
+              {presetSearchOpen ? (
+                <InlineSearchBar
+                  size="sm"
+                  inputRef={presetSearchInputRef}
+                  value={presetSearch}
+                  onChange={setPresetSearch}
+                  onClose={() => setPresetSearchOpen(false)}
+                  placeholder="Search presets..."
+                  ariaLabel="Search presets by name or mode"
+                  testId="presets-search-expanded-bar"
+                  doneTestId="presets-search-done-btn"
+                />
+              ) : (
+                <div className="flex items-center gap-1 sm:gap-1.5 min-h-[36px] sm:min-h-[32px]">
+                  <InlineSearchTrigger
+                    size="sm"
+                    shortcutHint
+                    value={presetSearch}
+                    onOpen={() => setPresetSearchOpen(true)}
+                    onClear={() => setPresetSearch('')}
+                    ariaLabel="Search presets"
+                    activeAriaLabel={`Edit preset search: ${presetSearch}`}
+                    clearAriaLabel="Clear active preset search"
+                    title="Search presets"
+                    testId="presets-search-open-btn"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenSaveAsNew(null)}
+                    className="flex-1 sm:flex-initial min-h-[36px] sm:min-h-0 sm:h-8 px-2.5 sm:px-3 rounded-xl bg-accent hover:bg-accent/90 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap"
+                  >
+                    <Plus size={12} className="shrink-0" />
+                    <span className="hidden sm:inline">Save as Preset</span>
+                    <span className="sm:hidden">Save</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="presets-compare-open-btn"
+                    disabled={!Array.isArray(presets) || presets.length === 0}
+                    onClick={() => openPresetCompare('__active__', presets[0]?.name || '')}
+                    title="Compare presets or active draft diffs side-by-side"
+                    className={cn(
+                      "flex-1 sm:flex-initial min-h-[36px] sm:min-h-0 sm:h-8 px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap",
+                      !Array.isArray(presets) || presets.length === 0
+                        ? "border-border/40 text-dim/40 cursor-not-allowed"
+                        : "border-border/70 text-dim hover:text-accent hover:border-accent/45 hover:bg-background/60 cursor-pointer"
+                    )}
+                  >
+                    <GitCompareArrows size={13} className="shrink-0" />
+                    <span>Compare</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOpenSectionId(openSectionId === 'presets_tools' ? null : 'presets_tools')}
+                    aria-expanded={openSectionId === 'presets_tools'}
+                    aria-label="Import, export, and clipboard preset tools"
+                    title="Import, export & JSON tools"
+                    className={cn(
+                      "w-[36px] sm:w-auto min-h-[36px] sm:min-h-0 sm:h-8 sm:px-2.5 rounded-xl border text-xs font-semibold cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap shrink-0 sm:ml-auto",
+                      openSectionId === 'presets_tools'
+                        ? "bg-accent/12 border-accent/45 text-accent"
+                        : "border-border/70 text-dim hover:text-text hover:bg-background/60"
+                    )}
+                  >
+                    <SlidersHorizontal size={13} className="shrink-0" />
+                    <span className="hidden sm:inline">Tools</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Collapsible Import / Export / Clipboard Tools */}
+              <AnimatePresence>
+                {openSectionId === 'presets_tools' && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="overflow-hidden"
+                  >
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1 pb-0.5">
+                      <Btn variant="ghost" onClick={handleCopyActiveToClipboard} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
+                        <Copy size={12} className="mr-1.5" /> Copy active
+                      </Btn>
+                      <Btn variant="ghost" onClick={handlePasteActiveFromClipboard} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
+                        <ClipboardPaste size={12} className="mr-1.5" /> Paste active
+                      </Btn>
+                      <Btn variant="ghost" onClick={openPatchOverlay} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
+                        <GitMerge size={12} className="mr-1.5" /> Patch JSON
+                      </Btn>
+                      <Btn variant="ghost" onClick={handleExportToFile} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
+                        <Download size={12} className="mr-1.5" /> Export JSON
+                      </Btn>
+                      <label className="relative flex items-center justify-center border border-border hover:border-accent rounded-lg text-xs font-semibold cursor-pointer text-text hover:text-accent transition-colors min-h-[38px] sm:min-h-0 sm:h-8">
+                        <input type="file" accept=".json" onChange={handleFileImport} className="absolute inset-0 opacity-0 cursor-pointer" />
+                        <Upload size={12} className="mr-1.5" /> Import File
+                      </label>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Scrollable Mobile-First Presets Workspace */}
+            <div className="px-3 sm:px-4 py-1.5 flex flex-col gap-1.5">
+              {/* Compact Active Strategy & Variant Portfolio Bar */}
+              {(() => {
+                const activeMode = cfg.trading_mode || (cfg.paper_mode ? 'paper' : 'live');
+                const activeModeLabel = activeMode === 'live' ? 'Live' : activeMode === 'testnet' ? 'Testnet' : 'Paper';
+                const combinedVariantRisk = activeVariants.reduce((acc, v) => acc + (Number(v?.risk_pct_per_trade) || 0), 0);
+                const maxTotalRisk = Number(cfg.max_total_risk_pct || CONFIG_LIMITS.MAX_TOTAL_RISK_DEFAULT);
+                const riskFillPct = maxTotalRisk > 0 ? Math.min(100, (combinedVariantRisk / maxTotalRisk) * 100) : 0;
+
+                return (
+                  <div className="rounded-xl border border-border/60 bg-background/45 px-2.5 py-1.5 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex flex-col gap-0">
+                        <div className="flex items-center gap-1.5 text-[10px] text-dim leading-none flex-wrap">
+                          <span>Active</span>
+                          <span aria-hidden="true" className="text-dim/45">·</span>
+                          <span className={cn(
+                            "font-medium",
+                            activeMode === 'live' ? "text-green" : activeMode === 'testnet' ? "text-cyan-400" : "text-dim"
+                          )}>
+                            {activeModeLabel}
+                          </span>
+                          {isDirty && (
+                            <>
+                              <span aria-hidden="true" className="text-dim/45">·</span>
+                              <span className="text-amber font-semibold">Modified</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="text-xs sm:text-sm font-bold text-text truncate tracking-tight leading-snug">
+                          {loadedPresetName || cfg.strategy_label || 'Custom Strategy'}
+                        </div>
+                      </div>
+
+                      <div
+                        data-testid="presets-last-edited-nav"
+                        className="flex items-center gap-1 shrink-0"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => navigateToLastEdited('summary')}
+                          className="min-h-[34px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/25 text-accent border border-accent/35 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                          title={`Jump back to ${lastEditedLabel}`}
+                        >
+                          <Edit3 size={11} className="shrink-0" />
+                          <span>Resume: {lastEditedLabel}</span>
+                        </button>
+                        {lastEditedLocation?.tab !== 'summary' && (
+                          <button
+                            type="button"
+                            onClick={() => handleSectionChange('summary')}
+                            className="hidden sm:inline-flex min-h-[34px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold text-dim hover:text-text hover:bg-background/70 border border-border/50 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Overview
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pt-1 border-t border-border/30 flex items-center justify-between gap-2 text-[10.5px] flex-wrap sm:border-t-0 sm:pt-0">
+                      <div className="flex items-center gap-1.5 text-dim min-w-0">
+                        <Layers size={11} className="text-violet-400 shrink-0" />
+                        <span className="whitespace-nowrap">
+                          Var <strong className="font-mono tabular-nums text-violet-300">{activeVariants.length}/{CONFIG_LIMITS.MAX_VARIANTS}</strong>
+                        </span>
+                        <span aria-hidden="true" className="text-dim/45">·</span>
+                        <span className="whitespace-nowrap">
+                          Risk <strong className="font-mono tabular-nums text-text">{combinedVariantRisk.toFixed(1)}%</strong>
+                          <span className="font-mono tabular-nums text-dim/75">/{maxTotalRisk}%</span>
+                        </span>
+                        <div className="hidden xs:block w-12 h-1 rounded-full bg-surface-elevated overflow-hidden shrink-0">
+                          <div
+                            className="h-full rounded-full bg-violet-400 transition-all duration-300"
+                            style={{ width: `${riskFillPct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {activeVariants.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={clearAllVariants}
+                            className="text-[11px] font-semibold text-red hover:text-red-400 transition-colors cursor-pointer px-1.5 py-0.5 rounded hover:bg-red/10"
+                          >
+                            Clear variants
+                          </button>
+                        )}
+                        {Array.isArray(presets) && presets.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleSelectAllPresets}
+                            className={cn(
+                              "text-[11px] font-semibold transition-colors cursor-pointer px-1.5 py-0.5 rounded inline-flex items-center gap-1",
+                              selectedPresetNames.size > 0
+                                ? "text-accent bg-accent/10"
+                                : "text-dim hover:text-text hover:bg-white/5"
+                            )}
+                          >
+                            <Check size={10} />
+                            <span>
+                              {selectedPresetNames.size === presets.length && presets.length > 0
+                                ? 'Deselect all'
+                                : selectedPresetNames.size > 0
+                                  ? `Select (${selectedPresetNames.size})`
+                                  : 'Select all'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Mobile-First Single-Row Usage Track & Icon-First Mode Filter Trigger */}
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-1.5">
+                  {/* Segmented Usage Track: All | Active | Recent | Others */}
+                  <div
+                    role="group"
+                    aria-label="Filter presets by usage"
+                    data-testid="presets-usage-filter"
+                    className="flex-1 min-w-0 grid grid-cols-4 sm:flex sm:items-center gap-0.5 sm:gap-1 p-0.5 rounded-xl bg-background/65 border border-border/50"
+                  >
+                    {[
+                      { id: 'all', label: 'All', mobileLabel: 'All', count: presetPartition.counts.all },
+                      { id: 'active', label: 'Active', mobileLabel: 'Active', count: presetPartition.counts.active },
+                      { id: 'recent', label: 'Recently Used', mobileLabel: 'Recent', count: presetPartition.counts.recent },
+                      { id: 'other', label: 'Others', mobileLabel: 'Others', count: presetPartition.counts.other },
+                    ].map(f => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        aria-pressed={presetUsageFilter === f.id}
+                        onClick={() => setPresetUsageFilter(f.id)}
+                        className={cn(
+                          "min-h-[38px] sm:min-h-0 sm:h-8 px-1 sm:px-2.5 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-0.5 sm:gap-1 cursor-pointer sm:flex-1",
+                          presetUsageFilter === f.id
+                            ? f.id === 'active'
+                              ? "bg-green/15 text-green border border-green/35"
+                              : f.id === 'recent'
+                                ? "bg-amber/15 text-amber border border-amber/35"
+                                : "bg-surface-elevated text-text border border-border/80"
+                            : "text-dim hover:text-text hover:bg-surface/40 border border-transparent"
+                        )}
+                      >
+                        <span className="sm:hidden">{f.mobileLabel}</span>
+                        <span className="hidden sm:inline">{f.label}</span>
+                        <span className="text-[9.5px] sm:text-[10px] font-mono tabular-nums opacity-75">
+                          {f.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Secondary Mode Filter Toggle (icon-only on mobile, icon + label on sm+) */}
+                  <button
+                    type="button"
+                    data-testid="presets-filters-toggle"
+                    aria-expanded={presetFiltersExpanded}
+                    aria-label={presetFiltersExpanded ? 'Hide mode filters' : 'Show mode filters'}
+                    title="Filter by trading mode"
+                    onClick={handleTogglePresetFilters}
+                    className={cn(
+                      "min-h-[36px] sm:min-h-0 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-colors whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                      presetFiltersExpanded || presetTabFilter !== 'all'
+                        ? "bg-accent/15 border-accent/40 text-accent"
+                        : "bg-background/65 border-border/50 text-dim hover:text-text hover:border-border"
+                    )}
+                  >
+                    <Filter size={12} className="shrink-0" />
+                    <span className="hidden sm:inline">Filters</span>
+                    {presetTabFilter !== 'all' && (
+                      <span className="font-mono text-[10px] tabular-nums">1</span>
+                    )}
+                    <ChevronDown size={11} className={cn("hidden sm:inline transition-transform duration-200", presetFiltersExpanded && "rotate-180")} />
+                  </button>
+                </div>
+
+                {/* Quiet Active Mode Summary when Collapsed */}
+                {!presetFiltersExpanded && presetTabFilter !== 'all' && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dim px-1">
+                    <div className="flex items-center gap-1.5">
+                      <span>
+                        Mode:{' '}
+                        <strong className="text-accent font-semibold">
+                          {presetTabFilter === 'live' ? 'Live' : presetTabFilter === 'testnet' ? 'Testnet' : presetTabFilter === 'paper' ? 'Paper' : 'Variants'}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true" className="opacity-40">·</span>
+                      <span className="tabular-nums">{filteredPresets.length} shown</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPresetTabFilter('all')}
+                      className="text-red font-sans font-semibold hover:underline cursor-pointer"
+                    >
+                      Reset mode
+                    </button>
+                  </div>
+                )}
+
+                {/* Progressive Disclosure: Mode Filter Tabs */}
+                <SmoothCollapse isOpen={presetFiltersExpanded}>
+                  <div className="pt-0.5">
+                    <div className="grid grid-cols-3 xs:grid-cols-5 sm:flex sm:items-center gap-1 overflow-x-auto no-scrollbar">
+                      {[
+                        { id: 'all', label: 'All', count: Array.isArray(presets) ? presets.length : 0 },
+                        { id: 'live', label: 'Live' },
+                        { id: 'testnet', label: 'Testnet' },
+                        { id: 'paper', label: 'Paper' },
+                        { id: 'variants', label: 'Variants', count: activeVariants.length, isVariantTab: true }
+                      ].map(f => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          aria-pressed={presetTabFilter === f.id}
+                          onClick={() => setPresetTabFilter(f.id)}
+                          className={cn(
+                            "min-h-[38px] sm:min-h-0 sm:h-8 px-2 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 shrink-0 cursor-pointer",
+                            presetTabFilter === f.id
+                              ? f.isVariantTab
+                                ? "bg-violet-500/20 text-violet-300 border border-violet-500/40"
+                                : "bg-accent/15 text-accent border border-accent/35"
+                              : "bg-background/45 sm:bg-transparent text-dim hover:text-text hover:bg-surface/50 border border-border/45 sm:border-transparent"
+                          )}
+                        >
+                          <span>{f.label}</span>
+                          {f.count !== undefined && (
+                            <span className={cn(
+                              "text-[10px] font-mono tabular-nums opacity-85",
+                              presetTabFilter === f.id
+                                ? (f.isVariantTab ? "text-violet-200" : "text-accent")
+                                : "text-dim"
+                            )}>
+                              ({f.count})
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </SmoothCollapse>
+              </div>
+
+              {/* Presets Card Grid */}
+              <div className="flex flex-col gap-2">
+                {filteredPresets.length === 0 ? (
+                  <div className="py-10 px-4 rounded-2xl border border-border/45 bg-background/30 text-center text-dim text-xs flex flex-col items-center gap-3">
+                    <p className="max-w-xs leading-relaxed">
+                      {presetUsageFilter === 'active'
+                        ? 'No active base, variant, or running session presets match these filters.'
+                        : presetUsageFilter === 'recent'
+                          ? 'No recently used presets outside your active ones.'
+                          : presetUsageFilter === 'other'
+                            ? 'All matching presets are already active or recently used.'
+                            : 'No presets match your current search or mode filter.'}
+                    </p>
+                    <div className="flex items-center gap-2 flex-wrap justify-center">
+                      {presetUsageFilter !== 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => setPresetUsageFilter('all')}
+                          className="min-h-[38px] sm:min-h-0 sm:h-8 px-3.5 rounded-xl bg-accent/15 text-accent border border-accent/35 text-xs font-semibold cursor-pointer"
+                        >
+                          Show all groups
+                        </button>
+                      )}
+                      {presetTabFilter !== 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => setPresetTabFilter('all')}
+                          className="min-h-[38px] sm:min-h-0 sm:h-8 px-3.5 rounded-xl bg-background border border-border text-text text-xs font-semibold cursor-pointer"
+                        >
+                          Reset mode filter
+                        </button>
+                      )}
+                      {presetSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setPresetSearch('')}
+                          className="min-h-[38px] sm:min-h-0 sm:h-8 px-3.5 rounded-xl bg-background border border-border text-text text-xs font-semibold cursor-pointer"
+                        >
+                          Clear search query
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (() => {
+                  const renderPresetRow = (p) => {
+                    const variantIndex = activeVariants.findIndex(v => v?.strategy_label === p.name);
+                    const isVariant = variantIndex !== -1;
+                    const isEditingVariant = editingVariantIdx === variantIndex && isVariant;
+                    const isLoaded = (activeBasePresetName === p.name) && !isVariant;
+                    return (
+                      <PresetItem
+                        key={p.name}
+                        preset={p}
+                        variantIndex={variantIndex}
+                        isLoaded={isLoaded}
+                        isDirty={isDirty}
+                        onLoad={loadPreset}
+                        onToggleVariant={toggleVariant}
+                        onDelete={(e, name) => { e.stopPropagation(); setPresetToDelete(name); }}
+                        isVariant={isVariant}
+                        isEditingVariant={isEditingVariant}
+                        onEditVariant={() => startEditingVariant(p, variantIndex)}
+                        onPromoteVariant={() => promoteVariantToBaseByIndex(variantIndex)}
+                        sessionActive={sessionActive}
+                        isSelected={selectedPresetNames.has(p.name)}
+                        onToggleSelect={toggleSelectPreset}
+                        currentCfg={cfg}
+                        onSave={(name) => savePreset(name)}
+                        onSaveAsNew={() => handleOpenSaveAsNew(p)}
+                        onRevert={() => {
+                          const original = (Array.isArray(presets) ? presets : []).find(x => x.name === loadedPresetName);
+                          if (original) loadPreset(original);
+                        }}
+                        onDuplicate={() => duplicatePreset(p)}
+                        onEditBase={() => navigateToLastEdited('summary')}
+                        onCompare={(targetPreset) => openPresetCompare('__active__', targetPreset.name)}
+                        lastEditedLabel={lastEditedLabel}
+                        usageMeta={presetPartition.metaByName.get(p.name) || null}
+                      />
+                    );
+                  };
+
+                  if (presetUsageFilter !== 'all') {
+                    return (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-2.5">
+                        {filteredPresets.map(renderPresetRow)}
+                      </div>
+                    );
+                  }
+
+                  const groupSections = [
+                    {
+                      id: 'active',
+                      title: 'Active',
+                      subtitle: 'Loaded base, active variants & running sessions',
+                      list: presetPartition.groups.active,
+                      accentClass: 'text-green',
+                      expanded: activeGroupExpanded,
+                      onToggle: () => setActiveGroupExpanded((prev) => !prev),
+                    },
+                    {
+                      id: 'recent',
+                      title: 'Recently Used',
+                      subtitle: 'Recent sessions & loaded configs',
+                      list: presetPartition.groups.recent,
+                      accentClass: 'text-amber',
+                      expanded: recentExpanded,
+                      onToggle: () => setRecentExpanded((prev) => !prev),
+                    },
+                    {
+                      id: 'other',
+                      title: 'Others',
+                      subtitle: 'Saved library',
+                      list: presetPartition.groups.other,
+                      accentClass: 'text-dim',
+                      expanded: libraryExpanded,
+                      onToggle: () => setLibraryExpanded((prev) => !prev),
+                    },
+                  ].filter(g => g.list.length > 0);
+
+                  const showHeaders = groupSections.length > 1 || (groupSections.length === 1 && groupSections[0].id !== 'other');
+                  if (!showHeaders) {
+                    return (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-2.5">
+                        {filteredPresets.map(renderPresetRow)}
+                      </div>
+                    );
+                  }
+
+                  const isSearchingPresets = presetSearch.trim().length > 0;
+
+                  return groupSections.map((group) => {
+                    const isGroupOpen = isSearchingPresets
+                      ? (searchGroupOverrides[group.id] !== undefined ? searchGroupOverrides[group.id] : true)
+                      : group.expanded;
+                    const handleToggleGroup = () => {
+                      if (isSearchingPresets) {
+                        setSearchGroupOverrides((prev) => ({ ...prev, [group.id]: !isGroupOpen }));
+                      } else {
+                        group.onToggle();
+                      }
+                    };
+                    return (
+                      <div key={group.id} data-preset-group={group.id} className="flex flex-col gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleToggleGroup}
+                          aria-expanded={isGroupOpen}
+                          aria-controls={`preset-group-panel-${group.id}`}
+                          data-testid={`preset-group-toggle-${group.id}`}
+                          className="w-full py-1.5 px-2 rounded-lg border-b border-border/35 flex items-center justify-between gap-2 text-left hover:bg-surface/45 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-semibold min-w-0">
+                            <ChevronDown
+                              size={13}
+                              aria-hidden="true"
+                              className={cn(
+                                "shrink-0 text-dim transition-transform duration-200 group-hover:text-text",
+                                isGroupOpen ? "rotate-0" : "-rotate-90"
+                              )}
+                            />
+                            <span className={group.accentClass}>{group.title}</span>
+                            <span aria-hidden="true" className="text-dim/45">·</span>
+                            <span className="font-mono tabular-nums text-dim">{group.list.length}</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="hidden sm:inline text-[11px] text-dim/80">{group.subtitle}</span>
+                            <span className="text-[10px] font-mono text-dim/75 group-hover:text-text transition-colors">
+                              {isGroupOpen ? 'Hide' : 'Show'}
+                            </span>
+                          </div>
+                        </button>
+                        <SmoothCollapse isOpen={isGroupOpen} id={`preset-group-panel-${group.id}`} duration={0.2}>
+                          <div className="pt-0.5 grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-2.5">
+                            {group.list.map(renderPresetRow)}
+                          </div>
+                        </SmoothCollapse>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+
+              {/* In-flow Variants & Batch Summary Bar — Docked in content, never overlaps sticky modal footer */}
+              {selectedPresetNames.size > 0 && (
+                <div className="p-3 rounded-2xl bg-surface border border-accent/45 shadow-lg flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 animate-in fade-in slide-in-from-bottom-2 duration-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-text font-mono tabular-nums">
+                      {selectedPresetNames.size} preset{selectedPresetNames.size === 1 ? '' : 's'} selected
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPresetNames(new Set())}
+                      className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-dim hover:text-text sm:hidden cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPresetNames(new Set())}
+                      className="text-xs font-semibold text-dim hover:text-text hidden sm:inline-block px-2.5 py-1.5 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                    <Btn
+                      variant="primary"
+                      onClick={() => {
+                        const currentBaseLabel = (editingVariantIdx !== null && baseConfigBackup)
+                          ? (baseConfigBackup.strategy_label || loadedPresetName)
+                          : (loadedPresetName || cfg.strategy_label);
+                        let addedCount = 0;
+                        updateVariantsList(existing => {
+                          const newVariants = [...existing];
+                          Array.from(selectedPresetNames).forEach(name => {
+                            if (name !== currentBaseLabel && !newVariants.some(v => v?.strategy_label === name)) {
+                              const p = (Array.isArray(presets) ? presets : []).find(x => x.name === name);
+                              if (p && newVariants.length < CONFIG_LIMITS.MAX_VARIANTS) {
+                                newVariants.push(coerceAndSanitizeConfig({ ...p.config, strategy_label: p.name }, true));
+                                recordRecentlyUsed(p.name);
+                                addedCount++;
+                              }
+                            }
+                          });
+                          return newVariants;
+                        });
+                        setSelectedPresetNames(new Set());
+                        if (addedCount > 0) {
+                          addAlert({ level: 'success', title: 'Variants Updated', message: `Added ${addedCount} preset${addedCount === 1 ? '' : 's'} to active variants.` });
+                        }
+                      }}
+                      className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 sm:h-8 px-3 bg-accent hover:bg-accent/90 text-white text-xs font-semibold"
+                    >
+                      Set as variants
+                    </Btn>
+                    {selectedPresetNames.size === 2 && (
+                      <Btn
+                        variant="ghost"
+                        data-testid="presets-compare-selected-btn"
+                        onClick={() => {
+                          const [first, second] = Array.from(selectedPresetNames);
+                          openPresetCompare(first, second);
+                        }}
+                        className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 sm:h-8 px-3 border border-accent/45 bg-accent/12 hover:bg-accent/20 text-accent text-xs font-semibold flex items-center justify-center gap-1"
+                      >
+                        <GitCompareArrows size={12} /> Compare (2)
+                      </Btn>
+                    )}
+                    <Btn
+                      variant="ghost"
+                      onClick={handleCopySelectedPresets}
+                      className="min-h-[40px] sm:min-h-0 sm:h-8 px-3 border border-border/70 hover:border-accent/40 text-text text-xs font-semibold"
+                    >
+                      Copy
+                    </Btn>
+                    <Btn
+                      variant="ghost"
+                      onClick={handleExportSelectedPresets}
+                      className="min-h-[40px] sm:min-h-0 sm:h-8 px-3 border border-border/70 hover:border-accent/40 text-text text-xs font-semibold"
+                    >
+                      Export
+                    </Btn>
+                    <Btn
+                      variant="ghost"
+                      onClick={handleDeleteSelectedPresets}
+                      disabled={sessionActive}
+                      className={cn(
+                        "col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 sm:h-8 px-3 text-xs font-semibold border",
+                        sessionActive ? "border-border/30 text-red/40 cursor-not-allowed" : "border-red/25 text-red hover:bg-red/10"
+                      )}
+                    >
+                      {sessionActive ? "Delete (locked)" : "Delete"}
+                    </Btn>
+                  </div>
+                </div>
+              )}
+
+              {/* Past 7 Days Winner Promotion (2x Risk) & Lifecycle Timeline */}
+              <React.Suspense fallback={null}>
+                <PastWeekPromotionPanel
+                  trades={tradeHistory}
+                  sessions={sessionList}
+                  activeConfig={canonicalModalConfig}
+                  presets={presets}
+                  mode={promotionPanelMode}
+                  sessionActive={sessionActive}
+                  promotingLabel={promotingStrategyLabel}
+                  onPromoteStrategy={handlePromotePastWeekFromModal}
+                  onRollbackEvent={handleRollbackTimelineFromModal}
+                  promotionEvents={promotionEvents}
+                  promotionEventsLoading={promotionEventsLoading}
+                  compact
+                  storageKey="presets_past_week_promotion_expanded"
+                />
+              </React.Suspense>
+
+            </div>
+          </div>
+  );
+}
+
+export default PresetsTab;

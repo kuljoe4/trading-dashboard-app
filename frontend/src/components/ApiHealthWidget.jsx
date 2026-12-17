@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, memo } from 'react';
+import { shallow } from 'zustand/shallow';
 import { useTradingStore } from '../store/trading';
 import { healthAPI, sessionAPI } from '../api/client';
 import { cn, PulseDot, Btn, Tooltip } from './ui/primitives';
@@ -40,7 +41,7 @@ export const ApiHealthWidget = ({ className, compact = false, defaultExpanded = 
     rateLimit: state.rateLimit,
     apiStatus: state.apiStatus,
     wsStatus: state.wsStatus,
-  }));
+  }), shallow);
 
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [healthData, setHealthData] = useState(null);
@@ -57,9 +58,24 @@ export const ApiHealthWidget = ({ className, compact = false, defaultExpanded = 
   const isGeoBlocked = apiStatus?.isGeoBlocked || healthData?.geo_restricted || false;
 
   useEffect(() => {
-    if (!banUntilMs && !isBanned) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    if (!banUntilMs && !isBanned) return undefined;
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setNow(Date.now());
+    };
+    const timer = setInterval(tick, 1000);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) setNow(Date.now());
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
   }, [banUntilMs, isBanned]);
 
   const fetchHealth = useCallback(async (fresh = false) => {
@@ -78,10 +94,29 @@ export const ApiHealthWidget = ({ className, compact = false, defaultExpanded = 
   }, []);
 
   useEffect(() => {
-    fetchHealth(false);
+    let lastFetchAt = 0;
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      lastFetchAt = Date.now();
+      fetchHealth(false);
+    };
+    poll();
     const pollMs = expanded ? 20000 : 60000;
-    const interval = setInterval(() => fetchHealth(false), pollMs);
-    return () => clearInterval(interval);
+    const interval = setInterval(poll, pollMs);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden && Date.now() - lastFetchAt >= 10000) {
+        poll();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
   }, [fetchHealth, expanded]);
 
   const msRemaining = banUntilMs ? Math.max(0, banUntilMs - now) : 0;

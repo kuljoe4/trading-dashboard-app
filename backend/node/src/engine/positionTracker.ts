@@ -33,6 +33,8 @@ export class PositionTrackerService {
   private _totalRisk: number = 0;
   private _pendingRiskTotal: number = 0; // BOLT: Track total pending risk in O(1)
   private _activeListCache: Trade[] | null = null;
+  private readonly watchedTickerSymbols: Set<string> = new Set();
+  private readonly activeConfigCache: Map<string, { baseRef: any; stratRef: any; merged: SessionConfig }> = new Map();
 
   constructor(
     private readonly riskEngine: RiskEngineService,
@@ -42,7 +44,38 @@ export class PositionTrackerService {
     private readonly klineStore: KlineStoreService,
     private readonly sessionState: SessionStateService,
     private readonly eventEmitter: EventEmitter2,
-  ) {}
+  ) {
+    if (typeof (this.tickerCache as any)?.enablePriceWatchFilter === 'function') {
+      (this.tickerCache as any).enablePriceWatchFilter();
+    }
+  }
+
+  private watchTickerSymbol(symbol: string): void {
+    if (!symbol || this.watchedTickerSymbols.has(symbol)) return;
+    this.watchedTickerSymbols.add(symbol);
+    if (typeof (this.tickerCache as any)?.watchPriceSymbol === 'function') {
+      (this.tickerCache as any).watchPriceSymbol(symbol);
+    }
+  }
+
+  private unwatchTickerSymbol(symbol: string): void {
+    if (!symbol || !this.watchedTickerSymbols.has(symbol)) return;
+    this.watchedTickerSymbols.delete(symbol);
+    if (typeof (this.tickerCache as any)?.unwatchPriceSymbol === 'function') {
+      (this.tickerCache as any).unwatchPriceSymbol(symbol);
+    }
+  }
+
+  private unwatchAllTickerSymbols(): void {
+    if (this.watchedTickerSymbols.size === 0) return;
+    const unwatch = (this.tickerCache as any)?.unwatchPriceSymbol;
+    if (typeof unwatch === 'function') {
+      for (const sym of this.watchedTickerSymbols) {
+        unwatch.call(this.tickerCache, sym);
+      }
+    }
+    this.watchedTickerSymbols.clear();
+  }
 
   hasSymbol(symbol: string): boolean {
     return this.trades.has(symbol) || this.enteringSymbols.has(symbol);
@@ -60,6 +93,8 @@ export class PositionTrackerService {
    * BOLT: Full reset of internal tracking state to prevent leaks between sessions.
    */
   clear(): void {
+    this.unwatchAllTickerSymbols();
+    this.activeConfigCache.clear();
     this.trades.clear();
     this.enteringSymbols.clear();
     this.inFlightEntries.clear();
@@ -252,7 +287,19 @@ export class PositionTrackerService {
     }
 
     const baseSessionConfig = this.sessionState?.config || {};
-    const activeConfig = { ...baseSessionConfig, ...(config || {}), ...(trade.strategy_config || {}) } as SessionConfig;
+    let activeConfig: SessionConfig;
+    if (config) {
+      activeConfig = { ...baseSessionConfig, ...config, ...(trade.strategy_config || {}) } as SessionConfig;
+    } else {
+      const stratRef = trade.strategy_config;
+      const cached = this.activeConfigCache.get(symbol);
+      if (cached && cached.baseRef === baseSessionConfig && cached.stratRef === stratRef) {
+        activeConfig = cached.merged;
+      } else {
+        activeConfig = (stratRef ? { ...baseSessionConfig, ...stratRef } : baseSessionConfig) as SessionConfig;
+        this.activeConfigCache.set(symbol, { baseRef: baseSessionConfig, stratRef, merged: activeConfig });
+      }
+    }
     if (!activeConfig) return;
 
     // SRE: Suppress live SL ratcheting during active IP ban / rate-limit cooldown or per-symbol failure backoff
@@ -534,6 +581,8 @@ export class PositionTrackerService {
     this.refreshTradeRisk(trade, true);
 
     this.trades.set(trade.symbol, trade);
+    this.watchTickerSymbol(trade.symbol);
+    this.activeConfigCache.delete(trade.symbol);
     // DATA-07: Initialize milestone tracker from trade state for persistent state recovery
     this.rrSequenceIndex.set(trade.symbol, trade.rr_sequence_index ?? -1);
     this._totalRisk = roundEight(this._totalRisk + (trade.risk_usdt || 0));
@@ -1150,6 +1199,8 @@ export class PositionTrackerService {
       // Remove from tracking after exchange close/recording
       const existing = this.trades.get(symbol);
       this.trades.delete(symbol);
+      this.unwatchTickerSymbol(symbol);
+      this.activeConfigCache.delete(symbol);
       this.clearInFlight(symbol);
       this.setEntering(symbol, false);
       this.closingSymbols.delete(symbol);
@@ -1195,6 +1246,8 @@ export class PositionTrackerService {
       }
     }
     this.trades.delete(symbol);
+    this.unwatchTickerSymbol(symbol);
+    this.activeConfigCache.delete(symbol);
     this.rrSequenceIndex.delete(symbol);
     this.sessionState.setActiveTrades(Array.from(this.trades.values()));
     this._activeListCache = null;

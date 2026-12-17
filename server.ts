@@ -8,69 +8,35 @@ import { createServer as createViteServer } from 'vite';
 import crypto from 'crypto';
 import fs from 'fs';
 import zlib from 'zlib';
-import { evaluateHtfEmaCrossFromCandles, pickBestRotationCandidate } from './frontend/src/utils/htfEmaCross.js';
+import { pickBestRotationCandidate } from './frontend/src/utils/htfEmaCross.js';
 import { applyConfigPatch } from './frontend/src/utils/configPatch.js';
 import { computeMACD, detectMacdDivConvPattern } from './frontend/src/utils/candlestickIndicators.js';
-import { buildMtfCorrelationMatrix, MTF_INTERVALS } from './frontend/src/utils/mtfCorrelation.js';
 import { AdaptiveRiskTracker, evaluateAdaptiveRiskFromHistory } from './backend/node/src/engine/adaptive-risk.util';
-import { computeEfficiencyRatio, computeNoiseBand, BoundedIndicatorCache } from './backend/node/src/engine/efficiency-noise.util';
+import { evaluateMfeTimeStop, intervalStringToMs } from './backend/node/src/engine/regime-pullback.util';
 import {
-  evaluateErHysteresis,
-  computeADX,
-  computeChoppinessIndex,
-  computeEmaSlope,
-  computeAtrPercentile,
-  computeRelativeVolume,
-  computeMomentumPullback,
-  computeAtrSwingStop,
-  evaluateMfeTimeStop,
-  intervalStringToMs,
-  computeVwapFilter,
-  computeWeightedSignalScore,
-} from './backend/node/src/engine/regime-pullback.util';
-
-const serverErHysteresisCache = new BoundedIndicatorCache<boolean>(500);
-const serverRegimeCache = new BoundedIndicatorCache<any>(1500);
-
-function getServerCachedRegime<T>(key: string, computeFn: () => T): T {
-  const hit = serverRegimeCache.get(key);
-  if (hit !== undefined) return hit as T;
-  const val = computeFn();
-  serverRegimeCache.set(key, val);
-  return val;
-}
+  PriceInfo,
+  SYMBOLS,
+  SERVER_KLINE_INTERVAL_MS,
+  deepMergeConfig,
+  createInitialPricesMap,
+  resolveCfgSignalParam,
+  computeSlForCandidate,
+  buildServerKlines as buildServerKlinesHelper,
+  getCachedServerMtfMatrix as getCachedServerMtfMatrixHelper,
+  getCachedServerHtfCross as getCachedServerHtfCrossHelper,
+} from './dev-server/market-math';
+import { getScannerOpportunities as getScannerOpportunitiesHelper } from './dev-server/scanner';
+import {
+  getBinanceHealthStatus as getBinanceHealthStatusHelper,
+  runStartupChecklist as runStartupChecklistHelper,
+  printStartupChecklistToConsole as printStartupChecklistToConsoleHelper,
+  computeSessionAnalytics as computeSessionAnalyticsHelper,
+} from './dev-server/diagnostics';
+import { executeLightweightBacktest as executeLightweightBacktestHelper } from './dev-server/backtest';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SESSION_STATE_FILE = path.join(__dirname, '.session-state.json');
-
-const ATOMIC_CONFIG_MAP_KEYS = new Set([
-  'signal_params',
-  'exit_signal_delays',
-  'exit_signal_actions',
-  'signal_timeframes',
-  'scanner_weights',
-]);
-
-function deepMergeConfig(target: any, source: any): any {
-  if (!source || typeof source !== 'object' || Array.isArray(source)) return source;
-  if (!target || typeof target !== 'object' || Array.isArray(target)) return source;
-  const output = { ...target };
-  for (const key of Object.keys(source)) {
-    const val = source[key];
-    if (val === undefined) continue;
-    if (val && typeof val === 'object' && !Array.isArray(val)) {
-      if (ATOMIC_CONFIG_MAP_KEYS.has(key)) {
-        output[key] = { ...val };
-      } else {
-        output[key] = deepMergeConfig(target[key] || {}, val);
-      }
-    } else {
-      output[key] = val;
-    }
-  }
-  return output;
-}
 
 const app = express();
 const server = http.createServer(app);
@@ -107,8 +73,28 @@ app.use((req, res, next) => {
 
   const origWrite = res.write.bind(res);
   const origEnd = res.end.bind(res);
+  const MAX_COMPRESS_BYTES = 10 * 1024 * 1024;
   const chunks: Buffer[] = [];
+  let bufferedBytes = 0;
   let bypassed = false;
+
+  const isDefinitelyNonCompressible = () => {
+    if (res.getHeader('Content-Encoding')) return true;
+    const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
+    if (!ct) return false;
+    if (
+      ct.includes('event-stream') ||
+      ct.includes('ndjson') ||
+      ct.includes('octet-stream') ||
+      ct.startsWith('video/') ||
+      ct.startsWith('audio/') ||
+      ct.startsWith('font/') ||
+      (ct.startsWith('image/') && !ct.includes('svg+xml'))
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   const isCompressible = () => {
     if (res.getHeader('Content-Encoding')) return false;
@@ -122,14 +108,32 @@ app.use((req, res, next) => {
     );
   };
 
+  const flushBypass = () => {
+    bypassed = true;
+    if (chunks.length > 0) {
+      const prior = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+      chunks.length = 0;
+      bufferedBytes = 0;
+      origWrite(prior);
+    }
+  };
+
   (res as any).write = function (chunk: any, encoding?: any, cb?: any) {
     if (bypassed) return origWrite(chunk, encoding, cb);
-    if (res.headersSent) {
-      bypassed = true;
+    if (res.headersSent || isDefinitelyNonCompressible()) {
+      flushBypass();
       return origWrite(chunk, encoding, cb);
     }
     if (chunk !== undefined && chunk !== null) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8'));
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8');
+      if (bufferedBytes + buf.length > MAX_COMPRESS_BYTES) {
+        flushBypass();
+        return origWrite(buf, typeof encoding === 'function' ? encoding : cb);
+      }
+      chunks.push(buf);
+      bufferedBytes += buf.length;
     }
     if (typeof encoding === 'function') encoding();
     else if (typeof cb === 'function') cb();
@@ -139,12 +143,18 @@ app.use((req, res, next) => {
   (res as any).end = function (chunk?: any, encoding?: any, cb?: any) {
     if (bypassed) return origEnd(chunk, encoding, cb);
     if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8'));
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8');
+      chunks.push(buf);
+      bufferedBytes += buf.length;
     }
     const callback = typeof chunk === 'function' ? chunk : typeof encoding === 'function' ? encoding : cb;
     const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    chunks.length = 0;
+    bufferedBytes = 0;
 
-    if (res.headersSent || body.length < 1024 || !isCompressible()) {
+    if (res.headersSent || body.length < 1024 || body.length > MAX_COMPRESS_BYTES || !isCompressible()) {
       bypassed = true;
       return origEnd(body, callback);
     }
@@ -172,150 +182,9 @@ app.use((req, res, next) => {
 });
 
 // Trading state
-interface PriceInfo {
-  symbol: string;
-  price: number;
-  open24h: number;
-  high24h: number;
-  low24h: number;
-  volume24h: number;
-  momentum: number;
-  volatility: number;
-  trend: number;
-  score: number;
-  history: number[];
-  ohlc_history: Array<{
-    time: number;
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-    volume: number;
-  }>;
-  htf_history?: Array<{
-    time: number;
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-    volume: number;
-  }>;
-}
-
-const SYMBOLS = [
-  { symbol: 'BTCUSDT', basePrice: 65420.0, vol: 1540000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 0.4 },
-  { symbol: 'ETHUSDT', basePrice: 3480.0, vol: 820000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 1.5 },
-  { symbol: 'SOLUSDT', basePrice: 152.4, vol: 450000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 0.15 },
-  { symbol: 'BNBUSDT', basePrice: 588.5, vol: 190000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 2.3 },
-  { symbol: 'DOGEUSDT', basePrice: 0.128, vol: 210000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 0.9 },
-  { symbol: 'ADAUSDT', basePrice: 0.385, vol: 120000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 2.9 },
-  { symbol: 'XRPUSDT', basePrice: 0.584, vol: 310000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 0.05 },
-  { symbol: 'AVAXUSDT', basePrice: 28.9, vol: 140000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 1.85 },
-  { symbol: 'LINKUSDT', basePrice: 13.2, vol: 95000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 0.65 },
-  { symbol: 'NEARUSDT', basePrice: 5.12, vol: 88000000, assetClass: 'crypto', underlyingType: 'COIN', phaseOffset: 2.6 },
-  { symbol: 'XAUUSDT', basePrice: 2740.0, vol: 185000000, assetClass: 'tradfi', underlyingType: 'COMMODITY', phaseOffset: 0.25 },
-];
-
-const prices: Map<string, PriceInfo> = new Map();
-const serverHtfCrossCache = new Map<string, { key: string; summary: any }>();
-
-// Initialize prices with full 120-candle warmup history (true timestamps at 5m intervals)
 const now = Date.now();
 const candleIntervalMs = 5 * 60 * 1000;
-const htfIntervalMs = 4 * 60 * 60 * 1000;
-for (const s of SYMBOLS) {
-  const ohlc: PriceInfo['ohlc_history'] = [];
-  let cur = s.basePrice;
-  for (let i = 120; i >= 0; i--) {
-    const t = now - i * candleIntervalMs;
-    const change = (Math.random() - 0.49) * 0.008;
-    const o = cur;
-    const c = cur * (1 + change);
-    const h = Math.max(o, c) * (1 + Math.random() * 0.003);
-    const l = Math.min(o, c) * (1 - Math.random() * 0.003);
-    cur = c;
-    ohlc.push({
-      time: t,
-      open: parseFloat(o.toFixed(4)),
-      high: parseFloat(h.toFixed(4)),
-      low: parseFloat(l.toFixed(4)),
-      close: parseFloat(c.toFixed(4)),
-      volume: Math.floor(Math.random() * 5000 + 1000),
-    });
-  }
-
-  // Lightweight 60-bar 4H history for HTF EMA cross evaluation
-  const htfOhlc: NonNullable<PriceInfo['htf_history']> = [];
-  let htfCur = s.basePrice * 0.94;
-  for (let i = 59; i >= 0; i--) {
-    const t = now - i * htfIntervalMs;
-    const wave = Math.sin((59 - i) * 0.34 + (s.phaseOffset || 0));
-    const step = wave * 0.011 + (Math.random() - 0.49) * 0.003;
-    const o = htfCur;
-    const c = i === 0 ? ohlc[ohlc.length - 1].close : htfCur * (1 + step);
-    const h = Math.max(o, c) * 1.004;
-    const l = Math.min(o, c) * 0.996;
-    htfCur = c;
-    htfOhlc.push({
-      time: t,
-      open: parseFloat(o.toFixed(4)),
-      high: parseFloat(h.toFixed(4)),
-      low: parseFloat(l.toFixed(4)),
-      close: parseFloat(c.toFixed(4)),
-      volume: Math.floor(Math.random() * 40000 + 8000),
-    });
-  }
-
-  const p = ohlc[ohlc.length - 1].close;
-  const hist = ohlc.map(c => c.close);
-  const mom = parseFloat((((p - ohlc[0].open) / ohlc[0].open) * 100).toFixed(2));
-  prices.set(s.symbol, {
-    symbol: s.symbol,
-    price: p,
-    open24h: s.basePrice * 0.98,
-    high24h: s.basePrice * 1.04,
-    low24h: s.basePrice * 0.97,
-    volume24h: s.vol,
-    momentum: mom,
-    volatility: parseFloat((Math.random() * 2 + 1).toFixed(2)),
-    trend: mom >= 0 ? 1 : -1,
-    score: parseFloat((Math.abs(mom) * 15 + Math.random() * 20 + 40).toFixed(1)),
-    history: hist,
-    ohlc_history: ohlc,
-    htf_history: htfOhlc,
-  });
-}
-
-function getCachedServerHtfCross(symbol: string, cfg?: any) {
-  const info = prices.get(symbol);
-  const candles = info?.htf_history;
-  if (!candles || candles.length < 24) return undefined;
-  const interval = cfg?.htf_ema_cross_interval || '4h';
-  const fastPeriod = Number(cfg?.htf_ema_fast_period) || 9;
-  const slowPeriod = Number(cfg?.htf_ema_slow_period) || 21;
-  const targetCrossCount = Number(cfg?.htf_ema_cross_count) || 4;
-  const slDistPct = Number(cfg?.sl_distance_pct ?? 0.8) || 0.8;
-  const preferFresh = cfg?.htf_ema_cross_prefer_fresh !== false;
-  const maxFreshBars = Math.min(30, Math.max(2, Math.round(Number(cfg?.htf_ema_cross_max_bars ?? 6))));
-  const last = candles[candles.length - 1];
-  const cacheKey = `${interval}_${fastPeriod}_${slowPeriod}_${targetCrossCount}_${preferFresh ? 1 : 0}_${maxFreshBars}_${last.time}_${Number(last.close).toPrecision(6)}`;
-  const cached = serverHtfCrossCache.get(symbol);
-  if (cached && cached.key === cacheKey) return cached.summary;
-  const summary = evaluateHtfEmaCrossFromCandles(candles, {
-    interval,
-    fastPeriod,
-    slowPeriod,
-    targetCrossCount,
-    slDistPct,
-    allowPreCrossOnly: true,
-    preferFresh,
-    maxFreshBars,
-  });
-  if (summary) {
-    serverHtfCrossCache.set(symbol, { key: cacheKey, summary });
-  }
-  return summary || undefined;
-}
+const prices: Map<string, PriceInfo> = createInitialPricesMap(now);
 
 const state = {
   sessionActive: false,
@@ -385,7 +254,7 @@ const state = {
       realized_fee: 0.77,
       funding_fee: 0,
     },
-  ],
+  ] as any[],
   logs: [
     {
       id: 'log-1',
@@ -511,7 +380,7 @@ const state = {
     sl_out_of_bounds_action: 'clamp',
     log_retention_days: 7,
     trade_retention_days: 30,
-  },
+  } as Record<string, any>,
   presets: [
     {
       id: '1',
@@ -757,1246 +626,20 @@ function addLog(msg: string, level = 'info') {
   broadcast({ type: 'log', ...logItem });
 }
 
-function resolveCfgSignalParam(cfg: any, sigType: string, baseType: string, key: string, fallback: any) {
-  const sp = cfg?.signal_params || {};
-  if (sp[sigType] && typeof sp[sigType] === 'object' && sp[sigType][key] !== undefined && sp[sigType][key] !== '') {
-    return sp[sigType][key];
-  }
-  const compositeKey = `${sigType}_${key}`;
-  if (sp[compositeKey] !== undefined && sp[compositeKey] !== '') return sp[compositeKey];
-  if (sp[key] !== undefined && sp[key] !== '') return sp[key];
-  if (cfg?.[key] !== undefined && cfg?.[key] !== '') return cfg[key];
-  return fallback;
-}
-
-const serverMtfMatrixCache = new Map<string, { ts: number; payload: any }>();
-
-function buildServerCoherentMtfSeries(
-  sym: string,
-  tf: '15m' | '1h' | '4h',
-  count: number,
-  anchorPrice: number,
-  phaseOffset: number,
-  isTradFi: boolean,
-  now: number,
-) {
-  const stepMs = SERVER_KLINE_INTERVAL_MS[tf];
-  const alignedEnd = Math.floor(now / stepMs) * stepMs;
-  const bucketNow = Math.floor(now / 900_000);
-  const volScale = tf === '15m' ? 0.0045 : tf === '1h' ? 0.0085 : 0.014;
-  let seed = 0;
-  const key = `mtf:${sym}:${tf}:${Math.floor(bucketNow / 4)}`;
-  for (let i = 0; i < key.length; i++) {
-    seed = ((seed << 5) - seed + key.charCodeAt(i)) | 0;
-  }
-  const nextRand = () => {
-    seed = (seed * 1664525 + 1013904223) | 0;
-    return ((seed >>> 0) % 10000) / 10000;
-  };
-
-  const macroDir = Math.cos(phaseOffset * 1.35);
-  const tfPhaseShift = tf === '15m' ? 0.55 : tf === '1h' ? 0.25 : 0;
-  const tfBias = Math.cos(phaseOffset * 1.35 + tfPhaseShift * (phaseOffset > 1.7 ? 2.4 : 0.35));
-  const beta = isTradFi ? -0.25 : 0.65;
-
-  const rawSteps: number[] = [];
-  let drift = 0;
-  for (let i = 0; i < count; i++) {
-    const marketWave = Math.sin(i * 0.24 + (tf === '15m' ? 0.4 : tf === '1h' ? 0.2 : 0)) * volScale * 0.65;
-    const symTrend = (0.55 * macroDir + 0.45 * tfBias) * volScale * 0.38;
-    const idioNoise = (nextRand() - 0.5) * volScale * 0.9;
-    drift += beta * marketWave + symTrend + idioNoise;
-    rawSteps.push(drift);
-  }
-
-  const lastDrift = rawSteps[rawSteps.length - 1] || 0;
-  const candles = [];
-  let prevClose = anchorPrice * Math.exp(rawSteps[0] - lastDrift);
-  for (let i = 0; i < count; i++) {
-    const time = alignedEnd - (count - 1 - i) * stepMs;
-    const close = i === count - 1 ? anchorPrice : anchorPrice * Math.exp(rawSteps[i] - lastDrift);
-    const open = i === 0 ? close * (1 + (nextRand() - 0.5) * volScale * 0.3) : prevClose;
-    const high = Math.max(open, close) * (1 + Math.abs(nextRand()) * volScale * 0.45);
-    const low = Math.min(open, close) * (1 - Math.abs(nextRand()) * volScale * 0.45);
-    candles.push({
-      time,
-      open: Number(open.toPrecision(6)),
-      high: Number(high.toPrecision(6)),
-      low: Number(low.toPrecision(6)),
-      close: Number(close.toPrecision(6)),
-      volume: Math.round(50000 + nextRand() * 150000),
-    });
-    prevClose = close;
-  }
-  return candles;
-}
-
 function getCachedServerMtfMatrix(candidateSymbols: string[], lookback = 36, maxPairwise = 12) {
-  const uniqueSyms = Array.from(new Set(candidateSymbols.map((s) => String(s).toUpperCase())));
-  const now = Date.now();
-  const bucket15s = Math.floor(now / 15_000);
-  const cacheKey = `${bucket15s}|${lookback}|${maxPairwise}|${uniqueSyms.join(',')}`;
-  const cached = serverMtfMatrixCache.get(cacheKey);
-  if (cached && now - cached.ts < 15_000) {
-    return cached.payload;
-  }
-  if (serverMtfMatrixCache.size > 24) {
-    serverMtfMatrixCache.clear();
-  }
+  return getCachedServerMtfMatrixHelper(prices, candidateSymbols, lookback, maxPairwise);
+}
 
-  const candleCount = Math.min(180, Math.max(60, lookback * 4 + 24));
-  const symMetaByName = new Map(SYMBOLS.map((s) => [s.symbol, s]));
-  const entries = uniqueSyms.map((sym) => {
-    const pInfo = prices.get(sym);
-    const meta = symMetaByName.get(sym);
-    const anchor = pInfo?.price || meta?.basePrice || 100;
-    const phase = meta?.phaseOffset ?? ((sym.charCodeAt(0) % 10) * 0.31);
-    const isTradFi = meta?.assetClass === 'tradfi';
-    const candlesByInterval: Record<string, any[]> = {};
-    for (const tf of MTF_INTERVALS) {
-      candlesByInterval[tf] = buildServerCoherentMtfSeries(
-        sym,
-        tf as '15m' | '1h' | '4h',
-        candleCount,
-        anchor,
-        phase,
-        isTradFi,
-        now,
-      );
-    }
-    return {
-      symbol: sym,
-      price: anchor,
-      candlesByInterval,
-    };
-  });
-
-  const payload = buildMtfCorrelationMatrix(entries, {
-    lookback,
-    maxPairwiseSymbols: Math.min(maxPairwise, entries.length),
-  });
-  serverMtfMatrixCache.set(cacheKey, { ts: now, payload });
-  return payload;
+function getCachedServerHtfCross(symbol: string, cfg?: any) {
+  return getCachedServerHtfCrossHelper(prices, symbol, cfg);
 }
 
 function getScannerOpportunities(cfg?: any, reservedStaticSymbols?: Set<string>) {
-  const targetConfig = cfg || state.config || {};
-  const staticSymbols = Array.isArray(targetConfig.symbols) && targetConfig.symbols.length > 0 ? targetConfig.symbols : null;
-
-  if (targetConfig.global_scanner_enabled === false && !staticSymbols) {
-    return [];
-  }
-  const opps: any[] = [];
-  let items = Array.from(prices.values());
-
-  if (targetConfig.global_scanner_enabled === false || staticSymbols) {
-    if (staticSymbols) {
-      const symSet = new Set(staticSymbols.map((s: string) => s.toUpperCase()));
-      items = items.filter(item => symSet.has(item.symbol));
-    }
-  } else {
-    if (reservedStaticSymbols && reservedStaticSymbols.size > 0) {
-      const ownSsc = new Set(
-        (Array.isArray(targetConfig.single_symbol_configs) ? targetConfig.single_symbol_configs : [])
-          .filter((e: any) => e && e.enabled !== false && typeof e.symbol === 'string')
-          .map((e: any) => e.symbol.trim().toUpperCase()),
-      );
-      items = items.filter(item => !reservedStaticSymbols.has(item.symbol.toUpperCase()) || ownSsc.has(item.symbol.toUpperCase()));
-    }
-    const discoveryMode = targetConfig.discovery_mode || 'volume';
-    const entrySide = String(targetConfig.entry_side || 'both').toLowerCase();
-    if (discoveryMode === 'loss_pct' || discoveryMode === 'losers' || (discoveryMode === 'change_pct' && entrySide === 'short')) {
-      items.sort((a, b) => a.momentum - b.momentum);
-    } else if (discoveryMode === 'change_pct') {
-      items.sort((a, b) => b.momentum - a.momentum);
-    } else if (discoveryMode === 'abs_change_pct') {
-      items.sort((a, b) => Math.abs(b.momentum) - Math.abs(a.momentum));
-    } else {
-      items.sort((a, b) => b.volume24h - a.volume24h);
-    }
-    const watchlistSize = targetConfig.watchlist_size || 25;
-    if (discoveryMode !== 'macd_div_conv') {
-      items = items.slice(0, watchlistSize);
-    }
-  }
-
-  const enabledSignals: string[] = Array.isArray(targetConfig.enabled_signals) ? targetConfig.enabled_signals : [];
-  const signalLogic = String(targetConfig.signal_logic || 'all').toLowerCase();
-  const requiredSignals: string[] = Array.isArray(targetConfig.required_signals) ? targetConfig.required_signals : [];
-  const entrySideCfg = String(targetConfig.entry_side || 'both').toLowerCase();
-  const isMacdDiscovery = !staticSymbols && (targetConfig.discovery_mode || 'volume') === 'macd_div_conv';
-  const isMacdRankingEnabled = isMacdDiscovery || Boolean(targetConfig.macd_watchlist_ranking_enabled);
-  const macdFollowDirection = targetConfig.macd_watchlist_follow_direction !== false;
-  const macdRequirePattern = isMacdDiscovery || (Boolean(targetConfig.macd_watchlist_ranking_enabled) && Boolean(targetConfig.macd_watchlist_require_pattern));
-  const macdMinScore = Math.min(100, Math.max(0, Number(targetConfig.macd_watchlist_min_score ?? 55)));
-  const macdMode = ['all', 'both', 'regular', 'hidden', 'convergence'].includes(String(targetConfig.macd_watchlist_mode || 'all').toLowerCase())
-    ? String(targetConfig.macd_watchlist_mode || 'all').toLowerCase()
-    : 'all';
-  const macdPivotWindow = Math.min(5, Math.max(2, Math.floor(Number(targetConfig.macd_watchlist_pivot_window ?? 3))));
-  const macdInterval = (targetConfig.macd_watchlist_interval && targetConfig.macd_watchlist_interval !== 'default')
-    ? String(targetConfig.macd_watchlist_interval)
-    : String(targetConfig.scan_interval || '15m');
-  const macdPreferredSide = entrySideCfg === 'long' ? 'LONG' : entrySideCfg === 'short' ? 'SHORT' : 'BOTH';
-  const nowTs = Date.now();
-
-  const mtfCandidateFilterEnabled = Boolean(targetConfig.mtf_sync_candidate_filter_enabled);
-  const mtfSkipDivergent = targetConfig.mtf_sync_skip_divergent !== false;
-  const mtfMinScore = Math.min(100, Math.max(0, Number(targetConfig.mtf_sync_min_score ?? 50)));
-  const mtfEntryGuardEnabled = Boolean(targetConfig.mtf_sync_entry_guard_enabled);
-  const mtfEntryMode = String(targetConfig.mtf_sync_entry_mode || 'partial_or_full').toLowerCase() === 'full_sync' ? 'full_sync' : 'partial_or_full';
-  const mtfCorrGuardEnabled = Boolean(targetConfig.mtf_corr_risk_guard_enabled);
-  const mtfCorrMaxOverlap = Math.min(0.98, Math.max(0.3, Number(targetConfig.mtf_corr_max_overlap ?? 0.75)));
-  const needsMtfEval = mtfCandidateFilterEnabled || mtfEntryGuardEnabled || mtfCorrGuardEnabled;
-
-  let mtfRowBySymbol: Map<string, any> | null = null;
-  let mtfPairMatrix: any = null;
-  let mtfPairIndex: Map<string, number> | null = null;
-  const activeSymbolsForCorr = mtfCorrGuardEnabled
-    ? Array.from(new Set((state.activeTrades || []).map((t: any) => String(t.symbol || '').toUpperCase()).filter(Boolean)))
-    : [];
-
-  if (needsMtfEval && items.length > 0) {
-    const evalSyms = Array.from(new Set([...items.map((it) => it.symbol), ...activeSymbolsForCorr])).slice(0, 25);
-    const matrix = getCachedServerMtfMatrix(evalSyms, 36, Math.min(25, evalSyms.length));
-    mtfRowBySymbol = new Map((matrix.symbols || []).map((r: any) => [r.symbol, r]));
-    if (mtfCorrGuardEnabled && matrix.pairwise) {
-      mtfPairMatrix = matrix.pairwise.blended || null;
-      mtfPairIndex = new Map((matrix.pairwise.symbols || []).map((s: string, idx: number) => [s, idx]));
-    }
-  }
-
-  let rank = 1;
-  for (const item of items) {
-    let macdPatternMatch: any = null;
-    if (isMacdRankingEnabled) {
-      const built = buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[macdInterval] ? macdInterval : '15m', 120, nowTs, NaN);
-      if (built.candles && built.candles.length >= 34) {
-        const closedSlice = built.candles.slice(0, built.candles.length - 1);
-        const macdData = computeMACD(closedSlice.map((c: any) => Number(c.close)), 12, 26, 9);
-        const detected = detectMacdDivConvPattern(closedSlice, macdData, {
-          mode: macdMode,
-          pivotWindow: macdPivotWindow,
-          preferredSide: macdPreferredSide,
-        });
-        if (detected && detected.score >= macdMinScore) {
-          macdPatternMatch = {
-            pattern: detected.pattern,
-            category: detected.category,
-            direction: detected.direction,
-            score: detected.score,
-            barsAgo: detected.barsAgo,
-            interval: SERVER_KLINE_INTERVAL_MS[macdInterval] ? macdInterval : '15m',
-            label: detected.label,
-            shortLabel: detected.shortLabel,
-          };
-        }
-      }
-    }
-    if (macdRequirePattern && !macdPatternMatch) {
-      continue;
-    }
-    const isLong = (macdPatternMatch && macdFollowDirection)
-      ? macdPatternMatch.direction === 'LONG'
-      : (entrySideCfg === 'long' ? true : entrySideCfg === 'short' ? false : item.momentum >= 0);
-    const sideUpper = isLong ? 'LONG' : 'SHORT';
-    const thresh = Number(targetConfig.scan_pct_threshold ?? 1.2);
-    const scannerFired = Boolean(macdPatternMatch) || Math.abs(item.momentum) >= thresh;
-
-    const signalsMap: Record<string, any> = {
-      momentum_pct: {
-        label: 'Momentum %',
-        value: item.momentum,
-        threshold: thresh,
-        unit: '%',
-        fired: scannerFired,
-        active: true,
-        description: scannerFired
-          ? `Velocity ${Math.abs(item.momentum).toFixed(2)}% >= ${thresh}% threshold`
-          : `Velocity ${Math.abs(item.momentum).toFixed(2)}% < ${thresh}% threshold`,
-      },
-    };
-
-    const ohlc = Array.isArray(item.ohlc_history) && item.ohlc_history.length > 0 ? item.ohlc_history : [];
-    const decimals = item.symbol.includes('DOGE') || item.symbol.includes('ADA') || item.symbol.includes('XRP') ? 4 : 2;
-
-    for (const sigKey of enabledSignals) {
-      const baseType = sigKey.split(':').shift() || sigKey;
-      if (baseType === 'htf_breakout' || baseType === 'prev_day_breakout') {
-        const refTf = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'htf_breakout_ref_timeframe', '1d'));
-        const trigTfRaw = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'htf_breakout_trigger_timeframe', targetConfig.kline_interval || '1h'));
-        const trigTf = trigTfRaw === 'default' || !trigTfRaw ? String(targetConfig.kline_interval || '1h') : trigTfRaw;
-        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'htf_breakout_mode', 'closed_candle_confirm'));
-        const lookback = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'htf_breakout_lookback', 1)) || 1;
-        const refLevelType = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'htf_breakout_reference_level', 'high_low'));
-        const bufferPct = Math.max(0, Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'htf_breakout_buffer_pct', 0)) || 0);
-        const maxExpPct = Math.max(0, Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'htf_breakout_max_expansion_pct', targetConfig.htf_breakout_max_expansion_pct ?? 0)) || 0);
-
-        const allCompletedCandles = ohlc.length > 2 ? ohlc.slice(0, -1) : ohlc;
-        const completedCandles = allCompletedCandles.slice(-Math.max(1, lookback));
-        const formingCandle = ohlc[ohlc.length - 1] || { open: item.price, high: item.price * 1.002, low: item.price * 0.998, close: item.price };
-        const prevCompleted = ohlc.length >= 2 ? ohlc[ohlc.length - 2] : formingCandle;
-
-        let refHigh = item.price * 1.012;
-        let refLow = item.price * 0.988;
-        if (completedCandles.length > 0) {
-          let h = -Infinity;
-          let l = Infinity;
-          for (const c of completedCandles) {
-            const cH = refLevelType === 'open_close_body' ? Math.max(c.open, c.close) : refLevelType === 'close_only' ? c.close : c.high;
-            const cL = refLevelType === 'open_close_body' ? Math.min(c.open, c.close) : refLevelType === 'close_only' ? c.close : c.low;
-            if (cH > h) h = cH;
-            if (cL < l) l = cL;
-          }
-          if (Number.isFinite(h) && Number.isFinite(l) && h > l) {
-            refHigh = parseFloat(h.toFixed(Math.max(decimals, 6)));
-            refLow = parseFloat(l.toFixed(Math.max(decimals, 6)));
-          }
-        }
-
-        const evalClose = mode === 'closed_candle_confirm' ? prevCompleted.close : item.price;
-        const livePrice = item.price;
-        const liveHigh = Math.max(formingCandle.high || livePrice, livePrice);
-        const liveLow = Math.min(formingCandle.low || livePrice, livePrice);
-
-        const priceDec = Math.max(decimals, 6);
-        const breakoutLevel = sideUpper === 'LONG'
-          ? parseFloat((refHigh * (1 + bufferPct / 100)).toFixed(priceDec))
-          : parseFloat((refLow * (1 - bufferPct / 100)).toFixed(priceDec));
-
-        const refCandleSpan = refHigh > refLow ? (refHigh - refLow) : 0;
-        const activeRefForDist = sideUpper === 'LONG' ? refHigh : refLow;
-        const refRangePct = activeRefForDist > 0 && refCandleSpan > 0
-          ? parseFloat(((refCandleSpan / activeRefForDist) * 100).toFixed(4))
-          : 0;
-        const effectiveMaxExpPct = maxExpPct > 0 && refCandleSpan > 0 && activeRefForDist > 0
-          ? parseFloat(((refCandleSpan / activeRefForDist) * maxExpPct).toFixed(6))
-          : null;
-        const expansionCap = maxExpPct > 0 && refCandleSpan > 0
-          ? parseFloat((sideUpper === 'LONG'
-              ? refHigh + refCandleSpan * (maxExpPct / 100)
-              : refLow - refCandleSpan * (maxExpPct / 100)).toFixed(priceDec))
-          : null;
-
-        let candleConfirmState: 'closed_beyond' | 'wicked_only' | 'below' = 'below';
-        let sigFired = false;
-        let sigRejected = false;
-
-        if (sideUpper === 'LONG') {
-          if (evalClose > breakoutLevel) {
-            candleConfirmState = 'closed_beyond';
-            sigFired = true;
-          } else if (liveHigh > breakoutLevel || livePrice > breakoutLevel) {
-            candleConfirmState = 'wicked_only';
-            sigFired = mode === 'wick_break';
-          }
-          if (expansionCap !== null && (livePrice > expansionCap || evalClose > expansionCap)) {
-            sigFired = false;
-            sigRejected = true;
-          }
-        } else {
-          if (evalClose < breakoutLevel) {
-            candleConfirmState = 'closed_beyond';
-            sigFired = true;
-          } else if (liveLow < breakoutLevel || livePrice < breakoutLevel) {
-            candleConfirmState = 'wicked_only';
-            sigFired = mode === 'wick_break';
-          }
-          if (expansionCap !== null && (livePrice < expansionCap || evalClose < expansionCap)) {
-            sigFired = false;
-            sigRejected = true;
-          }
-        }
-
-        const tfUnit = trigTf.slice(-1);
-        const tfNum = parseInt(trigTf.slice(0, -1), 10) || 1;
-        const tfMs = tfUnit === 'm' ? tfNum * 60000 : tfUnit === 'h' ? tfNum * 3600000 : tfUnit === 'd' ? tfNum * 86400000 : 3600000;
-        const trigCloseCountdownMs = Math.max(0, tfMs - (Date.now() % tfMs));
-
-        signalsMap[sigKey] = {
-          label: 'HTF Breakout',
-          fired: sigFired,
-          rejected: sigRejected,
-          value: livePrice,
-          closed_value: evalClose,
-          threshold: breakoutLevel,
-          ref_high: refHigh,
-          ref_low: refLow,
-          pattern_high: refHigh,
-          pattern_low: refLow,
-          buffer_pct: bufferPct,
-          breakout_level: breakoutLevel,
-          max_expansion_pct: maxExpPct,
-          effective_max_expansion_pct: effectiveMaxExpPct,
-          ref_range_pct: refRangePct,
-          expansion_cap: expansionCap,
-          live_price: livePrice,
-          candle_high: liveHigh,
-          candle_low: liveLow,
-          candle_confirm_state: candleConfirmState,
-          trig_close_countdown_ms: trigCloseCountdownMs,
-          unit: 'price',
-          threshold_is_price: true,
-          ref_timeframe: refTf,
-          trigger_timeframe: trigTf,
-          mode,
-          lookback,
-          reference_level: refLevelType,
-          evaluated_at_ms: Date.now(),
-          description: sigRejected
-            ? `Rejected: price ${livePrice.toFixed(decimals)} expanded > ${effectiveMaxExpPct !== null ? effectiveMaxExpPct.toFixed(2) : maxExpPct}% (${maxExpPct}% of ${refRangePct.toFixed(2)}% ${refTf} range) beyond ${refTf} level (${expansionCap?.toFixed(decimals)})`
-            : sigFired
-            ? `${trigTf} close (${evalClose.toFixed(decimals)}) broke ${refTf} ${sideUpper === 'LONG' ? 'high' : 'low'} (${breakoutLevel.toFixed(decimals)})`
-            : `Monitoring ${trigTf} close (${livePrice.toFixed(decimals)}) vs prev ${refTf} ${sideUpper === 'LONG' ? 'high' : 'low'} (${breakoutLevel.toFixed(decimals)})`,
-        };
-      } else if (baseType.startsWith('ema_dual') || baseType === 'ema' || baseType === 'ma') {
-        const fastPeriod = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'entry_ema_fast', resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_fast_period', 9))) || 9;
-        const slowPeriod = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'entry_ema_slow', resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slow_period', 21))) || 21;
-        const closes = ohlc.map((c: any) => c.close);
-        const fastSlice = closes.slice(-Math.max(2, Math.min(fastPeriod, closes.length)));
-        const slowSlice = closes.slice(-Math.max(3, Math.min(slowPeriod, closes.length)));
-        const prevCloses = closes.length > 1 ? closes.slice(0, -1) : closes;
-        const prevFastSlice = prevCloses.slice(-Math.max(2, Math.min(fastPeriod, prevCloses.length)));
-        const prevSlowSlice = prevCloses.slice(-Math.max(3, Math.min(slowPeriod, prevCloses.length)));
-        const emaDec = Math.max(decimals, 4);
-        const fastVal = fastSlice.length > 0 ? parseFloat((fastSlice.reduce((a: number, b: number) => a + b, 0) / fastSlice.length).toFixed(emaDec)) : item.price;
-        const slowVal = slowSlice.length > 0 ? parseFloat((slowSlice.reduce((a: number, b: number) => a + b, 0) / slowSlice.length).toFixed(emaDec)) : item.price;
-        const prevFastVal = prevFastSlice.length > 0 ? parseFloat((prevFastSlice.reduce((a: number, b: number) => a + b, 0) / prevFastSlice.length).toFixed(emaDec)) : fastVal;
-        const prevSlowVal = prevSlowSlice.length > 0 ? parseFloat((prevSlowSlice.reduce((a: number, b: number) => a + b, 0) / prevSlowSlice.length).toFixed(emaDec)) : slowVal;
-
-        const isCrossSignal = baseType === 'ema_dual_cross';
-        const isOnSatisfiedSide = sideUpper === 'LONG' ? fastVal > slowVal : fastVal < slowVal;
-        const isCrossEvent = sideUpper === 'LONG'
-          ? (prevFastVal <= prevSlowVal && fastVal > slowVal)
-          : (prevFastVal >= prevSlowVal && fastVal < slowVal);
-        let sigFired = isCrossSignal ? isCrossEvent : isOnSatisfiedSide;
-        let sigRejected = false;
-        let macdFilterMeta: any = undefined;
-
-        const macdFilterEnabled = baseType.startsWith('ema_dual') && (
-          resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_dual_macd_filter', false) === true ||
-          resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_dual_macd_filter', false) === 'true'
-        );
-        if (macdFilterEnabled) {
-          const mFast = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'macd_fast', 12)) || 12;
-          const mSlow = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'macd_slow', 26)) || 26;
-          const mSig = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'macd_signal', 9)) || 9;
-          const mFastSlice = closes.slice(-Math.max(2, Math.min(mFast, closes.length)));
-          const mSlowSlice = closes.slice(-Math.max(3, Math.min(mSlow, closes.length)));
-          const mFastAvg = mFastSlice.reduce((a: number, b: number) => a + b, 0) / Math.max(1, mFastSlice.length);
-          const mSlowAvg = mSlowSlice.reduce((a: number, b: number) => a + b, 0) / Math.max(1, mSlowSlice.length);
-          const macdLineVal = mFastAvg - mSlowAvg;
-          const histVal = parseFloat((macdLineVal * 0.35).toFixed(6));
-          const expectPositive = sideUpper === 'LONG';
-          const isAligned = expectPositive ? histVal > 0 : histVal < 0;
-          if (sigFired && !isAligned) {
-            sigFired = false;
-            sigRejected = true;
-          }
-          macdFilterMeta = {
-            enabled: true,
-            mode: 'ema_filter',
-            fast: mFast,
-            slow: mSlow,
-            signal: mSig,
-            histogram: histVal,
-            prev_histogram: parseFloat((histVal * 0.9).toFixed(6)),
-            recent_hist: [histVal],
-            aligned: isAligned,
-            rejected: sigRejected,
-            expected_sign: expectPositive ? 'positive' : 'negative',
-            expected_label: expectPositive ? 'Green (+Hist)' : 'Red (-Hist)',
-          };
-        }
-
-        const sigStatus = isCrossSignal
-          ? (sigFired ? 'fired' : sigRejected ? 'blocked' : (isOnSatisfiedSide ? 'stale' : 'approaching'))
-          : (sigFired ? 'fired' : sigRejected ? 'blocked' : 'approaching');
-
-        const sigDescription = isCrossSignal && sigStatus === 'stale'
-          ? `EMA(${fastPeriod}) already crossed EMA(${slowPeriod}) (Fast ${fastVal.toFixed(decimals)} vs Slow ${slowVal.toFixed(decimals)}) — doesn't pass until cross resets`
-          : isCrossSignal && sigStatus === 'approaching'
-            ? `Awaiting EMA(${fastPeriod}) cross EMA(${slowPeriod}) (Fast ${fastVal.toFixed(decimals)} vs Slow ${slowVal.toFixed(decimals)})`
-            : `Fast (${fastPeriod}): ${fastVal.toFixed(decimals)}, Slow (${slowPeriod}): ${slowVal.toFixed(decimals)}`;
-
-        signalsMap[sigKey] = {
-          label: isCrossSignal ? 'EMA Crossover' : 'EMA Dual',
-          fired: sigFired,
-          rejected: sigRejected,
-          status: sigStatus,
-          value: fastVal,
-          threshold: slowVal,
-          prevFast: prevFastVal,
-          prevSlow: prevSlowVal,
-          unit: 'price',
-          threshold_is_price: true,
-          description: sigDescription,
-          ...(macdFilterMeta ? { macd_filter: macdFilterMeta } : {}),
-        };
-      } else if (baseType === 'efficiency_ratio') {
-        const erPeriod = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'er_period', 10)), 10) || 10);
-        const erMinThreshold = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'er_min_threshold', 0.35));
-        const rawDir = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'er_directional', true);
-        const erDirectional = rawDir !== false && rawDir !== 'false';
-        const erMode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'er_mode', 'completed')) === 'live' ? 'live' : 'completed';
-        const erInterval = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
-        const erCandles = ohlc.length >= erPeriod + 2
-          ? ohlc
-          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[erInterval] ? erInterval : '5m', Math.max(40, erPeriod + 10), nowTs, item.price).candles || ohlc);
-        const erRes = computeEfficiencyRatio(erCandles, {
-          period: erPeriod,
-          minThreshold: erMinThreshold,
-          directional: erDirectional,
-          mode: erMode,
-        });
-        const dirOk = !erDirectional || erRes.direction === sideUpper;
-        const dirBlocked = erDirectional && erRes.direction !== sideUpper;
-        const sigFired = erRes.sufficientData && erRes.er >= erRes.threshold && dirOk;
-        signalsMap[sigKey] = {
-          label: 'Efficiency Ratio',
-          metric: 'efficiency_ratio',
-          fired: sigFired,
-          rejected: erRes.sufficientData && !sigFired && dirBlocked,
-          status: sigFired ? 'fired' : dirBlocked ? 'blocked' : 'approaching',
-          value: erRes.er,
-          threshold: erRes.threshold,
-          unit: 'ER',
-          er: erRes.er,
-          direction: erRes.direction,
-          regime: erRes.regime,
-          period: erRes.period,
-          directional: erDirectional,
-          mode: erMode,
-          timeframe: erInterval,
-          description: sigFired
-            ? `ER(${erRes.period}) ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime} · ${erRes.direction})`
-            : dirBlocked
-              ? `ER(${erRes.period}) ${erRes.er.toFixed(2)} aligned ${erRes.direction} (opposes ${sideUpper})`
-              : `ER(${erRes.period}) ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)} (${erRes.regime})`,
-        };
-      } else if (baseType === 'noise_band') {
-        const rawAnchor = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_anchor', 'day_open'));
-        const nbAnchor = rawAnchor === 'rolling_open' || rawAnchor === 'prev_close' ? rawAnchor : 'day_open';
-        const nbLookback = Math.max(3, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_lookback', 14)), 10) || 14);
-        const nbMult = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_multiplier', 1.0));
-        const nbVolMethod = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_vol_method', 'avg_abs_move')) === 'atr' ? 'atr' : 'avg_abs_move';
-        const rawNbMode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_mode', 'close_break'));
-        const nbMode = rawNbMode === 'closed_candle_confirm' || rawNbMode === 'live_break' ? rawNbMode : 'close_break';
-        const nbMaxExp = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'noise_band_max_expansion_pct', 0));
-        const nbInterval = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
-        const nbCandles = ohlc.length >= nbLookback + 2
-          ? ohlc
-          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[nbInterval] ? nbInterval : '5m', Math.max(48, nbLookback + 12), nowTs, item.price).candles || ohlc);
-        const nbRes = computeNoiseBand(nbCandles, {
-          anchor: nbAnchor,
-          lookback: nbLookback,
-          multiplier: nbMult,
-          volMethod: nbVolMethod,
-          mode: nbMode,
-          maxExpansionPct: nbMaxExp,
-          purpose: 'entry',
-          positionSide: sideUpper as 'LONG' | 'SHORT',
-        });
-        const sigFired = nbRes.sufficientData && nbRes.fired && nbRes.side === sideUpper;
-        const isOverCap = nbRes.overCap && ((sideUpper === 'LONG' && nbRes.evalPrice > nbRes.upperBand) || (sideUpper === 'SHORT' && nbRes.evalPrice < nbRes.lowerBand));
-        const targetBand = sideUpper === 'SHORT' ? nbRes.lowerBand : nbRes.upperBand;
-        signalsMap[sigKey] = {
-          label: 'Noise Band',
-          metric: 'noise_band',
-          fired: sigFired,
-          rejected: isOverCap,
-          status: isOverCap ? 'blocked' : sigFired ? 'fired' : 'approaching',
-          value: nbRes.evalPrice,
-          threshold: targetBand,
-          threshold_is_price: true,
-          unit: 'USDT',
-          anchor: nbRes.anchor,
-          anchor_type: nbRes.anchorType,
-          upper_band: nbRes.upperBand,
-          lower_band: nbRes.lowerBand,
-          band_width_pct: nbRes.bandWidthPct,
-          vol_metric_pct: nbRes.volMetricPct,
-          band_position: nbRes.bandPosition,
-          dist_to_upper_pct: nbRes.distToUpperPct,
-          dist_to_lower_pct: nbRes.distToLowerPct,
-          expansion_pct: nbRes.expansionPct,
-          max_expansion_pct: nbRes.maxExpansionPct,
-          over_cap: isOverCap,
-          nb_state: nbRes.state,
-          lookback: nbRes.lookback,
-          multiplier: nbRes.multiplier,
-          vol_method: nbRes.volMethod,
-          mode: nbRes.mode,
-          timeframe: nbInterval,
-          description: isOverCap
-            ? `Noise Band over-cap (${nbRes.expansionPct.toFixed(0)}% > ${nbRes.maxExpansionPct}% cap)`
-            : sigFired
-              ? `Noise Band ${sideUpper} breakout: ${nbRes.evalPrice.toFixed(decimals)} ${sideUpper === 'LONG' ? '>' : '<'} ${targetBand.toFixed(decimals)} (±${nbRes.bandWidthPct.toFixed(2)}%)`
-              : `Inside Noise Band [${nbRes.lowerBand.toFixed(decimals)} – ${nbRes.upperBand.toFixed(decimals)}] (±${nbRes.bandWidthPct.toFixed(2)}%)`,
-        };
-      } else if (baseType === 'adx') {
-        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'adx_period', 14)), 10) || 14);
-        const minThr = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'adx_min_threshold', 23));
-        const rawDir = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'adx_directional', false);
-        const directional = rawDir === true || rawDir === 'true';
-        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'adx_mode', 'completed')) === 'live' ? 'live' : 'completed';
-        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '15m');
-        const cArr = ohlc.length >= period * 2 + 2
-          ? ohlc
-          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '15m', Math.max(60, period * 2 + 12), nowTs, item.price).candles || ohlc);
-        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
-        const adxRes = getServerCachedRegime(
-          `${item.symbol}:${iv}:adx:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${period}:${minThr}:${directional ? 1 : 0}:${mode}`,
-          () => computeADX(cArr, { period, minThreshold: minThr, directional, mode }),
-        );
-        const dirOk = !directional || adxRes.direction === sideUpper;
-        const dirBlocked = directional && adxRes.direction !== sideUpper;
-        const sigFired = adxRes.sufficientData && adxRes.adx >= adxRes.threshold && dirOk;
-        signalsMap[sigKey] = {
-          label: 'ADX Trend',
-          metric: 'adx',
-          fired: sigFired,
-          rejected: adxRes.sufficientData && !sigFired && dirBlocked,
-          status: sigFired ? 'fired' : dirBlocked ? 'blocked' : 'approaching',
-          value: adxRes.adx,
-          threshold: adxRes.threshold,
-          unit: 'ADX',
-          adx: adxRes.adx,
-          plus_di: adxRes.plusDi,
-          minus_di: adxRes.minusDi,
-          direction: adxRes.direction,
-          regime: adxRes.regime,
-          period,
-          directional,
-          timeframe: iv,
-          description: sigFired
-            ? `ADX(${period}) ${adxRes.adx.toFixed(1)} >= ${adxRes.threshold} (+DI ${adxRes.plusDi.toFixed(0)} / -DI ${adxRes.minusDi.toFixed(0)})`
-            : dirBlocked
-              ? `ADX(${period}) ${adxRes.adx.toFixed(1)} DI opposes ${sideUpper}`
-              : `ADX(${period}) ${adxRes.adx.toFixed(1)} < ${adxRes.threshold} (${adxRes.regime})`,
-        };
-      } else if (baseType === 'choppiness') {
-        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'chop_period', 14)), 10) || 14);
-        const maxThr = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'chop_max_threshold', 45));
-        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'chop_mode', 'completed')) === 'live' ? 'live' : 'completed';
-        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '15m');
-        const cArr = ohlc.length >= period + 2
-          ? ohlc
-          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '15m', Math.max(40, period + 12), nowTs, item.price).candles || ohlc);
-        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
-        const chopRes = getServerCachedRegime(
-          `${item.symbol}:${iv}:chop:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${period}:${maxThr}:${mode}`,
-          () => computeChoppinessIndex(cArr, { period, maxThreshold: maxThr, mode }),
-        );
-        const sigFired = chopRes.sufficientData && chopRes.fired;
-        signalsMap[sigKey] = {
-          label: 'Choppiness Index',
-          metric: 'choppiness',
-          fired: sigFired,
-          rejected: chopRes.sufficientData && chopRes.chop >= 61.8,
-          status: sigFired ? 'fired' : chopRes.chop >= 61.8 ? 'blocked' : 'approaching',
-          value: chopRes.chop,
-          threshold: chopRes.threshold,
-          unit: 'CHOP',
-          chop: chopRes.chop,
-          regime: chopRes.regime,
-          period,
-          timeframe: iv,
-          description: sigFired
-            ? `Choppiness(${period}) ${chopRes.chop.toFixed(1)} <= ${chopRes.threshold} (${chopRes.regime})`
-            : `Choppiness(${period}) ${chopRes.chop.toFixed(1)} > ${chopRes.threshold} (${chopRes.regime})`,
-        };
-      } else if (baseType === 'ema_slope') {
-        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slope_period', 50)), 10) || 50);
-        const lookback = Math.max(1, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slope_lookback', 3)), 10) || 3);
-        const minSlopePct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slope_min_pct', 0.05));
-        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ema_slope_mode', 'completed')) === 'live' ? 'live' : 'completed';
-        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '15m');
-        const cArr = ohlc.length >= period + lookback + 2
-          ? ohlc
-          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '15m', Math.max(80, period + lookback + 12), nowTs, item.price).candles || ohlc);
-        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
-        const slopeRes = getServerCachedRegime(
-          `${item.symbol}:${iv}:ema_slope:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${period}:${lookback}:${minSlopePct}:${mode}`,
-          () => computeEmaSlope(cArr, { period, lookback, minSlopePct, mode }),
-        );
-        const sigFired = slopeRes.sufficientData && slopeRes.direction === sideUpper;
-        const dirBlocked = slopeRes.sufficientData && slopeRes.direction !== 'FLAT' && slopeRes.direction !== sideUpper;
-        const signStr = slopeRes.slopePct >= 0 ? `+${slopeRes.slopePct.toFixed(3)}%` : `${slopeRes.slopePct.toFixed(3)}%`;
-        signalsMap[sigKey] = {
-          label: `EMA(${period}) Slope`,
-          metric: 'ema_slope',
-          fired: sigFired,
-          rejected: dirBlocked,
-          status: sigFired ? 'fired' : dirBlocked ? 'blocked' : 'approaching',
-          value: slopeRes.slopePct,
-          threshold: slopeRes.minSlopePct,
-          unit: '%',
-          slope_pct: slopeRes.slopePct,
-          ema: slopeRes.ema,
-          direction: slopeRes.direction,
-          period,
-          lookback,
-          timeframe: iv,
-          description: sigFired
-            ? `EMA(${period}) slope ${signStr} aligned ${slopeRes.direction}`
-            : dirBlocked
-              ? `EMA(${period}) slope ${signStr} (${slopeRes.direction}) opposes ${sideUpper}`
-              : `EMA(${period}) slope ${signStr} below ±${slopeRes.minSlopePct}%`,
-        };
-      } else if (baseType === 'atr_percentile') {
-        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_period', 14)), 10) || 14);
-        const lookback = Math.max(10, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_lookback', 100)), 10) || 100);
-        const minPct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_min', 30));
-        const maxPct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_max', 90));
-        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'atr_pct_mode', 'completed')) === 'live' ? 'live' : 'completed';
-        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
-        const cArr = ohlc.length >= period + Math.min(20, lookback) + 2
-          ? ohlc
-          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '5m', Math.max(120, period + lookback + 10), nowTs, item.price).candles || ohlc);
-        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
-        const atrRes = getServerCachedRegime(
-          `${item.symbol}:${iv}:atr_pct:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${period}:${lookback}:${minPct}:${maxPct}:${mode}`,
-          () => computeAtrPercentile(cArr, { period, lookback, minPct, maxPct, mode }),
-        );
-        const sigFired = atrRes.sufficientData && atrRes.inBand;
-        signalsMap[sigKey] = {
-          label: 'ATR Percentile',
-          metric: 'atr_percentile',
-          fired: sigFired,
-          rejected: atrRes.sufficientData && atrRes.state === 'EXTREME_VOL',
-          status: sigFired ? 'fired' : atrRes.state === 'EXTREME_VOL' ? 'blocked' : 'approaching',
-          value: atrRes.percentile,
-          threshold: atrRes.minPct,
-          unit: 'pctl',
-          atr_percentile: atrRes.percentile,
-          atr_pct_min: atrRes.minPct,
-          atr_pct_max: atrRes.maxPct,
-          atr: atrRes.atr,
-          atr_pct_of_price: atrRes.atrPctOfPrice,
-          vol_state: atrRes.state,
-          period,
-          lookback: atrRes.lookback,
-          timeframe: iv,
-          description: sigFired
-            ? `ATR(${period}) at ${atrRes.percentile.toFixed(0)}th pctl inside [${atrRes.minPct}–${atrRes.maxPct}]`
-            : `ATR(${period}) at ${atrRes.percentile.toFixed(0)}th pctl (${atrRes.state} vs [${atrRes.minPct}–${atrRes.maxPct}])`,
-        };
-      } else if (baseType === 'relative_volume') {
-        const period = Math.max(2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'rvol_period', 20)), 10) || 20);
-        const minMult = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'rvol_min_multiplier', 1.3));
-        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'rvol_mode', 'completed')) === 'live' ? 'live' : 'completed';
-        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
-        const cArr = ohlc.length >= period + 2
-          ? ohlc
-          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '5m', Math.max(40, period + 10), nowTs, item.price).candles || ohlc);
-        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
-        const rvRes = getServerCachedRegime(
-          `${item.symbol}:${iv}:rvol:${cArr.length}:${tip?.time || 0}:${tip?.volume || 0}:${period}:${minMult}:${mode}`,
-          () => computeRelativeVolume(cArr, { period, minMultiplier: minMult, mode }),
-        );
-        const sigFired = rvRes.sufficientData && rvRes.fired;
-        signalsMap[sigKey] = {
-          label: 'Relative Volume',
-          metric: 'relative_volume',
-          fired: sigFired,
-          status: sigFired ? 'fired' : 'approaching',
-          value: rvRes.rvol,
-          threshold: rvRes.threshold,
-          unit: 'x',
-          rvol: rvRes.rvol,
-          rvol_state: rvRes.state,
-          period,
-          timeframe: iv,
-          description: sigFired
-            ? `RVOL(${period}) ${rvRes.rvol.toFixed(2)}x >= ${rvRes.threshold.toFixed(2)}x (${rvRes.state})`
-            : `RVOL(${period}) ${rvRes.rvol.toFixed(2)}x < ${rvRes.threshold.toFixed(2)}x`,
-        };
-      } else if (baseType === 'momentum_pullback') {
-        const impLb = Math.max(5, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_impulse_lookback', 20)), 10) || 20);
-        const emaP = Math.max(5, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_ema_period', 20)), 10) || 20);
-        const pbMin = Math.max(1, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_pullback_min_bars', 2)), 10) || 2);
-        const pbMax = Math.max(pbMin, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_pullback_max_bars', 8)), 10) || 8);
-        const rawVolC = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_require_vol_contraction', true);
-        const reqVolC = rawVolC !== false && rawVolC !== 'false';
-        const rawVolE = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_require_trigger_vol_expansion', true);
-        const reqVolE = rawVolE !== false && rawVolE !== 'false';
-        const maxDist = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_max_ema_atr_dist', 2.0));
-        const atrP = Math.max(5, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_atr_period', 14)), 10) || 14);
-        const mode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'mp_mode', 'completed')) === 'live' ? 'live' : 'completed';
-        const iv = String(targetConfig.signal_timeframes?.[sigKey] || targetConfig.signal_timeframes?.[baseType] || targetConfig.scan_interval || '5m');
-        const cArr = ohlc.length >= Math.max(impLb + pbMax + 4, emaP + 4)
-          ? ohlc
-          : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[iv] ? iv : '5m', Math.max(70, impLb + pbMax + 15), nowTs, item.price).candles || ohlc);
-        const tip = cArr[mode === 'live' ? cArr.length - 1 : Math.max(0, cArr.length - 2)];
-        const mpRes = getServerCachedRegime(
-          `${item.symbol}:${iv}:mp:${cArr.length}:${tip?.time || 0}:${tip?.close || 0}:${impLb}:${emaP}:${pbMin}:${pbMax}:${reqVolC ? 1 : 0}:${reqVolE ? 1 : 0}:${maxDist}:${atrP}:${mode}:${sideUpper}`,
-          () => computeMomentumPullback(cArr, {
-            impulseLookback: impLb, emaPeriod: emaP, pullbackMinBars: pbMin, pullbackMaxBars: pbMax,
-            requireVolContraction: reqVolC, requireTriggerVolExpansion: reqVolE, maxEmaAtrDist: maxDist,
-            atrPeriod: atrP, mode, preferredSide: sideUpper as 'LONG' | 'SHORT',
-          }),
-        );
-        const sigFired = mpRes.sufficientData && mpRes.fired && mpRes.side === sideUpper;
-        signalsMap[sigKey] = {
-          label: 'Momentum Pullback',
-          metric: 'momentum_pullback',
-          fired: sigFired,
-          rejected: Boolean(mpRes.overExtended && mpRes.triggerPassed),
-          status: (mpRes.overExtended && mpRes.triggerPassed) ? 'blocked' : sigFired ? 'fired' : 'approaching',
-          value: mpRes.evalClose,
-          threshold: mpRes.triggerLevel,
-          threshold_is_price: true,
-          unit: 'USDT',
-          mp_stage: mpRes.stage,
-          mp_stage_label: mpRes.stageLabel,
-          impulse_passed: mpRes.impulsePassed,
-          impulse_bar_ago: mpRes.impulseBarAgo,
-          impulse_level: mpRes.impulseLevel,
-          pullback_passed: mpRes.pullbackPassed,
-          pullback_bars: mpRes.pullbackBars,
-          pullback_min_bars: mpRes.pullbackMinBars,
-          pullback_max_bars: mpRes.pullbackMaxBars,
-          vol_contracted: mpRes.volContracted,
-          trigger_passed: mpRes.triggerPassed,
-          trigger_vol_expanded: mpRes.triggerVolExpanded,
-          ema: mpRes.ema,
-          ema_period: mpRes.emaPeriod,
-          atr: mpRes.atr,
-          ema_dist_atr: mpRes.emaDistAtr,
-          max_ema_atr_dist: mpRes.maxEmaAtrDist,
-          over_extended: mpRes.overExtended,
-          pattern_low: mpRes.patternLow,
-          pattern_high: mpRes.patternHigh,
-          impulse_lookback: mpRes.impulseLookback,
-          timeframe: iv,
-          description: sigFired
-            ? `Pullback Continuation ${sideUpper}: ${mpRes.pullbackBars}b PB -> Trigger (${mpRes.emaDistAtr} ATR from EMA${emaP})`
-            : (mpRes.overExtended && mpRes.triggerPassed)
-              ? `Over-extended: ${mpRes.emaDistAtr} ATR > ${maxDist} ATR cap from EMA${emaP}`
-              : mpRes.stage === 2
-                ? `Stage 2/3 Pullback (${mpRes.pullbackBars}/${pbMax}b near EMA${emaP}) — awaiting ${mpRes.triggerLevel.toFixed(decimals)}`
-                : mpRes.stage === 1
-                  ? `Stage 1/3 Impulse (${mpRes.impulseBarAgo}b ago) — awaiting pullback to EMA${emaP}`
-                  : `Scanning for ${impLb}-bar breakout impulse`,
-        };
-      } else if (baseType === 'vwap_filter') {
-        const anchor = String(sigParams[`${sigKey}_vwap_anchor`] ?? sigParams.vwap_anchor ?? 'utc_day') === 'rolling' ? 'rolling' : 'utc_day';
-        const rp = Math.max(5, parseInt(String(sigParams[`${sigKey}_vwap_rolling_period`] ?? sigParams.vwap_rolling_period ?? 50), 10) || 50);
-        const rawMode = String(sigParams[`${sigKey}_vwap_mode`] ?? sigParams.vwap_mode ?? 'trend_side');
-        const filterMode = rawMode === 'band_pullback' || rawMode === 'reclaim' ? rawMode : 'trend_side';
-        const maxDist = Math.max(0, Number(sigParams[`${sigKey}_vwap_max_dist_pct`] ?? sigParams.vwap_max_dist_pct ?? (filterMode === 'band_pullback' ? 1.5 : 0)));
-        const evalMode = String(sigParams[`${sigKey}_vwap_eval_mode`] ?? sigParams.vwap_eval_mode ?? 'completed') === 'live' ? 'live' : 'completed';
-        const iv = resolveSigIv();
-        const cArr = getRegimeCandles(iv, anchor === 'rolling' ? rp + 10 : 60);
-        const lastC = cArr[cArr.length - 1];
-        const vRes = getServerCachedRegime(
-          `vwap:${item.symbol}:${iv}:${sideUpper}:${anchor}:${rp}:${filterMode}:${maxDist}:${evalMode}:${cArr.length}:${lastC?.time || 0}:${evalMode === 'live' ? lastC?.close : ''}`,
-          () => computeVwapFilter(cArr, sideUpper, { anchor, rollingPeriod: rp, filterMode, maxDistPct: maxDist, mode: evalMode }),
-        );
-        const sigFired = Boolean(vRes.sufficientData && vRes.fired);
-        signalsMap[sigKey] = {
-          label: 'VWAP Filter',
-          metric: 'vwap_filter',
-          fired: sigFired,
-          rejected: Boolean(vRes.rejected),
-          status: !vRes.sufficientData ? 'approaching' : sigFired ? 'fired' : vRes.rejected ? 'blocked' : 'approaching',
-          insufficientData: !vRes.sufficientData,
-          value: vRes.price,
-          threshold: vRes.vwap,
-          threshold_is_price: true,
-          unit: 'USDT',
-          vwap: vRes.vwap,
-          vwap_dist_pct: vRes.distPct,
-          vwap_abs_dist_pct: vRes.absDistPct,
-          vwap_anchor: vRes.anchor,
-          vwap_mode: vRes.filterMode,
-          vwap_max_dist_pct: vRes.maxDistPct,
-          vwap_on_trend_side: vRes.onTrendSide,
-          vwap_reclaimed: vRes.reclaimed,
-          timeframe: iv,
-          description: vRes.reason,
-        };
-      } else if (!signalsMap[sigKey]) {
-        const sigFired = scannerFired && Math.abs(item.momentum) >= thresh * 1.1;
-        signalsMap[sigKey] = {
-          label: sigKey,
-          fired: sigFired,
-          value: item.momentum,
-          threshold: thresh,
-          unit: '%',
-          description: `${sigKey}: ${item.momentum.toFixed(2)}% vs ${thresh}%`,
-        };
-      }
-    }
-
-    const firedSignalsList = enabledSignals.filter(k => signalsMap[k]?.fired);
-    let signalsLogicPassed = scannerFired;
-    if (enabledSignals.length > 0) {
-      if (signalLogic === 'any') {
-        signalsLogicPassed = scannerFired && firedSignalsList.length >= 1;
-      } else if (signalLogic === 'combo') {
-        const reqSet = new Set(requiredSignals);
-        const reqList = enabledSignals.filter(k => reqSet.has(k));
-        const optList = enabledSignals.filter(k => !reqSet.has(k));
-        const allReqFired = reqList.every(k => signalsMap[k]?.fired);
-        const anyOptFired = optList.length === 0 || optList.some(k => signalsMap[k]?.fired);
-        signalsLogicPassed = scannerFired && allReqFired && anyOptFired;
-      } else {
-        signalsLogicPassed = scannerFired && enabledSignals.every(k => signalsMap[k]?.fired);
-      }
-    }
-
-    const mtfRow = mtfRowBySymbol ? mtfRowBySymbol.get(item.symbol) : null;
-    if (mtfCandidateFilterEnabled && mtfRow) {
-      if (mtfSkipDivergent && mtfRow.syncState === 'divergent') {
-        continue;
-      }
-      if (Number(mtfRow.syncScore || 0) < mtfMinScore) {
-        continue;
-      }
-    }
-
-    let mtfBlockReason: string | null = null;
-    let candidateErValue: number | undefined;
-    const erFilterEnabled = Boolean(targetConfig.er_filter_enabled);
-    if (erFilterEnabled) {
-      const erFilterPeriod = Math.max(2, parseInt(String(targetConfig.er_filter_period ?? 10), 10) || 10);
-      const erFilterThreshold = Number(targetConfig.er_filter_min_threshold ?? 0.30);
-      const erFilterDirectional = Boolean(targetConfig.er_filter_directional ?? false);
-      const erFilterMode = targetConfig.er_filter_mode === 'live' ? 'live' : 'completed';
-      const erHystEnabled = Boolean(targetConfig.er_hysteresis_enabled ?? false);
-      const erHystDisable = Number(targetConfig.er_hysteresis_disable_threshold ?? 0.25);
-      const scanIv = String(targetConfig.scan_interval || '5m');
-      const erFilterCandles = ohlc.length >= erFilterPeriod + 2
-        ? ohlc
-        : (buildServerKlines(item.symbol, SERVER_KLINE_INTERVAL_MS[scanIv] ? scanIv : '5m', Math.max(36, erFilterPeriod + 8), nowTs, item.price).candles || ohlc);
-      const erRes = computeEfficiencyRatio(erFilterCandles, {
-        period: erFilterPeriod,
-        minThreshold: erFilterThreshold,
-        directional: erFilterDirectional,
-        mode: erFilterMode,
-      });
-      candidateErValue = erRes.sufficientData ? erRes.er : undefined;
-      let erRegimeAllowed = erRes.sufficientData && erRes.er >= erRes.threshold;
-      let hystState: string | undefined;
-      let effDisableThr: number | undefined;
-      if (erHystEnabled) {
-        const hystKey = `${item.symbol}:${scanIv}:${targetConfig.strategy_label || 'base'}`;
-        const prevEn = serverErHysteresisCache.get(hystKey);
-        const hyst = evaluateErHysteresis(erRes, prevEn, {
-          enableThreshold: erFilterThreshold,
-          disableThreshold: erHystDisable,
-        });
-        if (erRes.sufficientData) serverErHysteresisCache.set(hystKey, hyst.enabled);
-        erRegimeAllowed = erRes.sufficientData && hyst.enabled;
-        hystState = hyst.state;
-        effDisableThr = hyst.disableThreshold;
-      }
-      const dirOk = !erFilterDirectional || erRes.direction === sideUpper;
-      const erPassed = erRegimeAllowed && dirOk;
-      signalsMap.er_filter = {
-        label: 'ER Chop Filter',
-        metric: 'efficiency_ratio',
-        fired: erPassed,
-        rejected: erRes.sufficientData && !erPassed,
-        status: !erRes.sufficientData ? 'approaching' : erPassed ? 'fired' : 'blocked',
-        value: erRes.er,
-        threshold: erRes.threshold,
-        unit: 'ER',
-        er: erRes.er,
-        direction: erRes.direction,
-        regime: erRes.regime,
-        period: erRes.period,
-        directional: erFilterDirectional,
-        mode: erFilterMode,
-        hysteresis_enabled: erHystEnabled,
-        hysteresis_state: hystState,
-        hysteresis_disable_threshold: effDisableThr,
-        is_filter: true,
-        timeframe: scanIv,
-        description: erPassed
-          ? erHystEnabled
-            ? `ER ${erRes.er.toFixed(2)} ${hystState === 'HOLD_ON' ? `held ON (>${effDisableThr?.toFixed(2)})` : `>= ${erRes.threshold.toFixed(2)}`} (${erRes.regime})`
-            : `ER ${erRes.er.toFixed(2)} >= ${erRes.threshold.toFixed(2)} (${erRes.regime})`
-          : !dirOk && erRegimeAllowed
-            ? `ER ${erRes.er.toFixed(2)} direction ${erRes.direction} opposes ${sideUpper}`
-            : erHystEnabled
-              ? `Chop filter (${hystState}): ER ${erRes.er.toFixed(2)} (on >= ${erRes.threshold.toFixed(2)}, off <= ${effDisableThr?.toFixed(2)})`
-              : `Chop filter blocked: ER ${erRes.er.toFixed(2)} < ${erRes.threshold.toFixed(2)}`,
-      };
-      if (!erPassed) {
-        signalsLogicPassed = false;
-        mtfBlockReason = signalsMap.er_filter.description;
-      }
-    } else {
-      const existingErKey = Object.keys(signalsMap).find((k) => k === 'efficiency_ratio' || k.startsWith('efficiency_ratio_'));
-      if (existingErKey && Number.isFinite(Number(signalsMap[existingErKey]?.er))) {
-        candidateErValue = Number(signalsMap[existingErKey].er);
-      }
-    }
-
-    if (mtfEntryGuardEnabled && mtfRow) {
-      const sState = String(mtfRow.syncState || 'divergent');
-      const aligned = isLong
-        ? (mtfEntryMode === 'full_sync' ? sState === 'bull_sync' : (sState === 'bull_sync' || sState === 'partial_bull'))
-        : (mtfEntryMode === 'full_sync' ? sState === 'bear_sync' : (sState === 'bear_sync' || sState === 'partial_bear'));
-      signalsMap.mtf_sync_guard = {
-        label: 'MTF 15m/1h/4h Sync',
-        fired: aligned,
-        value: Number(mtfRow.syncScore || 0),
-        threshold: mtfEntryMode === 'full_sync' ? 100 : 60,
-        unit: '%',
-        description: aligned
-          ? `MTF ${mtfRow.syncLabel} (${mtfRow.syncScore}%) aligned with ${sideUpper}`
-          : `MTF ${mtfRow.syncLabel} (${mtfRow.syncScore}%) does not match ${sideUpper} (${mtfEntryMode === 'full_sync' ? 'Full 3/3 required' : '2/3+ required'})`,
-      };
-      if (!aligned) {
-        signalsLogicPassed = false;
-        if (!mtfBlockReason) mtfBlockReason = signalsMap.mtf_sync_guard.description;
-      }
-    }
-
-    if (mtfCorrGuardEnabled && mtfPairMatrix && mtfPairIndex && activeSymbolsForCorr.length > 0) {
-      const idxA = mtfPairIndex.get(item.symbol);
-      let maxAbsR = 0;
-      let maxSignedR = 0;
-      let worstOpenSym: string | null = null;
-      if (idxA !== undefined) {
-        for (const openSym of activeSymbolsForCorr) {
-          if (openSym === item.symbol) continue;
-          const idxB = mtfPairIndex.get(openSym);
-          if (idxB === undefined) continue;
-          const rVal = Number(mtfPairMatrix?.[idxA]?.[idxB]);
-          if (Number.isFinite(rVal) && Math.abs(rVal) > maxAbsR) {
-            maxAbsR = Math.abs(rVal);
-            maxSignedR = rVal;
-            worstOpenSym = openSym;
-          }
-        }
-      }
-      const corrPassed = !worstOpenSym || maxAbsR < mtfCorrMaxOverlap;
-      signalsMap.mtf_corr_guard = {
-        label: 'Open Position Corr Guard',
-        fired: corrPassed,
-        value: Number(maxAbsR.toFixed(2)),
-        threshold: mtfCorrMaxOverlap,
-        unit: 'r',
-        description: corrPassed
-          ? (worstOpenSym ? `Max overlap |r|=${maxAbsR.toFixed(2)} vs ${worstOpenSym} (< ${mtfCorrMaxOverlap})` : 'No correlated open positions')
-          : `Blocked: r=${maxSignedR >= 0 ? '+' : ''}${maxSignedR.toFixed(2)} overlap with open ${worstOpenSym} (>= ${mtfCorrMaxOverlap})`,
-      };
-      if (!corrPassed) {
-        signalsLogicPassed = false;
-        if (!mtfBlockReason) mtfBlockReason = signalsMap.mtf_corr_guard.description;
-      }
-    }
-
-    const mpSigKey = Object.keys(signalsMap).find((k) => k === 'momentum_pullback' || k.startsWith('momentum_pullback_'));
-    const mpSigDetail = mpSigKey ? signalsMap[mpSigKey] : undefined;
-    const slCalc = computeSlForCandidate(item.price, isLong, targetConfig, ohlc, decimals, mpSigDetail?.pattern_low, mpSigDetail?.pattern_high);
-    const tpRatio = Number(targetConfig.tp_ratio ?? 2.0) || 2.0;
-
-    const htfPerf = getCachedServerHtfCross(item.symbol, targetConfig);
-    const htfBoost = htfPerf
-      ? Number(Math.min(25, Math.max(0, (htfPerf.suitability_score || 0) * 0.25)).toFixed(1))
-      : 0;
-
-    const macdBoost = macdPatternMatch ? Number(Math.min(35, macdPatternMatch.score * 0.35).toFixed(1)) : 0;
-    const mtfBoost = mtfCandidateFilterEnabled && mtfRow
-      ? Number(Math.min(12, Math.max(0, (Number(mtfRow.syncScore || 0) / 100) * 12)).toFixed(1))
-      : 0;
-    const erRankBoost = (targetConfig.er_ranking_boost_enabled !== false && candidateErValue !== undefined)
-      ? Number(Math.min(10, Math.max(0, candidateErValue * 10)).toFixed(1))
-      : 0;
-    const weightedScoringEnabled = Boolean(targetConfig.signal_scoring_enabled);
-    const weightedScore = weightedScoringEnabled
-      ? computeWeightedSignalScore({
-          details: signalsMap,
-          direction: sideUpper,
-          pctMove: Number(item.momentum || 0),
-          scanPctThreshold: Number(targetConfig.scan_pct_threshold ?? 2.0),
-          volume24h: Number(item.volume24h || 0),
-          minVolumeUsdt: Number(targetConfig.scan_min_volume_usdt ?? 20_000_000),
-          spreadPct: undefined,
-          maxSpreadPct: Number(targetConfig.scan_max_spread_pct ?? 0.05),
-          mtfSyncScore: Number(mtfRow?.syncScore || 0),
-          minScore: Number(targetConfig.signal_min_entry_score ?? 75),
-          weights: targetConfig.signal_score_weights,
-        })
-      : undefined;
-
-    if (weightedScore && !weightedScore.passed) {
-      signalsLogicPassed = false;
-      if (!mtfBlockReason) {
-        mtfBlockReason = `Weighted score ${weightedScore.total}/100 < ${weightedScore.minScore}/100 minimum`;
-      }
-    }
-
-    const finalScore = weightedScore
-      ? weightedScore.total
-      : macdPatternMatch
-        ? Math.min(100, Math.max(Number(item.score || 0) + macdBoost + mtfBoost + erRankBoost, macdPatternMatch.score))
-        : Math.min(100, Number(item.score || 0) + mtfBoost + erRankBoost);
-
-    opps.push({
-      symbol: item.symbol,
-      pct: item.momentum,
-      momentum: item.momentum,
-      dir: isLong ? 'long' : 'short',
-      direction: isLong ? 'long' : 'short',
-      vol: item.volume24h,
-      volume_usdt: item.volume24h,
-      score: finalScore,
-      price: item.price,
-      volume_rank: rank++,
-      history: item.history,
-      ...(candidateErValue !== undefined ? { er_value: candidateErValue } : {}),
-      ...(weightedScore ? { weighted_score: weightedScore } : {}),
-      sl_dist_pct: slCalc.slDistPct,
-      raw_sl_dist_pct: slCalc.rawSlDistPct,
-      sl_price: slCalc.slPrice,
-      prospect_rr: Number((tpRatio / Math.max(0.05, slCalc.slDistPct)).toFixed(2)),
-      score_breakdown: {
-        momentum: parseFloat((Math.abs(item.momentum) * 10).toFixed(1)),
-        volatility: item.volatility,
-        trend: item.trend * 10,
-        htf_ema_cross: htfBoost,
-        ...(macdPatternMatch ? { macd_pattern: macdBoost } : {}),
-        ...(mtfBoost > 0 ? { mtf_sync: mtfBoost } : {}),
-        ...(erRankBoost > 0 ? { efficiency_ratio: erRankBoost } : {}),
-      },
-      ...(macdPatternMatch ? { macd_pattern: macdPatternMatch } : {}),
-      ...(mtfRow ? {
-        mtf_sync: {
-          syncState: mtfRow.syncState,
-          syncLabel: mtfRow.syncLabel,
-          syncScore: mtfRow.syncScore,
-          compositeScore: mtfRow.compositeScore,
-        },
-      } : {}),
-      htf_ema_cross_perf: htfPerf,
-      lastUpdate: Date.now(),
-      signalResult: {
-        allFired: signalsLogicPassed,
-        scannerFired,
-        firedSignals: enabledSignals.length > 0 ? firedSignalsList : (scannerFired ? ['momentum_pct'] : []),
-        reason: signalsLogicPassed
-          ? 'All entry conditions satisfied'
-          : mtfBlockReason
-          ? mtfBlockReason
-          : !scannerFired
-          ? `Velocity ${Math.abs(item.momentum).toFixed(2)}% below ${thresh}% threshold`
-          : `Awaiting signal confirmation (${firedSignalsList.length}/${enabledSignals.length} hit)`,
-        signals: signalsMap,
-      },
-    });
-  }
-  if (isMacdRankingEnabled) {
-    opps.sort((a, b) => {
-      const aHas = a.macd_pattern ? 1 : 0;
-      const bHas = b.macd_pattern ? 1 : 0;
-      if (bHas !== aHas) return bHas - aHas;
-      const aScore = a.macd_pattern?.score ?? 0;
-      const bScore = b.macd_pattern?.score ?? 0;
-      if (bScore !== aScore) return bScore - aScore;
-      const aBars = a.macd_pattern?.barsAgo ?? 999;
-      const bBars = b.macd_pattern?.barsAgo ?? 999;
-      if (aBars !== bBars) return aBars - bBars;
-      return Number(b.score || 0) - Number(a.score || 0);
-    });
-    if (isMacdDiscovery) {
-      const offset = Math.max(0, Number(targetConfig.watchlist_offset || 0));
-      const watchlistSize = Math.max(1, Number(targetConfig.watchlist_size || 25));
-      return opps.slice(offset, offset + watchlistSize);
-    }
-  }
-  return opps;
-}
-
-function computeSlForCandidate(entryPrice: number, isLong: boolean, cfg: any, ohlc: any[], decimals = 4, patternLow?: number, patternHigh?: number) {
-  const slType = String(cfg?.sl_type || 'pct');
-  const slDistCfg = Number(cfg?.sl_distance_pct ?? 0.8) || 0.8;
-  const priceDec = Math.max(decimals, 6);
-
-  if (slType === 'pct' || !entryPrice || entryPrice <= 0) {
-    const slPrice = parseFloat((isLong ? entryPrice * (1 - slDistCfg / 100) : entryPrice * (1 + slDistCfg / 100)).toFixed(priceDec));
-    return { slDistPct: Number(slDistCfg.toFixed(2)), rawSlDistPct: Number(slDistCfg.toFixed(2)), slPrice, rejected: false };
-  }
-
-  if (slType === 'atr_swing' && Array.isArray(ohlc) && ohlc.length > 0) {
-    const atrStop = computeAtrSwingStop(entryPrice, isLong ? 'LONG' : 'SHORT', ohlc, {
-      atrPeriod: Number(cfg?.sl_atr_period ?? 14),
-      swingLookback: Number(cfg?.sl_lookback_period ?? 8),
-      bufferAtr: Number(cfg?.sl_atr_buffer_mult ?? 0.2),
-      minAtr: Number(cfg?.sl_min_atr ?? 1.2),
-      maxAtr: Number(cfg?.sl_max_atr ?? 2.5),
-      outOfBoundsAction: String(cfg?.sl_out_of_bounds_action || 'clamp').toLowerCase() === 'reject' ? 'reject' : 'clamp',
-      patternLow,
-      patternHigh,
-      fallbackPct: slDistCfg,
-    });
-    return {
-      slDistPct: atrStop.finalDistPct,
-      rawSlDistPct: atrStop.rawDistPct,
-      slPrice: parseFloat(atrStop.slPrice.toFixed(priceDec)),
-      rejected: atrStop.rejected,
-      atrDist: atrStop.finalDistAtr,
-    };
-  }
-
-  const hasMin = cfg?.sl_min_pct !== undefined && cfg?.sl_min_pct !== null && cfg?.sl_min_pct !== '' && Number.isFinite(Number(cfg?.sl_min_pct));
-  const hasMax = cfg?.sl_max_pct !== undefined && cfg?.sl_max_pct !== null && cfg?.sl_max_pct !== '' && Number.isFinite(Number(cfg?.sl_max_pct));
-  const minPct = Math.max(0.01, hasMin ? Number(cfg.sl_min_pct) : 0.3);
-  const maxPct = Math.max(minPct, hasMax ? Number(cfg.sl_max_pct) : 3.0);
-  const action = String(cfg?.sl_out_of_bounds_action || 'clamp').toLowerCase();
-  const shouldReject = action === 'reject';
-
-  let rawDistPct = slDistCfg;
-  if (slType === 'lookback_low/high' && Array.isArray(ohlc) && ohlc.length > 0) {
-    const rawPeriod = (cfg?.sl_lookback_period !== undefined && cfg?.sl_lookback_period !== null && Number.isFinite(Number(cfg.sl_lookback_period)) && Number(cfg.sl_lookback_period) >= 0)
-      ? Number(cfg.sl_lookback_period)
-      : 5;
-    const includeForming = Boolean(cfg?.sl_include_forming_candle);
-    let extreme: number;
-    if (rawPeriod === 0 || ohlc.length === 1) {
-      const curr = ohlc[ohlc.length - 1];
-      extreme = isLong ? curr.low : curr.high;
-    } else {
-      const endCompletedIdx = ohlc.length - 1;
-      const startIdx = Math.max(0, endCompletedIdx - rawPeriod);
-      const endIdx = includeForming ? ohlc.length : endCompletedIdx;
-      extreme = ohlc[startIdx][isLong ? 'low' : 'high'];
-      for (let i = startIdx; i < endIdx; i++) {
-        extreme = isLong ? Math.min(extreme, ohlc[i].low) : Math.max(extreme, ohlc[i].high);
-      }
-    }
-    rawDistPct = (Math.abs(entryPrice - extreme) / entryPrice) * 100;
-  } else if ((slType === 'engulfing_boundary' || slType === 'streak_extreme') && Array.isArray(ohlc) && ohlc.length > 0) {
-    const lb = Math.min(ohlc.length, Number(cfg?.engulfing_lookback || 1));
-    let extreme = ohlc[ohlc.length - 1].close;
-    for (let i = ohlc.length - lb; i < ohlc.length; i++) {
-      extreme = isLong ? Math.min(extreme, ohlc[i].low) : Math.max(extreme, ohlc[i].high);
-    }
-    rawDistPct = (Math.abs(entryPrice - extreme) / entryPrice) * 100;
-  }
-
-  let effectiveDistPct = rawDistPct;
-  let rejected = false;
-  if (rawDistPct < minPct) {
-    if (shouldReject) rejected = true;
-    else effectiveDistPct = minPct;
-  } else if (rawDistPct > maxPct) {
-    if (shouldReject) rejected = true;
-    else effectiveDistPct = maxPct;
-  }
-
-  const slPrice = parseFloat((isLong ? entryPrice * (1 - effectiveDistPct / 100) : entryPrice * (1 + effectiveDistPct / 100)).toFixed(priceDec));
-  return {
-    slDistPct: Number(effectiveDistPct.toFixed(2)),
-    rawSlDistPct: Number(rawDistPct.toFixed(2)),
-    slPrice,
-    rejected,
-  };
+  return getScannerOpportunitiesHelper(cfg, reservedStaticSymbols, {
+    prices,
+    stateConfig: state.config,
+    activeTrades: state.activeTrades || [],
+  });
 }
 
 // Watchlist Capacity Enforcement and Scheduler Logic
@@ -2626,6 +1269,21 @@ function getVariantOpportunitiesData() {
 function broadcastTick() {
   if (wss.clients.size === 0) return;
 
+  // Collect eligible active clients BEFORE computing variant opportunities and serializing JSON
+  const activeClients: any[] = [];
+  wss.clients.forEach((client: any) => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    if (client.isActive === false) return;
+    if (
+      typeof client.bufferedAmount === 'number' &&
+      client.bufferedAmount > DEV_EPHEMERAL_BACKPRESSURE_BYTES
+    ) {
+      return;
+    }
+    activeClients.push(client);
+  });
+  if (activeClients.length === 0) return;
+
   const { baseOpps, variantData } = getVariantOpportunitiesData();
   const topSym = baseOpps[0]?.symbol || 'BTCUSDT';
   const pInfo = prices.get(topSym);
@@ -2642,28 +1300,34 @@ function broadcastTick() {
       })
     : null;
 
+  // Strip heavy ohlc_history arrays from default scanner broadcasts to match production payload pruning
+  const stripOhlc = (opps: any[]) =>
+    Array.isArray(opps)
+      ? opps.map((o: any) => {
+          if (!o || !('ohlc_history' in o)) return o;
+          const { ohlc_history: _ohlc, ...rest } = o;
+          return rest;
+        })
+      : opps;
+
+  const prunedBaseOpps = stripOhlc(baseOpps);
+  const prunedVariantData = Array.isArray(variantData)
+    ? variantData.map((v: any) => ({ ...v, opportunities: stripOhlc(v.opportunities) }))
+    : variantData;
+
   const scannerMsg = JSON.stringify({
     type: 'scanner',
-    opportunities: baseOpps,
-    variant_opportunities: variantData,
+    opportunities: prunedBaseOpps,
+    variant_opportunities: prunedVariantData,
     ...nextDevServerStamp(),
   });
 
-  wss.clients.forEach((client: any) => {
-    if (client.readyState !== WebSocket.OPEN) return;
-    if (client.isActive === false) return;
-    if (
-      typeof client.bufferedAmount === 'number' &&
-      client.bufferedAmount > DEV_EPHEMERAL_BACKPRESSURE_BYTES
-    ) {
-      return;
-    }
-
+  for (const client of activeClients) {
     if (tickMsg) {
       client.send(tickMsg);
     }
     client.send(scannerMsg);
-  });
+  }
 }
 
 wss.on('connection', (ws: any) => {
@@ -2721,156 +1385,8 @@ setInterval(() => {
   });
 }, 30000);
 
-let cachedBinanceHealth: { result: any; ts: number } | null = null;
-const BINANCE_HEALTH_TTL_MS = 10000;
-
-async function probeBinanceRest(url: string, timeoutMs = 4000) {
-  const start = Date.now();
-  try {
-    const response = await fetch(url, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': 'MomentumEngine/1.0',
-        Accept: 'application/json, text/plain, */*',
-      },
-    });
-    const latency_ms = Date.now() - start;
-    const status_code = response.status;
-    let body = '';
-    try {
-      body = await response.text();
-    } catch (_) {}
-
-    const lowerBody = body.toLowerCase();
-    const geo_restricted =
-      status_code === 451 ||
-      (status_code === 403 &&
-        (lowerBody.includes('restricted') ||
-          lowerBody.includes('location') ||
-          lowerBody.includes('country') ||
-          lowerBody.includes('jurisdiction') ||
-          lowerBody.includes('geoblock') ||
-          lowerBody.includes('cloudflare')));
-    const ip_banned = status_code === 418;
-    const rate_limited = status_code === 429;
-    const accessible = status_code >= 200 && status_code < 300;
-
-    return {
-      url,
-      accessible,
-      status_code,
-      latency_ms,
-      geo_restricted,
-      ip_banned,
-      rate_limited,
-      error: accessible ? null : `HTTP ${status_code}${body ? ': ' + body.slice(0, 150).trim() : ''}`,
-    };
-  } catch (err: any) {
-    return {
-      url,
-      accessible: false,
-      status_code: null,
-      latency_ms: Date.now() - start,
-      geo_restricted: false,
-      ip_banned: false,
-      rate_limited: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
 async function getBinanceHealthStatus(isFresh = false) {
-  if (!isFresh && cachedBinanceHealth && Date.now() - cachedBinanceHealth.ts < BINANCE_HEALTH_TTL_MS) {
-    return { ...cachedBinanceHealth.result, cached: true };
-  }
-
-  const proxyUrl = process.env.PROXY_URL || process.env.HTTPS_PROXY || null;
-  const [live, testnet] = await Promise.all([
-    probeBinanceRest('https://fapi.binance.com/fapi/v1/ping'),
-    probeBinanceRest('https://testnet.binancefuture.com/fapi/v1/ping'),
-  ]);
-
-  const isGeo = live.geo_restricted || testnet.geo_restricted;
-  const isBanned = !!state.apiStatus.isBanned;
-  const isRateLimited = !!state.apiStatus.isRateLimited;
-
-  let overallStatus: 'ok' | 'degraded' | 'restricted' | 'error' = 'ok';
-  if (isGeo) {
-    overallStatus = 'restricted';
-  } else if (!live.accessible && !testnet.accessible) {
-    overallStatus = 'error';
-  } else if (!live.accessible || !testnet.accessible || isBanned || isRateLimited) {
-    overallStatus = 'degraded';
-  }
-
-  const diagnostics: string[] = [];
-  if (live.geo_restricted) {
-    diagnostics.push(
-      `CRITICAL: Geo-restriction detected on Binance Live Futures API (HTTP ${live.status_code}). Host IP is located in a restricted jurisdiction.`
-    );
-    if (proxyUrl) {
-      diagnostics.push(
-        `Proxy is configured (${proxyUrl.replace(/:\/\/([^:]+):([^@]+)@/, '://$1:***@')}), but live traffic is still restricted. Verify proxy exit node location.`
-      );
-    } else {
-      diagnostics.push(
-        'Fallback remedy: Configure a Proxy URL in Settings (or set PROXY_URL environment variable) to route requests via an allowed region.'
-      );
-    }
-  } else if (live.accessible) {
-    diagnostics.push(`Binance Live Futures API is reachable (latency: ${live.latency_ms}ms).`);
-  } else {
-    diagnostics.push(`Binance Live Futures API unreachable: ${live.error || 'Connection failed'}.`);
-  }
-
-  if (testnet.geo_restricted) {
-    diagnostics.push(`Binance Testnet is also geo-restricted (HTTP ${testnet.status_code}).`);
-  } else if (testnet.accessible) {
-    diagnostics.push(`Binance Testnet Futures API is reachable (latency: ${testnet.latency_ms}ms).`);
-    if (live.geo_restricted) {
-      diagnostics.push(
-        'Fallback option: Testnet API is reachable. You can switch session trading_mode to "testnet" or "paper" while resolving live connectivity.'
-      );
-    }
-  } else {
-    diagnostics.push(`Binance Testnet Futures API unreachable: ${testnet.error || 'Connection failed'}.`);
-  }
-
-  if (isBanned) {
-    diagnostics.push('CRITICAL: Host IP is currently marked BANNED by Binance (HTTP 418).');
-  }
-  if (isRateLimited) {
-    diagnostics.push('WARNING: Host is currently rate limited by Binance (HTTP 429).');
-  }
-
-  const result = {
-    status: overallStatus,
-    timestamp: new Date().toISOString(),
-    geo_restricted: isGeo,
-    live,
-    testnet,
-    uds_status: (state as any).running ? 'CONNECTED' : 'DISCONNECTED',
-    ip_status: {
-      is_banned: isBanned,
-      is_rate_limited: isRateLimited,
-      ban_until: state.apiStatus.banUntil,
-      last_error_message: state.apiStatus.lastErrorMessage,
-    },
-    proxy: {
-      configured: !!proxyUrl,
-      proxy_url: proxyUrl ? proxyUrl.replace(/:\/\/([^:]+):([^@]+)@/, '://$1:***@') : null,
-      routing: proxyUrl ? 'proxy' : 'direct',
-    },
-    rate_limit: {
-      used_1m: (state as any).rateLimit?.used_weight_1m || 0,
-      weight_limit: 2400,
-    },
-    diagnostics,
-    cached: false,
-  };
-
-  cachedBinanceHealth = { result, ts: Date.now() };
-  return result;
+  return getBinanceHealthStatusHelper(state, isFresh);
 }
 
 // Minimal probe for internal container liveness checks
@@ -2916,248 +1432,12 @@ app.get(['/session/binance-health', '/monitoring/binance-health', '/healthz/bina
   }
 });
 
-interface StartupCheckItem {
-  id: string;
-  category: string;
-  title: string;
-  status: 'PASS' | 'WARN' | 'FAIL';
-  summary: string;
-  detail: string;
-}
-
-let latestStartupChecklist: any = null;
-
 async function runStartupChecklist(isFresh = false) {
-  if (!isFresh && latestStartupChecklist && Date.now() - latestStartupChecklist.timestamp_ms < 10000) {
-    return latestStartupChecklist;
-  }
-
-  const startTime = Date.now();
-  const checks: StartupCheckItem[] = [];
-
-  // 1. HTTP Server & Port
-  checks.push({
-    id: 'http_server',
-    category: 'Backend & Routing',
-    title: 'HTTP Server & Port',
-    status: 'PASS',
-    summary: 'Port 3000 bound on 0.0.0.0',
-    detail: 'Express 5 server running with CORS, JSON body parsers, nosniff, and XSS protection headers',
-  });
-
-  // 2. Frontend Layer
-  const isProd = process.env.NODE_ENV === 'production';
-  checks.push({
-    id: 'frontend_routing',
-    category: 'Backend & Routing',
-    title: 'Frontend Client Layer',
-    status: 'PASS',
-    summary: isProd ? 'Production SPA Static Assets' : 'Vite Development Middleware',
-    detail: isProd ? 'Serving precompiled bundle from frontend/dist' : 'Vite dev server mounted with HMR disabled per container guidelines',
-  });
-
-  // 3. Core REST API Endpoints
-  checks.push({
-    id: 'rest_endpoints',
-    category: 'Backend & Routing',
-    title: 'REST API Endpoints',
-    status: 'PASS',
-    summary: 'All core routes mounted',
-    detail: 'Registered: /health, /healthz/binance, /session/status, /session/ws, /session/live-account, /settings/keys, /presets, /startup-checklist',
-  });
-
-  // 4. WebSocket Gateway
-  const wsReady = !!wss;
-  checks.push({
-    id: 'ws_gateway',
-    category: 'WebSocket & Realtime',
-    title: 'WebSocket Connection Gateway',
-    status: wsReady ? 'PASS' : 'FAIL',
-    summary: 'Endpoint ws://0.0.0.0:3000/session/ws ready',
-    detail: `WebSocketServer active via HTTP upgrade listener. 30s heartbeat keepalive. Connected clients: ${wss?.clients?.size ?? 0}`,
-  });
-
-  // 5. Market Tick & Broadcast Loop
-  checks.push({
-    id: 'realtime_loop',
-    category: 'WebSocket & Realtime',
-    title: 'Market Tick & Scanner Loop',
-    status: 'PASS',
-    summary: '2000ms broadcast loop active',
-    detail: 'Automatic 2-second interval pushes market ticks and real-time opportunity rankings to WebSocket clients',
-  });
-
-  // 6. Node Runtime Environment
-  const mem = process.memoryUsage();
-  const heapMb = (mem.heapUsed / 1024 / 1024).toFixed(1);
-  const totalHeapMb = (mem.heapTotal / 1024 / 1024).toFixed(1);
-  checks.push({
-    id: 'runtime_environment',
-    category: 'General Requirements',
-    title: 'Node.js Runtime & Memory',
-    status: 'PASS',
-    summary: `Node ${process.version} (${process.platform} ${process.arch})`,
-    detail: `Heap: ${heapMb}MB used / ${totalHeapMb}MB total. Process PID: ${process.pid}. Uptime: ${Math.floor(process.uptime())}s`,
-  });
-
-  // 7. Live API Key & Secret
-  const apiKey = process.env.BINANCE_API_KEY;
-  const apiSecret = process.env.BINANCE_API_SECRET;
-  const hasLiveKey = !!apiKey && apiKey.length >= 16;
-  const hasLiveSecret = !!apiSecret && apiSecret.length >= 16;
-
-  checks.push({
-    id: 'binance_live_keys',
-    category: 'Environment & Credentials',
-    title: 'Binance Live API Credentials',
-    status: hasLiveKey && hasLiveSecret ? 'PASS' : 'WARN',
-    summary: hasLiveKey ? `Configured (••••••••${apiKey.slice(-4)})` : 'Unconfigured (Paper trading only)',
-    detail: hasLiveKey && hasLiveSecret
-      ? `API Key and HMAC-SHA256 Secret verified in environment (${apiKey.length} chars). Ready for signed Binance Futures calls.`
-      : 'API credentials missing in environment. Engine will run in Paper Mode ($10,000 USDT virtual balance).',
-  });
-
-  // 8. Probe Binance Live REST
-  const [liveProbe, testnetProbe] = await Promise.all([
-    probeBinanceRest('https://fapi.binance.com/fapi/v1/ping'),
-    probeBinanceRest('https://testnet.binancefuture.com/fapi/v1/ping'),
-  ]);
-
-  const livePass = liveProbe.accessible && !liveProbe.ip_banned && !liveProbe.geo_restricted;
-  checks.push({
-    id: 'binance_live_rest',
-    category: 'Exchange Connectivity',
-    title: 'Binance Live Futures REST',
-    status: livePass ? 'PASS' : liveProbe.geo_restricted ? 'WARN' : 'FAIL',
-    summary: liveProbe.accessible ? `HTTP ${liveProbe.status_code} (${liveProbe.latency_ms}ms)` : `Error: ${liveProbe.error}`,
-    detail: livePass
-      ? `Connected to https://fapi.binance.com. IP Ban: NONE, Geo-Restriction: NONE, Latency: ${liveProbe.latency_ms}ms`
-      : liveProbe.geo_restricted
-      ? `Binance Live Futures returned HTTP ${liveProbe.status_code} (Geo-restricted). Configure PROXY_URL or use Testnet/Paper.`
-      : `Binance Live unreachable: ${liveProbe.error || 'Connection failed'}`,
-  });
-
-  // 9. Probe Binance Testnet REST
-  checks.push({
-    id: 'binance_testnet_rest',
-    category: 'Exchange Connectivity',
-    title: 'Binance Testnet Futures REST',
-    status: testnetProbe.accessible ? 'PASS' : 'WARN',
-    summary: testnetProbe.accessible ? `HTTP ${testnetProbe.status_code} (${testnetProbe.latency_ms}ms)` : `Status: ${testnetProbe.error}`,
-    detail: testnetProbe.accessible
-      ? `Connected to https://testnet.binancefuture.com (Latency: ${testnetProbe.latency_ms}ms). Fallback simulation ready.`
-      : `Testnet probe: ${testnetProbe.error || 'Unavailable'}`,
-  });
-
-  // 10. Proxy Configuration
-  const proxyUrl = process.env.PROXY_URL || process.env.HTTPS_PROXY || null;
-  checks.push({
-    id: 'proxy_config',
-    category: 'Exchange Connectivity',
-    title: 'Proxy / Egress Routing',
-    status: 'PASS',
-    summary: proxyUrl ? 'Proxy Configured' : 'Direct Routing',
-    detail: proxyUrl
-      ? `Proxy URL configured: ${proxyUrl.replace(/:\/\/([^:]+):([^@]+)@/, '://$1:***@')}`
-      : 'Direct connection to exchange endpoints without intermediate proxy (unrestricted)',
-  });
-
-  // 11. Market Data Pipeline
-  checks.push({
-    id: 'market_data_engine',
-    category: 'Market Feed',
-    title: 'Market Data & Symbols Feed',
-    status: prices.size > 0 ? 'PASS' : 'FAIL',
-    summary: `${prices.size} USDⓈ-M Futures symbols tracked`,
-    detail: `Symbols: ${Array.from(prices.keys()).join(', ')}. Realtime momentum scoring, volatility, and volume analysis active.`,
-  });
-
-  // 12. Account Baseline & Position Reconciliation
-  let liveSyncDetail = '';
-  if (hasLiveKey && hasLiveSecret) {
-    if (!state.liveAccount) {
-      await syncLiveAccountBaseline();
-    }
-    if (state.liveAccount) {
-      liveSyncDetail = ` | Live Synced: $${state.liveAccount.totalWalletBalance.toFixed(2)} USDT (${state.liveAccount.activeTrades.length} open position(s))`;
-    }
-  }
-
-  checks.push({
-    id: 'trading_account',
-    category: 'Trading Account',
-    title: 'Account Baseline & Reconciliation',
-    status: 'PASS',
-    summary: `Mode: ${state.config.trading_mode.toUpperCase()} ($${state.balance.toFixed(2)} USDT)`,
-    detail: `Paper Balance: $10,000.00 USDT, Active positions: ${state.activeTrades.length}${liveSyncDetail}`,
-  });
-
-  // 13. Risk Management Safeguards
-  checks.push({
-    id: 'risk_safeguards',
-    category: 'Risk & Safety',
-    title: 'Risk & Stop-Loss Safeguards',
-    status: 'PASS',
-    summary: `Max Risk: ${state.config.max_total_risk_pct}%, SL Guard: $${state.config.total_sl_guard_usdt}`,
-    detail: `Auto-scale min notional: ${state.config.auto_scale_min_notional ? 'ENABLED' : 'DISABLED'}, Slippage warning: ${(state.config.slippage_warning_threshold * 100).toFixed(1)}%, Max open trades: ${state.config.max_open_trades}`,
-  });
-
-  const passed = checks.filter(c => c.status === 'PASS').length;
-  const warnings = checks.filter(c => c.status === 'WARN').length;
-  const failed = checks.filter(c => c.status === 'FAIL').length;
-  const ready = failed === 0;
-
-  latestStartupChecklist = {
-    ready,
-    overall_status: failed > 0 ? 'FAILED' : warnings > 0 ? 'DEGRADED' : 'HEALTHY',
-    timestamp: new Date().toISOString(),
-    timestamp_ms: Date.now(),
-    duration_ms: Date.now() - startTime,
-    summary: {
-      total: checks.length,
-      passed,
-      warnings,
-      failed,
-    },
-    checks,
-  };
-
-  return latestStartupChecklist;
+  return runStartupChecklistHelper({ state, prices, wss, syncLiveAccountBaseline }, isFresh);
 }
 
 function printStartupChecklistToConsole(cl: any) {
-  const line = '━'.repeat(80);
-  const thinLine = '─'.repeat(80);
-  console.log(`\n${line}`);
-  console.log('             🚀 MOMENTUM ENGINE — STARTUP VERIFICATION CHECKLIST');
-  console.log(`${line}`);
-
-  for (const c of cl.checks) {
-    const symbol = c.status === 'PASS' ? '✓ PASS' : c.status === 'WARN' ? '⚠ WARN' : '✗ FAIL';
-    const tag = `[${symbol}]`.padEnd(9);
-    const title = c.title.padEnd(28);
-    console.log(` ${tag} ${title} : ${c.summary}`);
-    console.log(`             └─ ${c.detail}`);
-  }
-
-  console.log(`${thinLine}`);
-  const statusStr = cl.ready ? '✅ READY FOR TRADING' : '❌ NOT READY (ISSUES DETECTED)';
-  const failedSuffix = cl.summary.failed > 0 ? `, ${cl.summary.failed} Failed` : '';
-  console.log(`  VERDICT: ${statusStr} (${cl.summary.passed}/${cl.summary.total} Passed, ${cl.summary.warnings} Warnings${failedSuffix})`);
-  console.log(`  WEBSOCKET: ws://0.0.0.0:3000/session/ws  |  REST API: http://0.0.0.0:3000`);
-  console.log(`${line}\n`);
-
-  // Also broadcast checklist findings to in-app decision logs
-  addLog(`[STARTUP CHECKLIST] ✓ HTTP server & REST routes verified on port 3000`);
-  addLog(`[STARTUP CHECKLIST] ✓ WebSocket gateway (/session/ws) verified with 30s heartbeat`);
-  const liveRestCheck = cl.checks.find((c: any) => c.id === 'binance_live_rest');
-  addLog(`[STARTUP CHECKLIST] ✓ Binance Futures REST reachable (${liveRestCheck?.summary || 'HTTP 200 OK'})`);
-  const liveKeyCheck = cl.checks.find((c: any) => c.id === 'binance_live_keys');
-  if (liveKeyCheck?.status === 'PASS') {
-    addLog(`[STARTUP CHECKLIST] ✓ Binance Live credentials verified (${liveKeyCheck.summary})`);
-  }
-  addLog(`[STARTUP CHECKLIST] ✓ Market data feed active with ${prices.size} USDⓈ-M Futures symbols`);
-  addLog(`[STARTUP CHECKLIST] ${cl.ready ? '✓' : '✗'} Verification Complete: ${cl.summary.passed}/${cl.summary.total} checks passed (${cl.summary.warnings} warnings)`);
+  printStartupChecklistToConsoleHelper(cl, { pricesSize: prices.size, addLog });
 }
 
 // Dedicated startup checklist endpoints
@@ -3868,11 +2148,28 @@ app.get('/session/binance/rate-limit', (req, res) => {
 app.get('/session/history', (req, res) => {
   const sid = typeof req.query.sessionId === 'string' ? req.query.sessionId : 'all';
   const rawLimit = parseInt(req.query.limit as string, 10);
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 50000) : 1000;
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 500;
+  const includeSnapshot = req.query.includeSnapshot === 'true' || req.query.includeSnapshot === '1';
+  const cursorRaw = typeof req.query.cursor === 'string' ? req.query.cursor : '';
+  let cursorTs = 0;
+  let cursorId = '';
+  if (cursorRaw && /^\d{10,16}:[A-Za-z0-9_-]{1,64}$/.test(cursorRaw)) {
+    const sep = cursorRaw.indexOf(':');
+    cursorTs = Number(cursorRaw.slice(0, sep));
+    cursorId = cursorRaw.slice(sep + 1);
+  }
+
   let filtered = state.tradeHistory.filter((t: any) => t && t.status !== 'ENTRY_FAILED');
   if (sid && sid !== 'all') {
     filtered = filtered.filter((t: any) => (t.sessionId || t.session_id) === sid);
   }
+  const getExitMs = (t: any) => t.exit_ts_ms ?? (t.exit_ts ? new Date(t.exit_ts).getTime() : 0);
+  const sorted = [...filtered].sort((a, b) => {
+    const diff = getExitMs(b) - getExitMs(a);
+    if (diff !== 0) return diff;
+    return String(b.id || '').localeCompare(String(a.id || ''));
+  });
+
   const nowMs = Date.now();
   const c7 = nowMs - 8 * 86400_000;
   const c14 = nowMs - 15 * 86400_000;
@@ -3880,10 +2177,10 @@ app.get('/session/history', (req, res) => {
   const c6m = nowMs - 186 * 86400_000;
   const c1y = nowMs - 367 * 86400_000;
   let total = 0, d7 = 0, d14 = 0, d30 = 0, m6 = 0, y1 = 0;
-  for (const t of filtered) {
+  for (const t of sorted) {
     if (t.is_reconciliation === true) continue;
     total++;
-    const ts = t.exit_ts_ms ?? (t.exit_ts ? new Date(t.exit_ts).getTime() : 0);
+    const ts = getExitMs(t);
     if (ts >= c1y) {
       y1++;
       if (ts >= c6m) {
@@ -3898,9 +2195,30 @@ app.get('/session/history', (req, res) => {
       }
     }
   }
+
+  const afterCursor = cursorTs > 0
+    ? sorted.filter((t) => {
+        const ts = getExitMs(t);
+        return ts < cursorTs || (ts === cursorTs && String(t.id || '') < cursorId);
+      })
+    : sorted;
+  const hasMore = afterCursor.length > limit;
+  const page = hasMore ? afterCursor.slice(0, limit) : afterCursor;
+  const last = page[page.length - 1];
+  const nextCursor = hasMore && last?.id && getExitMs(last) > 0 ? `${getExitMs(last)}:${last.id}` : null;
+  const trades = includeSnapshot
+    ? page
+    : page.map((t: any) => {
+        if (!t || t.entry_signal_snapshot === undefined) return t;
+        const { entry_signal_snapshot: _snap, ...rest } = t;
+        return rest;
+      });
+
   res.json({
-    trades: filtered.slice(0, limit),
+    trades,
     totalCount: total,
+    nextCursor,
+    hasMore,
     closedCounts: { total, '7D': d7, '14D': d14, '4W': d30, '30D': d30, '6M': m6, '1Y': y1 },
   });
 });
@@ -3952,190 +2270,7 @@ app.patch('/session/trade/:id/config', (req, res) => {
 });
 
 function computeSessionAnalytics(trades: any[], startingBal: number = 10000) {
-  const total = trades.length;
-  if (total === 0) {
-    return {
-      winRate: 0,
-      totalTrades: 0,
-      winningTrades: 0,
-      losingTrades: 0,
-      profitFactor: 0,
-      sharpeRatio: 0,
-      sortinoRatio: 0,
-      maxDrawdown: 0,
-      avgWin: 0,
-      avgLoss: 0,
-      avgWinLossRatio: 0,
-      avgRealizedR: 0,
-      totalRealizedR: 0,
-      avgWinR: 0,
-      avgLossR: 0,
-      rTradesCount: 0,
-      cumulativePnL: [],
-      timeOfDay: Array.from({ length: 24 }, (_, hour) => ({ hour, pnl: 0, wins: 0, total: 0, winRate: 0, avgR: 0, totalR: 0, rCount: 0 })),
-      avgTradeDuration: '0m',
-      dailyPnl: state.totalPnl,
-      weeklyPnl: state.totalPnl,
-      totalVolumeUsdt: 0,
-      trades: []
-    };
-  }
-
-  const ordered = [...trades].sort((a, b) => {
-    const ta = a.exit_ts_ms || (a.exit_ts ? new Date(a.exit_ts).getTime() : 0);
-    const tb = b.exit_ts_ms || (b.exit_ts ? new Date(b.exit_ts).getTime() : 0);
-    return ta - tb;
-  });
-
-  let wins = 0;
-  let losses = 0;
-  let grossProfit = 0;
-  let grossLoss = 0;
-  let sumReturnPct = 0;
-  let sumSquaredReturnPct = 0;
-  let downsideSumSquaredReturnPct = 0;
-  let totalDurationMs = 0;
-  let totalVolumeUsdt = 0;
-  let peakBalance = startingBal;
-  let maxDrawdownPct = 0;
-  let rollingBal = startingBal;
-  let cumPnl = 0;
-  let cumR = 0;
-  let sumR = 0;
-  let rTradesCount = 0;
-  let sumWinR = 0;
-  let winRCount = 0;
-  let sumLossR = 0;
-  let lossRCount = 0;
-  const cumulativePnL: { ts: string; pnl: number; cumR: number; r?: number }[] = [];
-  const tod = Array.from({ length: 24 }, (_, hour) => ({ hour, pnl: 0, wins: 0, total: 0, sumR: 0, rCount: 0 }));
-
-  for (const t of ordered) {
-    const pnl = Number(t.pnl || 0);
-    const notional = Number(t.notional || (t.entry_price && t.quantity ? t.entry_price * t.quantity : 0));
-    totalVolumeUsdt += notional;
-
-    const entryTs = t.entry_ts_ms || (t.entry_ts ? new Date(t.entry_ts).getTime() : 0);
-    const exitTs = t.exit_ts_ms || (t.exit_ts ? new Date(t.exit_ts).getTime() : Date.now());
-    if (entryTs && exitTs && exitTs > entryTs) {
-      totalDurationMs += (exitTs - entryTs);
-    }
-
-    let tradeR: number | null = null;
-    if (t.exit_rr !== undefined && t.exit_rr !== null && t.exit_rr !== '') {
-      const parsed = Number(t.exit_rr);
-      if (Number.isFinite(parsed)) tradeR = parsed;
-    }
-    if (tradeR === null) {
-      const entryP = Number(t.entry_price || 0);
-      const exitP = Number(t.exit_price || 0);
-      const slP = Number(t.initial_sl || t.current_sl || 0);
-      const riskDist = Math.abs(entryP - slP);
-      if (entryP > 0 && exitP > 0 && riskDist > 0) {
-        const isShort = String(t.direction || '').toUpperCase() === 'SHORT';
-        const r = isShort ? (entryP - exitP) / riskDist : (exitP - entryP) / riskDist;
-        if (Number.isFinite(r)) tradeR = r;
-      }
-    }
-    if (tradeR !== null) {
-      cumR += tradeR;
-      sumR += tradeR;
-      rTradesCount++;
-      if (tradeR > 0) { sumWinR += tradeR; winRCount++; }
-      else if (tradeR < 0) { sumLossR += Math.abs(tradeR); lossRCount++; }
-    }
-
-    const retPct = rollingBal > 0 ? (pnl / rollingBal) * 100 : 0;
-    rollingBal += pnl;
-    cumPnl += pnl;
-    if (rollingBal > peakBalance) peakBalance = rollingBal;
-    const dd = peakBalance > 0 ? ((peakBalance - rollingBal) / peakBalance) * 100 : 0;
-    if (dd > maxDrawdownPct) maxDrawdownPct = dd;
-
-    cumulativePnL.push({
-      ts: new Date(exitTs).toISOString(),
-      pnl: parseFloat(cumPnl.toFixed(2)),
-      cumR: parseFloat(cumR.toFixed(2)),
-      ...(tradeR !== null ? { r: parseFloat(tradeR.toFixed(2)) } : {}),
-    });
-
-    const hour = new Date(exitTs).getUTCHours();
-    const bucket = tod[hour];
-    bucket.pnl += pnl;
-    bucket.total += 1;
-    if (tradeR !== null) {
-      bucket.sumR += tradeR;
-      bucket.rCount += 1;
-    }
-
-    sumReturnPct += retPct;
-    sumSquaredReturnPct += retPct * retPct;
-
-    if (pnl > 0) {
-      wins++;
-      bucket.wins++;
-      grossProfit += pnl;
-    } else if (pnl < 0) {
-      losses++;
-      grossLoss += Math.abs(pnl);
-      downsideSumSquaredReturnPct += retPct * retPct;
-    }
-  }
-
-  const meanReturn = sumReturnPct / total;
-  const profitFactor = grossLoss > 0 ? parseFloat((grossProfit / grossLoss).toFixed(2)) : (grossProfit > 0 ? 100 : 0);
-  const avgWin = wins > 0 ? parseFloat((grossProfit / wins).toFixed(2)) : 0;
-  const avgLoss = losses > 0 ? parseFloat((grossLoss / losses).toFixed(2)) : 0;
-  const avgWinLossRatio = avgLoss > 0 ? parseFloat((avgWin / avgLoss).toFixed(2)) : 0;
-
-  let sharpe = 0;
-  let sortino = 0;
-  if (total > 1) {
-    const variance = Math.max(0, (sumSquaredReturnPct / total) - (meanReturn * meanReturn));
-    const stdDev = Math.sqrt(variance);
-    const downsideStdDev = Math.sqrt(downsideSumSquaredReturnPct / total);
-    if (stdDev > 0) sharpe = parseFloat((meanReturn / stdDev).toFixed(2));
-    if (downsideStdDev > 0) sortino = parseFloat((meanReturn / downsideStdDev).toFixed(2));
-  }
-
-  const avgDurMin = total > 0 && totalDurationMs > 0 ? Math.round(totalDurationMs / (total * 60000)) : 0;
-  const avgTradeDuration = avgDurMin >= 60 ? `${Math.floor(avgDurMin / 60)}h ${avgDurMin % 60}m` : `${avgDurMin}m`;
-
-  return {
-    winRate: parseFloat(((wins / total) * 100).toFixed(1)),
-    overallWinRate: parseFloat(((wins / total) * 100).toFixed(1)),
-    totalTrades: total,
-    winningTrades: wins,
-    losingTrades: total - wins,
-    profitFactor,
-    sharpeRatio: sharpe,
-    sortinoRatio: sortino,
-    maxDrawdown: parseFloat(maxDrawdownPct.toFixed(1)),
-    avgWin,
-    avgLoss,
-    avgWinLossRatio,
-    avgRealizedR: rTradesCount > 0 ? parseFloat((sumR / rTradesCount).toFixed(2)) : 0,
-    totalRealizedR: parseFloat(sumR.toFixed(2)),
-    avgWinR: winRCount > 0 ? parseFloat((sumWinR / winRCount).toFixed(2)) : 0,
-    avgLossR: lossRCount > 0 ? parseFloat((sumLossR / lossRCount).toFixed(2)) : 0,
-    rTradesCount,
-    cumulativePnL,
-    timeOfDay: tod.map((b) => ({
-      hour: b.hour,
-      pnl: parseFloat(b.pnl.toFixed(2)),
-      wins: b.wins,
-      total: b.total,
-      winRate: b.total > 0 ? (b.wins / b.total) * 100 : 0,
-      avgR: b.rCount > 0 ? parseFloat((b.sumR / b.rCount).toFixed(2)) : 0,
-      totalR: parseFloat(b.sumR.toFixed(2)),
-      rCount: b.rCount,
-    })),
-    avgTradeDuration,
-    dailyPnl: state.totalPnl,
-    weeklyPnl: state.totalPnl,
-    totalVolumeUsdt: Math.round(totalVolumeUsdt),
-    trades
-  };
+  return computeSessionAnalyticsHelper(trades, state.totalPnl, startingBal);
 }
 
 app.get('/session/analytics', (req, res) => {
@@ -4382,82 +2517,8 @@ app.post('/session/backfill-klines', (req, res) => {
   res.json({ success: true, count: 200 });
 });
 
-const SERVER_KLINE_INTERVAL_MS: Record<string, number> = {
-  '1m': 60_000,
-  '3m': 180_000,
-  '5m': 300_000,
-  '15m': 900_000,
-  '30m': 1_800_000,
-  '1h': 3_600_000,
-  '2h': 7_200_000,
-  '4h': 14_400_000,
-  '6h': 21_600_000,
-  '8h': 28_800_000,
-  '12h': 43_200_000,
-  '1d': 86_400_000,
-};
-
 function buildServerKlines(rawSym: string, interval: string, limit: number, endTime: number, anchorPriceRaw: number) {
-  const stepMs = SERVER_KLINE_INTERVAL_MS[interval];
-  const pInfo = prices.get(rawSym);
-  const isLiveWindow = Math.abs(Date.now() - endTime) < stepMs * 8;
-
-  if (pInfo && isLiveWindow && interval === '4h' && Array.isArray(pInfo.htf_history) && pInfo.htf_history.length >= 20) {
-    return { source: 'cache', candles: pInfo.htf_history.slice(-limit) };
-  }
-  if (pInfo && isLiveWindow && interval === '1m' && Array.isArray(pInfo.ohlc_history) && pInfo.ohlc_history.length >= 20) {
-    return { source: 'cache', candles: pInfo.ohlc_history.slice(-limit) };
-  }
-
-  const basePrice =
-    (Number.isFinite(anchorPriceRaw) && anchorPriceRaw > 0 ? anchorPriceRaw : null) ??
-    pInfo?.price ??
-    100;
-  let seed = 0;
-  const seedKey = `${rawSym}:${interval}:${Math.floor(endTime / stepMs)}`;
-  for (let i = 0; i < seedKey.length; i++) {
-    seed = ((seed << 5) - seed + seedKey.charCodeAt(i)) | 0;
-  }
-  const nextRand = () => {
-    seed = (seed * 1664525 + 1013904223) | 0;
-    return ((seed >>> 0) % 10000) / 10000;
-  };
-
-  const alignedEnd = Math.floor(endTime / stepMs) * stepMs;
-  const volScale = interval === '1m' ? 0.0025 : interval === '5m' ? 0.0045 : interval === '15m' ? 0.007 : interval === '1h' ? 0.012 : 0.02;
-  const rawSteps: number[] = [];
-  let drift = 0;
-  for (let i = 0; i < limit; i++) {
-    const wave = Math.sin(i * 0.14) * volScale * 0.45;
-    const noise = (nextRand() - 0.495) * volScale;
-    drift += wave + noise;
-    rawSteps.push(drift);
-  }
-  const lastDrift = rawSteps[rawSteps.length - 1] || 0;
-  const candles = [];
-  let prevClose = basePrice * Math.exp(rawSteps[0] - lastDrift);
-
-  for (let i = 0; i < limit; i++) {
-    const time = alignedEnd - (limit - 1 - i) * stepMs;
-    const close = i === limit - 1 ? basePrice : basePrice * Math.exp(rawSteps[i] - lastDrift);
-    const open = i === 0 ? close * (1 + (nextRand() - 0.5) * volScale * 0.4) : prevClose;
-    const wickUp = Math.abs(nextRand()) * volScale * 0.65;
-    const wickDn = Math.abs(nextRand()) * volScale * 0.65;
-    const high = Math.max(open, close) * (1 + wickUp);
-    const low = Math.min(open, close) * (1 - wickDn);
-    const volume = Math.round((pInfo?.volume24h ? pInfo.volume24h / 288 : 500000) * (0.4 + nextRand() * 1.4));
-    candles.push({
-      time,
-      open: Number(open.toPrecision(6)),
-      high: Number(high.toPrecision(6)),
-      low: Number(low.toPrecision(6)),
-      close: Number(close.toPrecision(6)),
-      volume,
-    });
-    prevClose = close;
-  }
-
-  return { source: 'cache', candles };
+  return buildServerKlinesHelper(prices, rawSym, interval, limit, endTime, anchorPriceRaw);
 }
 
 app.get('/session/klines', (req, res) => {
@@ -4545,7 +2606,7 @@ app.get('/session/macd-ranks', (req, res) => {
     scannedCount++;
     const closedSlice = candles.slice(0, candles.length - 1);
     const macdData = computeMACD(closedSlice.map((c: any) => Number(c.close)), 12, 26, 9);
-    const pattern = detectMacdDivConvPattern(closedSlice, macdData, {
+    const pattern = detectMacdDivConvPattern(closedSlice, macdData as any, {
       mode,
       pivotWindow,
       preferredSide,
@@ -4615,727 +2676,11 @@ app.get('/session/mtf-correlation', (req, res) => {
   return res.json(payload);
 });
 
-function parseIntervalMs(interval: string): number {
-  const m = /^(\d+)([mhdwM])$/.exec(String(interval || '5m'));
-  if (!m) return 5 * 60_000;
-  const n = Number(m[1]) || 1;
-  switch (m[2]) {
-    case 'm': return n * 60_000;
-    case 'h': return n * 3600_000;
-    case 'd': return n * 86_400_000;
-    case 'w': return n * 7 * 86_400_000;
-    case 'M': return n * 30 * 86_400_000;
-    default: return 5 * 60_000;
-  }
-}
-
-function sampleTradeCandles(candles: any[], start: number, end: number, maxBars = 60) {
-  const s = Math.max(0, start);
-  const e = Math.min(candles.length, end);
-  const len = e - s;
-  if (len <= maxBars) return candles.slice(s, e);
-  const step = (len - 1) / (maxBars - 1);
-  const out = new Array(maxBars);
-  for (let idx = 0; idx < maxBars; idx++) {
-    out[idx] = candles[s + Math.round(idx * step)];
-  }
-  return out;
-}
-
 async function executeLightweightBacktest(
   body: any,
   options?: { onProgress?: (ev: any) => void; signal?: AbortSignal }
 ) {
-  const startMs = Date.now();
-  const onProgress = options?.onProgress;
-  const signal = options?.signal;
-  let lastEmitMs = 0;
-
-  const checkAborted = () => {
-    if (signal?.aborted) {
-      const err = new Error('Backtest cancelled');
-      err.name = 'AbortError';
-      throw err;
-    }
-  };
-
-  const emitProgress = (ev: any, force = false) => {
-    if (!onProgress) return;
-    const now = Date.now();
-    if (!force && now - lastEmitMs < 150) return;
-    lastEmitMs = now;
-    try {
-      onProgress(ev);
-    } catch {
-      // Ignore stream listener errors
-    }
-  };
-
-  const cfg = { ...(state.config || {}), ...(body?.config || {}) };
-  const scanInterval = String(body?.scanInterval || cfg.scan_interval || '5m');
-  const intervalMs = parseIntervalMs(scanInterval);
-  const days = Math.min(Math.max(Number(body?.days) || 14, 1), 730);
-  const startingBalance = Math.max(Number(body?.startingBalance) || 10000, 10);
-  const rawSymbols = Array.isArray(body?.symbols) && body.symbols.length > 0
-    ? body.symbols
-    : (Array.isArray(cfg.symbols) && cfg.symbols.length > 0 ? cfg.symbols : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT']);
-  const symbols: string[] = Array.from(
-    new Set(
-      rawSymbols
-        .map((s: any) => String(s || '').trim().toUpperCase())
-        .filter((s: string) => s.endsWith('USDT'))
-    )
-  ).slice(0, 50);
-  if (symbols.length === 0) symbols.push('BTCUSDT', 'ETHUSDT', 'SOLUSDT');
-
-  const barsTarget = Math.min(2400, Math.max(80, Math.round((days * 86_400_000) / intervalMs)));
-  const nowTs = Date.now();
-  const startTs = nowTs - barsTarget * intervalMs;
-
-  emitProgress({
-    phase: 'fetching',
-    pct: 2,
-    symbol: symbols[0],
-    symbolsDone: 0,
-    symbolsTotal: symbols.length,
-    barsProcessed: 0,
-    barsTotal: barsTarget,
-    tradesClosed: 0,
-    openPositions: 0,
-    runningPnl: 0,
-    elapsedMs: Date.now() - startMs,
-    etaMs: null,
-  }, true);
-
-  // Phase 1: Build/fetch per-symbol historical OHLC series (cooperative async chunks)
-  const symbolCandles = new Map<string, Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>>();
-  for (let sIdx = 0; sIdx < symbols.length; sIdx++) {
-    checkAborted();
-    const sym = symbols[sIdx];
-    const pInfo = prices.get(sym);
-    const seedPrice = pInfo?.price || (sym.includes('BTC') ? 68000 : sym.includes('ETH') ? 3400 : sym.includes('SOL') ? 165 : sym.includes('BNB') ? 590 : 1.25);
-    // Deterministic seeded PRNG per symbol+interval so reruns are consistent & fast
-    let seed = 2166136261;
-    const keyStr = `${sym}:${scanInterval}:${days}`;
-    for (let k = 0; k < keyStr.length; k++) {
-      seed ^= keyStr.charCodeAt(k);
-      seed = Math.imul(seed, 16777619);
-    }
-    const rand = () => {
-      seed = (seed + 0x6D2B79F5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-
-    const volScale = Math.min(0.025, Math.max(0.0025, Math.sqrt(intervalMs / 300_000) * 0.0045));
-    const candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> = new Array(barsTarget);
-    let price = seedPrice * (0.94 + rand() * 0.12);
-    let drift = 0;
-    const dec = price >= 100 ? 2 : price >= 1 ? 3 : 5;
-    for (let i = 0; i < barsTarget; i++) {
-      if (i % 18 === 0) drift = (rand() - 0.49) * volScale * 0.6;
-      const open = price;
-      const move = drift + (rand() - 0.5) * volScale * 2;
-      const close = Math.max(1e-6, Number((open * (1 + move)).toFixed(dec)));
-      const wickUp = Math.abs((rand() * volScale) * 0.8);
-      const wickDn = Math.abs((rand() * volScale) * 0.8);
-      const high = Number((Math.max(open, close) * (1 + wickUp)).toFixed(dec));
-      const low = Math.max(1e-6, Number((Math.min(open, close) * (1 - wickDn)).toFixed(dec)));
-      candles[i] = {
-        time: startTs + i * intervalMs,
-        open,
-        high,
-        low,
-        close,
-        volume: Math.round(500 + rand() * 8000),
-      };
-      price = close;
-    }
-    symbolCandles.set(sym, candles);
-
-    const fetchPct = Math.max(4, Math.min(35, Math.round(((sIdx + 1) / symbols.length) * 35)));
-    emitProgress({
-      phase: 'fetching',
-      pct: fetchPct,
-      symbol: sym,
-      symbolsDone: sIdx + 1,
-      symbolsTotal: symbols.length,
-      barsProcessed: 0,
-      barsTotal: barsTarget,
-      tradesClosed: 0,
-      openPositions: 0,
-      runningPnl: 0,
-      elapsedMs: Date.now() - startMs,
-      etaMs: null,
-    }, sIdx === symbols.length - 1);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-
-  // Phase 2: Event-driven candle replay simulation
-  const warmup = Math.min(20, Math.floor(barsTarget / 4));
-  const simBars = Math.max(1, barsTarget - warmup);
-  const simStartMs = Date.now();
-  let lastYieldMs = simStartMs;
-
-  let balance = startingBalance;
-  let peakBalance = startingBalance;
-  let maxDrawdown = 0;
-  let maxDrawdownPct = 0;
-  let totalFees = 0;
-
-  const baseRiskPct = Math.min(10, Math.max(0.1, Number(cfg.risk_pct_per_trade) || 1.0));
-  const slPct = Math.min(8, Math.max(0.2, Number(cfg.sl_distance_pct) || 0.8)) / 100;
-  const tpRatio = Math.min(10, Math.max(0.5, Number(cfg.tp_ratio) || 2.0));
-  const maxOpen = Math.min(10, Math.max(1, Number(cfg.max_open_trades) || 3));
-  const entrySide = String(cfg.entry_side || 'both').toLowerCase();
-  const useGlobalScanner = body?.useGlobalScanner !== undefined ? Boolean(body.useGlobalScanner) : (cfg.global_scanner_enabled !== false);
-  const feeRate = 0.0004;
-  const adaptiveTracker = new AdaptiveRiskTracker({ ...cfg, risk_pct_per_trade: baseRiskPct });
-
-  const btEnabledSignals: string[] = Array.isArray(cfg.enabled_signals) ? cfg.enabled_signals : [];
-  const btExitSignals: string[] = Array.isArray(cfg.exit_signals) ? cfg.exit_signals : [];
-  const btSigParams: Record<string, any> = (cfg.signal_params && typeof cfg.signal_params === 'object') ? cfg.signal_params : {};
-  const btNoiseBandKey = btEnabledSignals.find((s) => s === 'noise_band' || s.startsWith('noise_band_'));
-  const btNoiseBandExitKey = btExitSignals.find((s) => s === 'noise_band' || s.startsWith('noise_band_'));
-  const btErSigKey = btEnabledSignals.find((s) => s === 'efficiency_ratio' || s.startsWith('efficiency_ratio_'));
-  const btMpKey = btEnabledSignals.find((s) => s === 'momentum_pullback' || s.startsWith('momentum_pullback_'));
-  const btAdxKey = btEnabledSignals.find((s) => s === 'adx' || s.startsWith('adx_'));
-  const btChopKey = btEnabledSignals.find((s) => s === 'choppiness' || s.startsWith('choppiness_'));
-  const btSlopeKey = btEnabledSignals.find((s) => s === 'ema_slope' || s.startsWith('ema_slope_'));
-  const btAtrPctKey = btEnabledSignals.find((s) => s === 'atr_percentile' || s.startsWith('atr_percentile_'));
-  const btRvolKey = btEnabledSignals.find((s) => s === 'relative_volume' || s.startsWith('relative_volume_'));
-  const btVwapKey = btEnabledSignals.find((s) => s === 'vwap_filter' || s.startsWith('vwap_filter_'));
-
-  const btErFilterEnabled = Boolean(cfg.er_filter_enabled);
-  const btErHystEnabled = Boolean(cfg.er_hysteresis_enabled);
-  const btErHystDisable = Number(cfg.er_hysteresis_disable_threshold ?? 0.25);
-  const btErHystMap = new Map<string, boolean>();
-  const btErPeriod = Math.max(2, parseInt(String(
-    btErSigKey
-      ? (btSigParams[`${btErSigKey}_er_period`] ?? btSigParams.er_period ?? 10)
-      : (cfg.er_filter_period ?? 10)
-  ), 10) || 10);
-  const btErThreshold = Number(
-    btErSigKey
-      ? (btSigParams[`${btErSigKey}_er_min_threshold`] ?? btSigParams.er_min_threshold ?? 0.35)
-      : (cfg.er_filter_min_threshold ?? 0.30)
-  );
-  const btErDirectional = btErSigKey
-    ? (btSigParams[`${btErSigKey}_er_directional`] ?? btSigParams.er_directional ?? true) !== false
-    : Boolean(cfg.er_filter_directional ?? false);
-  const btNbAnchor = (btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_anchor`] ?? btSigParams.noise_band_anchor ?? 'day_open') as any;
-  const btNbLookback = Math.max(3, parseInt(String(btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_lookback`] ?? btSigParams.noise_band_lookback ?? 14), 10) || 14);
-  const btNbMult = Number(btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_multiplier`] ?? btSigParams.noise_band_multiplier ?? 1.0);
-  const btNbVolMethod = (btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_vol_method`] ?? btSigParams.noise_band_vol_method ?? 'avg_abs_move') as any;
-  const btNbMode = (btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_mode`] ?? btSigParams.noise_band_mode ?? 'close_break') as any;
-  const btNbMaxExp = Number(btSigParams[`${btNoiseBandKey || 'noise_band'}_noise_band_max_expansion_pct`] ?? btSigParams.noise_band_max_expansion_pct ?? 0);
-
-  const btTimeStopEnabled = Boolean(cfg.time_stop_enabled);
-  const btTimeStopCandles = Math.max(1, Number(cfg.time_stop_candles ?? 12));
-  const btTimeStopMinMfeR = Math.max(0, Number(cfg.time_stop_min_mfe_r ?? 0.5));
-  const btUseAtrSwingSl = String(cfg.sl_type || 'pct') === 'atr_swing';
-
-  const activePositions = new Map<string, any>();
-  const closedTrades: any[] = [];
-  const equityCurve: Array<{ timestamp: number; balance: number; equity: number; drawdown: number; drawdownPct: number }> = [];
-  const eqStep = Math.max(1, Math.floor(simBars / 100));
-
-  emitProgress({
-    phase: 'simulating',
-    pct: 36,
-    symbolsDone: symbols.length,
-    symbolsTotal: symbols.length,
-    barsProcessed: 0,
-    barsTotal: simBars,
-    tradesClosed: 0,
-    openPositions: 0,
-    runningPnl: 0,
-    elapsedMs: simStartMs - startMs,
-    etaMs: null,
-  }, true);
-
-  for (let i = warmup; i < barsTarget; i++) {
-    let unrealized = 0;
-    const barTs = startTs + i * intervalMs;
-
-    for (const sym of symbols) {
-      const candles = symbolCandles.get(sym)!;
-      const c = candles[i];
-      const pos = activePositions.get(sym);
-
-      if (pos) {
-        // Track peak favorable excursion (MFE in R) for MFE Time Stop
-        const riskDist = Math.max(1e-8, Math.abs(pos.entryPrice - pos.sl));
-        const barFavDist = pos.direction === 'LONG' ? (c.high - pos.entryPrice) : (pos.entryPrice - c.low);
-        const barMfeR = barFavDist / riskDist;
-        if (barMfeR > (pos.maxMfeR ?? 0)) pos.maxMfeR = barMfeR;
-
-        let closed = false;
-        let exitPrice = c.close;
-        let exitReason = '';
-        if (pos.direction === 'LONG') {
-          if (c.low <= pos.sl) {
-            closed = true;
-            exitPrice = pos.sl;
-            exitReason = 'SL_HIT';
-          } else if (c.high >= pos.tp) {
-            closed = true;
-            exitPrice = pos.tp;
-            exitReason = 'TP_HIT';
-          }
-        } else {
-          if (c.high >= pos.sl) {
-            closed = true;
-            exitPrice = pos.sl;
-            exitReason = 'SL_HIT';
-          } else if (c.low <= pos.tp) {
-            closed = true;
-            exitPrice = pos.tp;
-            exitReason = 'TP_HIT';
-          }
-        }
-        if (!closed && btTimeStopEnabled && (i - pos.entryIndex) >= btTimeStopCandles && (pos.maxMfeR ?? 0) < btTimeStopMinMfeR) {
-          closed = true;
-          exitPrice = c.close;
-          exitReason = 'TIME_STOP_MFE';
-        }
-        if (!closed && btNoiseBandExitKey && i >= btNbLookback + 2) {
-          const nbExit = computeNoiseBand(candles.slice(Math.max(0, i - Math.max(btNbLookback + 8, 60)), i + 1), {
-            anchor: btNbAnchor,
-            lookback: btNbLookback,
-            multiplier: btNbMult,
-            volMethod: btNbVolMethod,
-            mode: btNbMode,
-            purpose: 'exit',
-            positionSide: pos.direction,
-          });
-          if (nbExit.fired) {
-            closed = true;
-            exitPrice = c.close;
-            exitReason = 'NOISE_BAND_EXIT';
-          }
-        }
-
-        if (closed) {
-          const gross = pos.direction === 'LONG' ? (exitPrice - pos.entryPrice) * pos.qty : (pos.entryPrice - exitPrice) * pos.qty;
-          const fee = (pos.entryPrice * pos.qty + exitPrice * pos.qty) * feeRate;
-          totalFees += fee;
-          const netPnl = gross - fee;
-          balance += netPnl;
-          const notional = Math.max(1e-6, pos.entryPrice * pos.qty);
-          const pnlPct = (netPnl / notional) * 100;
-          const rr = pos.riskUsdt > 0 ? netPnl / pos.riskUsdt : 0;
-          const sliceStart = Math.max(0, pos.entryIndex - 8);
-          const sliceEnd = Math.min(candles.length, i + 4);
-
-          closedTrades.push({
-            id: pos.id,
-            symbol: sym,
-            strategy_label: cfg.strategy_label || 'Momentum Strategy',
-            direction: pos.direction,
-            entry_price: pos.entryPrice,
-            exit_price: exitPrice,
-            initial_sl: pos.sl,
-            tp_price: pos.tp,
-            entry_ts: pos.entryTs,
-            exit_ts: c.time,
-            holding_duration_ms: Math.max(intervalMs, c.time - pos.entryTs),
-            qty: Number(pos.qty.toFixed(4)),
-            pnl: Number(netPnl.toFixed(2)),
-            pnl_pct: Number(pnlPct.toFixed(2)),
-            realized_fee: Number(fee.toFixed(4)),
-            rr: Number(rr.toFixed(2)),
-            max_rr: Number((pos.maxMfeR ?? 0).toFixed(2)),
-            exit_reason: exitReason,
-            risk_scaling_mode: pos.riskScalingMode,
-            risk_multiplier: pos.riskMultiplier,
-            risk_step: pos.riskStep,
-            regime_state: pos.regimeState,
-            martingale_multiplier: pos.riskMultiplier && pos.riskMultiplier !== 1 ? pos.riskMultiplier : undefined,
-            martingale_step: pos.riskStep || undefined,
-            martingale_threshold_reset: pos.martingaleThresholdReset || undefined,
-            candles: sampleTradeCandles(candles, sliceStart, sliceEnd, 60),
-          });
-          adaptiveTracker.recordClosedTrade(netPnl, rr, pos.martingaleThresholdReset);
-          activePositions.delete(sym);
-        } else {
-          unrealized += pos.direction === 'LONG' ? (c.close - pos.entryPrice) * pos.qty : (pos.entryPrice - c.close) * pos.qty;
-        }
-      } else if (activePositions.size < maxOpen && i >= warmup) {
-        let triggerLong = false;
-        let triggerShort = false;
-        let mpPatternLow: number | undefined;
-        let mpPatternHigh: number | undefined;
-
-        if (btMpKey) {
-          const mpRes = computeMomentumPullback(candles, {
-            impulseLookback: Number(btSigParams[`${btMpKey}_mp_impulse_lookback`] ?? btSigParams.mp_impulse_lookback ?? 20),
-            emaPeriod: Number(btSigParams[`${btMpKey}_mp_ema_period`] ?? btSigParams.mp_ema_period ?? 20),
-            pullbackMinBars: Number(btSigParams[`${btMpKey}_mp_pullback_min_bars`] ?? btSigParams.mp_pullback_min_bars ?? 2),
-            pullbackMaxBars: Number(btSigParams[`${btMpKey}_mp_pullback_max_bars`] ?? btSigParams.mp_pullback_max_bars ?? 8),
-            requireVolContraction: (btSigParams[`${btMpKey}_mp_require_vol_contraction`] ?? btSigParams.mp_require_vol_contraction ?? true) !== false,
-            requireTriggerVolExpansion: (btSigParams[`${btMpKey}_mp_require_trigger_vol_expansion`] ?? btSigParams.mp_require_trigger_vol_expansion ?? true) !== false,
-            maxEmaAtrDist: Number(btSigParams[`${btMpKey}_mp_max_ema_atr_dist`] ?? btSigParams.mp_max_ema_atr_dist ?? 2.0),
-            atrPeriod: Number(btSigParams[`${btMpKey}_mp_atr_period`] ?? btSigParams.mp_atr_period ?? 14),
-            endIdx: i,
-          });
-          triggerLong = mpRes.fired && mpRes.side === 'LONG' && (entrySide === 'both' || entrySide === 'long');
-          triggerShort = mpRes.fired && mpRes.side === 'SHORT' && (entrySide === 'both' || entrySide === 'short');
-          mpPatternLow = mpRes.patternLow;
-          mpPatternHigh = mpRes.patternHigh;
-        } else if (btNoiseBandKey && i >= btNbLookback + 2) {
-          const nbWindow = candles.slice(Math.max(0, i - Math.max(btNbLookback + 8, 96)), i + 1);
-          const nbRes = computeNoiseBand(nbWindow, {
-            anchor: btNbAnchor,
-            lookback: btNbLookback,
-            multiplier: btNbMult,
-            volMethod: btNbVolMethod,
-            mode: btNbMode,
-            maxExpansionPct: btNbMaxExp,
-            purpose: 'entry',
-          });
-          triggerLong = nbRes.fired && nbRes.side === 'LONG' && (entrySide === 'both' || entrySide === 'long');
-          triggerShort = nbRes.fired && nbRes.side === 'SHORT' && (entrySide === 'both' || entrySide === 'short');
-        } else {
-          // Fast O(1) momentum + short-vs-long moving average crossover check
-          let fastSum = 0;
-          let slowSum = 0;
-          for (let k = i - 4; k <= i; k++) fastSum += candles[k].close;
-          for (let k = i - 14; k <= i; k++) slowSum += candles[k].close;
-          const fastMa = fastSum / 5;
-          const slowMa = slowSum / 15;
-          const prevFast = (fastSum - c.close + candles[i - 5].close) / 5;
-          const prevSlow = (slowSum - c.close + candles[i - 15].close) / 15;
-          const lookbackMovePct = Math.abs((c.close - candles[i - 3].close) / Math.max(1e-6, candles[i - 3].close)) * 100;
-          const gatePass = !useGlobalScanner || lookbackMovePct >= Math.min(1.5, (Number(cfg.scan_pct_threshold) || 1.2) * 0.35);
-
-          triggerLong = gatePass && prevFast <= prevSlow && fastMa > slowMa && (entrySide === 'both' || entrySide === 'long');
-          triggerShort = gatePass && prevFast >= prevSlow && fastMa < slowMa && (entrySide === 'both' || entrySide === 'short');
-        }
-
-        // Maintain ER hysteresis state on every bar if enabled, and gate triggers in cheap-to-expensive order (zero .slice()!)
-        if ((btErFilterEnabled || btErSigKey) && i >= btErPeriod + 2 && (btErHystEnabled || triggerLong || triggerShort)) {
-          const erRes = computeEfficiencyRatio(candles.slice(Math.max(0, i - btErPeriod - 3), i + 1), {
-            period: btErPeriod,
-            minThreshold: btErThreshold,
-            directional: btErDirectional,
-            mode: 'completed',
-          });
-          let erRegimeOk = erRes.sufficientData && erRes.er >= erRes.threshold;
-          if (btErHystEnabled) {
-            const hyst = evaluateErHysteresis(erRes, btErHystMap.get(sym), {
-              enableThreshold: btErThreshold,
-              disableThreshold: btErHystDisable,
-            });
-            if (erRes.sufficientData) btErHystMap.set(sym, hyst.enabled);
-            erRegimeOk = erRes.sufficientData && hyst.enabled;
-          }
-          if (triggerLong || triggerShort) {
-            const intendedSide = triggerLong ? 'LONG' : 'SHORT';
-            const erOk = erRegimeOk && (!btErDirectional || erRes.direction === intendedSide);
-            if (!erOk) { triggerLong = false; triggerShort = false; }
-          }
-        }
-
-        // Short-circuited zero-slice anti-chop gates (only evaluated when a trigger fired)
-        if ((triggerLong || triggerShort) && btRvolKey) {
-          const rv = computeRelativeVolume(candles, {
-            period: Number(btSigParams[`${btRvolKey}_rvol_period`] ?? btSigParams.rvol_period ?? 20),
-            minMultiplier: Number(btSigParams[`${btRvolKey}_rvol_min_multiplier`] ?? btSigParams.rvol_min_multiplier ?? 1.3),
-            endIdx: i,
-          });
-          if (!rv.sufficientData || !rv.fired) { triggerLong = false; triggerShort = false; }
-        }
-        if ((triggerLong || triggerShort) && btChopKey) {
-          const ch = computeChoppinessIndex(candles, {
-            period: Number(btSigParams[`${btChopKey}_chop_period`] ?? btSigParams.chop_period ?? 14),
-            maxThreshold: Number(btSigParams[`${btChopKey}_chop_max_threshold`] ?? btSigParams.chop_max_threshold ?? 45),
-            endIdx: i,
-          });
-          if (!ch.sufficientData || !ch.fired) { triggerLong = false; triggerShort = false; }
-        }
-        if ((triggerLong || triggerShort) && btSlopeKey) {
-          const slp = computeEmaSlope(candles, {
-            period: Number(btSigParams[`${btSlopeKey}_ema_slope_period`] ?? btSigParams.ema_slope_period ?? 50),
-            lookback: Number(btSigParams[`${btSlopeKey}_ema_slope_lookback`] ?? btSigParams.ema_slope_lookback ?? 3),
-            minSlopePct: Number(btSigParams[`${btSlopeKey}_ema_slope_min_pct`] ?? btSigParams.ema_slope_min_pct ?? 0.05),
-            endIdx: i,
-          });
-          const intendedSide = triggerLong ? 'LONG' : 'SHORT';
-          if (!slp.sufficientData || slp.direction !== intendedSide) { triggerLong = false; triggerShort = false; }
-        }
-        if ((triggerLong || triggerShort) && btAdxKey) {
-          const adx = computeADX(candles, {
-            period: Number(btSigParams[`${btAdxKey}_adx_period`] ?? btSigParams.adx_period ?? 14),
-            minThreshold: Number(btSigParams[`${btAdxKey}_adx_min_threshold`] ?? btSigParams.adx_min_threshold ?? 23),
-            directional: Boolean(btSigParams[`${btAdxKey}_adx_directional`] ?? btSigParams.adx_directional ?? false),
-            endIdx: i,
-          });
-          const intendedSide = triggerLong ? 'LONG' : 'SHORT';
-          if (!adx.sufficientData || !adx.fired || (adx.directional && adx.direction !== intendedSide)) {
-            triggerLong = false; triggerShort = false;
-          }
-        }
-        if ((triggerLong || triggerShort) && btAtrPctKey) {
-          const ap = computeAtrPercentile(candles, {
-            period: Number(btSigParams[`${btAtrPctKey}_atr_pct_period`] ?? btSigParams.atr_pct_period ?? 14),
-            lookback: Number(btSigParams[`${btAtrPctKey}_atr_pct_lookback`] ?? btSigParams.atr_pct_lookback ?? 100),
-            minPct: Number(btSigParams[`${btAtrPctKey}_atr_pct_min`] ?? btSigParams.atr_pct_min ?? 30),
-            maxPct: Number(btSigParams[`${btAtrPctKey}_atr_pct_max`] ?? btSigParams.atr_pct_max ?? 90),
-            endIdx: i,
-          });
-          if (!ap.sufficientData || !ap.inBand) { triggerLong = false; triggerShort = false; }
-        }
-        if ((triggerLong || triggerShort) && btVwapKey) {
-          const vAnchor = String(btSigParams[`${btVwapKey}_vwap_anchor`] ?? btSigParams.vwap_anchor ?? 'utc_day') === 'rolling' ? 'rolling' : 'utc_day';
-          const vRp = Number(btSigParams[`${btVwapKey}_vwap_rolling_period`] ?? btSigParams.vwap_rolling_period ?? 50);
-          const vRawMode = String(btSigParams[`${btVwapKey}_vwap_mode`] ?? btSigParams.vwap_mode ?? 'trend_side');
-          const vMode = vRawMode === 'band_pullback' || vRawMode === 'reclaim' ? vRawMode : 'trend_side';
-          const vMaxDist = Number(btSigParams[`${btVwapKey}_vwap_max_dist_pct`] ?? btSigParams.vwap_max_dist_pct ?? (vMode === 'band_pullback' ? 1.5 : 0));
-          const intendedSide = triggerLong ? 'LONG' : 'SHORT';
-          const vw = computeVwapFilter(candles, intendedSide, {
-            anchor: vAnchor,
-            rollingPeriod: vRp,
-            filterMode: vMode,
-            maxDistPct: vMaxDist,
-            endIdx: i,
-          });
-          if (!vw.sufficientData || !vw.fired) { triggerLong = false; triggerShort = false; }
-        }
-
-        if (triggerLong || triggerShort) {
-          const decision = adaptiveTracker.getNextDecision();
-          const riskUsdt = Math.max(1, balance * (decision.effectiveRiskPct / 100));
-          let openSlRiskUsdt = 0;
-          for (const openPos of activePositions.values()) openSlRiskUsdt += openPos.riskUsdt || 0;
-          const totalRiskPctIfOpened = balance > 0 ? ((openSlRiskUsdt + riskUsdt) / balance) * 100 : 0;
-          if (decision.effectiveMaxTotalRiskPct > 0 && totalRiskPctIfOpened > decision.effectiveMaxTotalRiskPct + 0.0001) {
-            continue;
-          }
-          const direction = triggerLong ? 'LONG' : 'SHORT';
-          const entryPrice = c.close;
-          let slDist = Math.max(1e-6, entryPrice * slPct);
-          let sl = Number((direction === 'LONG' ? entryPrice - slDist : entryPrice + slDist).toFixed(entryPrice >= 100 ? 2 : 4));
-          if (btUseAtrSwingSl) {
-            const atrStop = computeAtrSwingStop(entryPrice, direction, candles, {
-              atrPeriod: Number(cfg.sl_atr_period ?? 14),
-              swingLookback: Number(cfg.sl_lookback_period ?? 8),
-              bufferAtr: Number(cfg.sl_atr_buffer_mult ?? 0.2),
-              minAtr: Number(cfg.sl_min_atr ?? 1.2),
-              maxAtr: Number(cfg.sl_max_atr ?? 2.5),
-              outOfBoundsAction: String(cfg.sl_out_of_bounds_action || 'clamp').toLowerCase() === 'reject' ? 'reject' : 'clamp',
-              patternLow: mpPatternLow,
-              patternHigh: mpPatternHigh,
-              fallbackPct: slPct * 100,
-              endIdx: i,
-            });
-            if (atrStop.rejected) continue;
-            sl = Number(atrStop.slPrice.toFixed(entryPrice >= 100 ? 2 : 4));
-            slDist = Math.max(1e-6, Math.abs(entryPrice - sl));
-          }
-          const tp = Number((direction === 'LONG' ? entryPrice + slDist * tpRatio : entryPrice - slDist * tpRatio).toFixed(entryPrice >= 100 ? 2 : 4));
-          const qty = riskUsdt / slDist;
-          activePositions.set(sym, {
-            id: `bt-${sym}-${i}`,
-            direction,
-            entryPrice,
-            entryTs: c.time,
-            entryIndex: i,
-            sl,
-            tp,
-            qty,
-            riskUsdt,
-            maxMfeR: 0,
-            riskScalingMode: decision.mode !== 'fixed' ? decision.mode : undefined,
-            riskMultiplier: decision.activeMultiplier,
-            riskStep: decision.step,
-            regimeState: decision.regimeState,
-            martingaleThresholdReset: decision.thresholdReset,
-          });
-        }
-      }
-    }
-
-    const eq = balance + unrealized;
-    if (eq > peakBalance) peakBalance = eq;
-    const dd = Math.max(0, peakBalance - eq);
-    const ddPct = peakBalance > 0 ? (dd / peakBalance) * 100 : 0;
-    if (dd > maxDrawdown) maxDrawdown = dd;
-    if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
-
-    if ((i - warmup) % eqStep === 0 || i === barsTarget - 1) {
-      equityCurve.push({
-        timestamp: barTs,
-        balance: Number(balance.toFixed(2)),
-        equity: Number(eq.toFixed(2)),
-        drawdown: Number(dd.toFixed(2)),
-        drawdownPct: Number(ddPct.toFixed(2)),
-      });
-    }
-
-    const barsProcessed = i - warmup + 1;
-    if ((barsProcessed & 31) === 0 || i === barsTarget - 1) {
-      checkAborted();
-      const now = Date.now();
-      if (onProgress && (now - lastEmitMs >= 150 || i === barsTarget - 1)) {
-        const frac = barsProcessed / simBars;
-        const simElapsed = Math.max(1, now - simStartMs);
-        const etaMs = frac > 0.03 && frac < 1 ? Math.round((simElapsed / frac) * (1 - frac)) : null;
-        emitProgress({
-          phase: 'simulating',
-          pct: Math.min(97, 36 + Math.round(frac * 61)),
-          symbolsDone: symbols.length,
-          symbolsTotal: symbols.length,
-          barsProcessed,
-          barsTotal: simBars,
-          tradesClosed: closedTrades.length,
-          openPositions: activePositions.size,
-          runningPnl: Number((eq - startingBalance).toFixed(2)),
-          elapsedMs: now - startMs,
-          etaMs,
-        }, i === barsTarget - 1);
-      }
-      if (now - lastYieldMs >= 20) {
-        lastYieldMs = now;
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        checkAborted();
-      }
-    }
-  }
-
-  // Force-close remaining open positions at end of horizon
-  for (const [sym, pos] of activePositions.entries()) {
-    const candles = symbolCandles.get(sym)!;
-    const last = candles[candles.length - 1];
-    const gross = pos.direction === 'LONG' ? (last.close - pos.entryPrice) * pos.qty : (pos.entryPrice - last.close) * pos.qty;
-    const fee = (pos.entryPrice * pos.qty + last.close * pos.qty) * feeRate;
-    totalFees += fee;
-    const netPnl = gross - fee;
-    balance += netPnl;
-    const notional = Math.max(1e-6, pos.entryPrice * pos.qty);
-    closedTrades.push({
-      id: pos.id,
-      symbol: sym,
-      strategy_label: cfg.strategy_label || 'Momentum Strategy',
-      direction: pos.direction,
-      entry_price: pos.entryPrice,
-      exit_price: last.close,
-      initial_sl: pos.sl,
-      tp_price: pos.tp,
-      entry_ts: pos.entryTs,
-      exit_ts: last.time,
-      holding_duration_ms: Math.max(intervalMs, last.time - pos.entryTs),
-      qty: Number(pos.qty.toFixed(4)),
-      pnl: Number(netPnl.toFixed(2)),
-      pnl_pct: Number(((netPnl / notional) * 100).toFixed(2)),
-      realized_fee: Number(fee.toFixed(4)),
-      rr: Number((pos.riskUsdt > 0 ? netPnl / pos.riskUsdt : 0).toFixed(2)),
-      exit_reason: 'BACKTEST_END_FORCE_CLOSE',
-      candles: sampleTradeCandles(candles, Math.max(0, pos.entryIndex - 8), candles.length, 60),
-    });
-  }
-
-  emitProgress({
-    phase: 'finalizing',
-    pct: 99,
-    symbolsDone: symbols.length,
-    symbolsTotal: symbols.length,
-    barsProcessed: simBars,
-    barsTotal: simBars,
-    tradesClosed: closedTrades.length,
-    openPositions: 0,
-    runningPnl: Number((balance - startingBalance).toFixed(2)),
-    elapsedMs: Date.now() - startMs,
-    etaMs: 0,
-  }, true);
-
-  let wins = 0;
-  let losses = 0;
-  let grossWins = 0;
-  let grossLosses = 0;
-  let sumRet = 0;
-  const bySymbol = new Map<string, { totalTrades: number; wins: number; losses: number; totalPnl: number; grossWins: number; grossLosses: number }>();
-  for (const sym of symbols) {
-    bySymbol.set(sym, { totalTrades: 0, wins: 0, losses: 0, totalPnl: 0, grossWins: 0, grossLosses: 0 });
-  }
-  for (const t of closedTrades) {
-    const s = bySymbol.get(t.symbol) || { totalTrades: 0, wins: 0, losses: 0, totalPnl: 0, grossWins: 0, grossLosses: 0 };
-    s.totalTrades++;
-    s.totalPnl += t.pnl;
-    sumRet += t.pnl_pct;
-    if (t.pnl > 0) {
-      wins++;
-      grossWins += t.pnl;
-      s.wins++;
-      s.grossWins += t.pnl;
-    } else {
-      losses++;
-      grossLosses += Math.abs(t.pnl);
-      s.losses++;
-      s.grossLosses += Math.abs(t.pnl);
-    }
-    bySymbol.set(t.symbol, s);
-  }
-
-  const totalTrades = closedTrades.length;
-  const winRate = totalTrades > 0 ? Number(((wins / totalTrades) * 100).toFixed(2)) : 0;
-  const totalPnl = Number((balance - startingBalance).toFixed(2));
-  const pnlPct = Number(((totalPnl / startingBalance) * 100).toFixed(2));
-  const profitFactor = grossLosses > 0 ? Number((grossWins / grossLosses).toFixed(2)) : grossWins > 0 ? 99.99 : 0;
-  const avgWin = wins > 0 ? Number((grossWins / wins).toFixed(2)) : 0;
-  const avgLoss = losses > 0 ? Number((grossLosses / losses).toFixed(2)) : 0;
-  const avgTradePnl = totalTrades > 0 ? Number((totalPnl / totalTrades).toFixed(2)) : 0;
-  const expectancy = Number((((wins / (totalTrades || 1)) * avgWin) - ((losses / (totalTrades || 1)) * avgLoss)).toFixed(2));
-
-  let sharpeRatio = 0;
-  if (totalTrades > 1) {
-    const mean = sumRet / totalTrades;
-    let varSum = 0;
-    for (const t of closedTrades) varSum += (t.pnl_pct - mean) ** 2;
-    const sd = Math.sqrt(varSum / totalTrades);
-    if (sd > 0) sharpeRatio = Number(((mean / sd) * Math.sqrt(Math.min(252, totalTrades))).toFixed(2));
-  }
-
-  const symbolPerformance = Array.from(bySymbol.entries()).map(([symbol, s]) => {
-    const pf = s.grossLosses > 0 ? Number((s.grossWins / s.grossLosses).toFixed(2)) : s.grossWins > 0 ? 99.99 : 0;
-    const wr = s.totalTrades > 0 ? Number(((s.wins / s.totalTrades) * 100).toFixed(2)) : 0;
-    return {
-      symbol,
-      totalTrades: s.totalTrades,
-      wins: s.wins,
-      losses: s.losses,
-      winRate: wr,
-      totalPnl: Number(s.totalPnl.toFixed(2)),
-      profitFactor: pf,
-      isRecommended: s.totalTrades >= 2 && s.totalPnl > 0 && pf >= 1.15,
-    };
-  }).sort((a, b) => b.totalPnl - a.totalPnl);
-
-  return {
-    totalTrades,
-    wins,
-    losses,
-    winRate,
-    totalPnl,
-    pnlPct,
-    profitFactor,
-    maxDrawdown: Number(maxDrawdown.toFixed(2)),
-    maxDrawdownPct: Number(maxDrawdownPct.toFixed(2)),
-    sharpeRatio,
-    expectancy,
-    avgTradePnl,
-    avgWin,
-    avgLoss,
-    startingBalance,
-    endingBalance: Number(balance.toFixed(2)),
-    totalFees: Number(totalFees.toFixed(2)),
-    executionTimeMs: Date.now() - startMs,
-    config: cfg,
-    equityCurve,
-    symbolPerformance,
-    trades: closedTrades.reverse(),
-  };
+  return executeLightweightBacktestHelper(body, { stateConfig: state.config, prices }, options);
 }
 
 app.post('/session/backtest', async (req, res) => {

@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const readSrc = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf-8');
+const readSrc = (rel) => readFileOrModuleTree(path.join(__dirname, '..', rel));
 
 test('HistoryView SessionGroup & Main Filter Toolbar use mobile-first grids and touch targets', () => {
   const src = readSrc('views/HistoryView.jsx');

@@ -81,7 +81,6 @@ export class TradeEntity {
   @Column('decimal', { precision: 20, scale: 8, nullable: true })
   initial_risk_usdt: number | null;
 
-  @Index()
   @Column()
   status: 'OPEN' | 'CLOSED' | 'CLOSED_SL' | 'CLOSED_TP' | 'CLOSED_SIGNAL' | 'CLOSED_ORPHANED' | 'ENTRY_FAILED';
 
@@ -188,7 +187,6 @@ export class TradeEntity {
   @UpdateDateColumn()
   updated_at: Date;
 
-  @Index()
   @Column({ type: 'varchar', nullable: true })
   sessionId: string | null;
 

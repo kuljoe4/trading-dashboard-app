@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sanitizeSessionConfig, sessionConfigAllowedKeys } from '../api/client.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,7 +14,7 @@ const signalCardsPath = path.resolve(__dirname, '../components/config/SignalCard
 const dashboardViewPath = path.resolve(__dirname, '../views/DashboardView.jsx');
 const clientPath = path.resolve(__dirname, '../api/client.js');
 
-const configModalSource = fs.readFileSync(configModalPath, 'utf8');
+const configModalSource = readFileOrModuleTree(configModalPath);
 const signalCardsSource = fs.readFileSync(signalCardsPath, 'utf8');
 const dashboardViewSource = fs.readFileSync(dashboardViewPath, 'utf8');
 const clientSource = fs.readFileSync(clientPath, 'utf8');
@@ -180,7 +181,7 @@ test('ActiveSummaryPanel, right-end More tab dropdown, section-level error indic
   const activeSummaryPath = path.resolve(__dirname, '../components/config/ActiveSummaryPanel.jsx');
   const historyViewPath = path.resolve(__dirname, '../views/HistoryView.jsx');
   const activeSummarySource = fs.readFileSync(activeSummaryPath, 'utf8');
-  const historyViewSource = fs.readFileSync(historyViewPath, 'utf8');
+  const historyViewSource = readFileOrModuleTree(historyViewPath);
 
   // 1. Primary tabs + overflow tabs in right-end Radix DropdownMenu after presets
   assert.match(configModalSource, /const primaryTabs = useMemo\(\(\) => \[[\s\S]*?id:\s*'summary'[\s\S]*?id:\s*'presets'/);

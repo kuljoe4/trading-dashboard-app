@@ -327,6 +327,21 @@ html[data-low-glare="true"] .animate-pulse {
     animation: skeleton-shimmer 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
     pointer-events: none;
   }
+  /* GPU-composited toast auto-dismiss progress bar */
+  @keyframes toast-progress-drain {
+    from {
+      transform: scaleX(1);
+    }
+    to {
+      transform: scaleX(0);
+    }
+  }
+  .toast-progress-drain {
+    animation-name: toast-progress-drain;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+    will-change: transform;
+  }
   html[data-low-glare="true"] .skeleton-shimmer::after,
   html[data-low-glare="true"] .animate-focus-sweep {
     animation: none !important;

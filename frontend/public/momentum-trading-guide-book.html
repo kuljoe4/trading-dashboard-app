@@ -242,6 +242,7 @@
 <li><a href="#review-analysis"><span class="toc-num">04</span><span>Tutorial: Review Analysis &amp; Optional Multi-R Verdicts</span></a></li>
 <li><a href="#safety"><span class="toc-num">05</span><span>Risk Controls, Anti-Whipsaw &amp; Exchange Safety</span></a></li>
 <li><a href="#troubleshooting"><span class="toc-num">06</span><span>Troubleshooting &amp; Status Reference</span></a></li>
+<li><a href="#what-if"><span class="toc-num">07</span><span>What-If Timelines &amp; Candlestick Diff Replay</span></a></li>
       </ul>
     </nav>
 
@@ -384,6 +385,33 @@
           
           
           <div class="table-wrap"><table><thead><tr><th>Status / Label</th><th>Exact Meaning</th><th>What To Do</th></tr></thead><tbody><tr><td>OVER CAP</td><td>Engulfing or HTF Breakout expansion exceeded max_expansion_pct.</td><td>Intended protection against chasing. Raise max_expansion_pct only if backtests show extended breakouts still work.</td></tr><tr><td>WAIT CLOSE</td><td>Live candle satisfies EMA Close or Supertrend, but closed candle has not confirmed yet.</td><td>Wait for the candle countdown timer to finish; prevents intra-bar wick fakeouts.</td></tr><tr><td>ALREADY CROSSED / STALE</td><td>Crossover signal occurred earlier; current bar is not a fresh cross.</td><td>Wait for the next fresh crossover event or switch Supertrend to Trend mode if you want continuation entries.</td></tr><tr><td>WARMING</td><td>Insufficient klines loaded for lookback SL or EMA period (e.g., 0/28 candles).</td><td>Wait for sequential kline warmup to complete (jittered to protect exchange IP weight).</td></tr><tr><td>SL CHECK BLOCKED</td><td>Calculated structural SL distance is below sl_min_pct or above sl_max_pct.</td><td>Normal risk filter. Adjust sl_max_pct or sl_out_of_bounds_action if too restrictive.</td></tr><tr><td>CLOSE BLOCKED / ILLIQUID</td><td>5 automated close attempts failed (e.g., PERCENT_PRICE / thin book).</td><td>Inspect position immediately on exchange and close manually or via limit order; protective SL remains armed.</td></tr><tr><td>API 418 / 429 ALERT</td><td>Exchange IP rate-limit warning or temporary ban detected.</td><td>Pause restarts, keep Eco Mode enabled, and let the cooldown timer expire automatically.</td></tr></tbody></table></div>
+          
+        </div>
+    </article>
+<article id="what-if" class="chapter">
+      <div class="chapter-kicker">Chapter 07</div>
+      <h2>What-If Timelines &amp; Candlestick Diff Replay</h2>
+      <p class="chapter-summary">How to branch equity curves from custom points (including drawdown peaks), test alternate entry signals via Market Replay, compare pinned timelines, and inspect entry/exit candlestick diffs.</p>
+      <div class="section">
+          <h3>7.1 Choosing Filter Replay vs. Market Replay</h3>
+          <p>Open the What-If simulator from the Strategy Performance Overlay chart toolbar. Two complementary modes keep simulations both instant and accurate:</p>
+          
+          <div class="table-wrap"><table><thead><tr><th>Mode</th><th>Speed &amp; Scope</th><th>Best Used For</th></tr></thead><tbody><tr><td>Filter Replay</td><td>Instant (0ms, client-side over closed trades)</td><td>Testing stricter Logic (ALL/ANY), Side (Long/Short), Required/Excluded observed signals, Cap Respected, Min Score, TP Cap, SL Floor, Breakeven Ratchet, or Risk Scaling.</td></tr><tr><td>Market Replay</td><td>Streaming candle replay scoped from Branch Point to End</td><td>Adding brand-new entry signals (such as EMA Dual, EMA Dual Cross, or Supertrend), switching timeframes, or changing SL % / TP R:R across top traded pairs.</td></tr></tbody></table></div>
+          
+        </div>
+<div class="section">
+          <h3>7.2 Branching from a Custom Point &amp; Pinning Alternate Timelines</h3>
+          <p>Instead of re-running an entire strategy history, you can branch directly from the moment performance started slipping. All trades before the branch point remain locked to your Actual baseline while post-branch trades diverge cleanly on the same Y-axis.</p>
+          <ol class="steps"><li>Click What-If on the Strategy Performance Overlay chart to open the simulator drawer.</li><li>In the Branch Point bar, click an auto-detected preset (Drawdown Start, Drawdown Bottom, or Loss Streak Start) or click Pick on Chart and tap any point directly on the equity curve.</li><li>Configure rules in Filter Replay or switch to Market Replay to add/remove entry signals (for example, toggling EMA Dual and selecting Logic ALL or ANY) and click Run Market Replay.</li><li>Click Pin Timeline (up to 3 pinned timelines) to keep multiple counterfactual curves on the chart with side-by-side PnL, Delta, Win Rate, Avg R, and Max Drawdown metrics.</li><li>Click Stage Draft whenever a scenario beats baseline to carry the validated rule changes into Strategy Config.</li></ol>
+          
+          
+        </div>
+<div class="section">
+          <h3>7.3 Inspecting Symbols &amp; Entry/Exit Candlestick Diffs</h3>
+          <p>Click any timeline row in the Alternate Timelines table to focus it, then switch to the Symbols tab to see which pairs gained or lost the most under that scenario. Clicking a symbol jumps straight into the filtered Timeline tab.</p>
+<p>Click Candles on any trade diff row (or the Candles button in the chart readout strip) to open the lazy-loaded Candlestick Diff Viewer: solid markers show Actual execution while dashed violet levels, diamond markers, and crossed skip rings show the What-If alternate entry, exit, or avoided trade.</p>
+          
+          
           
         </div>
     </article>

@@ -116,7 +116,10 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
     pointerId: null,
   });
   const pinchStateRef = useRef({
-    active: false,
+    mode: 'idle',
+    startX: 0,
+    startY: 0,
+    holdTimer: 0,
     startDist: 0,
     startWindow: [0, 1],
     anchorFrac: 0.5,
@@ -318,7 +321,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
 
   const isZoomed = viewWindow[1] - viewWindow[0] < 0.995;
 
-  // Non-passive wheel listener for smooth cursor-anchored zoom & horizontal trackpad pan
+  // Non-passive wheel listener: zoom strictly via Ctrl/Meta/Shift+Wheel (never accidental plain wheel zoom); horizontal trackpad pans when zoomed
   useEffect(() => {
     const el = chartBoxRef.current;
     if (!el) return undefined;
@@ -342,8 +345,8 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
         return;
       }
 
-      // Vertical wheel zooms smoothly when fullscreen, ctrl/pinch wheel, or already zoomed
-      if (isFullscreen || e.ctrlKey || e.metaKey || span < 0.999) {
+      // Vertical wheel zooms only with explicit pinch/modifier (ctrl/meta/shift)
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
         e.preventDefault();
         const zoomFactor = Math.exp(Math.max(-180, Math.min(180, e.deltaY)) * 0.0022);
         const anchor = Math.max(0, Math.min(1, relX));
@@ -353,7 +356,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
 
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [series, padding.left, plotW, isFullscreen, scheduleWindowUpdate, handleZoomByFactor]);
+  }, [series, padding.left, plotW, scheduleWindowUpdate, handleZoomByFactor]);
 
   const geometry = useMemo(() => {
     if (!series || series.buckets.length === 0) return null;
@@ -602,10 +605,10 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
     [geometry, padding.left, plotW]
   );
 
-  // Pointer drag-pan when zoomed (desktop mouse)
+  // Pointer drag-pan when zoomed (desktop mouse; click without >4px drag snaps crosshair)
   const handleCanvasPointerDown = useCallback(
     (e) => {
-      if (e.pointerType === 'touch') return; // Handled by dedicated multi-touch pinch/pan
+      if (e.pointerType === 'touch') return; // Handled by native non-passive touch listeners
       if (!isZoomed || e.button !== 0) return;
       panStateRef.current = {
         active: true,
@@ -614,7 +617,6 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
         startWindow: [...viewWindowRef.current],
         pointerId: e.pointerId,
       };
-      setIsPanning(true);
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch (_) {}
@@ -627,7 +629,11 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
       if (e.pointerType === 'touch') return;
       if (panStateRef.current.active) {
         const dx = e.clientX - panStateRef.current.startX;
-        if (Math.abs(dx) > 3) panStateRef.current.moved = true;
+        if (!panStateRef.current.moved && Math.abs(dx) <= 4) return;
+        if (!panStateRef.current.moved) {
+          panStateRef.current.moved = true;
+          setIsPanning(true);
+        }
         const [s0, e0] = panStateRef.current.startWindow;
         const span = e0 - s0;
         const deltaFrac = -(dx / Math.max(100, plotW)) * span;
@@ -639,92 +645,191 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
     [plotW, scheduleWindowUpdate, handlePointerScrub]
   );
 
-  const handleCanvasPointerUp = useCallback((e) => {
-    if (panStateRef.current.active) {
-      panStateRef.current.active = false;
-      setIsPanning(false);
-      try {
-        if (e.pointerId !== undefined) e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch (_) {}
-    }
-  }, []);
-
-  // Touch handlers: 2-finger pinch-zoom + 1-finger pan when zoomed (or scrub when unzoomed)
-  const handleTouchStart = useCallback(
+  const handleCanvasPointerUp = useCallback(
     (e) => {
-      if (e.touches.length === 2) {
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        const rect = e.currentTarget.getBoundingClientRect();
-        const midX = (t0.clientX + t1.clientX) / 2;
-        const anchorFrac = Math.max(0, Math.min(1, (midX - rect.left - padding.left) / Math.max(1, plotW)));
-        pinchStateRef.current = {
-          active: true,
-          startDist: Math.max(12, dist),
-          startWindow: [...viewWindowRef.current],
-          anchorFrac,
-        };
+      if (panStateRef.current.active) {
+        const wasMoved = panStateRef.current.moved;
         panStateRef.current.active = false;
+        panStateRef.current.moved = false;
+        setIsPanning(false);
+        try {
+          if (e.pointerId !== undefined) e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch (_) {}
+        if (!wasMoved && e.pointerType !== 'touch') {
+          handlePointerScrub(e.clientX, e.currentTarget);
+        }
+      }
+    },
+    [handlePointerScrub]
+  );
+
+  const handlePointerScrubRef = useRef(handlePointerScrub);
+  handlePointerScrubRef.current = handlePointerScrub;
+  const isZoomedRef = useRef(isZoomed);
+  isZoomedRef.current = isZoomed;
+
+  // Native non-passive touch listeners on chartBoxRef:
+  // - 2-finger pinch zoom only (never 1-finger zoom)
+  // - 1-finger tap or 220ms hold-scrub snaps/moves crosshair EVEN WHEN ZOOMED IN
+  // - 1-finger horizontal drag pans when zoomed; vertical drag yields to native page scroll
+  useEffect(() => {
+    const el = chartBoxRef.current;
+    if (!el) return undefined;
+
+    const getTouchDist = (t0, t1) => Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+
+    const startPinch = (t0, t1) => {
+      const g = pinchStateRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+      const rect = el.getBoundingClientRect();
+      const midX = (t0.clientX + t1.clientX) / 2;
+      g.mode = 'pinch';
+      g.startDist = Math.max(12, getTouchDist(t0, t1));
+      g.startWindow = [...viewWindowRef.current];
+      g.anchorFrac = Math.max(0, Math.min(1, (midX - rect.left - padding.left) / Math.max(1, plotW)));
+      setIsPanning(false);
+    };
+
+    const onTouchStart = (e) => {
+      const g = pinchStateRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+        startPinch(e.touches[0], e.touches[1]);
         return;
       }
       if (e.touches.length === 1) {
         const t = e.touches[0];
-        if (isZoomed) {
-          panStateRef.current = {
-            active: true,
-            moved: false,
-            startX: t.clientX,
-            startWindow: [...viewWindowRef.current],
-            pointerId: null,
-          };
-          setIsPanning(true);
-        } else {
-          handlePointerScrub(t.clientX, e.currentTarget);
-        }
+        g.mode = 'undecided';
+        g.startX = t.clientX;
+        g.startY = t.clientY;
+        g.startWindow = [...viewWindowRef.current];
+        g.holdTimer = window.setTimeout(() => {
+          g.holdTimer = 0;
+          if (g.mode === 'undecided') {
+            g.mode = 'crosshair';
+            setIsPanning(false);
+            handlePointerScrubRef.current?.(g.startX, el);
+          }
+        }, 220);
       }
-    },
-    [isZoomed, padding.left, plotW, handlePointerScrub]
-  );
+    };
 
-  const handleTouchMove = useCallback(
-    (e) => {
-      if (e.touches.length === 2 && pinchStateRef.current.active) {
+    const onTouchMove = (e) => {
+      const g = pinchStateRef.current;
+      if (e.touches.length >= 2) {
+        e.preventDefault();
         const t0 = e.touches[0];
         const t1 = e.touches[1];
-        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        const scaleRatio = pinchStateRef.current.startDist / Math.max(12, dist);
-        const [s0, e0] = pinchStateRef.current.startWindow;
+        if (g.mode !== 'pinch') {
+          startPinch(t0, t1);
+          return;
+        }
+        const dist = Math.max(12, getTouchDist(t0, t1));
+        const scaleRatio = g.startDist / dist;
+        const [s0, e0] = g.startWindow;
         const baseSpan = e0 - s0;
         const nextSpan = Math.max(minWindowSpan, Math.min(1, baseSpan * scaleRatio));
-        const anchorVal = s0 + pinchStateRef.current.anchorFrac * baseSpan;
-        const nextStart = anchorVal - pinchStateRef.current.anchorFrac * nextSpan;
+        const anchorVal = s0 + g.anchorFrac * baseSpan;
+        const nextStart = anchorVal - g.anchorFrac * nextSpan;
         scheduleWindowUpdate(nextStart, nextStart + nextSpan);
         return;
       }
+
       if (e.touches.length === 1) {
         const t = e.touches[0];
-        if (panStateRef.current.active && isZoomed) {
-          const dx = t.clientX - panStateRef.current.startX;
-          const [s0, e0] = panStateRef.current.startWindow;
+        const dx = t.clientX - g.startX;
+        const dy = t.clientY - g.startY;
+
+        if (g.mode === 'crosshair') {
+          e.preventDefault();
+          handlePointerScrubRef.current?.(t.clientX, el);
+          return;
+        }
+
+        if (g.mode === 'undecided') {
+          if (Math.hypot(dx, dy) < 6) return;
+          if (g.holdTimer) {
+            clearTimeout(g.holdTimer);
+            g.holdTimer = 0;
+          }
+          if (Math.abs(dx) >= Math.abs(dy) * 0.8) {
+            if (isZoomedRef.current) {
+              g.mode = 'pan';
+              setIsPanning(true);
+            } else {
+              g.mode = 'crosshair';
+              handlePointerScrubRef.current?.(t.clientX, el);
+              return;
+            }
+          } else {
+            g.mode = 'scroll';
+            return;
+          }
+        }
+
+        if (g.mode === 'pan') {
+          e.preventDefault();
+          const [s0, e0] = g.startWindow;
           const span = e0 - s0;
           const deltaFrac = -(dx / Math.max(100, plotW)) * span;
           scheduleWindowUpdate(s0 + deltaFrac, e0 + deltaFrac);
-        } else {
-          handlePointerScrub(t.clientX, e.currentTarget);
         }
       }
-    },
-    [isZoomed, minWindowSpan, plotW, scheduleWindowUpdate, handlePointerScrub]
-  );
+    };
 
-  const handleTouchEnd = useCallback(() => {
-    pinchStateRef.current.active = false;
-    if (panStateRef.current.active) {
-      panStateRef.current.active = false;
-      setIsPanning(false);
-    }
-  }, []);
+    const onTouchEnd = (e) => {
+      const g = pinchStateRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+      if (g.mode === 'pinch' && e.touches.length === 1) {
+        const t = e.touches[0];
+        if (isZoomedRef.current) {
+          g.mode = 'pan';
+          g.startX = t.clientX;
+          g.startY = t.clientY;
+          g.startWindow = [...viewWindowRef.current];
+          setIsPanning(true);
+        } else {
+          g.mode = 'idle';
+        }
+        return;
+      }
+      if (e.touches.length === 0) {
+        if (g.mode === 'undecided' && e.changedTouches.length > 0) {
+          setIsPanning(false);
+          handlePointerScrubRef.current?.(e.changedTouches[0].clientX, el);
+        } else if (g.mode === 'pan') {
+          setIsPanning(false);
+        }
+        g.mode = 'idle';
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    return () => {
+      if (pinchStateRef.current.holdTimer) {
+        clearTimeout(pinchStateRef.current.holdTimer);
+        pinchStateRef.current.holdTimer = 0;
+      }
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [padding.left, plotW, minWindowSpan, scheduleWindowUpdate]);
 
   // Jump viewport smoothly to center a selected config marker (useful in fullscreen config strip!)
   const handleSelectConfigMarker = useCallback(
@@ -756,6 +861,9 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
   const hasAnyDataLayer = showTrades || showPnl || showWinRate || showStreaks;
   const compareCandidates = strategyList.filter((st) => st.strategyLabel !== activeStrategyLabel);
   const zoomPct = Math.round(100 / Math.max(0.05, viewWindow[1] - viewWindow[0]));
+  const zoomAnchorFrac = activeBucket && Number.isFinite(activeBucket.cx)
+    ? Math.max(0, Math.min(1, (activeBucket.cx - padding.left) / Math.max(1, plotW)))
+    : 0.5;
 
   const chartBody = (
     <section
@@ -854,7 +962,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
           >
             <button
               type="button"
-              onClick={() => handleZoomByFactor(1.4)}
+              onClick={() => handleZoomByFactor(1.4, zoomAnchorFrac)}
               disabled={!isZoomed}
               data-testid="activity-zoom-out"
               aria-label="Zoom out"
@@ -865,7 +973,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             </button>
             <button
               type="button"
-              onClick={() => handleZoomByFactor(0.68)}
+              onClick={() => handleZoomByFactor(0.68, zoomAnchorFrac)}
               disabled={viewWindow[1] - viewWindow[0] <= minWindowSpan + 0.005}
               data-testid="activity-zoom-in"
               aria-label="Zoom in"
@@ -1223,7 +1331,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
           className={cn(
             'w-full max-w-full min-w-0 select-none',
             isFullscreen ? 'flex-1 min-h-[200px]' : '',
-            isZoomed ? (isPanning ? 'cursor-grabbing touch-none' : 'cursor-grab touch-none') : 'touch-pan-y'
+            isZoomed ? (isPanning ? 'cursor-grabbing touch-none' : 'cursor-grab touch-pan-y') : 'touch-pan-y'
           )}
           onMouseLeave={() => setHoveredIdx(null)}
         >
@@ -1238,10 +1346,6 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerCancel={handleCanvasPointerUp}
-            onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
-            onTouchEnd={handleTouchEnd}
-            onTouchCancel={handleTouchEnd}
           >
             <defs>
               <clipPath id={clipId}>

@@ -43,6 +43,74 @@ let engineGeneration = 0;
 const resumeBarrier = createResumeBarrier({ maxBarrierMs: 2200 });
 let activeFrameCoalescer = null;
 const engineSnapshots = {};
+
+const createDebouncedLocalStorage = (debounceMs = 2500) => {
+  const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+  const pendingWrites = new Map();
+  const lastWritten = new Map();
+  let flushTimer = null;
+
+  const flush = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (pendingWrites.size === 0) return;
+    for (const [key, val] of pendingWrites.entries()) {
+      pendingWrites.delete(key);
+      if (lastWritten.get(key) === val) continue;
+      try {
+        localStorage.setItem(key, val);
+        lastWritten.set(key, val);
+      } catch (_) {}
+    }
+  };
+
+  if (isBrowser) {
+    const onVisibilityChange = () => {
+      if (document.hidden) flush();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
+  }
+
+  return {
+    getItem: (name) => {
+      if (pendingWrites.has(name)) return pendingWrites.get(name);
+      try {
+        const val = localStorage.getItem(name);
+        if (val !== null) lastWritten.set(name, val);
+        return val;
+      } catch (_) {
+        return null;
+      }
+    },
+    setItem: (name, value) => {
+      if (lastWritten.get(name) === value && !pendingWrites.has(name)) return;
+      if (!isBrowser || debounceMs <= 0) {
+        try {
+          localStorage.setItem(name, value);
+          lastWritten.set(name, value);
+        } catch (_) {}
+        return;
+      }
+      pendingWrites.set(name, value);
+      if (flushTimer === null) {
+        flushTimer = setTimeout(flush, debounceMs);
+      }
+    },
+    removeItem: (name) => {
+      pendingWrites.delete(name);
+      lastWritten.delete(name);
+      try {
+        localStorage.removeItem(name);
+      } catch (_) {}
+    },
+  };
+};
+
+const debouncedLocalStorage = createDebouncedLocalStorage(2500);
 const prewarmInFlight = {};
 const inFlightAuxRequests = new Map();
 
@@ -1216,7 +1284,7 @@ const buildBaseEngineSnapshot = (mode) => {
 
 export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   sessionActive: false, sessionPaused: false, pausedStrategies: [], strategyGateStates: {}, strategyId: null, balance: 10000, totalPnl: 0, realizedPnl: 0, activePnl: 0, lastKnownPnl: createEmptyLastKnownPnl(), totalRiskPct: 0, totalSlUsed: 0, totalEstPnlToRealize: 0,
-  activeTrades: [], logs: [], logLimit: 50, logFilters: readPersistedJson('decision_log_filters', DEFAULT_LOG_FILTERS, sanitizeLogFilters), scannerResults: [], variantScannerResults: {}, variantStats: {}, activeWindows: [], tradeHistory: [], sessionTradeHistory: [], sessionTradeHistoryId: null, tradeHistoryCounts: null, sessionTradeHistoryCounts: null, historyLimit: 250, lifetimeAnalytics: null,
+  activeTrades: [], logs: [], logLimit: 50, logFilters: readPersistedJson('decision_log_filters', DEFAULT_LOG_FILTERS, sanitizeLogFilters), scannerResults: [], variantScannerResults: {}, variantStats: {}, activeWindows: [], tradeHistory: [], sessionTradeHistory: [], sessionTradeHistoryId: null, tradeHistoryCounts: null, sessionTradeHistoryCounts: null, historyLimit: 250, historyNextCursor: null, historyHasMore: false, sessionHistoryNextCursor: null, sessionHistoryHasMore: false, lifetimeAnalytics: null,
   gateState: null, gateReason: null, nextSlotTs: null, hibernating: false, hibernationMode: 'adaptive', isAdaptiveTightened: false, agreementRequired: false, tradfiAgreementRequired: false, scannerPaused: false, lastScanTs: 0, nextScanTs: null, scanIntervalMs: 15000, lastAuthoritativeUpdateTs: 0, wsStatus: 'offline', sessionList: [], sessionListCounts: null, sessionListLimit: 20, statusLastSession: null, monitoring: null, isEcoMode: false, analytics: null, lastUdsBalanceReason: null, lastUdsBalanceTs: null,
   apiStatus: { isBanned: false, isRateLimited: false, isGeoBlocked: false, banUntil: null, lastErrorMessage: null },
   tradesInPeriod: undefined, maxTradesPeriod: undefined, tradesIn24h: undefined, maxTrades24h: undefined,
@@ -1999,7 +2067,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     inFlightAuxRequests.set(dedupKey, promise);
     return promise;
   },
-  fetchTradeHistory: async (sid = 'all', limit) => {
+  fetchTradeHistory: async (sid = 'all', limit, options = {}) => {
     const reqGen = engineGeneration;
     const reqEngine = getSelectedEngine();
     const isAll = !sid || sid === 'all';
@@ -2008,89 +2076,130 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     const knownTotal = isAll
       ? stSnapshot.tradeHistoryCounts?.total
       : (stSnapshot.sessionTradeHistoryId === sid ? stSnapshot.sessionTradeHistoryCounts?.total : null);
-    const resolvedLimit = hasExplicitLimit
-      ? (limit === 'ALL' || limit === 'all' ? 50000 : Math.min(Math.max(Number(limit) || 250, 1), 50000))
-      : (knownTotal ? Math.min(Math.max(Number(knownTotal), 1), 50000) : (stSnapshot.historyLimit || 250));
-    const dedupKey = `history:${reqEngine}:${reqGen}:${isAll ? 'all' : sid}:${resolvedLimit}`;
+    const MAX_PAGE_SIZE = 1000;
+    const MAX_CURSOR_PAGES = 10;
+    const targetLimit = hasExplicitLimit
+      ? (limit === 'ALL' || limit === 'all' ? MAX_PAGE_SIZE * MAX_CURSOR_PAGES : Math.min(Math.max(Number(limit) || 250, 1), MAX_PAGE_SIZE * MAX_CURSOR_PAGES))
+      : (knownTotal ? Math.min(Math.max(Number(knownTotal), 1), MAX_PAGE_SIZE * MAX_CURSOR_PAGES) : (stSnapshot.historyLimit || 250));
+    const initialCursor = typeof options?.cursor === 'string' && options.cursor ? options.cursor : null;
+    const includeSnapshot = Boolean(options?.includeSnapshot);
+    const dedupKey = `history:${reqEngine}:${reqGen}:${isAll ? 'all' : sid}:${targetLimit}:${initialCursor || 'head'}:${includeSnapshot ? 'snap' : 'lite'}`;
     if (inFlightAuxRequests.has(dedupKey)) {
       return inFlightAuxRequests.get(dedupKey);
     }
     set({ historyLoading: true });
     const promise = (async () => {
       try {
-        const r = await sessionAPI.history(sid, resolvedLimit);
-        if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
-      const rawTrades = r.data?.trades || [];
-      const rawCounts = r.data?.closedCounts;
-      const serverCounts = rawCounts && typeof rawCounts === 'object'
-        ? { ...rawCounts }
-        : (Number.isFinite(Number(r.data?.totalCount)) ? { total: Number(r.data.totalCount) } : null);
-      const incoming = rawTrades
-        .map(t => normalizeTrade(t, null, false))
-        .filter(t => t && t.status !== 'ENTRY_FAILED');
-      set(st => {
-        const existing = isAll
-          ? (st.tradeHistory || [])
-          : (st.sessionTradeHistoryId === sid ? (st.sessionTradeHistory || []) : []);
-        const getKey = (t) => t.id || `${t.symbol}-${t.exit_ts}`;
-        const incomingIds = new Set(incoming.map(getKey));
-        const now = Date.now();
-        const isTruncatedByLimit = incoming.length >= resolvedLimit && existing.length > incoming.length;
-        const unpropagated = [];
-        const retainedOlder = [];
-        for (let i = 0; i < existing.length; i++) {
-          const t = existing[i];
-          if (!t || t.status === 'ENTRY_FAILED') continue;
-          const key = getKey(t);
-          if (incomingIds.has(key)) continue;
-          const ts = t.exit_ts_ms || (t.exit_ts ? new Date(t.exit_ts).getTime() : 0);
-          if (now - ts < 30000) {
-            unpropagated.push(t);
-          } else if (isTruncatedByLimit) {
-            retainedOlder.push(t);
-          }
-        }
-        const effectiveCap = Math.min(
-          50000,
-          Math.max(resolvedLimit, isTruncatedByLimit ? existing.length : 0, incoming.length + unpropagated.length)
-        );
-        const merged = [...unpropagated, ...incoming, ...retainedOlder]
-          .sort((a, b) => (b.exit_ts_ms || 0) - (a.exit_ts_ms || 0))
-          .slice(0, effectiveCap);
+        const rawTrades = [];
+        let cursor = initialCursor;
+        let hasMore = false;
+        let nextCursor = null;
+        let serverCounts = null;
+        let remaining = targetLimit;
+        let pagesFetched = 0;
 
-        if (isAll) {
-          const activeSid = st.strategyId;
-          const shouldSyncActiveSessionHistory = Boolean(
-            activeSid && (!st.sessionTradeHistoryId || st.sessionTradeHistoryId === activeSid)
+        while (remaining > 0 && pagesFetched < MAX_CURSOR_PAGES) {
+          const pageLimit = Math.min(remaining, MAX_PAGE_SIZE);
+          const reqParams = {};
+          if (cursor) reqParams.cursor = cursor;
+          if (includeSnapshot) reqParams.includeSnapshot = 'true';
+          const r = Object.keys(reqParams).length > 0
+            ? await sessionAPI.history(sid, pageLimit, { params: reqParams })
+            : await sessionAPI.history(sid, pageLimit);
+          if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
+
+          const pageTrades = Array.isArray(r.data?.trades) ? r.data.trades : [];
+          for (let i = 0; i < pageTrades.length; i++) rawTrades.push(pageTrades[i]);
+
+          if (pagesFetched === 0) {
+            const rawCounts = r.data?.closedCounts;
+            serverCounts = rawCounts && typeof rawCounts === 'object'
+              ? { ...rawCounts }
+              : (Number.isFinite(Number(r.data?.totalCount)) ? { total: Number(r.data.totalCount) } : null);
+          }
+
+          hasMore = Boolean(r.data?.hasMore && r.data?.nextCursor);
+          nextCursor = hasMore ? r.data.nextCursor : null;
+          remaining -= pageTrades.length;
+          pagesFetched++;
+
+          if (!hasMore || !nextCursor || pageTrades.length === 0 || initialCursor) {
+            break;
+          }
+          cursor = nextCursor;
+        }
+
+        const incoming = rawTrades
+          .map(t => normalizeTrade(t, null, false))
+          .filter(t => t && t.status !== 'ENTRY_FAILED');
+        set(st => {
+          const existing = isAll
+            ? (st.tradeHistory || [])
+            : (st.sessionTradeHistoryId === sid ? (st.sessionTradeHistory || []) : []);
+          const getKey = (t) => t.id || `${t.symbol}-${t.exit_ts}`;
+          const incomingIds = new Set(incoming.map(getKey));
+          const now = Date.now();
+          const isCursorAppend = Boolean(initialCursor);
+          const isTruncatedByLimit = isCursorAppend || (incoming.length >= targetLimit && existing.length > incoming.length);
+          const unpropagated = [];
+          const retainedOlder = [];
+          for (let i = 0; i < existing.length; i++) {
+            const t = existing[i];
+            if (!t || t.status === 'ENTRY_FAILED') continue;
+            const key = getKey(t);
+            if (incomingIds.has(key)) continue;
+            const ts = t.exit_ts_ms || (t.exit_ts ? new Date(t.exit_ts).getTime() : 0);
+            if (now - ts < 30000) {
+              unpropagated.push(t);
+            } else if (isTruncatedByLimit) {
+              retainedOlder.push(t);
+            }
+          }
+          const effectiveCap = Math.min(
+            50000,
+            Math.max(targetLimit, isTruncatedByLimit ? existing.length + incoming.length : 0, incoming.length + unpropagated.length)
           );
-          let nextSessionTradeHistory = st.sessionTradeHistory;
-          if (shouldSyncActiveSessionHistory) {
-            const fromAll = merged.filter(t => (t.sessionId || t.session_id) === activeSid);
-            const existingSessionTrades = st.sessionTradeHistoryId === activeSid
-              ? (st.sessionTradeHistory || [])
-              : [];
-            const seenSessionKeys = new Set(fromAll.map(getKey));
-            const extraSessionTrades = existingSessionTrades.filter(t => t && !seenSessionKeys.has(getKey(t)));
-            nextSessionTradeHistory = [...fromAll, ...extraSessionTrades]
-              .sort((a, b) => (b.exit_ts_ms || 0) - (a.exit_ts_ms || 0))
-              .slice(0, 50000);
+          const merged = [...unpropagated, ...incoming, ...retainedOlder]
+            .sort((a, b) => (b.exit_ts_ms || 0) - (a.exit_ts_ms || 0))
+            .slice(0, effectiveCap);
+
+          if (isAll) {
+            const activeSid = st.strategyId;
+            const shouldSyncActiveSessionHistory = Boolean(
+              activeSid && (!st.sessionTradeHistoryId || st.sessionTradeHistoryId === activeSid)
+            );
+            let nextSessionTradeHistory = st.sessionTradeHistory;
+            if (shouldSyncActiveSessionHistory) {
+              const fromAll = merged.filter(t => (t.sessionId || t.session_id) === activeSid);
+              const existingSessionTrades = st.sessionTradeHistoryId === activeSid
+                ? (st.sessionTradeHistory || [])
+                : [];
+              const seenSessionKeys = new Set(fromAll.map(getKey));
+              const extraSessionTrades = existingSessionTrades.filter(t => t && !seenSessionKeys.has(getKey(t)));
+              nextSessionTradeHistory = [...fromAll, ...extraSessionTrades]
+                .sort((a, b) => (b.exit_ts_ms || 0) - (a.exit_ts_ms || 0))
+                .slice(0, 50000);
+            }
+            return {
+              tradeHistory: merged,
+              historyNextCursor: nextCursor,
+              historyHasMore: hasMore,
+              ...(shouldSyncActiveSessionHistory
+                ? { sessionTradeHistory: nextSessionTradeHistory, sessionTradeHistoryId: activeSid }
+                : {}),
+              ...(serverCounts ? { tradeHistoryCounts: serverCounts } : {}),
+              ...(hasExplicitLimit ? { historyLimit: targetLimit } : {}),
+            };
           }
           return {
-            tradeHistory: merged,
-            ...(shouldSyncActiveSessionHistory
-              ? { sessionTradeHistory: nextSessionTradeHistory, sessionTradeHistoryId: activeSid }
-              : {}),
-            ...(serverCounts ? { tradeHistoryCounts: serverCounts } : {}),
-            ...(hasExplicitLimit ? { historyLimit: resolvedLimit } : {}),
+            sessionTradeHistory: merged,
+            sessionTradeHistoryId: sid,
+            sessionHistoryNextCursor: nextCursor,
+            sessionHistoryHasMore: hasMore,
+            ...(serverCounts ? { sessionTradeHistoryCounts: serverCounts } : {}),
+            ...(hasExplicitLimit ? { historyLimit: targetLimit } : {}),
           };
-        }
-        return {
-          sessionTradeHistory: merged,
-          sessionTradeHistoryId: sid,
-          ...(serverCounts ? { sessionTradeHistoryCounts: serverCounts } : {}),
-          ...(hasExplicitLimit ? { historyLimit: resolvedLimit } : {}),
-        };
-      });
+        });
       } catch (e) {} finally {
         if (inFlightAuxRequests.get(dedupKey) === promise) {
           inFlightAuxRequests.delete(dedupKey);
@@ -2102,6 +2211,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     })();
     inFlightAuxRequests.set(dedupKey, promise);
     return promise;
+  },
+  fetchMoreTradeHistory: async (sid = 'all', pageSize = 500) => {
+    const st = get();
+    const isAll = !sid || sid === 'all';
+    const cursor = isAll ? st.historyNextCursor : (st.sessionTradeHistoryId === sid ? st.sessionHistoryNextCursor : null);
+    if (!cursor) return;
+    return get().fetchTradeHistory(sid, pageSize, { cursor });
   },
   fetchLogs: async (limit = 50) => {
     const reqGen = engineGeneration;
@@ -3915,7 +4031,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   },
 }), {
   name: engineStorageKey('momentum_trading_store'),
-  storage: createJSONStorage(() => localStorage),
+  storage: createJSONStorage(() => debouncedLocalStorage),
   partialize: (state) => ({
     // Whitelist only essential data to keep storage size under control and avoid stale session control bits.
     // WISP OPTIMIZATION: Removed heavy static API response keys `tradeHistory`, `lifetimeAnalytics`, and `analytics` from persistence.

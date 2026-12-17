@@ -813,6 +813,10 @@ export class TradingSessionService implements OnApplicationShutdown {
             continue;
           }
           const scanTf = sc.scan_interval || "1m";
+          const scanTfMs = typeof (this.klineStore as any)?.parseIntervalToMs === "function"
+            ? (this.klineStore as any).parseIntervalToMs(scanTf)
+            : 60000;
+          const currentScanBucket = scanTfMs > 0 ? Math.floor(pulseNow / scanTfMs) : 0;
           const lookback = Math.max(1, Number(sc.scan_lookback || 1));
           const limit = Math.min(ENGINE_CONSTANTS.SCANNER_MAX_RESULTS || 15, vEntry.opportunities.length);
 
@@ -823,6 +827,12 @@ export class TradingSessionService implements OnApplicationShutdown {
               ? this.tickerCache.getPrice(opp.symbol)
               : null;
             if (!livePx || livePx <= 0) continue;
+
+            const prevUpdateBucket = scanTfMs > 0 && opp.last_update ? Math.floor(Number(opp.last_update) / scanTfMs) : -1;
+            const bucketRolled = currentScanBucket !== prevUpdateBucket;
+            if (opp.price === livePx && !bucketRolled && opp.signalResult) {
+              continue;
+            }
 
             if (typeof (this.klineStore as any)?.syncLivePrice === "function") {
               (this.klineStore as any).syncLivePrice(opp.symbol, livePx);
@@ -1861,6 +1871,7 @@ export class TradingSessionService implements OnApplicationShutdown {
     if (typeof (this.signalEngine as any)?.clearCaches === "function") {
       (this.signalEngine as any).clearCaches();
     }
+    this.eventEmitter?.emit?.("engine.minimize_memory");
     this.logger.verbose(
       "TradingSessionService: Transient memory caches cleared",
     );
@@ -1914,6 +1925,7 @@ export class TradingSessionService implements OnApplicationShutdown {
       if (typeof (this.sessionState as any)?.pruneIdempotencyCaches === "function") {
         (this.sessionState as any).pruneIdempotencyCaches();
       }
+      this.eventEmitter?.emit?.("engine.periodic_memory_cleanup");
 
       const validTradeIds = new Set<string>([
         ...activeTrades.map((t) => t.id),

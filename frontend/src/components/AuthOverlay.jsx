@@ -12,7 +12,6 @@ export const AuthOverlay = () => {
   const [showKey, setShowKey] = useState(false);
   const [error, setError] = useState(false);
   const inputRef = useRef(null);
-  const { connectWS, disconnectWS } = useTradingStore();
 
   useEffect(() => {
     const handleAuthRequired = () => setVisible(true);
@@ -37,6 +36,7 @@ export const AuthOverlay = () => {
     setKey('');
 
     // Reconnect WS with new key
+    const { disconnectWS, connectWS } = useTradingStore.getState();
     disconnectWS();
     connectWS();
 

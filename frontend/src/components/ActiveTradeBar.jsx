@@ -1,5 +1,6 @@
 import React from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../store/trading'
 import { fmtUSD, pnlColor, pnlClass, C, safeNum } from '../lib/theme'
 import { ArrowLeftRight, ChevronRight, XCircle } from 'lucide-react'
@@ -17,7 +18,7 @@ export const ActiveTradeBar = React.memo(() => {
     isThrottled: state.isThrottled,
     wsStatus: state.wsStatus,
     isSyncingOnResume: state.isSyncingOnResume
-  }))
+  }), shallow)
   const [closingSymbol, setClosingSymbol] = React.useState(null)
 
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume

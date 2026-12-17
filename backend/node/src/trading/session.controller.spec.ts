@@ -109,18 +109,18 @@ describe("SessionController", () => {
   describe("getHistory", () => {
     it("should allow undefined/no sessionId", async () => {
       await controller.getHistory(undefined);
-      expect(sessionService.getHistory).toHaveBeenCalledWith(undefined, undefined);
+      expect(sessionService.getHistory).toHaveBeenCalledWith(undefined, undefined, false, undefined);
     });
 
     it('should allow "all"', async () => {
       await controller.getHistory("all");
-      expect(sessionService.getHistory).toHaveBeenCalledWith("all", undefined);
+      expect(sessionService.getHistory).toHaveBeenCalledWith("all", undefined, false, undefined);
     });
 
     it("should allow valid UUID", async () => {
       const uuid = "550e8400-e29b-41d4-a716-446655440000";
       await controller.getHistory(uuid);
-      expect(sessionService.getHistory).toHaveBeenCalledWith(uuid, undefined);
+      expect(sessionService.getHistory).toHaveBeenCalledWith(uuid, undefined, false, undefined);
     });
 
     it("should reject invalid sessionId format", async () => {
@@ -129,18 +129,34 @@ describe("SessionController", () => {
       );
     });
 
-    it("should parse and allow valid limit parameter up to 50000", async () => {
-      await controller.getHistory("all", new LimitPipe(50000).transform("12000", { type: 'query' } as any) as any);
-      expect(sessionService.getHistory).toHaveBeenCalledWith("all", 12000);
-      expect(new LimitPipe(50000).transform("50000", { type: 'query' } as any)).toBe(50000);
+    it("should parse and allow valid limit parameter up to 1000 and keyset cursor", async () => {
+      await controller.getHistory(
+        "all",
+        new LimitPipe(1000).transform("500", { type: 'query' } as any) as any,
+        undefined,
+        "1797378814841:trade-abc",
+      );
+      expect(sessionService.getHistory).toHaveBeenCalledWith(
+        "all",
+        500,
+        false,
+        "1797378814841:trade-abc",
+      );
+      expect(new LimitPipe(1000).transform("1000", { type: 'query' } as any)).toBe(1000);
+    });
+
+    it("should reject invalid cursor format", async () => {
+      await expect(controller.getHistory("all", 500, undefined, "invalid-cursor")).rejects.toThrow(
+        BadRequestException,
+      );
     });
 
     it("should reject invalid limit format (non-numeric, negative, or out-of-bounds)", async () => {
-      expect(() => new LimitPipe(50000).transform("abc", { type: 'query' } as any)).toThrow(BadRequestException);
-      expect(() => new LimitPipe(50000).transform("-10", { type: 'query' } as any)).toThrow(BadRequestException);
-      expect(() => new LimitPipe(50000).transform("0", { type: 'query' } as any)).toThrow(BadRequestException);
-      expect(() => new LimitPipe(50000).transform("50001", { type: 'query' } as any)).toThrow(BadRequestException);
-      expect(() => new LimitPipe(50000).transform("123456789012", { type: 'query' } as any)).toThrow(BadRequestException);
+      expect(() => new LimitPipe(1000).transform("abc", { type: 'query' } as any)).toThrow(BadRequestException);
+      expect(() => new LimitPipe(1000).transform("-10", { type: 'query' } as any)).toThrow(BadRequestException);
+      expect(() => new LimitPipe(1000).transform("0", { type: 'query' } as any)).toThrow(BadRequestException);
+      expect(() => new LimitPipe(1000).transform("1001", { type: 'query' } as any)).toThrow(BadRequestException);
+      expect(() => new LimitPipe(1000).transform("123456789012", { type: 'query' } as any)).toThrow(BadRequestException);
     });
   });
 

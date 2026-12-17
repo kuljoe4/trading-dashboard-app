@@ -12,6 +12,7 @@ import {
   pickBestRotationCandidate,
   formatHtfCrossCompact,
 } from '../utils/htfEmaCross.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -300,7 +301,7 @@ describe('HTF EMA Cross Freshness & Suitability Ranking', () => {
   it('verifies end-to-end zero-overhead optional wiring, mobile-first scores/ranks, and filter types across UI & backend', () => {
     const picker = fs.readFileSync(path.join(ROOT, 'frontend/src/components/SymbolCatalogPicker.jsx'), 'utf8');
     const watchlistMgr = fs.readFileSync(path.join(ROOT, 'frontend/src/components/WatchlistManager.jsx'), 'utf8');
-    const configModal = fs.readFileSync(path.join(ROOT, 'frontend/src/components/ConfigModal.jsx'), 'utf8');
+    const configModal = readFileOrModuleTree(path.join(ROOT, 'frontend/src/components/ConfigModal.jsx'));
     const store = fs.readFileSync(path.join(ROOT, 'frontend/src/store/trading.js'), 'utf8');
     const clientJs = fs.readFileSync(path.join(ROOT, 'frontend/src/api/client.js'), 'utf8');
     const serverTs = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
+import { shallow } from 'zustand/shallow'
 import { useTradingStore, normalizeTrade } from '../store/trading'
 import {
   StatusBadge, PaperBadge, DemoBadge, LiveBadge, cn, CopyButton, ViewHeader
@@ -12,9 +13,17 @@ import { formatDuration } from '../lib/formatters'
 import { useNow } from '../hooks/useNow'
 
 const TradeDetailView = ({ tradeId }) => {
-  const { activeTrades, wsStatus, updateStats, addAlert, config } = useTradingStore()
+  const { activeTrade, wsStatus, updateStats, addAlert, config } = useTradingStore(
+    (state) => ({
+      activeTrade: (state.activeTrades || []).find(t => t.id === tradeId || t.symbol === tradeId) || null,
+      wsStatus: state.wsStatus,
+      updateStats: state.updateStats,
+      addAlert: state.addAlert,
+      config: state.config,
+    }),
+    shallow
+  )
   const [historicalTrade, setHistoricalTrade] = useState(null)
-  const activeTrade = (activeTrades || []).find(t => t.id === tradeId || t.symbol === tradeId)
   const trade = activeTrade || historicalTrade
   const [hydrating, setHydrating] = useState(() => Boolean(tradeId && !activeTrade))
   const [isClosing, setIsClosing] = useState(false)

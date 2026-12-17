@@ -38,7 +38,7 @@ import {
   Activity, BarChart3, Zap, Pause, Play, Edit3, Loader2, Calendar as CalendarIcon,
   ChevronDown, Turtle, Flame, RefreshCw, Clock, Radio, Search,
   Copy, Check, FileText, X, ShieldCheck, AlertTriangle, CheckCircle2, Ban,
-  Pin, RotateCw, SkipForward, SlidersHorizontal, RotateCcw, CandlestickChart, GitCompareArrows
+  Pin, RotateCw, SkipForward, SlidersHorizontal, RotateCcw, CandlestickChart, GitCompareArrows, FlaskConical
 } from 'lucide-react'
 import { useResourceFocus } from '../hooks/useResourceFocus'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
@@ -428,6 +428,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const [showAvgR, setShowAvgR] = useState(false)
   const [showStreaks, setShowStreaks] = useState(false)
   const [showConfigMarkers, setShowConfigMarkers] = useState(true)
+  const [showWhatIf, setShowWhatIf] = useState(false)
   const [isPausing, setIsPausing] = useState(false)
   const [isCalendarOpen, setIsCalendarOpen] = useState(false)
   const [isRiskLimitsOpen, setIsRiskLimitsOpen] = useState(false)
@@ -619,6 +620,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           changes.length > 0
             ? changes.map((c) => `${c.label || c.field}: ${c.before} → ${c.after}`)
             : [ev.summary || 'Parameters updated'],
+        rawChanges: changes,
       });
     }
     return out;
@@ -4575,6 +4577,19 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 >
                   Cfg
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowWhatIf(!showWhatIf)}
+                  aria-pressed={showWhatIf}
+                  data-testid="perf-overlay-header-whatif"
+                  className={cn(
+                    "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    showWhatIf ? "bg-background border border-purple/50 text-purple-300" : "text-dim hover:text-text"
+                  )}
+                >
+                  <FlaskConical size={11} />
+                  What-If
+                </button>
               </div>
             </div>
 
@@ -4591,9 +4606,13 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   showAvgR={showAvgR}
                   showStreaks={showStreaks}
                   showConfigMarkers={showConfigMarkers}
+                  showWhatIf={showWhatIf}
                   totalConfigChangesCount={strategyConfigOverlayMarkers.length}
                   startingBalance={startingBal}
                   configChanges={showConfigMarkers ? strategyConfigOverlayMarkers : []}
+                  strategyConfig={strategyConfig}
+                  strategyLabel={stratName}
+                  onApplyWhatIfPatch={handleApplySelectivityPatch}
                   onToggleSeries={(key) => {
                     if (key === 'showPnl') setShowPnl((v) => !v);
                     else if (key === 'showHitRate') setShowHitRate((v) => !v);
@@ -4603,6 +4622,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     else if (key === 'showAvgR') setShowAvgR((v) => !v);
                     else if (key === 'showStreaks') setShowStreaks((v) => !v);
                     else if (key === 'showConfigMarkers') setShowConfigMarkers((v) => !v);
+                    else if (key === 'showWhatIf') setShowWhatIf((v) => !v);
                   }}
                 />
               </Suspense>

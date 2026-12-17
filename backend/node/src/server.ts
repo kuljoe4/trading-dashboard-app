@@ -3,6 +3,7 @@ import { NestFactory, HttpAdapterHost } from "@nestjs/core";
 import { ValidationPipe, LogLevel, Logger } from "@nestjs/common";
 import express, { Request, Response, NextFunction, json, urlencoded } from "express";
 import { createServer } from "node:http";
+import { gzip } from "node:zlib";
 import { SharedMarketData } from "./engine/shared-market-data";
 import { DynamicLogger } from "./lib/logger";
 import { ConfigService } from "@nestjs/config";
@@ -65,6 +66,107 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
   // Security: Limit JSON and URL-encoded payload size to prevent DoS attacks
   app.use(json({ limit: ENGINE_CONSTANTS.HTTP_BODY_LIMIT }));
   app.use(urlencoded({ limit: ENGINE_CONSTANTS.HTTP_BODY_LIMIT, extended: true }));
+
+  // Performance: Compress JSON/text HTTP responses >= 1 KB when client supports gzip.
+  // Streaming/NDJSON/SSE endpoints bypass buffering immediately on first write.
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    if (req.method === "HEAD" || !acceptEncoding.includes("gzip")) {
+      return next();
+    }
+
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    let passthrough = false;
+    let totalBytes = 0;
+    const chunks: Buffer[] = [];
+    const MAX_COMPRESS_BYTES = 10 * 1024 * 1024;
+
+    const shouldPassthrough = () => {
+      if (res.headersSent) return true;
+      if (res.getHeader("content-encoding")) return true;
+      const ct = String(res.getHeader("content-type") || "").toLowerCase();
+      if (ct.includes("text/event-stream") || ct.includes("application/x-ndjson") || ct.includes("octet-stream")) {
+        return true;
+      }
+      if (ct && !(ct.includes("json") || ct.startsWith("text/") || ct.includes("javascript") || ct.includes("xml") || ct.includes("svg"))) {
+        return true;
+      }
+      return false;
+    };
+
+    const flushUncompressed = () => {
+      passthrough = true;
+      for (const c of chunks) {
+        origWrite(c);
+      }
+      chunks.length = 0;
+    };
+
+    (res as any).write = (chunk: any, encoding?: any, cb?: any) => {
+      if (passthrough) return origWrite(chunk, encoding, cb);
+      if (shouldPassthrough()) {
+        flushUncompressed();
+        return origWrite(chunk, encoding, cb);
+      }
+      if (chunk !== undefined && chunk !== null) {
+        const buf = Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(chunk, typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8");
+        totalBytes += buf.length;
+        if (totalBytes > MAX_COMPRESS_BYTES) {
+          flushUncompressed();
+          return origWrite(buf, undefined, typeof encoding === "function" ? encoding : cb);
+        }
+        chunks.push(buf);
+      }
+      const callback = typeof encoding === "function" ? encoding : cb;
+      if (typeof callback === "function") callback();
+      return true;
+    };
+
+    (res as any).end = (chunk?: any, encoding?: any, cb?: any) => {
+      const callback = typeof chunk === "function" ? chunk : typeof encoding === "function" ? encoding : cb;
+      if (passthrough) return origEnd(chunk, encoding, cb);
+
+      if (chunk !== undefined && chunk !== null && typeof chunk !== "function") {
+        const buf = Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(chunk, typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8");
+        totalBytes += buf.length;
+        chunks.push(buf);
+      }
+
+      const ct = String(res.getHeader("content-type") || "").toLowerCase();
+      const isCompressible =
+        ct.includes("json") ||
+        ct.startsWith("text/") ||
+        ct.includes("javascript") ||
+        ct.includes("xml") ||
+        ct.includes("svg");
+
+      if (shouldPassthrough() || !isCompressible || totalBytes < 1024 || totalBytes > MAX_COMPRESS_BYTES) {
+        const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+        chunks.length = 0;
+        return origEnd(body, callback);
+      }
+
+      const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+      chunks.length = 0;
+      gzip(raw, { level: 5 }, (err, compressed) => {
+        if (err || !compressed || compressed.length >= raw.length) {
+          return origEnd(raw, callback);
+        }
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("Content-Length", String(compressed.length));
+        return origEnd(compressed, callback);
+      });
+      return res;
+    };
+
+    next();
+  });
 
   const configService = app.get(ConfigService);
 
@@ -386,6 +488,7 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
     const isString = typeof data === "string";
     let basePayload: any;
     let cachedJson: string | null = null;
+    let cachedDefaultScannerJson: string | null = null;
     const stamp = nextServerStamp();
 
     const getPayload = () => {
@@ -430,6 +533,28 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
         if (client.focusMode && !client.focusScannerSymbol && !client.focusStrategyLabel) {
           return;
         }
+        // Memoize default (unfocused) pruned scanner payload once per broadcast instead of cloning & stringifying per client
+        if (!client.focusScannerSymbol && !client.focusStrategyLabel) {
+          if (!cachedDefaultScannerJson) {
+            const stripOhlc = (opp: any) => {
+              if (!opp || opp.ohlc_history === undefined) return opp;
+              const { ohlc_history, ...rest } = opp;
+              return rest;
+            };
+            const prunedDefault = {
+              ...payload,
+              opportunities: (payload.opportunities || []).map(stripOhlc),
+              variant_opportunities: (basePayload.variant_opportunities || []).map((v: any) => ({
+                ...v,
+                opportunities: (v.opportunities || []).map(stripOhlc),
+              })),
+            };
+            cachedDefaultScannerJson = JSON.stringify(prunedDefault);
+          }
+          client.send(cachedDefaultScannerJson);
+          return;
+        }
+
         // Optimization: Prune heavy ohlc_history to save bandwidth unless specifically focused on this symbol
         const pruneOpp = (opp: any) => {
           const keepOhlc = client.focusScannerSymbol && opp.symbol === client.focusScannerSymbol;
@@ -716,17 +841,6 @@ async function bootstrap() {
     logger.error("Paper engine failed to initialize. Live remains available.", error instanceof Error ? error.message : String(error));
   }
 }
-
-process.on('uncaughtException', (err) => {
-  const logger = new Logger('UncaughtException');
-  logger.error('Uncaught Exception thrown', err.stack || err);
-  // Do not process.exit(0) here because it might bypass hooks; process will exit naturally or via forever
-});
-
-process.on('unhandledRejection', (reason, promise) => {
-  const logger = new Logger('UnhandledRejection');
-  logger.error('Unhandled Rejection at:', promise, 'reason:', reason);
-});
 
 bootstrap().catch((err) => {
   const bootstrapLogger = new Logger("Bootstrap");

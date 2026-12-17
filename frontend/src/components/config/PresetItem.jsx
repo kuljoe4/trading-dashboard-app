@@ -1,0 +1,417 @@
+import React, { useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Check, CheckCircle2, Copy, Trash2, MoreVertical, Edit3, Layers, GitCompareArrows, ArrowRight, Zap, Activity, ShieldCheck, Target, Lock, Sparkles, Clock, ChevronDown, X, Save } from 'lucide-react'
+import { cn, Btn, Tooltip } from '../ui/primitives'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { shouldIgnoreTapClick } from '../../utils/tapGuard.js'
+import { formatRelativePresetAge } from '../../utils/presetFiltering.js'
+import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../../utils/strategySummary.js'
+import { getWatchlistScopeDescriptor } from '../../utils/smartStrategyNaming.js'
+import { SIGNALS, getBaseSignalType, computePresetDiff } from './configConstants'
+
+export const PresetItem = React.memo(React.forwardRef(({
+  preset,
+  isLoaded,
+  isDirty,
+  onLoad,
+  onToggleVariant,
+  onDelete,
+  isVariant,
+  variantIndex,
+  isEditingVariant,
+  onEditVariant,
+  sessionActive,
+  isSelected,
+  onToggleSelect,
+  currentCfg,
+  onSave,
+  onSaveAsNew,
+  onRevert,
+  onDuplicate,
+  onPromoteVariant,
+  onEditBase,
+  onCompare,
+  lastEditedLabel = 'Active',
+  usageMeta = null,
+}, ref) => {
+  const [manualExpanded, setManualExpanded] = useState(false);
+  const pMode = preset.config.trading_mode || (preset.config.paper_mode ? 'paper' : 'live');
+  const isExpanded = manualExpanded || isEditingVariant;
+
+  let modeLabel = "Paper";
+  let modeTextClass = "text-dim";
+  if (pMode === 'live') { modeLabel = "Live"; modeTextClass = "text-green"; }
+  else if (pMode === 'testnet') { modeLabel = "Testnet"; modeTextClass = "text-cyan-400"; }
+
+  const scopeDesc = getWatchlistScopeDescriptor(preset.config);
+  const slDesc = formatStopLossDescriptor(preset.config);
+  const tpDesc = formatTakeProfitDescriptor(preset.config);
+  const diffs = (isExpanded && isLoaded && isDirty && currentCfg) ? computePresetDiff(currentCfg, preset.config) : [];
+  const ageLabel = usageMeta?.lastUsedTs ? formatRelativePresetAge(usageMeta.lastUsedTs) : null;
+
+  let roleLabel = 'Library';
+  let roleTextClass = 'text-dim';
+  if (isVariant) {
+    roleLabel = variantIndex !== undefined && variantIndex >= 0 ? `Variant #${variantIndex + 1}` : 'Variant';
+    roleTextClass = 'text-violet-300 font-semibold';
+  } else if (isLoaded) {
+    roleLabel = 'Active Base';
+    roleTextClass = 'text-accent font-semibold';
+  } else if (usageMeta?.role === 'active_session') {
+    roleLabel = 'Active Session';
+    roleTextClass = 'text-green font-semibold';
+  } else if (usageMeta?.group === 'recent') {
+    roleLabel = ageLabel ? `Used ${ageLabel}` : 'Recently used';
+    roleTextClass = 'text-amber font-medium';
+  }
+
+  return (
+    <motion.div
+      ref={ref}
+      layout
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.97 }}
+      transition={{ duration: 0.14, ease: "easeInOut" }}
+      className={cn(
+        "flex flex-col rounded-xl border transition-colors relative overflow-hidden group/preset",
+        isExpanded && "md:col-span-2",
+        isSelected
+          ? "bg-accent/[0.07] border-accent/45"
+          : isVariant
+            ? "border-violet-500/30 bg-violet-500/[0.03] hover:bg-violet-500/[0.06]"
+            : isLoaded
+              ? "border-accent/40 bg-accent/[0.04] hover:bg-accent/[0.07]"
+              : "border-border/55 bg-surface-elevated/35 hover:bg-surface-elevated/60 hover:border-border-hover",
+        isEditingVariant && "ring-1 ring-violet-500 bg-violet-500/[0.08]"
+      )}
+    >
+      {/* Card Primary Surface — Compact Vertical Rhythm */}
+      <div
+        className="flex flex-col gap-1 p-2 sm:p-2.5 cursor-pointer touch-manipulation"
+        onClick={(e) => {
+          if (shouldIgnoreTapClick(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          if (e.target.closest('button') || e.target.closest('input')) return;
+          if (onToggleSelect && (isSelected || e.metaKey || e.ctrlKey)) {
+            onToggleSelect(preset.name);
+          } else if (isVariant && onEditVariant) {
+            onEditVariant(preset, variantIndex);
+          } else {
+            onLoad(preset);
+          }
+        }}
+      >
+        {/* Top Row: Preset Title + Unboxed Kicker + Compact 36px Hitbox Controls */}
+        <div className="flex items-start justify-between gap-1.5">
+          <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+            <div className="flex items-center gap-1.5 text-[10.5px] leading-none flex-wrap">
+              {isVariant && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-violet-400 shadow-[0_0_8px_rgba(167,139,250,0.8)] shrink-0"
+                  title={`Running as Variant #${(variantIndex ?? 0) + 1}`}
+                />
+              )}
+              <span className={roleTextClass}>{roleLabel}</span>
+              <span aria-hidden="true" className="text-dim/45">·</span>
+              <span className={cn("font-medium", modeTextClass)}>{modeLabel}</span>
+              {isEditingVariant && (
+                <>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <span className="font-semibold text-violet-200">Editing</span>
+                </>
+              )}
+              {isLoaded && isDirty && !isVariant && (
+                <>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <span className="font-semibold text-amber">Modified</span>
+                </>
+              )}
+            </div>
+
+            <h4 className={cn(
+              "text-sm font-bold truncate tracking-tight transition-colors leading-tight",
+              isVariant ? "text-violet-100 group-hover/preset:text-white" : "text-text group-hover/preset:text-accent"
+            )}>
+              {preset.name}
+            </h4>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0 -mr-1 -mt-1">
+            {onToggleSelect && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onToggleSelect(preset.name); }}
+                aria-label={`Select ${preset.name}`}
+                aria-pressed={!!isSelected}
+                className="min-w-[36px] min-h-[36px] sm:min-w-[30px] sm:min-h-[30px] flex items-center justify-center rounded-lg hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+              >
+                <div className={cn(
+                  "w-3.5 h-3.5 rounded border flex items-center justify-center transition-all",
+                  isSelected ? "bg-accent border-accent text-white font-bold" : "border-border-hover/80 hover:border-accent/60"
+                )}>
+                  {isSelected && <Check size={9} className="stroke-[3]" />}
+                </div>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); setManualExpanded(prev => !prev); }}
+              aria-label={isExpanded ? `Collapse ${preset.name} details` : `Expand ${preset.name} details`}
+              aria-expanded={isExpanded}
+              className={cn(
+                "min-w-[36px] min-h-[36px] sm:min-w-[30px] sm:min-h-[30px] flex items-center justify-center rounded-lg text-dim hover:text-text hover:bg-white/5 transition-all cursor-pointer",
+                isExpanded && "bg-white/5 text-accent rotate-180"
+              )}
+            >
+              <ChevronDown size={14} />
+            </button>
+          </div>
+        </div>
+
+        {/* 4-Column Tabular Strategy Parameters (Type-aware SL & Profit/Exit) */}
+        <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-border/30">
+          <div className="flex flex-col gap-0 min-w-0">
+            <span className="text-[9.5px] text-dim leading-none truncate">Scope · TF</span>
+            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={`${scopeDesc.badge} · ${preset.config.scan_interval || '1m'}`}>
+              {scopeDesc.shortTag} · {preset.config.scan_interval || '1m'}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0 min-w-0">
+            <span className="text-[9.5px] text-dim leading-none truncate">Risk</span>
+            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight">
+              {preset.config.risk_pct_per_trade}%
+            </span>
+          </div>
+          <div className="flex flex-col gap-0 min-w-0">
+            <span className="text-[9.5px] text-dim leading-none truncate" title={slDesc.fullLabel}>{slDesc.shortLabel}</span>
+            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={slDesc.fullText}>
+              {slDesc.valueText}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0 min-w-0 text-right">
+            <span className="text-[9.5px] text-dim leading-none truncate" title={tpDesc.fullLabel}>{tpDesc.shortLabel}</span>
+            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={tpDesc.fullText}>
+              {tpDesc.valueText}
+            </span>
+          </div>
+        </div>
+
+        {/* Compact Thumb-Friendly Action Row */}
+        <div className="flex items-center gap-1.5 pt-1 border-t border-border/30">
+          {isVariant ? (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditVariant?.(preset, variantIndex);
+                }}
+                className="flex-1 min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-violet-600/20 hover:bg-violet-600/30 text-violet-200 border border-violet-500/40 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                title={`Edit this variant's parameters at ${lastEditedLabel} without altering base strategy`}
+              >
+                <Edit3 size={11} className="text-violet-400 shrink-0" />
+                <span>Edit Variant</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onToggleVariant(e, preset); }}
+                aria-label={`Remove variant ${preset.name}`}
+                className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-dim hover:text-red hover:border-red/40 hover:bg-red/5 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="Remove from active variants"
+              >
+                <X size={12} />
+                <span>Remove</span>
+              </button>
+            </>
+          ) : isLoaded ? (
+            <>
+              {onEditBase && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onEditBase(); }}
+                  className="flex-1 min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-accent/15 hover:bg-accent/25 text-accent border border-accent/40 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                  title={`Continue editing base strategy at ${lastEditedLabel}`}
+                >
+                  <Edit3 size={11} className="shrink-0" />
+                  <span>Edit Strategy</span>
+                </button>
+              )}
+              {isDirty ? (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onSave(preset.name); }}
+                  className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-amber/15 hover:bg-amber/25 text-amber border border-amber/35 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Save size={11} />
+                  <span>Update</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onToggleVariant(e, preset); }}
+                  className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-dim hover:text-text hover:border-border-hover transition-colors flex items-center justify-center cursor-pointer whitespace-nowrap shrink-0"
+                  title="Add as secondary trading variant"
+                >
+                  + Variant
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onLoad(preset); }}
+                className="flex-1 min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-background/70 hover:bg-accent/15 text-text hover:text-accent border border-border/70 hover:border-accent/40 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Load as primary base strategy"
+              >
+                <span>Load Base</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onToggleVariant(e, preset); }}
+                className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-text/90 hover:border-violet-500/45 hover:text-violet-300 hover:bg-violet-500/10 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="Add as secondary trading variant"
+              >
+                <Layers size={11} className="text-violet-400 shrink-0" />
+                <span>+ Variant</span>
+              </button>
+              {onCompare && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onCompare(preset); }}
+                  aria-label={`Compare ${preset.name} with active draft`}
+                  title={`Compare "${preset.name}" against active draft`}
+                  className="min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 sm:h-7 px-2 rounded-lg border border-border/70 text-[11px] font-semibold text-dim hover:text-accent hover:border-accent/45 hover:bg-accent/10 transition-colors flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <GitCompareArrows size={12} />
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Inline Expansion Drawer */}
+      {isExpanded && (
+        <AnimatePresence>
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="px-3.5 sm:px-4 pb-3.5 flex flex-col gap-2.5 overflow-hidden bg-background/30 border-t border-border/35 pt-3"
+          >
+            {isLoaded && isDirty && diffs.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                {diffs.map((d, i) => (
+                  <div key={i} className="bg-background/60 border border-border/40 rounded-xl px-2.5 py-2 flex flex-col gap-0.5">
+                    <span className="text-[10px] text-dim">{d.label}</span>
+                    <div className="text-[11px] font-mono tabular-nums tracking-tight flex items-center gap-1.5">
+                      <span className="text-dim/80">{d.old}</span>
+                      <span className="text-dim/40">→</span>
+                      <span className="text-amber font-semibold">{d.new}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
+              {isVariant ? (
+                <>
+                  <Btn
+                    type="button"
+                    variant="ghost"
+                    onClick={() => onPromoteVariant ? onPromoteVariant(variantIndex) : onLoad(preset)}
+                    className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border text-text hover:border-accent font-semibold"
+                    title="Make this variant your main base strategy"
+                  >
+                    Promote to Base
+                  </Btn>
+                </>
+              ) : (
+                <>
+                  {isLoaded && (
+                    <Btn
+                      variant="primary"
+                      onClick={() => onSave(preset.name)}
+                      className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs bg-accent text-white font-semibold"
+                    >
+                      Update preset
+                    </Btn>
+                  )}
+                  <Btn
+                    variant="ghost"
+                    onClick={() => onLoad(preset)}
+                    className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border text-dim hover:text-text font-semibold"
+                  >
+                    {isLoaded ? 'Reload Base' : 'Load as Base'}
+                  </Btn>
+                </>
+              )}
+
+              <Btn
+                variant="ghost"
+                onClick={() => onSaveAsNew(preset)}
+                className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border text-dim hover:text-accent font-semibold flex items-center justify-center gap-1"
+              >
+                <Copy size={12} /> Save as new
+              </Btn>
+
+              {onCompare && (
+                <Btn
+                  variant="ghost"
+                  data-testid={`preset-item-compare-${preset.name}`}
+                  onClick={() => onCompare(preset)}
+                  className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border text-dim hover:text-accent font-semibold flex items-center justify-center gap-1"
+                >
+                  <GitCompareArrows size={12} /> Compare
+                </Btn>
+              )}
+
+              {isLoaded && isDirty && (
+                <Btn
+                  variant="ghost"
+                  onClick={onRevert}
+                  className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-amber/30 text-amber hover:text-amber-300 font-semibold"
+                >
+                  Revert
+                </Btn>
+              )}
+
+              <div className="hidden sm:block sm:flex-1" />
+
+              <Btn
+                variant="ghost"
+                onClick={onDuplicate}
+                className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border/60 text-dim hover:text-text font-semibold"
+              >
+                Duplicate
+              </Btn>
+
+              <Btn
+                variant="ghost"
+                disabled={sessionActive}
+                onClick={(e) => onDelete(e, preset.name)}
+                className={cn(
+                  "min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs font-semibold border",
+                  sessionActive
+                    ? "border-border/30 text-dim/30 cursor-not-allowed"
+                    : "border-red/25 text-red hover:bg-red/10"
+                )}
+              >
+                Delete
+              </Btn>
+            </div>
+          </motion.div>
+        </AnimatePresence>
+      )}
+    </motion.div>
+  );
+}));
+PresetItem.displayName = 'PresetItem'
+
+export default PresetItem;

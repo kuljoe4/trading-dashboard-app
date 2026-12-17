@@ -725,9 +725,30 @@ export class SessionController {
   @Get("history")
   async getHistory(
     @Query("sessionId", new SessionIdPipe()) sessionId?: string,
-    @Query("limit", new LimitPipe(50000)) limit?: number,
+    @Query("limit", new LimitPipe(1000)) limit?: number,
+    @Query("includeSnapshot") includeSnapshot?: string,
+    @Query("cursor") cursor?: string,
   ) {
-    return this.sessionService.getHistory(sessionId as string, limit);
+    // Exclude heavy entry_signal_snapshot JSONB from list queries by default (loaded on-demand via GET /session/trade/:id)
+    const includeEntrySnapshot =
+      includeSnapshot === "true" || includeSnapshot === "1";
+    let sanitizedCursor: string | undefined;
+    if (cursor !== undefined && cursor !== "") {
+      if (
+        typeof cursor !== "string" ||
+        cursor.length > 96 ||
+        !/^\d{10,16}:[A-Za-z0-9_-]{1,64}$/.test(cursor)
+      ) {
+        throw new BadRequestException("Invalid history cursor format");
+      }
+      sanitizedCursor = cursor;
+    }
+    return this.sessionService.getHistory(
+      sessionId as string,
+      limit,
+      includeEntrySnapshot,
+      sanitizedCursor,
+    );
   }
 
   @Post("trade/:symbol/close")

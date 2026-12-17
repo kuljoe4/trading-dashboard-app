@@ -24,6 +24,7 @@ import {
   Download
 } from 'lucide-react'
 import { motion } from 'framer-motion'
+import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../store/trading'
 import { StartupChecklistSkeleton, SkeletonBlock } from '../components/ui/Skeletons'
 import { ConfirmationModal } from '../components/ConfirmationModal'
@@ -115,7 +116,30 @@ export function SettingsView() {
     disconnectWS,
     config,
     patchConfig
-  } = useTradingStore()
+  } = useTradingStore(
+    (state) => ({
+      theme: state.theme,
+      setTheme: state.setTheme,
+      appearance: state.appearance,
+      setAppearance: state.setAppearance,
+      resetAppearance: state.resetAppearance,
+      healthEnabled: state.healthEnabled,
+      setHealthEnabled: state.setHealthEnabled,
+      streamingEnabled: state.streamingEnabled,
+      setStreamingEnabled: state.setStreamingEnabled,
+      uiEcoMode: state.uiEcoMode,
+      setUiEcoMode: state.setUiEcoMode,
+      sidebarCollapsed: state.sidebarCollapsed,
+      logFilters: state.logFilters,
+      toggleLogFilter: state.toggleLogFilter,
+      resetPaperBalance: state.resetPaperBalance,
+      connectWS: state.connectWS,
+      disconnectWS: state.disconnectWS,
+      config: state.config,
+      patchConfig: state.patchConfig,
+    }),
+    shallow
+  )
   const cfg = config || {}
   const appearance = { ...DEFAULT_APPEARANCE, ...(storeAppearance || {}) }
   const isCustomDimmed = Object.keys(DEFAULT_APPEARANCE).some(

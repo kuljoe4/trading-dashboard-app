@@ -36,7 +36,7 @@ import {
   Settings as SettingsIcon, Activity, Zap, ShieldCheck, Search, Filter,
   BarChart3, XCircle, Pause, Play, Edit3, RefreshCw, Leaf, DollarSign, Users, Clock, ArrowUpRight, ArrowDownRight,
   Briefcase, TrendingUp, TrendingDown, ArrowRight, AlertCircle, CheckCircle2, Info, Loader2,
-  Turtle, Flame, Gauge, Wind, PauseCircle, Moon, Grid3X3
+  Turtle, Flame, Gauge, Wind, PauseCircle, Moon, Grid3X3, BookOpen
 } from 'lucide-react'
 import { Drawer } from 'vaul'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -2312,6 +2312,19 @@ export function DashboardView({ initialStrategy }) {
                     Frequency Guard
                   </div>
                 )}
+
+                <Tooltip content="Strategy Guide Book [G]">
+                  <button
+                    type="button"
+                    data-testid="cockpit-guide-book-btn"
+                    onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
+                    aria-label="Open Strategy Guide Book"
+                    className="h-8 min-w-[32px] px-2.5 rounded-lg border bg-surface border-border/70 text-dim hover:text-accent hover:border-accent/40 transition-colors active:scale-95 inline-flex items-center justify-center gap-1.5 focus-visible:ring-2 focus-visible:ring-accent outline-none cursor-pointer whitespace-nowrap"
+                  >
+                    <BookOpen size={13} />
+                    <span className="hidden md:inline text-[11px] font-semibold">Guide</span>
+                  </button>
+                </Tooltip>
 
                 <Tooltip content={isThrottled ? "Disable Eco Mode" : "Enable Eco Mode (Power Saver)"}>
                   <button

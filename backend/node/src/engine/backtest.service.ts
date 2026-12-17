@@ -1,4 +1,5 @@
 import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { SessionConfig, SingleSymbolConfig } from '../models/SessionConfig';
@@ -156,6 +157,22 @@ export class RunBacktestDto {
   @IsOptional()
   @IsBoolean()
   useGlobalScanner?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(4102444800000)
+  startTs?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(4102444800000)
+  endTs?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  includeTradeCandles?: boolean;
 }
 
 interface ExtraTimeframeState {
@@ -202,6 +219,9 @@ interface HistoricalFetchResult {
 export class BacktestService {
   private readonly logger = new Logger(BacktestService.name);
   private readonly candleCacheMap = new Map<string, { candles: Candle[]; fetchedAt: number }>();
+  private totalCachedCandles = 0;
+  private readonly MAX_CACHED_CANDLES = 250_000;
+  private readonly MAX_CACHE_ENTRIES = 200;
   private readonly CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes cache TTL for instant backtest reruns
   private static readonly VALID_INTERVAL_RE = /^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|3d|1w|1M)$/;
 
@@ -213,6 +233,75 @@ export class BacktestService {
     @InjectRepository(StrategyPresetEntity)
     private readonly presetRepository?: Repository<StrategyPresetEntity>,
   ) {}
+
+  @OnEvent('engine.minimize_memory')
+  public clearCache(): void {
+    this.candleCacheMap.clear();
+    this.totalCachedCandles = 0;
+  }
+
+  @OnEvent('engine.periodic_memory_cleanup')
+  public pruneExpiredCache(now: number = Date.now()): number {
+    let removed = 0;
+    for (const [k, v] of this.candleCacheMap.entries()) {
+      if (now - v.fetchedAt > this.CACHE_TTL_MS) {
+        this.totalCachedCandles = Math.max(0, this.totalCachedCandles - v.candles.length);
+        this.candleCacheMap.delete(k);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  public getCacheStats(): { entries: number; totalCandles: number; maxCandles: number; maxEntries: number } {
+    return {
+      entries: this.candleCacheMap.size,
+      totalCandles: this.totalCachedCandles,
+      maxCandles: this.MAX_CACHED_CANDLES,
+      maxEntries: this.MAX_CACHE_ENTRIES,
+    };
+  }
+
+  private putCandleCache(cacheKey: string, candles: Candle[], now: number): void {
+    if (candles.length === 0 || candles.length > this.MAX_CACHED_CANDLES) return;
+
+    const existing = this.candleCacheMap.get(cacheKey);
+    if (existing) {
+      this.totalCachedCandles = Math.max(0, this.totalCachedCandles - existing.candles.length);
+      this.candleCacheMap.delete(cacheKey);
+    }
+
+    // Evict expired entries first when approaching entry or candle cap
+    if (
+      this.candleCacheMap.size >= this.MAX_CACHE_ENTRIES ||
+      this.totalCachedCandles + candles.length > this.MAX_CACHED_CANDLES
+    ) {
+      for (const [k, v] of this.candleCacheMap.entries()) {
+        if (now - v.fetchedAt > this.CACHE_TTL_MS) {
+          this.totalCachedCandles = Math.max(0, this.totalCachedCandles - v.candles.length);
+          this.candleCacheMap.delete(k);
+        }
+      }
+    }
+
+    // FIFO eviction until both entry count and total candle memory budget are satisfied
+    while (
+      this.candleCacheMap.size > 0 &&
+      (this.candleCacheMap.size >= this.MAX_CACHE_ENTRIES ||
+        this.totalCachedCandles + candles.length > this.MAX_CACHED_CANDLES)
+    ) {
+      const oldestKey = this.candleCacheMap.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = this.candleCacheMap.get(oldestKey);
+      if (oldest) {
+        this.totalCachedCandles = Math.max(0, this.totalCachedCandles - oldest.candles.length);
+      }
+      this.candleCacheMap.delete(oldestKey);
+    }
+
+    this.candleCacheMap.set(cacheKey, { candles, fetchedAt: now });
+    this.totalCachedCandles += candles.length;
+  }
 
   public async runBacktest(dto: RunBacktestDto, options?: BacktestRunOptions): Promise<BacktestResultDto> {
     const startMs = Date.now();
@@ -269,7 +358,18 @@ export class BacktestService {
       config.scan_interval = dto.scanInterval;
     }
 
-    const days = Math.min(Math.max(dto.days || 14, 1), 730);
+    const windowStartTs = Number.isFinite(Number(dto.startTs)) && Number(dto.startTs) > 0
+      ? Number(dto.startTs)
+      : null;
+    const windowEndTs = Number.isFinite(Number(dto.endTs)) && Number(dto.endTs) > 0
+      ? Number(dto.endTs)
+      : null;
+    const includeTradeCandles = dto.includeTradeCandles !== false;
+
+    const derivedDaysFromWindow = windowStartTs
+      ? Math.ceil(Math.max(86_400_000, Date.now() - windowStartTs) / 86_400_000)
+      : null;
+    const days = Math.min(Math.max(dto.days || derivedDaysFromWindow || 14, 1), 730);
     const startingBalance = Math.max(dto.startingBalance || 10000, 10);
     const scanInterval = config.scan_interval || '5m';
     const intervalMs = this.parseIntervalToMs(scanInterval);
@@ -710,12 +810,14 @@ export class BacktestService {
                 if (activeSwitchHits > 0) activeSwitchHits--;
               }
 
-              const candleSlice = this.sampleTradeCandles(
-                candles,
-                Math.max(0, (pos.entry_index ?? i) - 12),
-                Math.min(candles.length, i + 6),
-                60,
-              );
+              const candleSlice = includeTradeCandles
+                ? this.sampleTradeCandles(
+                    candles,
+                    Math.max(0, (pos.entry_index ?? i) - 12),
+                    Math.min(candles.length, i + 6),
+                    60,
+                  )
+                : undefined;
 
               closedTrades.push({
                 id: pos.id,
@@ -790,7 +892,12 @@ export class BacktestService {
             ? ((activeTotalSlRisk + prospectiveRiskUsdt) / balance) * 100 > maxTotalRiskPct + 0.0001
             : false;
 
+          const inReplayWindow =
+            (windowStartTs === null || currentTs >= windowStartTs) &&
+            (windowEndTs === null || currentTs <= windowEndTs);
+
           if (
+            inReplayWindow &&
             isScannerCandidate &&
             !totalSlGuardBreached &&
             !totalRiskCeilingBreached &&
@@ -956,12 +1063,14 @@ export class BacktestService {
       const slDist = Math.abs(pos.entry_price - pos.initial_sl);
       const rr = slDist > 0 && pos.risk_usdt > 0 ? roundTo(netPnl / pos.risk_usdt, 2) : 0;
 
-      const candleSlice = this.sampleTradeCandles(
-        candles,
-        Math.max(0, (pos.entry_index ?? (candles.length - 1)) - 12),
-        candles.length,
-        60,
-      );
+      const candleSlice = includeTradeCandles
+        ? this.sampleTradeCandles(
+            candles,
+            Math.max(0, (pos.entry_index ?? (candles.length - 1)) - 12),
+            candles.length,
+            60,
+          )
+        : undefined;
 
       closedTrades.push({
         id: pos.id,
@@ -1520,17 +1629,63 @@ export class BacktestService {
       return { candles: cached.candles };
     }
 
+    // Reuse hot in-memory KlineStore candles first if already warm, native, and fresh (0 DB + 0 REST weight)
+    const intervalMs = this.parseIntervalToMs(interval);
+    if (
+      typeof this.klineStore?.peekRawCandles === 'function' &&
+      !this.klineStore?.isSynthesizedOnly?.(symbol, interval)
+    ) {
+      try {
+        const memCandles = this.klineStore.peekRawCandles(symbol, interval);
+        if (
+          Array.isArray(memCandles) &&
+          memCandles.length >= totalCount &&
+          now - memCandles[memCandles.length - 1].time <= intervalMs * 2
+        ) {
+          const trimmed = memCandles.slice(-totalCount);
+          this.putCandleCache(cacheKey, trimmed, now);
+          return { candles: trimmed };
+        }
+      } catch {
+        // Fall through to DB / queued REST fetch
+      }
+    }
+
+    // Reuse warm local PostgreSQL HTF klines when available and fresh to avoid unnecessary Binance REST weight
+    if (
+      interval !== '1m' &&
+      totalCount <= 1500 &&
+      typeof (this.klineStore as any)?.queryHistoricalFromDb === 'function'
+    ) {
+      try {
+        const dbCandles = await this.klineStore.queryHistoricalFromDb(symbol, interval, totalCount);
+        if (
+          Array.isArray(dbCandles) &&
+          dbCandles.length >= totalCount &&
+          now - dbCandles[dbCandles.length - 1].time <= intervalMs * 2
+        ) {
+          const trimmed = dbCandles.slice(-totalCount);
+          this.putCandleCache(cacheKey, trimmed, now);
+          return { candles: trimmed };
+        }
+      } catch {
+        // Fall through to Binance REST fetch if DB query is unavailable
+      }
+    }
+
     let lastHttpStatus: number | undefined;
     let lastErrorMessage: string | undefined;
 
     try {
-      let accumulatedCandles: Candle[] = [];
+      const batches: Candle[][] = [];
+      let accumulatedCount = 0;
       let endTimeParam: number | null = null;
       const maxBatchCount = Math.min(Math.ceil(totalCount / 1000), 100);
+      const useQueuedFetch = typeof (this.binanceClientFactory as any)?.genericRequest === 'function';
       const useProxyFetch = typeof (this.binanceClientFactory as any)?.proxyFetch === 'function';
 
       for (let b = 0; b < maxBatchCount; b++) {
-        const needed = totalCount - accumulatedCandles.length;
+        const needed = totalCount - accumulatedCount;
         if (needed <= 0) break;
 
         const limit = Math.min(needed, 1000);
@@ -1539,9 +1694,36 @@ export class BacktestService {
           url += `&endTime=${endTimeParam}`;
         }
 
-        const response = useProxyFetch
-          ? await this.binanceClientFactory.proxyFetch(url, { signal: AbortSignal.timeout(15000) })
-          : await fetch(url, { signal: AbortSignal.timeout(15000) });
+        // Binance Futures klines weight table: [1,100)=1, [100,500)=2, [500,1000]=5, >1000=10
+        const estimatedWeight = limit < 100 ? 1 : limit < 500 ? 2 : 5;
+        let response: any;
+        try {
+          const doFetch = () =>
+            useProxyFetch
+              ? this.binanceClientFactory.proxyFetch(url, { signal: AbortSignal.timeout(15000) })
+              : fetch(url, { signal: AbortSignal.timeout(15000) });
+
+          // AGENTS.md §8: Route all Binance REST calls through BinanceRequestQueue for centralized throttling & IP reputation protection
+          response = useQueuedFetch
+            ? await this.binanceClientFactory.genericRequest(
+                doFetch,
+                `backtest.klines:${symbol}:${interval}`,
+                false,
+                { estimatedWeight, isBulk: true },
+              )
+            : await doFetch();
+        } catch (reqErr: any) {
+          const errMsg = reqErr instanceof Error ? reqErr.message : String(reqErr);
+          const statusMatch = errMsg.match(/HTTP\s+(\d{3})/);
+          lastHttpStatus = statusMatch ? parseInt(statusMatch[1], 10) : (errMsg.includes('IP banned') ? 418 : undefined);
+          lastErrorMessage = errMsg;
+          if (lastHttpStatus === 451 || lastHttpStatus === 429 || lastHttpStatus === 418) {
+            this.logger.warn(`[Backtest] Binance returned HTTP ${lastHttpStatus} fetching ${symbol} ${interval} klines via request queue.`);
+          } else {
+            this.logger.warn(`[Backtest] Queued kline fetch halted for ${symbol} ${interval}: ${errMsg}`);
+          }
+          break;
+        }
 
         if (!response || !response.ok) {
           lastHttpStatus = response?.status;
@@ -1565,7 +1747,8 @@ export class BacktestService {
           closeTime: Number(k[6]),
         }));
 
-        accumulatedCandles = batchCandles.concat(accumulatedCandles);
+        batches.push(batchCandles);
+        accumulatedCount += batchCandles.length;
         const earliestTime = batchCandles[0].time;
         endTimeParam = earliestTime - 1;
 
@@ -1573,25 +1756,23 @@ export class BacktestService {
           break;
         }
 
-        // Gentle pacing for multi-batch fetches to stay well below Binance weight limits
-        if (b >= 2 && b + 1 < maxBatchCount) {
-          await new Promise(resolve => setTimeout(resolve, 25));
+        // Only apply manual pacing when BinanceRequestQueue is absent (e.g. unit-test mocks)
+        if (!useQueuedFetch && b + 1 < maxBatchCount) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
+
+      // Assemble batches chronologically in a single O(N) pass instead of O(B^2) repeated concat
+      const accumulatedCandles: Candle[] = [];
+      for (let i = batches.length - 1; i >= 0; i--) {
+        const batch = batches[i];
+        for (let j = 0; j < batch.length; j++) {
+          accumulatedCandles.push(batch[j]);
         }
       }
 
       if (accumulatedCandles.length > 0) {
-        if (this.candleCacheMap.size > 200) {
-          for (const [k, v] of this.candleCacheMap.entries()) {
-            if (now - v.fetchedAt > this.CACHE_TTL_MS) {
-              this.candleCacheMap.delete(k);
-            }
-          }
-          if (this.candleCacheMap.size > 200) {
-            const firstKey = this.candleCacheMap.keys().next().value;
-            if (firstKey) this.candleCacheMap.delete(firstKey);
-          }
-        }
-        this.candleCacheMap.set(cacheKey, { candles: accumulatedCandles, fetchedAt: now });
+        this.putCandleCache(cacheKey, accumulatedCandles, now);
       }
 
       return {

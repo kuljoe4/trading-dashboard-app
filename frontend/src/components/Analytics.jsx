@@ -7,12 +7,92 @@ import { extractTradeR, fmtR } from '../lib/analytics';
 import { formatDuration } from '../lib/formatters';
 import { cn, Tooltip } from '../components/ui/primitives';
 import { MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion';
-import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, ZoomOut, RotateCcw, Flame, TrendingUp, TrendingDown, History, SlidersHorizontal, CandlestickChart, Loader2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, ZoomOut, RotateCcw, Flame, TrendingUp, TrendingDown, History, SlidersHorizontal, CandlestickChart, Loader2, FlaskConical, GitBranch } from 'lucide-react';
 import { mapPromotionEventsToEquityCurve, clusterEquityCurveMarkers } from '../utils/promotionTimeline';
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js';
 import { lazyWithRetry } from '../lib/lazy';
+import { sessionAPI } from '../api/client';
+import {
+  DEFAULT_FILTER_WHAT_IF,
+  isFilterWhatIfModified,
+  extractWhatIfCapabilities,
+  detectDrawdownForkPoints,
+  computeFilterWhatIfSeries,
+  buildMarketReplayOverlaySeries,
+  parseConfigMarkerToWhatIf,
+} from '../utils/whatIfReplay';
 
 const LazyTradeCandlestickChart = lazyWithRetry(() => import('./TradeCandlestickChart'));
+const LazyWhatIfOverlayDrawer = lazyWithRetry(() => import('./WhatIfOverlayDrawer'));
+
+const PINNED_TIMELINE_COLORS = ['#38bdf8', '#fbbf24', '#f472b6'];
+
+function buildTimelineSnapshotName(mode, filterParams, marketDraft, forkPoint) {
+  const parts = [];
+  if (mode === 'market') {
+    const sigCount = Array.isArray(marketDraft?.enabled_signals) ? marketDraft.enabled_signals.length : 0;
+    parts.push(`Replay ${sigCount}sig`);
+    if (marketDraft?.signal_logic) parts.push(String(marketDraft.signal_logic).toUpperCase());
+    if (Number.isFinite(Number(marketDraft?.tp_ratio))) parts.push(`TP ${marketDraft.tp_ratio}R`);
+  } else {
+    if (filterParams?.signalLogic && filterParams.signalLogic !== 'actual') {
+      parts.push(String(filterParams.signalLogic).toUpperCase());
+    }
+    if (filterParams?.entrySide && filterParams.entrySide !== 'actual') {
+      parts.push(filterParams.entrySide);
+    }
+    if (filterParams?.tpCapR) parts.push(`TP ${filterParams.tpCapR}R`);
+    if (filterParams?.slCapR) parts.push(`SL ${filterParams.slCapR}R`);
+    if (filterParams?.breakevenTriggerR) parts.push(`BE ${filterParams.breakevenTriggerR}R`);
+    if (filterParams?.minScore > 0) parts.push(`Score≥${filterParams.minScore}`);
+    if (filterParams?.riskMultiplier && filterParams.riskMultiplier !== 1) parts.push(`${filterParams.riskMultiplier}x`);
+    if (Array.isArray(filterParams?.requiredSignals) && filterParams.requiredSignals.length > 0) {
+      parts.push(`+${filterParams.requiredSignals.length}req`);
+    }
+    if (Array.isArray(filterParams?.excludedSignals) && filterParams.excludedSignals.length > 0) {
+      parts.push(`-${filterParams.excludedSignals.length}exc`);
+    }
+    if (parts.length === 0) parts.push('Filter Draft');
+  }
+  const suffix = forkPoint ? ` @#${(forkPoint.rawIndex ?? 0) + 1}` : '';
+  return `${parts.slice(0, 3).join(' · ')}${suffix}`;
+}
+
+// Bounded 8-entry LRU cache for Market Replay responses (prevents redundant candle fetches)
+const MARKET_REPLAY_LRU_CACHE = new Map();
+const MAX_MARKET_REPLAY_CACHE = 8;
+
+function getCachedMarketReplay(key) {
+  if (!MARKET_REPLAY_LRU_CACHE.has(key)) return null;
+  const val = MARKET_REPLAY_LRU_CACHE.get(key);
+  MARKET_REPLAY_LRU_CACHE.delete(key);
+  MARKET_REPLAY_LRU_CACHE.set(key, val);
+  return val;
+}
+
+function setCachedMarketReplay(key, val) {
+  if (MARKET_REPLAY_LRU_CACHE.has(key)) {
+    MARKET_REPLAY_LRU_CACHE.delete(key);
+  } else if (MARKET_REPLAY_LRU_CACHE.size >= MAX_MARKET_REPLAY_CACHE) {
+    const oldestKey = MARKET_REPLAY_LRU_CACHE.keys().next().value;
+    if (oldestKey !== undefined) MARKET_REPLAY_LRU_CACHE.delete(oldestKey);
+  }
+  MARKET_REPLAY_LRU_CACHE.set(key, val);
+}
+
+function buildMarketDraftFromConfig(cfg) {
+  const safe = cfg && typeof cfg === 'object' ? cfg : {};
+  return {
+    enabled_signals: Array.isArray(safe.enabled_signals) ? [...safe.enabled_signals] : [],
+    signal_timeframes: safe.signal_timeframes && typeof safe.signal_timeframes === 'object' ? { ...safe.signal_timeframes } : {},
+    required_signals: Array.isArray(safe.required_signals) ? [...safe.required_signals] : undefined,
+    signal_logic: safe.signal_logic || 'all',
+    entry_side: safe.entry_side || 'both',
+    scan_interval: safe.scan_interval || '15m',
+    sl_distance_pct: Number.isFinite(Number(safe.sl_distance_pct)) ? Number(safe.sl_distance_pct) : 1.5,
+    tp_ratio: Number.isFinite(Number(safe.tp_ratio)) ? Number(safe.tp_ratio) : 2.0,
+  };
+}
 
 export const EquityCurve = ({
   data = [],
@@ -301,7 +381,7 @@ export const EquityCurve = ({
   return (
     <div
       ref={containerRef}
-      className={cn("relative group cursor-crosshair select-none touch-none w-full", hideAxes ? "h-full" : "h-auto")}
+      className={cn("relative group cursor-crosshair select-none touch-pan-y w-full", hideAxes ? "h-full" : "h-auto")}
       role="img"
       aria-label={`${effectiveMode === 'r' ? 'Cumulative R-multiple' : 'Cumulative profit and loss'} chart, latest value ${fmtPrimary(activePrimaryVal)}.`}
       onMouseMove={handleMouseMove}
@@ -1290,12 +1370,12 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
           <Dialog.Content
             data-testid="calendar-day-detail-modal"
             className={cn(
-              'fixed bottom-0 top-auto left-0 right-0 sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:-translate-y-1/2 z-[10130] w-full sm:w-[calc(100%-2rem)] max-h-[88dvh] outline-none transition-[max-width] duration-200',
+              'fixed bottom-0 top-auto left-0 right-0 sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:-translate-y-1/2 z-[10130] w-full sm:w-[calc(100%-2rem)] max-h-[92dvh] sm:max-h-[88dvh] outline-none transition-[max-width] duration-200',
               chartTradeKey ? 'sm:max-w-2xl' : 'sm:max-w-lg'
             )}
           >
             {selectedDayDetail && (
-              <div className="bg-surface border-t sm:border border-border/70 rounded-t-3xl sm:rounded-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-5 w-full max-h-[88dvh] flex flex-col gap-3.5 shadow-2xl overflow-hidden">
+              <div className="bg-surface border-t sm:border border-border/70 rounded-t-3xl sm:rounded-2xl p-3.5 sm:p-5 pb-[calc(1rem+env(safe-area-inset-bottom))] w-full max-h-[92dvh] sm:max-h-[88dvh] flex flex-col gap-2.5 sm:gap-3.5 shadow-2xl overflow-hidden">
                 {/* Modal Header */}
                 <div className="flex items-start justify-between gap-3 border-b border-border/30 pb-3 shrink-0">
                   <div className="flex items-center gap-3 min-w-0">
@@ -1363,11 +1443,11 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
 
                 {/* Daily Executed Trades List */}
                 <div className="flex flex-col gap-2 overflow-y-auto min-h-0 flex-1 pr-1 overscroll-contain">
-                  <span className="text-[10px] text-dim font-semibold uppercase tracking-wider">
+                  <span className="text-[10px] text-dim font-semibold uppercase tracking-wider shrink-0">
                     Executed Trades
                   </span>
                   {!selectedDayDetail.trades || selectedDayDetail.trades.length === 0 ? (
-                    <div className="p-4 text-center text-dim font-mono text-[11px]">
+                    <div className="p-4 text-center text-dim font-mono text-[11px] shrink-0">
                       No trade items recorded
                     </div>
                   ) : (
@@ -1384,7 +1464,7 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                       return (
                         <div
                           key={rowKey}
-                          className="rounded-xl bg-background/55 border border-border/35 overflow-hidden"
+                          className="rounded-xl bg-background/55 border border-border/35 overflow-hidden shrink-0"
                         >
                           <div className="p-2.5 flex items-center justify-between gap-2.5 text-xs font-mono tabular-nums">
                             <div className="flex items-center gap-2.5 min-w-0">
@@ -1661,9 +1741,13 @@ export const StrategyPerformanceOverlayChart = ({
   showAvgR = false,
   showStreaks = false,
   showConfigMarkers = true,
+  showWhatIf = false,
   totalConfigChangesCount = null,
   startingBalance,
   configChanges = [],
+  strategyConfig = null,
+  strategyLabel = '',
+  onApplyWhatIfPatch = null,
   onToggleSeries,
 }) => {
   const containerRef = useRef(null);
@@ -1672,11 +1756,31 @@ export const StrategyPerformanceOverlayChart = ({
   const chartId = useId().replace(/:/g, '');
   const pnlGradientId = `pnl-grad-${chartId}`;
 
-  const [hoverData, setHoverData] = useState(null);
+  const [rawHoverData, setHoverData] = useState(null);
   const [focusedIndex, setFocusedIndex] = useState(null);
   const [activeConfigDiff, setActiveConfigDiff] = useState(null);
   const [localShowStreaks, setLocalShowStreaks] = useState(false);
   const [localShowAvgR, setLocalShowAvgR] = useState(false);
+  const [localShowWhatIf, setLocalShowWhatIf] = useState(false);
+
+  // What-If Simulator State (lazy-evaluated: zero work when closed)
+  const [whatIfMode, setWhatIfMode] = useState('filter'); // 'filter' | 'market'
+  const [filterWhatIfParams, setFilterWhatIfParams] = useState(DEFAULT_FILTER_WHAT_IF);
+  const [forkPoint, setForkPoint] = useState(null); // null | { ts, rawIndex, label }
+  const [pickForkOnChart, setPickForkOnChart] = useState(false);
+  const [pinnedTimelines, setPinnedTimelines] = useState([]); // up to 3 pinned alternate timelines
+  const [focusedTimelineId, setFocusedTimelineId] = useState('live');
+  const [inspectedDiff, setInspectedDiff] = useState(null);
+  const [marketReplayState, setMarketReplayState] = useState(() => ({
+    status: 'idle', // 'idle' | 'running' | 'done' | 'error'
+    progress: null,
+    error: null,
+    result: null,
+    fromCache: false,
+    symbolLimit: 8,
+    configDraft: buildMarketDraftFromConfig(strategyConfig),
+  }));
+  const marketReplayAbortRef = useRef(null);
 
   // Expanded UX & Controls
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -1691,20 +1795,79 @@ export const StrategyPerformanceOverlayChart = ({
 
   const effectiveShowStreaks = onToggleSeries ? Boolean(showStreaks) : (Boolean(showStreaks) || localShowStreaks);
   const effectiveShowAvgR = onToggleSeries ? Boolean(showAvgR) : (Boolean(showAvgR) || localShowAvgR);
+  const effectiveShowWhatIf = onToggleSeries ? Boolean(showWhatIf) : (Boolean(showWhatIf) || localShowWhatIf);
+
+  const handleToggleWhatIf = useCallback(() => {
+    if (onToggleSeries) onToggleSeries('showWhatIf');
+    else setLocalShowWhatIf((v) => !v);
+  }, [onToggleSeries]);
+
+  // Reset Market Replay draft & alternate timelines when switching strategies & abort any in-flight stream
+  useEffect(() => {
+    marketReplayAbortRef.current?.abort();
+    marketReplayAbortRef.current = null;
+    setForkPoint(null);
+    setPickForkOnChart(false);
+    setPinnedTimelines([]);
+    setFocusedTimelineId('live');
+    setInspectedDiff(null);
+    setMarketReplayState((prev) => ({
+      ...prev,
+      status: 'idle',
+      progress: null,
+      error: null,
+      result: null,
+      fromCache: false,
+      configDraft: buildMarketDraftFromConfig(strategyConfig),
+    }));
+  }, [strategyLabel]);
+
+  // Keep draft hydrated if baseConfig loads asynchronously while idle & untouched
+  useEffect(() => {
+    if (!strategyConfig) return;
+    setMarketReplayState((prev) => {
+      if (prev.status !== 'idle' || (Array.isArray(prev.configDraft?.enabled_signals) && prev.configDraft.enabled_signals.length > 0)) {
+        return prev;
+      }
+      return { ...prev, configDraft: buildMarketDraftFromConfig(strategyConfig) };
+    });
+  }, [strategyConfig]);
+
+  // Abort any in-flight Market Replay on unmount
+  useEffect(() => {
+    return () => {
+      marketReplayAbortRef.current?.abort();
+    };
+  }, []);
 
   // Drag state for brush slider
   const dragStateRef = useRef({
     isDragging: false,
     type: null,
     startX: 0,
-    startSpan: [0, 100]
+    startY: 0,
+    startSpan: [0, 100],
+    pointerId: null,
+    isTouch: false,
+    didDrag: false,
+    abortedScroll: false,
   });
+  const suppressBrushClickRef = useRef(false);
 
   // Smooth RAF-throttled pan & pinch state for direct chart interaction
   const rafZoomRef = useRef(null);
   const queuedSpanRef = useRef(null);
-  const plotPanRef = useRef({ active: false, startX: 0, startSpan: [0, 100], pointerId: null });
-  const plotPinchRef = useRef({ active: false, startDist: 0, startSpan: [0, 100], anchorFrac: 0.5 });
+  const plotPanRef = useRef({ active: false, moved: false, startX: 0, startSpan: [0, 100], pointerId: null });
+  const plotTouchRef = useRef({
+    mode: 'idle',
+    startX: 0,
+    startY: 0,
+    holdTimer: 0,
+    panStartSpan: [0, 100],
+    pinchStartDist: 0,
+    pinchStartSpan: [0, 100],
+    pinchAnchorFrac: 0.5,
+  });
 
   const scheduleRangeSpan = useCallback((nextStart, nextEnd, preset = 'Custom') => {
     const MIN_SPAN = 2.5;
@@ -1836,12 +1999,18 @@ export const StrategyPerformanceOverlayChart = ({
     return filteredTradeItems.length > 35; // Auto group if > 35 trades
   }, [groupingMode, filteredTradeItems.length]);
 
-  // Compute performance points, grouped buckets, streaks, and curves over filtered trades
-  const { points, pnlMin, pnlMax, pnlRange, hrMin, hrMax, hrRange, maxRatio, avgRMin, avgRMax, hasRData, adaptiveTicks, streakSummary } = useMemo(() => {
+  // Compute base series, bucket boundaries, streaks, and X-positions over filtered trades
+  const baseChartData = useMemo(() => {
     const rawItems = filteredTradeItems;
     if (rawItems.length < 2) {
       return {
-        points: [], pnlMin: 0, pnlMax: 10, pnlRange: 10, hrMin: 0, hrMax: 100, hrRange: 100, maxRatio: 3.0, avgRMin: -1, avgRMax: 1, hasRData: false, adaptiveTicks: [],
+        series: [],
+        bucketBounds: null,
+        minTs: 0,
+        maxTs: 0,
+        maxRatio: 3.0,
+        hasRData: false,
+        adaptiveTicks: [],
         streakSummary: { currentStreak: 0, maxWinStreak: 0, maxLossStreak: 0, avgWinStreak: 0, avgLossStreak: 0, maxAbsStreak: 1 }
       };
     }
@@ -1884,12 +2053,14 @@ export const StrategyPerformanceOverlayChart = ({
       maxAbsStreak: Math.max(1, maxWinStreak, maxLossStreak),
     };
 
-    // Apply Smart Grouping / Bucketing when enabled
+    // Apply Smart Grouping / Bucketing when enabled (recording bucketBounds for 1-to-1 What-If alignment)
     let displayItems = rawItems;
+    let bucketBounds = null;
     if (isGrouped && count > 20) {
       const bucketCount = Math.min(30, Math.max(12, Math.floor(count / 3)));
       const groupSize = count / bucketCount;
       const grouped = [];
+      bucketBounds = [];
 
       for (let g = 0; g < bucketCount; g++) {
         const startIdx = Math.floor(g * groupSize);
@@ -1922,6 +2093,7 @@ export const StrategyPerformanceOverlayChart = ({
           if (Math.abs(st) >= Math.abs(peakSignedStreak)) peakSignedStreak = st;
         }
 
+        bucketBounds.push({ startIdx, endIdx });
         grouped.push({
           trade: {
             ...lastItem.trade,
@@ -1969,6 +2141,7 @@ export const StrategyPerformanceOverlayChart = ({
     const maxTs = displayItems[dCount - 1].exitTs;
     const timeSpanMs = Math.max(1, maxTs - minTs);
 
+    let peakRatio = 0;
     for (let idx = 0; idx < dCount; idx++) {
       const item = displayItems[idx];
       const t = item.trade;
@@ -2029,10 +2202,26 @@ export const StrategyPerformanceOverlayChart = ({
         if (downsideStdDev > 0) sortino = meanReturn / downsideStdDev;
       }
 
+      if (pf > 0 && pf < 50 && pf > peakRatio) peakRatio = pf;
+      if (sharpe > peakRatio) peakRatio = sharpe;
+      if (sortino > peakRatio) peakRatio = sortino;
+
+      let x = 0;
+      if (axisMode === 'time' && timeSpanMs > 0) {
+        x = ((item.exitTs - minTs) / timeSpanMs) * 100;
+      } else {
+        x = (idx / (dCount - 1)) * 100;
+      }
+      if (idx > 0 && axisMode === 'time') {
+        const prevX = series[idx - 1]?.x ?? 0;
+        if (x <= prevX) x = prevX + 0.01;
+      }
+
       const durMs = Math.max(0, item.exitTs - item.entryTs);
       const streakSigned = item.isBucket ? (item.streakSigned || 0) : rawStreaks[idx];
 
       series[idx] = {
+        x,
         tradeIndex: tradeNum,
         rawIndex: idx,
         symbol: t.symbol || '---',
@@ -2060,93 +2249,7 @@ export const StrategyPerformanceOverlayChart = ({
       };
     }
 
-    const pnlValues = series.map(s => s.cumPnl);
-    const rawPnlMin = Math.min(0, ...pnlValues);
-    const rawPnlMax = Math.max(0.1, ...pnlValues);
-    const rawPnlRange = rawPnlMax - rawPnlMin;
-    const pnlPad = rawPnlRange * 0.15;
-    const minPnl = rawPnlMin - pnlPad;
-    const maxPnl = rawPnlMax + pnlPad;
-    const rangePnl = maxPnl - minPnl;
-
-    const hrValues = series.map(s => s.hitRate);
-    const rawHrMin = Math.max(0, Math.min(...hrValues) - 5);
-    const rawHrMax = Math.min(100, Math.max(...hrValues) + 5);
-    const rangeHr = Math.max(10, rawHrMax - rawHrMin);
-
-    const avgRValues = series.map(s => s.avgR);
-    const rawAvgRMin = Math.min(0, ...avgRValues);
-    const rawAvgRMax = Math.max(0.2, ...avgRValues);
-    const rawAvgRSpan = Math.max(0.4, rawAvgRMax - rawAvgRMin);
-    const avgRPad = rawAvgRSpan * 0.15;
-    const minAvgR = rawAvgRMin - avgRPad;
-    const maxAvgR = rawAvgRMax + avgRPad;
-    const rangeAvgR = Math.max(0.2, maxAvgR - minAvgR);
-
-    const ratioValues = [];
-    series.forEach(s => {
-      if (s.pf > 0 && s.pf < 50) ratioValues.push(s.pf);
-      if (s.sharpe > 0) ratioValues.push(s.sharpe);
-      if (s.sortino > 0) ratioValues.push(s.sortino);
-    });
-    const peakRatio = ratioValues.length > 0 ? Math.max(...ratioValues) : 2.5;
-    const ratioScaleMax = Math.max(3.0, peakRatio * 1.15);
-
-    const pts = series.map((d, i) => {
-      let x = 0;
-      if (axisMode === 'time' && timeSpanMs > 0) {
-        x = ((d.ts - minTs) / timeSpanMs) * 100;
-      } else {
-        x = (i / (series.length - 1)) * 100;
-      }
-
-      if (i > 0 && axisMode === 'time') {
-        const prevX = series[i - 1]?.x ?? 0;
-        if (x <= prevX) {
-          x = prevX + 0.01;
-        }
-      }
-
-      const yPnl = 100 - ((d.cumPnl - minPnl) / rangePnl) * 100;
-      const yHr = 100 - ((d.hitRate - rawHrMin) / rangeHr) * 100;
-      const yPf = 100 - (Math.min(ratioScaleMax, Math.max(0, d.pf)) / ratioScaleMax) * 100;
-      const ySharpe = 100 - (Math.min(ratioScaleMax, Math.max(0, d.sharpe)) / ratioScaleMax) * 100;
-      const ySortino = 100 - (Math.min(ratioScaleMax, Math.max(0, d.sortino)) / ratioScaleMax) * 100;
-      const yAvgR = 100 - ((d.avgR - minAvgR) / rangeAvgR) * 100;
-
-      return {
-        x,
-        yPnl,
-        yHr,
-        yPf,
-        ySharpe,
-        ySortino,
-        yAvgR,
-        cumPnl: d.cumPnl,
-        r: d.r,
-        cumR: d.cumR,
-        avgR: d.avgR,
-        rCount: d.rCount,
-        hitRate: d.hitRate,
-        pf: d.pf,
-        sharpe: d.sharpe,
-        sortino: d.sortino,
-        streakSigned: d.streakSigned,
-        pnl: d.pnl,
-        symbol: d.symbol,
-        direction: d.direction,
-        entryPrice: d.entryPrice,
-        exitPrice: d.exitPrice,
-        strategy: d.strategy,
-        durationMs: d.durationMs,
-        tradeIndex: d.tradeIndex,
-        ts: d.ts,
-        isBucket: d.isBucket,
-        bucketTradeCount: d.bucketTradeCount,
-        bucketWins: d.bucketWins,
-        bucketLosses: d.bucketLosses
-      };
-    });
+    const ratioScaleMax = Math.max(3.0, (peakRatio > 0 ? peakRatio : 2.5) * 1.15);
 
     // Compute Smart Hierarchical Non-Overlapping X-Axis Ticks
     const tickCount = Math.min(8, Math.max(4, Math.floor(dCount / 10) + 4));
@@ -2222,21 +2325,281 @@ export const StrategyPerformanceOverlayChart = ({
     }
 
     return {
-      points: pts,
-      pnlMin: minPnl,
-      pnlMax: maxPnl,
-      pnlRange: rangePnl,
-      hrMin: rawHrMin,
-      hrMax: rawHrMax,
-      hrRange: rangeHr,
+      series,
+      bucketBounds,
+      minTs,
+      maxTs,
       maxRatio: ratioScaleMax,
-      avgRMin: minAvgR,
-      avgRMax: maxAvgR,
       hasRData: cumRCount > 0,
       adaptiveTicks: ticks,
       streakSummary: computedStreakSummary,
     };
   }, [filteredTradeItems, startingBalance, axisMode, isGrouped]);
+
+  // Lazy What-If capability discovery & drawdown fork presets (0 work when What-If is closed)
+  const whatIfCapabilities = useMemo(
+    () => (effectiveShowWhatIf ? extractWhatIfCapabilities(trades) : null),
+    [effectiveShowWhatIf, trades]
+  );
+
+  const drawdownForkPoints = useMemo(
+    () => (effectiveShowWhatIf && filteredTradeItems.length >= 2 ? detectDrawdownForkPoints(filteredTradeItems) : null),
+    [effectiveShowWhatIf, filteredTradeItems]
+  );
+
+  const windowRange = useMemo(() => {
+    if (filteredTradeItems.length < 2) return null;
+    const first = filteredTradeItems[0];
+    const last = filteredTradeItems[filteredTradeItems.length - 1];
+    const startTs = Number.isFinite(first.entryTs) ? Math.min(first.entryTs, first.exitTs) : first.exitTs;
+    const endTs = last.exitTs;
+    return Number.isFinite(startTs) && Number.isFinite(endTs) ? { startTs, endTs } : null;
+  }, [filteredTradeItems]);
+
+  const isFilterWhatIfActive = useMemo(
+    () => whatIfMode === 'filter' && isFilterWhatIfModified(filterWhatIfParams),
+    [whatIfMode, filterWhatIfParams]
+  );
+
+  // Instant O(N) Filter & Replay What-If computation (runs ONLY when filter params deviate)
+  const filterWhatIfData = useMemo(() => {
+    if (!isFilterWhatIfActive || filteredTradeItems.length < 2) return null;
+    return computeFilterWhatIfSeries(filteredTradeItems, filterWhatIfParams, baseChartData.bucketBounds, {
+      forkTs: forkPoint?.ts ?? null,
+      collectDetails: effectiveShowWhatIf,
+    });
+  }, [isFilterWhatIfActive, filteredTradeItems, filterWhatIfParams, baseChartData.bucketBounds, forkPoint?.ts, effectiveShowWhatIf]);
+
+  // Timestamp-aligned Market Replay What-If series (runs ONLY when Market Replay completed)
+  const marketWhatIfData = useMemo(() => {
+    if (whatIfMode !== 'market' || marketReplayState.status !== 'done' || !marketReplayState.result) return null;
+    if (baseChartData.series.length < 2) return null;
+    return buildMarketReplayOverlaySeries(
+      marketReplayState.result,
+      baseChartData.series,
+      baseChartData.minTs,
+      baseChartData.maxTs,
+      axisMode,
+      {
+        forkTs: forkPoint?.ts ?? null,
+        actualRawItems: filteredTradeItems,
+      }
+    );
+  }, [whatIfMode, marketReplayState.status, marketReplayState.result, baseChartData.series, baseChartData.minTs, baseChartData.maxTs, axisMode, forkPoint?.ts, filteredTradeItems]);
+
+  const activeWhatIfOverlay = useMemo(() => {
+    if (whatIfMode === 'filter' && filterWhatIfData && filterWhatIfData.alignedPoints.length === baseChartData.series.length) {
+      return {
+        kind: 'filter',
+        plotPoints: filterWhatIfData.alignedPoints.map((p, idx) => ({
+          ...p,
+          x: baseChartData.series[idx].x,
+        })),
+        alignedAtActual: filterWhatIfData.alignedPoints,
+        summary: filterWhatIfData.summary,
+        symbolBreakdown: filterWhatIfData.symbolBreakdown || [],
+        tradeDiffs: filterWhatIfData.tradeDiffs || [],
+        forkTs: forkPoint?.ts ?? null,
+        forkLabel: forkPoint?.label || 'Full Window',
+      };
+    }
+    if (whatIfMode === 'market' && marketWhatIfData && marketWhatIfData.plotPoints.length >= 2) {
+      return {
+        kind: 'market',
+        plotPoints: marketWhatIfData.plotPoints,
+        alignedAtActual: marketWhatIfData.alignedAtActual,
+        summary: marketWhatIfData.summary,
+        symbolBreakdown: marketWhatIfData.symbolBreakdown || [],
+        tradeDiffs: marketWhatIfData.tradeDiffs || [],
+        forkTs: forkPoint?.ts ?? null,
+        forkLabel: forkPoint?.label || 'Full Window',
+      };
+    }
+    return null;
+  }, [whatIfMode, filterWhatIfData, marketWhatIfData, baseChartData.series, forkPoint?.ts, forkPoint?.label]);
+
+  const visiblePinnedTimelines = useMemo(
+    () => pinnedTimelines.filter((tl) => tl.visible),
+    [pinnedTimelines]
+  );
+
+  // Unified Y-axis projection across Actual + Live What-If + Visible Pinned Timelines (guarantees zero clipping!)
+  const {
+    points,
+    pnlMin,
+    pnlMax,
+    pnlRange,
+    hrMin,
+    hrMax,
+    hrRange,
+    avgRMin,
+    avgRMax,
+    whatIfPlotPoints,
+    whatIfAlignedPoints,
+    projectedPinnedTimelines,
+    forkMarker,
+  } = useMemo(() => {
+    const series = baseChartData.series;
+    if (series.length < 2) {
+      return {
+        points: [],
+        pnlMin: 0,
+        pnlMax: 10,
+        pnlRange: 10,
+        hrMin: 0,
+        hrMax: 100,
+        hrRange: 100,
+        avgRMin: -1,
+        avgRMax: 1,
+        whatIfPlotPoints: [],
+        whatIfAlignedPoints: null,
+        projectedPinnedTimelines: [],
+        forkMarker: null,
+      };
+    }
+
+    let rawPnlMin = 0;
+    let rawPnlMax = 0.1;
+    let rawHrLow = 100;
+    let rawHrHigh = 0;
+    let rawAvgRMin = 0;
+    let rawAvgRMax = 0.2;
+
+    const scanBounds = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i++) {
+        const w = arr[i];
+        if (Number.isFinite(w.cumPnl)) {
+          if (w.cumPnl < rawPnlMin) rawPnlMin = w.cumPnl;
+          if (w.cumPnl > rawPnlMax) rawPnlMax = w.cumPnl;
+        }
+        if (Number.isFinite(w.hitRate)) {
+          if (w.hitRate < rawHrLow) rawHrLow = w.hitRate;
+          if (w.hitRate > rawHrHigh) rawHrHigh = w.hitRate;
+        }
+        if (Number.isFinite(w.avgR) && (w.rCount === undefined || w.rCount > 0)) {
+          if (w.avgR < rawAvgRMin) rawAvgRMin = w.avgR;
+          if (w.avgR > rawAvgRMax) rawAvgRMax = w.avgR;
+        }
+      }
+    };
+
+    scanBounds(series);
+    if (activeWhatIfOverlay) {
+      scanBounds(activeWhatIfOverlay.plotPoints);
+    }
+    for (let i = 0; i < visiblePinnedTimelines.length; i++) {
+      scanBounds(visiblePinnedTimelines[i].plotPoints);
+    }
+
+    const rawPnlRange = rawPnlMax - rawPnlMin;
+    const pnlPad = rawPnlRange * 0.15;
+    const minPnl = rawPnlMin - pnlPad;
+    const maxPnl = rawPnlMax + pnlPad;
+    const rangePnl = Math.max(0.01, maxPnl - minPnl);
+
+    const minHr = Math.max(0, rawHrLow - 5);
+    const maxHr = Math.min(100, rawHrHigh + 5);
+    const rangeHr = Math.max(10, maxHr - minHr);
+
+    const rawAvgRSpan = Math.max(0.4, rawAvgRMax - rawAvgRMin);
+    const avgRPad = rawAvgRSpan * 0.15;
+    const minAvgR = rawAvgRMin - avgRPad;
+    const maxAvgR = rawAvgRMax + avgRPad;
+    const rangeAvgR = Math.max(0.2, maxAvgR - minAvgR);
+    const ratioScaleMax = baseChartData.maxRatio;
+
+    const projectPnlY = (val) => 100 - ((val - minPnl) / rangePnl) * 100;
+    const projectHrY = (val) => 100 - ((val - minHr) / rangeHr) * 100;
+    const projectAvgRY = (val) => 100 - ((val - minAvgR) / rangeAvgR) * 100;
+
+    const pts = series.map((d) => ({
+      ...d,
+      yPnl: projectPnlY(d.cumPnl),
+      yHr: projectHrY(d.hitRate),
+      yPf: 100 - (Math.min(ratioScaleMax, Math.max(0, d.pf)) / ratioScaleMax) * 100,
+      ySharpe: 100 - (Math.min(ratioScaleMax, Math.max(0, d.sharpe)) / ratioScaleMax) * 100,
+      ySortino: 100 - (Math.min(ratioScaleMax, Math.max(0, d.sortino)) / ratioScaleMax) * 100,
+      yAvgR: projectAvgRY(d.avgR),
+    }));
+
+    let projectedWiPlot = [];
+    let projectedWiAligned = null;
+    if (activeWhatIfOverlay) {
+      projectedWiPlot = activeWhatIfOverlay.plotPoints.map((w) => ({
+        ...w,
+        yPnl: projectPnlY(w.cumPnl),
+        yHr: projectHrY(w.hitRate),
+        yAvgR: projectAvgRY(w.avgR || 0),
+      }));
+      projectedWiAligned = activeWhatIfOverlay.alignedAtActual.map((w) => ({
+        ...w,
+        yPnl: projectPnlY(w.cumPnl),
+        yHr: projectHrY(w.hitRate),
+        yAvgR: projectAvgRY(w.avgR || 0),
+      }));
+    }
+
+    const projectedPinned = visiblePinnedTimelines.map((tl) => ({
+      ...tl,
+      projectedPlotPoints: (tl.plotPoints || []).map((w) => ({
+        ...w,
+        yPnl: projectPnlY(w.cumPnl),
+        yHr: projectHrY(w.hitRate),
+        yAvgR: projectAvgRY(w.avgR || 0),
+      })),
+      projectedAligned: Array.isArray(tl.alignedAtActual)
+        ? tl.alignedAtActual.map((w) => ({
+            ...w,
+            yPnl: projectPnlY(w.cumPnl),
+            yHr: projectHrY(w.hitRate),
+            yAvgR: projectAvgRY(w.avgR || 0),
+          }))
+        : null,
+    }));
+
+    let computedForkMarker = null;
+    if (forkPoint && Number.isFinite(forkPoint.ts) && pts.length >= 2) {
+      let bestIdx = 0;
+      let bestDiff = Math.abs(pts[0].ts - forkPoint.ts);
+      for (let i = 1; i < pts.length; i++) {
+        const diff = Math.abs(pts[i].ts - forkPoint.ts);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      const anchor = pts[bestIdx];
+      computedForkMarker = {
+        x: anchor.x,
+        yPnl: anchor.yPnl,
+        cumPnl: anchor.cumPnl,
+        ts: forkPoint.ts,
+        label: forkPoint.label || `Trade #${anchor.tradeIndex}`,
+      };
+    }
+
+    return {
+      points: pts,
+      pnlMin: minPnl,
+      pnlMax: maxPnl,
+      pnlRange: rangePnl,
+      hrMin: minHr,
+      hrMax: maxHr,
+      hrRange: rangeHr,
+      avgRMin: minAvgR,
+      avgRMax: maxAvgR,
+      whatIfPlotPoints: projectedWiPlot,
+      whatIfAlignedPoints: projectedWiAligned,
+      projectedPinnedTimelines: projectedPinned,
+      forkMarker: computedForkMarker,
+    };
+  }, [baseChartData, activeWhatIfOverlay, visiblePinnedTimelines, forkPoint]);
+
+  const maxRatio = baseChartData.maxRatio;
+  const hasRData = baseChartData.hasRData;
+  const adaptiveTicks = baseChartData.adaptiveTicks;
+  const streakSummary = baseChartData.streakSummary;
 
   const pnlPathD = useMemo(() => {
     if (!points.length) return '';
@@ -2268,6 +2631,34 @@ export const StrategyPerformanceOverlayChart = ({
     return solveSmoothing(points.map(p => ({ x: p.x, y: p.yAvgR })));
   }, [points, hasRData]);
 
+  const whatIfPnlPathD = useMemo(() => {
+    if (!whatIfPlotPoints || whatIfPlotPoints.length < 2) return '';
+    return solveSmoothing(whatIfPlotPoints.map((p) => ({ x: p.x, y: p.yPnl })));
+  }, [whatIfPlotPoints]);
+
+  const whatIfHrPathD = useMemo(() => {
+    if (!whatIfPlotPoints || whatIfPlotPoints.length < 2) return '';
+    return solveSmoothing(whatIfPlotPoints.map((p) => ({ x: p.x, y: p.yHr })));
+  }, [whatIfPlotPoints]);
+
+  const whatIfAvgRPathD = useMemo(() => {
+    if (!whatIfPlotPoints || whatIfPlotPoints.length < 2 || !hasRData) return '';
+    return solveSmoothing(whatIfPlotPoints.map((p) => ({ x: p.x, y: p.yAvgR })));
+  }, [whatIfPlotPoints, hasRData]);
+
+  const pinnedTimelinePaths = useMemo(() => {
+    return projectedPinnedTimelines.map((tl) => {
+      const pts = tl.projectedPlotPoints || [];
+      return {
+        id: tl.id,
+        name: tl.name,
+        color: tl.color,
+        pnlD: pts.length >= 2 ? solveSmoothing(pts.map((p) => ({ x: p.x, y: p.yPnl }))) : '',
+        hrD: pts.length >= 2 ? solveSmoothing(pts.map((p) => ({ x: p.x, y: p.yHr }))) : '',
+      };
+    });
+  }, [projectedPinnedTimelines]);
+
   const zeroPnlY = useMemo(() => {
     return 100 - ((0 - pnlMin) / pnlRange) * 100;
   }, [pnlMin, pnlRange]);
@@ -2276,6 +2667,257 @@ export const StrategyPerformanceOverlayChart = ({
     if (points.length < 2 || !pnlPathD) return '';
     return `${pnlPathD} L 100 ${zeroPnlY} L 0 ${zeroPnlY} Z`;
   }, [pnlPathD, points, zeroPnlY]);
+
+  // Multi-timeline pinning, visibility, removal, and custom fork point callbacks
+  const handleSelectForkPoint = useCallback((nextFork) => {
+    setForkPoint(nextFork || null);
+    setPickForkOnChart(false);
+    setInspectedDiff(null);
+  }, []);
+
+  const handlePinCurrentTimeline = useCallback(() => {
+    if (!activeWhatIfOverlay || pinnedTimelines.length >= 3) return;
+    const usedColors = new Set(pinnedTimelines.map((t) => t.color));
+    const color =
+      PINNED_TIMELINE_COLORS.find((c) => !usedColors.has(c)) ||
+      PINNED_TIMELINE_COLORS[pinnedTimelines.length % PINNED_TIMELINE_COLORS.length];
+    const id = `tl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const name = buildTimelineSnapshotName(
+      whatIfMode,
+      filterWhatIfParams,
+      marketReplayState.configDraft,
+      forkPoint
+    );
+    const snapshot = {
+      id,
+      name,
+      color,
+      visible: true,
+      mode: whatIfMode,
+      kind: activeWhatIfOverlay.kind,
+      forkTs: activeWhatIfOverlay.forkTs,
+      forkLabel: activeWhatIfOverlay.forkLabel,
+      summary: activeWhatIfOverlay.summary,
+      plotPoints: activeWhatIfOverlay.plotPoints,
+      alignedAtActual: activeWhatIfOverlay.alignedAtActual,
+      symbolBreakdown: activeWhatIfOverlay.symbolBreakdown || [],
+      tradeDiffs: activeWhatIfOverlay.tradeDiffs || [],
+    };
+    setPinnedTimelines((prev) => (prev.length >= 3 ? prev : [...prev, snapshot]));
+  }, [activeWhatIfOverlay, pinnedTimelines, whatIfMode, filterWhatIfParams, marketReplayState.configDraft, forkPoint]);
+
+  const handleTogglePinnedVisibility = useCallback((id) => {
+    setPinnedTimelines((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, visible: !t.visible } : t))
+    );
+  }, []);
+
+  const handleRemovePinnedTimeline = useCallback((id) => {
+    setPinnedTimelines((prev) => prev.filter((t) => t.id !== id));
+    setFocusedTimelineId((prev) => (prev === id ? 'live' : prev));
+    setInspectedDiff(null);
+  }, []);
+
+  const handleFocusTimeline = useCallback((id) => {
+    setFocusedTimelineId(id);
+    setInspectedDiff(null);
+  }, []);
+
+  // Market Replay Runner (compact window, fork-scoped when branched, bounded pairs, AbortController, LRU cache)
+  const handleRunMarketReplay = useCallback(async () => {
+    const draft = marketReplayState.configDraft || {};
+    if (!Array.isArray(draft.enabled_signals) || draft.enabled_signals.length === 0) return;
+
+    const caps = whatIfCapabilities || extractWhatIfCapabilities(trades);
+    const limit = Math.max(1, Math.min(15, Number(marketReplayState.symbolLimit || 8)));
+    const sourceSymbols =
+      Array.isArray(caps.topSymbols) && caps.topSymbols.length > 0
+        ? caps.topSymbols
+        : (Array.isArray(strategyConfig?.symbols) ? strategyConfig.symbols : []);
+    const symbols = sourceSymbols.slice(0, limit);
+    if (symbols.length === 0) {
+      setMarketReplayState((prev) => ({
+        ...prev,
+        status: 'error',
+        error: 'No traded symbols available to replay for this strategy.',
+      }));
+      return;
+    }
+
+    const baseStartTs = windowRange?.startTs ?? caps.minTs ?? (Date.now() - 14 * 86400000);
+    const startTs =
+      forkPoint && Number.isFinite(forkPoint.ts) && forkPoint.ts > baseStartTs
+        ? forkPoint.ts
+        : baseStartTs;
+    const endTs = windowRange?.endTs ?? caps.maxTs ?? Date.now();
+    const days = Math.max(1, Math.min(180, Math.ceil((Math.max(endTs, Date.now()) - startTs) / 86400000) + 1));
+
+    const mergedConfig = {
+      ...(strategyConfig || {}),
+      ...draft,
+      strategy_variants: [],
+      paper_starting_balance: startingBalance || strategyConfig?.paper_starting_balance || 10000,
+    };
+
+    const cacheKey = JSON.stringify([
+      strategyLabel || '',
+      symbols,
+      Math.floor(startTs / 60000),
+      Math.floor(endTs / 60000),
+      forkPoint?.ts ? Math.floor(forkPoint.ts / 60000) : 0,
+      [...draft.enabled_signals].sort(),
+      draft.signal_logic || 'all',
+      draft.entry_side || 'both',
+      draft.scan_interval || '15m',
+      Number(draft.sl_distance_pct || 1.5),
+      Number(draft.tp_ratio || 2.0),
+    ]);
+
+    const cached = getCachedMarketReplay(cacheKey);
+    if (cached) {
+      setAxisMode('time');
+      setMarketReplayState((prev) => ({
+        ...prev,
+        status: 'done',
+        progress: null,
+        error: null,
+        result: cached,
+        fromCache: true,
+      }));
+      return;
+    }
+
+    marketReplayAbortRef.current?.abort();
+    const controller = new AbortController();
+    marketReplayAbortRef.current = controller;
+
+    setMarketReplayState((prev) => ({
+      ...prev,
+      status: 'running',
+      progress: { phase: 'init', percent: 3, message: `Fetching ${symbols.length} pairs...` },
+      error: null,
+      fromCache: false,
+    }));
+
+    try {
+      const data = await sessionAPI.backtestStream(
+        {
+          symbols,
+          days,
+          startTs,
+          endTs,
+          includeTradeCandles: false,
+          config: mergedConfig,
+        },
+        {
+          signal: controller.signal,
+          onProgress: (frame) => {
+            if (controller.signal.aborted) return;
+            setMarketReplayState((prev) => ({
+              ...prev,
+              progress: frame,
+            }));
+          },
+        }
+      );
+
+      if (controller.signal.aborted) return;
+      const compactResult = {
+        trades: Array.isArray(data?.trades) ? data.trades : [],
+        maxDrawdown: Number(data?.maxDrawdown || 0),
+        executionTimeMs: Number(data?.executionTimeMs || 0),
+      };
+      setCachedMarketReplay(cacheKey, compactResult);
+      setAxisMode('time');
+      setMarketReplayState((prev) => ({
+        ...prev,
+        status: 'done',
+        progress: null,
+        error: null,
+        result: compactResult,
+        fromCache: false,
+      }));
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
+        setMarketReplayState((prev) => ({
+          ...prev,
+          status: prev.result ? 'done' : 'idle',
+          progress: null,
+        }));
+        return;
+      }
+      setMarketReplayState((prev) => ({
+        ...prev,
+        status: 'error',
+        progress: null,
+        error: err?.response?.data?.message || err?.message || 'Market replay failed',
+      }));
+    } finally {
+      if (marketReplayAbortRef.current === controller) {
+        marketReplayAbortRef.current = null;
+      }
+    }
+  }, [marketReplayState.configDraft, marketReplayState.symbolLimit, whatIfCapabilities, trades, strategyConfig, windowRange, startingBalance, strategyLabel, forkPoint?.ts]);
+
+  const handleCancelMarketReplay = useCallback(() => {
+    marketReplayAbortRef.current?.abort();
+    marketReplayAbortRef.current = null;
+    setMarketReplayState((prev) => ({
+      ...prev,
+      status: prev.result ? 'done' : 'idle',
+      progress: null,
+    }));
+  }, []);
+
+  const handleClearMarketReplay = useCallback(() => {
+    marketReplayAbortRef.current?.abort();
+    marketReplayAbortRef.current = null;
+    setMarketReplayState((prev) => ({
+      ...prev,
+      status: 'idle',
+      progress: null,
+      error: null,
+      result: null,
+      fromCache: false,
+    }));
+  }, []);
+
+  const handleResetMarketDraft = useCallback(() => {
+    marketReplayAbortRef.current?.abort();
+    marketReplayAbortRef.current = null;
+    setMarketReplayState((prev) => ({
+      ...prev,
+      status: 'idle',
+      progress: null,
+      error: null,
+      result: null,
+      fromCache: false,
+      configDraft: buildMarketDraftFromConfig(strategyConfig),
+    }));
+  }, [strategyConfig]);
+
+  const handleWhatIfFromConfigMarker = useCallback((marker) => {
+    const { filterPatch, configPatch } = parseConfigMarkerToWhatIf(marker);
+    if (!effectiveShowWhatIf) {
+      handleToggleWhatIf();
+    }
+    if (Object.keys(filterPatch).length > 0) {
+      setFilterWhatIfParams({ ...DEFAULT_FILTER_WHAT_IF, ...filterPatch });
+    }
+    if (Object.keys(configPatch).length > 0) {
+      setMarketReplayState((prev) => ({
+        ...prev,
+        configDraft: {
+          ...buildMarketDraftFromConfig(strategyConfig),
+          ...configPatch,
+        },
+      }));
+    }
+    const needsMarketReplay =
+      Array.isArray(configPatch.enabled_signals) ||
+      (Object.keys(filterPatch).length === 0 && Object.keys(configPatch).length > 0);
+    setWhatIfMode(needsMarketReplay ? 'market' : 'filter');
+  }, [effectiveShowWhatIf, handleToggleWhatIf, strategyConfig]);
 
   // Exact Point Crosshair Interaction Handler (measured strictly against SVG plotRef)
   const handleInteraction = (clientX) => {
@@ -2333,8 +2975,10 @@ export const StrategyPerformanceOverlayChart = ({
   const handlePointerDown = (e, type) => {
     e.stopPropagation();
     if (!brushRef.current) return;
+    if (e.pointerType !== 'touch' && e.button !== undefined && e.button !== 0) return;
 
     const pointerId = e.pointerId;
+    const isTouch = e.pointerType === 'touch';
     try {
       e.currentTarget.setPointerCapture(pointerId);
     } catch (_) {}
@@ -2343,21 +2987,47 @@ export const StrategyPerformanceOverlayChart = ({
       isDragging: true,
       type,
       startX: e.clientX,
+      startY: e.clientY,
       startSpan: [...rangeSpan],
-      pointerId
+      pointerId,
+      isTouch,
+      didDrag: !isTouch,
+      abortedScroll: false,
     };
-    setIsDraggingBrush(type);
+    if (!isTouch) {
+      setIsDraggingBrush(type);
+    }
   };
 
   const handlePointerMove = (e) => {
-    if (!dragStateRef.current.isDragging || !brushRef.current) return;
+    const ds = dragStateRef.current;
+    if (!ds.isDragging || ds.abortedScroll || !brushRef.current) return;
     const rect = brushRef.current.getBoundingClientRect();
     if (rect.width <= 0) return;
 
-    const deltaX = e.clientX - dragStateRef.current.startX;
+    const deltaX = e.clientX - ds.startX;
+    const deltaY = e.clientY - ds.startY;
+    if (!ds.didDrag) {
+      if (Math.abs(deltaY) > 6 && Math.abs(deltaY) > Math.abs(deltaX) * 1.2) {
+        ds.abortedScroll = true;
+        ds.isDragging = false;
+        setIsDraggingBrush(false);
+        try {
+          if (e.currentTarget && ds.pointerId !== null && ds.pointerId !== undefined) {
+            e.currentTarget.releasePointerCapture(ds.pointerId);
+          }
+        } catch (_) {}
+        return;
+      }
+      if (Math.abs(deltaX) < 5) return;
+      ds.didDrag = true;
+      suppressBrushClickRef.current = true;
+      setIsDraggingBrush(ds.type);
+    }
+
     const deltaPct = (deltaX / rect.width) * 100;
-    const [start0, start1] = dragStateRef.current.startSpan;
-    const type = dragStateRef.current.type;
+    const [start0, start1] = ds.startSpan;
+    const type = ds.type;
     const MIN_SPAN = 2.0;
 
     if (type === 'left') {
@@ -2388,24 +3058,30 @@ export const StrategyPerformanceOverlayChart = ({
 
   const handlePointerUp = (e) => {
     if (dragStateRef.current.isDragging) {
+      if (dragStateRef.current.didDrag) {
+        suppressBrushClickRef.current = true;
+        setTimeout(() => { suppressBrushClickRef.current = false; }, 120);
+      }
       try {
         if (e.currentTarget && e.pointerId !== undefined) {
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
       } catch (_) {}
       dragStateRef.current.isDragging = false;
+      dragStateRef.current.didDrag = false;
       setIsDraggingBrush(false);
     }
   };
 
   const handleTrackClick = (e) => {
-    if (dragStateRef.current.isDragging || !brushRef.current) return;
+    if (dragStateRef.current.isDragging || suppressBrushClickRef.current || !brushRef.current) return;
+    const currentWidth = rangeSpan[1] - rangeSpan[0];
+    if (currentWidth >= 99.5) return;
     const rect = brushRef.current.getBoundingClientRect();
     if (rect.width <= 0) return;
 
     const clickX = e.clientX - rect.left;
     const clickPct = (clickX / rect.width) * 100;
-    const currentWidth = rangeSpan[1] - rangeSpan[0];
 
     let newStart = clickPct - currentWidth / 2;
     let newEnd = clickPct + currentWidth / 2;
@@ -2456,7 +3132,14 @@ export const StrategyPerformanceOverlayChart = ({
   const zoomPct = Math.round(10000 / Math.max(2.5, rangeSpan[1] - rangeSpan[0]));
   const hasRightAxis = showHitRate || showPf || showSharpe || showSortino || (effectiveShowAvgR && hasRData);
 
-  // Non-passive wheel listener for smooth cursor-anchored zoom & horizontal pan on chart
+  const handleInteractionRef = useRef(handleInteraction);
+  handleInteractionRef.current = handleInteraction;
+  const isZoomedRef = useRef(isZoomed);
+  isZoomedRef.current = isZoomed;
+  const pickForkOnChartRef = useRef(pickForkOnChart);
+  pickForkOnChartRef.current = pickForkOnChart;
+
+  // Non-passive wheel listener: zoom strictly via Ctrl/Meta/Shift+Wheel (never accidental plain wheel zoom); horizontal trackpad pans when zoomed
   useEffect(() => {
     const el = plotRef.current;
     if (!el || sortedRawTrades.length < 3) return undefined;
@@ -2472,7 +3155,7 @@ export const StrategyPerformanceOverlayChart = ({
         scheduleRangeSpan(s + shift, en + shift, 'Custom');
         return;
       }
-      if (isFullscreen || e.ctrlKey || e.metaKey || span < 99.8) {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
         e.preventDefault();
         const factor = Math.exp(Math.max(-180, Math.min(180, e.deltaY)) * 0.0022);
         handleZoomByFactor(factor, Math.max(0, Math.min(1, relX)));
@@ -2480,18 +3163,188 @@ export const StrategyPerformanceOverlayChart = ({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [sortedRawTrades.length, isFullscreen, scheduleRangeSpan, handleZoomByFactor]);
+  }, [sortedRawTrades.length, scheduleRangeSpan, handleZoomByFactor]);
 
-  // Direct pointer drag-to-pan on plot when zoomed in (desktop)
+  // Native non-passive touch handlers on plotRef:
+  // - 2-finger pinch zoom (never 1-finger zoom)
+  // - 1-finger tap or 220ms hold-scrub sets/moves crosshair EVEN WHEN ZOOMED IN
+  // - 1-finger horizontal drag pans when zoomed; vertical drag yields smoothly to page scroll
+  useEffect(() => {
+    const el = plotRef.current;
+    if (!el || sortedRawTrades.length < 2) return undefined;
+
+    const getTouchDist = (t0, t1) => Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+
+    const startPinch = (t0, t1) => {
+      const g = plotTouchRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+      const rect = el.getBoundingClientRect();
+      const midX = (t0.clientX + t1.clientX) / 2;
+      g.mode = 'pinch';
+      g.pinchStartDist = Math.max(12, getTouchDist(t0, t1));
+      g.pinchStartSpan = [...rangeSpanRef.current];
+      g.pinchAnchorFrac = Math.max(0, Math.min(1, (midX - rect.left) / Math.max(1, rect.width)));
+      setIsPanningPlot(false);
+    };
+
+    const onTouchStart = (e) => {
+      const g = plotTouchRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+        startPinch(e.touches[0], e.touches[1]);
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        g.mode = 'undecided';
+        g.startX = t.clientX;
+        g.startY = t.clientY;
+        g.panStartSpan = [...rangeSpanRef.current];
+
+        g.holdTimer = window.setTimeout(() => {
+          g.holdTimer = 0;
+          if (g.mode === 'undecided') {
+            g.mode = 'crosshair';
+            setIsPanningPlot(false);
+            handleInteractionRef.current?.(g.startX);
+          }
+        }, 220);
+      }
+    };
+
+    const onTouchMove = (e) => {
+      const g = plotTouchRef.current;
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        if (g.mode !== 'pinch') {
+          startPinch(t0, t1);
+          return;
+        }
+        const dist = Math.max(12, getTouchDist(t0, t1));
+        const scaleRatio = g.pinchStartDist / dist;
+        const [s0, e0] = g.pinchStartSpan;
+        const baseSpan = e0 - s0;
+        const nextSpan = Math.max(2.5, Math.min(100, baseSpan * scaleRatio));
+        const anchorVal = s0 + g.pinchAnchorFrac * baseSpan;
+        const nextStart = anchorVal - g.pinchAnchorFrac * nextSpan;
+        scheduleRangeSpan(nextStart, nextStart + nextSpan, nextSpan >= 99.8 ? 'ALL' : 'Custom');
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        const dx = t.clientX - g.startX;
+        const dy = t.clientY - g.startY;
+
+        if (g.mode === 'crosshair') {
+          e.preventDefault();
+          handleInteractionRef.current?.(t.clientX);
+          return;
+        }
+
+        if (g.mode === 'undecided') {
+          if (Math.hypot(dx, dy) < 6) return;
+          if (g.holdTimer) {
+            clearTimeout(g.holdTimer);
+            g.holdTimer = 0;
+          }
+          if (Math.abs(dx) >= Math.abs(dy) * 0.8) {
+            if (isZoomedRef.current && !pickForkOnChartRef.current) {
+              g.mode = 'pan';
+              setIsPanningPlot(true);
+            } else {
+              g.mode = 'crosshair';
+              handleInteractionRef.current?.(t.clientX);
+              return;
+            }
+          } else {
+            g.mode = 'scroll';
+            return;
+          }
+        }
+
+        if (g.mode === 'pan') {
+          e.preventDefault();
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const [s0, e0] = g.panStartSpan;
+          const span = e0 - s0;
+          const deltaPct = -(dx / rect.width) * span;
+          scheduleRangeSpan(s0 + deltaPct, e0 + deltaPct, 'Custom');
+        }
+      }
+    };
+
+    const onTouchEnd = (e) => {
+      const g = plotTouchRef.current;
+      if (g.holdTimer) {
+        clearTimeout(g.holdTimer);
+        g.holdTimer = 0;
+      }
+
+      if (g.mode === 'pinch' && e.touches.length === 1) {
+        const t = e.touches[0];
+        if (isZoomedRef.current) {
+          g.mode = 'pan';
+          g.startX = t.clientX;
+          g.startY = t.clientY;
+          g.panStartSpan = [...rangeSpanRef.current];
+          setIsPanningPlot(true);
+        } else {
+          g.mode = 'idle';
+        }
+        return;
+      }
+
+      if (e.touches.length === 0) {
+        if (g.mode === 'undecided' && e.changedTouches.length > 0) {
+          setIsPanningPlot(false);
+          handleInteractionRef.current?.(e.changedTouches[0].clientX);
+        } else if (g.mode === 'pan') {
+          setIsPanningPlot(false);
+        }
+        g.mode = 'idle';
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    return () => {
+      if (plotTouchRef.current.holdTimer) {
+        clearTimeout(plotTouchRef.current.holdTimer);
+        plotTouchRef.current.holdTimer = 0;
+      }
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [sortedRawTrades.length, scheduleRangeSpan]);
+
+  // Direct pointer drag-to-pan on plot when zoomed in (desktop; click without drag snaps crosshair)
   const handlePlotPointerDown = (e) => {
     if (e.pointerType === 'touch' || !isZoomed || e.button !== 0) return;
     plotPanRef.current = {
       active: true,
+      moved: false,
       startX: e.clientX,
       startSpan: [...rangeSpanRef.current],
       pointerId: e.pointerId,
     };
-    setIsPanningPlot(true);
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
   };
 
@@ -2501,6 +3354,13 @@ export const StrategyPerformanceOverlayChart = ({
       const rect = plotRef.current.getBoundingClientRect();
       if (rect.width <= 0) return;
       const dx = e.clientX - plotPanRef.current.startX;
+      if (!plotPanRef.current.moved && Math.abs(dx) <= 4) {
+        return;
+      }
+      if (!plotPanRef.current.moved) {
+        plotPanRef.current.moved = true;
+        setIsPanningPlot(true);
+      }
       const [s0, e0] = plotPanRef.current.startSpan;
       const span = e0 - s0;
       const deltaPct = -(dx / rect.width) * span;
@@ -2512,81 +3372,73 @@ export const StrategyPerformanceOverlayChart = ({
 
   const handlePlotPointerUp = (e) => {
     if (plotPanRef.current.active) {
+      const wasMoved = plotPanRef.current.moved;
       plotPanRef.current.active = false;
+      plotPanRef.current.moved = false;
       setIsPanningPlot(false);
       try {
         if (e.pointerId !== undefined) e.currentTarget.releasePointerCapture(e.pointerId);
       } catch (_) {}
-    }
-  };
-
-  // Mobile 2-finger pinch-to-zoom + 1-finger pan when zoomed (or crosshair scrub when at 100%)
-  const handlePlotTouchStart = (e) => {
-    if (e.touches.length === 2 && plotRef.current) {
-      const t0 = e.touches[0];
-      const t1 = e.touches[1];
-      const rect = plotRef.current.getBoundingClientRect();
-      const midX = (t0.clientX + t1.clientX) / 2;
-      plotPinchRef.current = {
-        active: true,
-        startDist: Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)),
-        startSpan: [...rangeSpanRef.current],
-        anchorFrac: Math.max(0, Math.min(1, (midX - rect.left) / Math.max(1, rect.width))),
-      };
-      plotPanRef.current.active = false;
-      return;
-    }
-    if (e.touches.length === 1) {
-      if (isZoomed) {
-        plotPanRef.current = {
-          active: true,
-          startX: e.touches[0].clientX,
-          startSpan: [...rangeSpanRef.current],
-          pointerId: null,
-        };
-        setIsPanningPlot(true);
-      } else {
-        handleInteraction(e.touches[0].clientX);
+      if (!wasMoved && e.pointerType !== 'touch') {
+        handleInteraction(e.clientX);
       }
     }
   };
 
-  const handlePlotTouchMove = (e) => {
-    if (e.touches.length === 2 && plotPinchRef.current.active) {
-      const t0 = e.touches[0];
-      const t1 = e.touches[1];
-      const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
-      const scaleRatio = plotPinchRef.current.startDist / dist;
-      const [s0, e0] = plotPinchRef.current.startSpan;
-      const baseSpan = e0 - s0;
-      const nextSpan = Math.max(2.5, Math.min(100, baseSpan * scaleRatio));
-      const anchorVal = s0 + plotPinchRef.current.anchorFrac * baseSpan;
-      const nextStart = anchorVal - plotPinchRef.current.anchorFrac * nextSpan;
-      scheduleRangeSpan(nextStart, nextStart + nextSpan, nextSpan >= 99.8 ? 'ALL' : 'Custom');
-      return;
-    }
-    if (e.touches.length === 1) {
-      if (plotPanRef.current.active && isZoomed && plotRef.current) {
-        const rect = plotRef.current.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const dx = e.touches[0].clientX - plotPanRef.current.startX;
-        const [s0, e0] = plotPanRef.current.startSpan;
-        const span = e0 - s0;
-        const deltaPct = -(dx / rect.width) * span;
-        scheduleRangeSpan(s0 + deltaPct, e0 + deltaPct, 'Custom');
-      } else {
-        handleInteraction(e.touches[0].clientX);
+  // Click on chart plot to drop custom What-If branch anchor when Pick mode is active
+  const handlePlotClick = (e) => {
+    if (!pickForkOnChart || !plotRef.current || points.length < 2) return;
+    if (shouldIgnoreTapClick(e)) return;
+    const rect = plotRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    let closestIdx = 0;
+    let minDiff = Math.abs(points[0].x - xPct);
+    for (let i = 1; i < points.length; i++) {
+      const diff = Math.abs(points[i].x - xPct);
+      if (diff < minDiff) {
+        minDiff = diff;
+        closestIdx = i;
       }
     }
+    const pt = points[closestIdx];
+    let resolvedRawIdx = pt.rawIndex;
+    if (filteredTradeItems.length > 0 && Number.isFinite(pt.ts)) {
+      const foundRaw = filteredTradeItems.findIndex((item) => item.exitTs >= pt.ts);
+      if (foundRaw >= 0) resolvedRawIdx = foundRaw;
+    }
+    handleSelectForkPoint({
+      ts: pt.ts,
+      rawIndex: resolvedRawIdx,
+      label: pt.isBucket
+        ? `Bucket #${pt.tradeIndex}`
+        : `Trade #${resolvedRawIdx + 1} (${pt.symbol})`,
+    });
   };
 
-  const handlePlotTouchEnd = () => {
-    plotPinchRef.current.active = false;
-    if (plotPanRef.current.active) {
-      plotPanRef.current.active = false;
-      setIsPanningPlot(false);
+  // Keep hoverData aligned dynamically to zoomed/filtered points instead of stale snapshot coordinates
+  const hoverData = useMemo(() => {
+    if (!rawHoverData || points.length === 0) return null;
+    const exactIdx = points[rawHoverData.rawIndex];
+    if (exactIdx && exactIdx.ts === rawHoverData.ts && exactIdx.tradeIndex === rawHoverData.tradeIndex) {
+      return exactIdx;
     }
-  };
+    const minTs = points[0].ts;
+    const maxTs = points[points.length - 1].ts;
+    if (Number.isFinite(rawHoverData.ts) && (rawHoverData.ts < minTs || rawHoverData.ts > maxTs)) {
+      return null;
+    }
+    let closest = points[0];
+    let minDiff = Math.abs((closest.ts || 0) - (rawHoverData.ts || 0));
+    for (let i = 1; i < points.length; i++) {
+      const diff = Math.abs((points[i].ts || 0) - (rawHoverData.ts || 0));
+      if (diff < minDiff) {
+        minDiff = diff;
+        closest = points[i];
+      }
+    }
+    return closest;
+  }, [rawHoverData, points]);
 
   if (!trades || trades.length < 2) {
     return (
@@ -2596,7 +3448,46 @@ export const StrategyPerformanceOverlayChart = ({
     );
   }
 
-  const activePoint = hoverData || (focusedIndex !== null ? points[focusedIndex] : points[points.length - 1]);
+  const safeFocusedIndex = focusedIndex !== null && points.length > 0
+    ? Math.max(0, Math.min(points.length - 1, focusedIndex))
+    : null;
+  const activePointIndex = hoverData
+    ? hoverData.rawIndex
+    : (safeFocusedIndex !== null ? safeFocusedIndex : points.length - 1);
+  const activePoint = hoverData || (safeFocusedIndex !== null ? points[safeFocusedIndex] : points[points.length - 1]);
+  const zoomAnchorFrac = (hoverData || safeFocusedIndex !== null) && activePoint && Number.isFinite(activePoint.x)
+    ? Math.max(0, Math.min(1, activePoint.x / 100))
+    : 0.5;
+
+  // Resolve active focused alternate timeline (Live draft or one of the pinned timelines)
+  const focusedPinned =
+    focusedTimelineId !== 'live'
+      ? projectedPinnedTimelines.find((t) => t.id === focusedTimelineId) || null
+      : null;
+  const focusedAlignedPoints = focusedPinned ? focusedPinned.projectedAligned : whatIfAlignedPoints;
+  const focusedTimelineColor = focusedPinned ? focusedPinned.color : '#a78bfa';
+  const focusedTimelineKind = focusedPinned ? focusedPinned.kind : activeWhatIfOverlay?.kind;
+  const focusedTimelineLabel = focusedPinned ? focusedPinned.name : 'What-If';
+  const focusedTradeDiffs = focusedPinned
+    ? (focusedPinned.tradeDiffs || [])
+    : (activeWhatIfOverlay?.tradeDiffs || []);
+
+  const activeWhatIfPoint =
+    focusedAlignedPoints && activePointIndex !== undefined && activePointIndex !== null
+      ? focusedAlignedPoints[activePointIndex] || null
+      : null;
+
+  // Match currently hovered/selected single trade to a What-If diff for instant candlestick jump
+  const activeMatchedDiff =
+    effectiveShowWhatIf && activePoint && !activePoint.isBucket && focusedTradeDiffs.length > 0
+      ? focusedTradeDiffs.find(
+          (d) =>
+            d.symbol === activePoint.symbol &&
+            Number.isFinite(d.exitTs) &&
+            Math.abs(d.exitTs - activePoint.ts) < 60000
+        ) || null
+      : null;
+
   const cfgCount = totalConfigChangesCount ?? configChanges.length;
 
   const mainChartContent = (
@@ -2664,7 +3555,7 @@ export const StrategyPerformanceOverlayChart = ({
           <div className="flex items-center bg-surface/40 border border-border/30 rounded-lg p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => handleZoomByFactor(1.4)}
+              onClick={() => handleZoomByFactor(1.4, zoomAnchorFrac)}
               disabled={!isZoomed}
               data-testid="perf-zoom-out"
               aria-label="Zoom out chart"
@@ -2674,7 +3565,7 @@ export const StrategyPerformanceOverlayChart = ({
             </button>
             <button
               type="button"
-              onClick={() => handleZoomByFactor(0.68)}
+              onClick={() => handleZoomByFactor(0.68, zoomAnchorFrac)}
               disabled={rangeSpan[1] - rangeSpan[0] <= 2.6}
               data-testid="perf-zoom-in"
               aria-label="Zoom in chart"
@@ -2801,6 +3692,21 @@ export const StrategyPerformanceOverlayChart = ({
               >
                 Cfg{cfgCount > 0 ? ` (${cfgCount})` : ''}
               </button>
+              <button
+                type="button"
+                onClick={handleToggleWhatIf}
+                data-testid="perf-overlay-toggle-whatif"
+                aria-label="Toggle What-If simulator"
+                aria-pressed={effectiveShowWhatIf}
+                className={cn(
+                  "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                  effectiveShowWhatIf || activeWhatIfOverlay
+                    ? "bg-purple/15 border-purple/50 text-purple-300 font-bold"
+                    : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                )}
+              >
+                <FlaskConical size={10} /> What-If
+              </button>
             </>
           ) : (
             <>
@@ -2834,6 +3740,20 @@ export const StrategyPerformanceOverlayChart = ({
                 )}
               >
                 <Flame size={10} className={effectiveShowStreaks ? "text-amber" : "text-dim/60"} /> Streaks
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleWhatIf}
+                data-testid="perf-overlay-toggle-whatif"
+                aria-pressed={effectiveShowWhatIf}
+                className={cn(
+                  "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
+                  effectiveShowWhatIf || activeWhatIfOverlay
+                    ? "bg-purple/15 border-purple/50 text-purple-300 font-bold"
+                    : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                )}
+              >
+                <FlaskConical size={10} /> What-If
               </button>
             </>
           )}
@@ -2894,6 +3814,30 @@ export const StrategyPerformanceOverlayChart = ({
               Streak: {fmtSignedStreakLabel(activePoint?.streakSigned)}
             </span>
           )}
+          {activeWhatIfPoint && showPnl && (
+            <span
+              data-testid="perf-whatif-readout"
+              className="font-bold whitespace-nowrap"
+              style={{ color: focusedTimelineColor }}
+            >
+              {focusedTimelineLabel}: {fmtUSD(activeWhatIfPoint.cumPnl)}
+              <span className={cn("ml-1 text-[9.5px]", (activeWhatIfPoint.cumPnl - (activePoint?.cumPnl || 0)) >= 0 ? "text-green" : "text-red")}>
+                ({(activeWhatIfPoint.cumPnl - (activePoint?.cumPnl || 0)) >= 0 ? '+' : ''}{fmtUSD(activeWhatIfPoint.cumPnl - (activePoint?.cumPnl || 0))})
+              </span>
+            </span>
+          )}
+          {activeMatchedDiff && (
+            <button
+              type="button"
+              data-testid="perf-whatif-open-candles"
+              onClick={() => setInspectedDiff(activeMatchedDiff)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-purple/40 bg-purple/15 hover:bg-purple/25 text-purple-200 text-[9.5px] font-sans font-semibold cursor-pointer whitespace-nowrap"
+              title="Inspect entry & exit candlestick diff for this trade"
+            >
+              <CandlestickChart size={10} />
+              Candles
+            </button>
+          )}
         </div>
         {effectiveShowStreaks && streakSummary && (
           <div data-testid="perf-streak-summary" className="flex items-center gap-2 text-[10px] shrink-0">
@@ -2931,22 +3875,40 @@ export const StrategyPerformanceOverlayChart = ({
           <span>{fmtThinAxisUsd(pnlMin)}</span>
         </div>
 
-        {/* Center Plot Area (100% Unobstructed — smooth pan/zoom/pinch/crosshair) */}
+        {/* Center Plot Area (100% Unobstructed — smooth pan/zoom/pinch/crosshair/fork-pick) */}
         <div
           ref={plotRef}
+          onClick={handlePlotClick}
           className={cn(
             "relative flex-1 min-w-0 h-full",
-            isZoomed ? (isPanningPlot ? "cursor-grabbing touch-none" : "cursor-grab touch-none") : "touch-pan-y"
+            pickForkOnChart
+              ? "cursor-crosshair touch-none"
+              : isZoomed
+                ? (isPanningPlot ? "cursor-grabbing touch-none" : "cursor-grab touch-pan-y")
+                : "touch-pan-y"
           )}
           onPointerDown={handlePlotPointerDown}
           onPointerMove={handlePlotPointerMove}
           onPointerUp={handlePlotPointerUp}
           onPointerCancel={handlePlotPointerUp}
-          onTouchStart={handlePlotTouchStart}
-          onTouchMove={handlePlotTouchMove}
-          onTouchEnd={handlePlotTouchEnd}
-          onTouchCancel={handlePlotTouchEnd}
         >
+          {pickForkOnChart && (
+            <div
+              data-testid="perf-whatif-pick-banner"
+              className="absolute top-1.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-2.5 py-1 rounded-lg bg-surface/95 border border-purple/55 shadow-lg text-[10px] font-sans text-purple-100 whitespace-nowrap"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <GitBranch size={11} className="text-purple-400 shrink-0" />
+              <span>Click any point on the curve to set branch point</span>
+              <button
+                type="button"
+                onClick={() => setPickForkOnChart(false)}
+                className="text-dim hover:text-text underline text-[9.5px] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
           <svg className="w-full h-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none">
             <defs>
               <linearGradient id={`${pnlGradientId}-pos`} x1="0" y1="0" x2="0" y2="1">
@@ -3066,6 +4028,98 @@ export const StrategyPerformanceOverlayChart = ({
               />
             )}
 
+            {/* Pinned Alternate Timelines (up to 3 distinct restrained dashed curves) */}
+            {pinnedTimelinePaths.map((tl) => {
+              const isFocused = focusedTimelineId === tl.id;
+              return (
+                <g key={tl.id} data-testid={`perf-whatif-pinned-path-${tl.id}`}>
+                  {showPnl && tl.pnlD && (
+                    <path
+                      d={tl.pnlD}
+                      fill="none"
+                      stroke={tl.color}
+                      strokeWidth={isFocused ? "0.7" : "0.5"}
+                      strokeDasharray="2.4,1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      opacity={isFocused ? "0.98" : "0.74"}
+                    />
+                  )}
+                  {showHitRate && tl.hrD && isFocused && (
+                    <path
+                      d={tl.hrD}
+                      fill="none"
+                      stroke={tl.color}
+                      strokeWidth="0.4"
+                      strokeDasharray="1.2,1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      opacity="0.6"
+                    />
+                  )}
+                </g>
+              );
+            })}
+
+            {/* What-If Live Draft Ghost Curves (Dashed Purple) */}
+            {showPnl && whatIfPnlPathD && (
+              <path
+                data-testid="perf-whatif-pnl-path"
+                d={whatIfPnlPathD}
+                fill="none"
+                stroke="#a78bfa"
+                strokeWidth={focusedTimelineId === 'live' ? "0.68" : "0.48"}
+                strokeDasharray="2.2,1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                opacity={focusedTimelineId === 'live' ? "1" : "0.72"}
+                filter={`url(#${chartId}-glow)`}
+              />
+            )}
+
+            {showHitRate && whatIfHrPathD && (
+              <path
+                data-testid="perf-whatif-hr-path"
+                d={whatIfHrPathD}
+                fill="none"
+                stroke="#c4b5fd"
+                strokeWidth="0.45"
+                strokeDasharray="1.4,1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                opacity={focusedTimelineId === 'live' ? "0.82" : "0.45"}
+              />
+            )}
+
+            {effectiveShowAvgR && whatIfAvgRPathD && (
+              <path
+                data-testid="perf-whatif-avgr-path"
+                d={whatIfAvgRPathD}
+                fill="none"
+                stroke="#d8b4fe"
+                strokeWidth="0.45"
+                strokeDasharray="1.4,1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                opacity={focusedTimelineId === 'live' ? "0.85" : "0.45"}
+              />
+            )}
+
+            {/* Custom Branch / Fork Anchor Guide Line */}
+            {forkMarker && (
+              <line
+                data-testid="perf-whatif-fork-line"
+                x1={forkMarker.x}
+                y1="0"
+                x2={forkMarker.x}
+                y2="100"
+                stroke="#a78bfa"
+                strokeWidth="0.55"
+                strokeDasharray="1.6,1.6"
+                opacity="0.9"
+              />
+            )}
+
             {/* Dedicated Bottom Streak Analysis Polarity Ribbon (when Streaks ON) */}
             {effectiveShowStreaks && (
               <g data-testid="perf-streak-bars">
@@ -3178,6 +4232,21 @@ export const StrategyPerformanceOverlayChart = ({
             </div>
           )}
 
+          {/* Crisp Non-Distorted Branch Point Anchor Diamond */}
+          {forkMarker && showPnl && (
+            <div className="absolute inset-0 pointer-events-none z-20">
+              <div
+                data-testid="perf-whatif-fork-marker"
+                title={`Branch point: ${forkMarker.label}`}
+                className="absolute w-3 h-3 -ml-1.5 -mt-1.5 rotate-45 rounded-[2px] bg-purple-400 border border-background shadow-md"
+                style={{
+                  left: `${forkMarker.x}%`,
+                  top: `${forkMarker.yPnl}%`,
+                }}
+              />
+            </div>
+          )}
+
           {/* Perfectly Circular Crosshair Target Markers */}
           {activePoint && (
             <div className="absolute inset-0 pointer-events-none">
@@ -3211,6 +4280,16 @@ export const StrategyPerformanceOverlayChart = ({
                   style={{
                     left: `${activePoint.x}%`,
                     top: `${activePoint.yAvgR}%`
+                  }}
+                />
+              )}
+              {showPnl && activeWhatIfPoint && Number.isFinite(activeWhatIfPoint.yPnl) && (
+                <div
+                  className="absolute w-2.5 h-2.5 -ml-1.25 -mt-1.25 rounded-full border border-surface shadow-md transition-all duration-75"
+                  style={{
+                    left: `${activePoint.x}%`,
+                    top: `${activeWhatIfPoint.yPnl}%`,
+                    backgroundColor: focusedTimelineColor,
                   }}
                 />
               )}
@@ -3289,6 +4368,23 @@ export const StrategyPerformanceOverlayChart = ({
                 </span>
                 <span>Cum: <span className={cn("font-bold", pnlClass(hoverData.cumPnl))}>{fmtUSD(hoverData.cumPnl)}</span></span>
               </div>
+              {activeWhatIfPoint && (
+                <div
+                  className="border-t border-purple/30 pt-1 text-[8.5px] flex items-center justify-between gap-2"
+                  style={{ color: focusedTimelineColor }}
+                >
+                  <span className="truncate">
+                    {focusedTimelineKind === 'filter'
+                      ? (activeWhatIfPoint.chunkKept === 0
+                          ? `${focusedTimelineLabel}: Skipped`
+                          : `${focusedTimelineLabel} (${activeWhatIfPoint.chunkKept} kept${activeWhatIfPoint.chunkDropped > 0 ? `, -${activeWhatIfPoint.chunkDropped}` : ''})`)
+                      : `${focusedTimelineLabel} (${activeWhatIfPoint.tradeCount || 0} trades)`}
+                  </span>
+                  <span className="font-bold shrink-0">
+                    {fmtUSD(activeWhatIfPoint.cumPnl)}
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -3369,14 +4465,14 @@ export const StrategyPerformanceOverlayChart = ({
         <div className="flex flex-col gap-1 px-0.5 shrink-0">
           <div
             ref={brushRef}
-            className="relative h-3.5 bg-surface/40 border border-border/30 rounded-md overflow-hidden cursor-pointer select-none touch-none"
+            className="relative h-3.5 bg-surface/40 border border-border/30 rounded-md overflow-hidden cursor-pointer select-none touch-pan-y"
             onClick={handleTrackClick}
           >
             <div className="absolute inset-0 opacity-20 bg-accent/20 pointer-events-none" />
 
             {/* Selected Zoom Window */}
             <div
-              className="absolute top-0 bottom-0 bg-accent/25 border-x-2 border-accent transition-none cursor-grab active:cursor-grabbing"
+              className="absolute top-0 bottom-0 bg-accent/25 border-x-2 border-accent transition-none cursor-grab active:cursor-grabbing touch-pan-y"
               style={{
                 left: `${rangeSpan[0]}%`,
                 width: `${rangeSpan[1] - rangeSpan[0]}%`
@@ -3388,7 +4484,7 @@ export const StrategyPerformanceOverlayChart = ({
             >
               {/* Left Handle */}
               <div
-                className="absolute left-0 top-0 bottom-0 w-3.5 bg-accent/80 hover:bg-accent cursor-ew-resize flex items-center justify-center -ml-1.5 z-10 touch-none"
+                className="absolute left-0 top-0 bottom-0 w-3.5 bg-accent/80 hover:bg-accent cursor-ew-resize flex items-center justify-center -ml-1.5 z-10 touch-pan-y"
                 onPointerDown={(e) => handleBrushMouseDown(e, 'left')}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
@@ -3403,7 +4499,7 @@ export const StrategyPerformanceOverlayChart = ({
 
               {/* Right Handle */}
               <div
-                className="absolute right-0 top-0 bottom-0 w-3.5 bg-accent/80 hover:bg-accent cursor-ew-resize flex items-center justify-center -mr-1.5 z-10 touch-none"
+                className="absolute right-0 top-0 bottom-0 w-3.5 bg-accent/80 hover:bg-accent cursor-ew-resize flex items-center justify-center -mr-1.5 z-10 touch-pan-y"
                 onPointerDown={(e) => handleBrushMouseDown(e, 'right')}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
@@ -3455,13 +4551,68 @@ export const StrategyPerformanceOverlayChart = ({
         </div>
       )}
 
+      {/* Lazy-Loaded What-If Simulator Drawer (0 bytes until opened) */}
+      {effectiveShowWhatIf && (
+        <div className={cn("shrink-0", isFullscreen && "max-h-[38vh] overflow-y-auto")}>
+          <Suspense
+            fallback={
+              <div className="border border-purple/30 bg-surface/40 rounded-xl p-3 flex items-center gap-2 text-xs text-dim">
+                <Loader2 size={13} className="animate-spin text-purple-400" />
+                <span>Loading What-If simulator...</span>
+              </div>
+            }
+          >
+            <LazyWhatIfOverlayDrawer
+              mode={whatIfMode}
+              onModeChange={setWhatIfMode}
+              filterParams={filterWhatIfParams}
+              onFilterParamsChange={setFilterWhatIfParams}
+              onResetFilter={() => setFilterWhatIfParams(DEFAULT_FILTER_WHAT_IF)}
+              capabilities={whatIfCapabilities}
+              baseConfig={strategyConfig}
+              strategyLabel={strategyLabel}
+              windowRange={windowRange}
+              activeSummary={activeWhatIfOverlay?.summary || null}
+              activeTimelineDetails={activeWhatIfOverlay}
+              forkPoint={forkPoint}
+              drawdownForkPoints={drawdownForkPoints}
+              pickForkOnChart={pickForkOnChart}
+              onTogglePickForkOnChart={() => setPickForkOnChart((v) => !v)}
+              onSelectForkPoint={handleSelectForkPoint}
+              pinnedTimelines={pinnedTimelines}
+              focusedTimelineId={focusedTimelineId}
+              onFocusTimeline={handleFocusTimeline}
+              onPinCurrentTimeline={handlePinCurrentTimeline}
+              onTogglePinnedVisibility={handleTogglePinnedVisibility}
+              onRemovePinnedTimeline={handleRemovePinnedTimeline}
+              inspectedDiff={inspectedDiff}
+              onInspectDiff={setInspectedDiff}
+              marketReplayState={marketReplayState}
+              onMarketConfigDraftChange={(nextDraft, nextSymbolLimit) =>
+                setMarketReplayState((prev) => ({
+                  ...prev,
+                  configDraft: nextDraft,
+                  symbolLimit: nextSymbolLimit ?? prev.symbolLimit,
+                }))
+              }
+              onResetMarketDraft={handleResetMarketDraft}
+              onRunMarketReplay={handleRunMarketReplay}
+              onCancelMarketReplay={handleCancelMarketReplay}
+              onClearMarketReplay={handleClearMarketReplay}
+              onApplyPatch={onApplyWhatIfPatch}
+              onClose={handleToggleWhatIf}
+            />
+          </Suspense>
+        </div>
+      )}
+
       {/* Config Diff Details Popover (never clipped in fullscreen) */}
       {activeConfigDiff && (
         <div
           data-testid="perf-config-diff-inspector"
           className="bg-surface/95 border border-amber/40 p-2.5 rounded-xl shadow-xl flex flex-col gap-1.5 text-xs font-mono text-left shrink-0 max-h-[160px] overflow-y-auto"
         >
-          <div className="flex items-center justify-between border-b border-amber/20 pb-1">
+          <div className="flex items-center justify-between gap-2 border-b border-amber/20 pb-1">
             <div className="flex items-center gap-2 min-w-0">
               <span className="w-2 h-2 rounded-full bg-amber shrink-0" />
               <span className="font-bold uppercase tracking-wider text-amber truncate text-[11px]">
@@ -3471,14 +4622,26 @@ export const StrategyPerformanceOverlayChart = ({
                 {activeConfigDiff.ts ? new Date(activeConfigDiff.ts).toLocaleString() : 'Recent Update'}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveConfigDiff(null)}
-              className="text-dim hover:text-text p-1 rounded transition-colors cursor-pointer shrink-0"
-              aria-label="Close diff details"
-            >
-              <X size={13} />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                data-testid="perf-config-diff-whatif"
+                onClick={() => handleWhatIfFromConfigMarker(activeConfigDiff)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple/15 hover:bg-purple/25 border border-purple/45 text-purple-200 font-sans text-[10px] font-semibold transition-colors cursor-pointer"
+                title="Simulate this config change across the full chart window"
+              >
+                <FlaskConical size={10} />
+                What-If
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveConfigDiff(null)}
+                className="text-dim hover:text-text p-1 rounded transition-colors cursor-pointer shrink-0"
+                aria-label="Close diff details"
+              >
+                <X size={13} />
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1">
             {(Array.isArray(activeConfigDiff.diffs) ? activeConfigDiff.diffs : [activeConfigDiff.message || 'Parameters synchronized']).map((d, idx) => (

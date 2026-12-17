@@ -11,10 +11,11 @@ import {
   trimExclusiveGroupToSingle,
   groupSignalsForDisplay,
 } from '../utils/entrySignalGroups.js';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const configModalSource = fs.readFileSync(path.resolve(__dirname, '../components/ConfigModal.jsx'), 'utf8');
+const configModalSource = readFileOrModuleTree(path.resolve(__dirname, '../components/ConfigModal.jsx'));
 const signalCardsSource = fs.readFileSync(path.resolve(__dirname, '../components/config/SignalCards.jsx'), 'utf8');
 
 test('every signal declared in ConfigModal SIGNALS belongs to an entry signal group', () => {

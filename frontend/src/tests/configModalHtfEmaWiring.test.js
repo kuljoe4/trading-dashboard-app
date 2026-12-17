@@ -3,12 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readFileOrModuleTree } from './_readModuleTree.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 test('ConfigModal HTF EMA Cross Ranking & SL Exceeds Max Form Wiring Verification', () => {
   const configModalPath = path.resolve(__dirname, '../components/ConfigModal.jsx');
-  const modalCode = fs.readFileSync(configModalPath, 'utf8');
+  const modalCode = readFileOrModuleTree(configModalPath);
 
   // Verify HTF EMA Cross fields are wired in ConfigModal
   assert.ok(modalCode.includes('htf_ema_cross_boost_enabled'), 'ConfigModal must include htf_ema_cross_boost_enabled field');

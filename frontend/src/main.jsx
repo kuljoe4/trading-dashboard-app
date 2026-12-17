@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MotionConfig, LayoutGroup } from 'framer-motion';
 import { TooltipProvider } from './components/ui/tooltip';
 import ErrorBoundary from './components/ErrorBoundary';
+import { shallow } from 'zustand/shallow';
 import { getEngineGeneration, useTradingStore } from './store/trading';
 import api, { sessionAPI, setAdminApiKey, initializeAuth } from './api/client';
 import { getSelectedEngine } from './utils/engineMode.js';
@@ -51,10 +52,24 @@ const LoadingView = ({ view = 'cockpit' }) => {
 };
 
 const App = () => {
-  const store = useTradingStore();
-  const { 
-    setSessionActive, updateStats, setThrottled, debugToolsEnabled, sidebarCollapsed
-  } = store;
+  const {
+    setSessionActive,
+    updateStats,
+    setThrottled,
+    debugToolsEnabled,
+    sidebarCollapsed,
+    configTradingMode,
+  } = useTradingStore(
+    (state) => ({
+      setSessionActive: state.setSessionActive,
+      updateStats: state.updateStats,
+      setThrottled: state.setThrottled,
+      debugToolsEnabled: state.debugToolsEnabled,
+      sidebarCollapsed: state.sidebarCollapsed,
+      configTradingMode: state.config?.trading_mode || (state.config?.paper_mode ? 'paper' : 'live'),
+    }),
+    shallow
+  );
 
   const [hydrated, setHydrated] = useState(() => {
     try {
@@ -92,23 +107,20 @@ const App = () => {
     };
   }, []);
 
-  // Preload lazy route bundles when idle so screen switching has zero Suspense flash or CLS
+  // Idle-preload only the lightweight primary adjacent route (respecting Save-Data / slow connections);
+  // heavier views (HistoryView, SettingsView, modals) remain demand-loaded on nav intent.
   useEffect(() => {
-    if (!hydrated || typeof window === 'undefined') return undefined;
+    if (!hydrated || typeof window === 'undefined') return;
+    const conn = navigator?.connection;
+    if (conn?.saveData || /(^|-)2g$/i.test(conn?.effectiveType || '')) return;
     const warmRoutes = () => {
-      import('./views/DashboardView').catch(() => {});
       import('./views/TradesView').catch(() => {});
-      import('./views/HistoryView').catch(() => {});
-      import('./views/SettingsView').catch(() => {});
-      import('./views/TradeDetailView').catch(() => {});
-      import('./views/StrategyDetailView').catch(() => {});
-      import('./components/TradeDetailModal').catch(() => {});
     };
     if (typeof window.requestIdleCallback === 'function') {
-      const idleId = window.requestIdleCallback(warmRoutes, { timeout: 1500 });
-      return () => window.cancelIdleCallback(idleId);
+      const id = window.requestIdleCallback(warmRoutes, { timeout: 6000 });
+      return () => window.cancelIdleCallback?.(id);
     }
-    const timer = setTimeout(warmRoutes, 400);
+    const timer = setTimeout(warmRoutes, 4000);
     return () => clearTimeout(timer);
   }, [hydrated]);
 
@@ -424,7 +436,7 @@ const App = () => {
     : null;
 
   const selectedEngine = useSelectedEngine();
-  const tradingMode = selectedEngine || store.config?.trading_mode || (store.config?.paper_mode ? 'paper' : 'live');
+  const tradingMode = selectedEngine || configTradingMode;
 
   const routeGroupKey = view.startsWith('strategy/')
     ? 'cockpit'

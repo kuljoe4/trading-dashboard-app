@@ -19,9 +19,6 @@ export default defineConfig({
   optimizeDeps: {
     holdUntilCrawlEnd: false,
     entries: ['index.html', 'src/main.jsx'],
-    esbuildOptions: {
-      sourcemap: false,
-    },
     include: [
       'react',
       'react-dom',
@@ -51,8 +48,8 @@ export default defineConfig({
     ],
   },
   build: {
-    minify: 'esbuild',
-    rollupOptions: {
+    minify: 'oxc',
+    rolldownOptions: {
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined

@@ -2811,6 +2811,20 @@ app.post('/presets', (req, res) => {
   const normalizedName = typeof name === 'string' ? name.trim() : '';
   if (!normalizedName) return res.status(400).json({ message: 'Preset name required', error: 'Preset name required' });
   if (normalizedName.length > 100) return res.status(400).json({ message: 'Preset name cannot exceed 100 characters' });
+  if (
+    normalizedName.startsWith('/') ||
+    normalizedName.includes('//') ||
+    normalizedName.includes('\\') ||
+    normalizedName.includes('..') ||
+    normalizedName.includes(';') ||
+    normalizedName.includes('\0') ||
+    /<[a-zA-Z!/]/.test(normalizedName) ||
+    !/^[a-zA-Z0-9_\s.\-()><=%+,\[\]/]+$/.test(normalizedName)
+  ) {
+    return res.status(400).json({
+      message: 'Preset name can only contain alphanumeric characters, spaces, underscores, dots, hyphens, slashes (/), and safe descriptive characters like (), ><=, %, +, ,, and []',
+    });
+  }
 
   const existingIdx = state.presets.findIndex(
     p => p?.name && p.name.trim().toLowerCase() === normalizedName.toLowerCase()
@@ -2836,7 +2850,18 @@ app.post('/presets', (req, res) => {
 
 app.patch('/presets/:name', (req, res) => {
   const name = decodeURIComponent(req.params.name || '').trim();
-  if (!name || name.length > 100 || /<[a-zA-Z!/]/.test(name) || !/^[a-zA-Z0-9_\s.\-()><=%+,\[\]]+$/.test(name)) {
+  if (
+    !name ||
+    name.length > 100 ||
+    name.startsWith('/') ||
+    name.includes('//') ||
+    name.includes('\\') ||
+    name.includes('..') ||
+    name.includes(';') ||
+    name.includes('\0') ||
+    /<[a-zA-Z!/]/.test(name) ||
+    !/^[a-zA-Z0-9_\s.\-()><=%+,\[\]/]+$/.test(name)
+  ) {
     return res.status(400).json({ message: 'Invalid preset name' });
   }
   const { config, target_strategy_label } = req.body || {};

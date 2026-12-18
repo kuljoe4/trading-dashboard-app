@@ -61,8 +61,8 @@ export class SessionConfig {
   @IsOptional()
   @ArrayMaxSize(100)
   @MaxLength(100, { each: true })
-  @Matches(/^[a-zA-Z0-9_ .\-()><=%+,\[\]]*$/, { each: true, message: 'Paused strategies can only contain alphanumeric characters, spaces, underscores, dots, hyphens, and safe descriptive characters like (), ><=, %, +, ,, and []' })
-  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, { each: true, message: 'Paused strategies cannot contain HTML tags or tag-like structures' })
+  @Matches(/^[a-zA-Z0-9_ .\-()><=%+,\[\]/]*$/, { each: true, message: 'Paused strategies can only contain alphanumeric characters, spaces, underscores, dots, hyphens, slashes (/), and safe descriptive characters like (), ><=, %, +, ,, and []' })
+  @Matches(/^(?!.*<[a-zA-Z!/])(?!.*\.\.)(?!.*\/\/).*$/, { each: true, message: 'Paused strategies cannot contain HTML tags or path-traversal sequences' })
   paused_strategies?: string[];
 
   @IsBoolean()
@@ -72,8 +72,8 @@ export class SessionConfig {
   @IsString()
   @IsOptional()
   @MaxLength(100)
-  @Matches(/^[a-zA-Z0-9_ .\-()><=%+,\[\]]*$/, { message: 'Strategy label can only contain alphanumeric characters, spaces, underscores, dots, hyphens, and safe descriptive characters like (), ><=, %, +, ,, and []' })
-  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, { message: 'Strategy label cannot contain HTML tags or tag-like structures' })
+  @Matches(/^[a-zA-Z0-9_ .\-()><=%+,\[\]/]*$/, { message: 'Strategy label can only contain alphanumeric characters, spaces, underscores, dots, hyphens, slashes (/), and safe descriptive characters like (), ><=, %, +, ,, and []' })
+  @Matches(/^(?!.*<[a-zA-Z!/])(?!.*\.\.)(?!.*\/\/).*$/, { message: 'Strategy label cannot contain HTML tags or path-traversal sequences' })
   strategy_label?: string = "Momentum Strategy";
 
   @IsArray()

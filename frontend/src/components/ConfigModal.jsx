@@ -1761,19 +1761,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     } catch (e) {
       console.error('[ConfigModal] Error saving preset:', e);
 
-      let errMsg = 'Could not store strategy preset in the database.';
-      if (e.response?.data?.detail && Array.isArray(e.response.data.detail)) {
-        const extractConstraints = (errs) => {
-          return errs.flatMap(err => {
-            const current = err.constraints ? [`${err.property}: ${Object.values(err.constraints).join(', ')}`] : [];
-            const nested = err.children ? extractConstraints(err.children) : [];
-            return [...current, ...nested];
-          });
-        };
-        errMsg = extractConstraints(e.response.data.detail).join('; ');
-      } else {
-        errMsg = e.response?.data?.message || e.message || errMsg;
-      }
+      const errMsg = formatApiErrorMessage(e, 'Could not store strategy preset in the database.');
 
       addAlert({
         level: 'error',
@@ -2261,7 +2249,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       addAlert({
         level: 'error',
         title: isTune ? 'Tuning Failed' : (isDemote ? 'Demotion Failed' : 'Promotion Failed'),
-        message: err?.response?.data?.message || err?.message || (isTune ? 'Could not persist strategy slot or tune adjustments.' : (isDemote ? 'Could not persist halved risk limits.' : 'Could not persist doubled risk limits.')),
+        message: formatApiErrorMessage(err, isTune ? 'Could not persist strategy slot or tune adjustments.' : (isDemote ? 'Could not persist halved risk limits.' : 'Could not persist doubled risk limits.')),
       });
       return false;
     } finally {
@@ -2387,7 +2375,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       addAlert({
         level: 'error',
         title: 'Rollback Failed',
-        message: err?.response?.data?.message || err?.message || 'Could not apply timeline rollback.',
+        message: formatApiErrorMessage(err, 'Could not apply timeline rollback.'),
       });
       return false;
     } finally {
@@ -2502,7 +2490,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         addAlert({
           level: 'error',
           title: err.response?.status === 409 ? 'Preset Already Exists' : 'Save Failed',
-          message: err.response?.data?.message || err.message || 'Failed to save preset.'
+          message: formatApiErrorMessage(err, 'Failed to save preset.')
         });
       } finally {
         setIsSaving(false);
@@ -2536,7 +2524,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       addAlert({
         level: 'error',
         title: 'Duplicate Failed',
-        message: err.response?.data?.message || err.message || 'Failed to duplicate preset.'
+        message: formatApiErrorMessage(err, 'Failed to duplicate preset.')
       });
     } finally {
       setIsSaving(false);

@@ -6,8 +6,8 @@ export class CreateStrategyPresetDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
-  @Matches(/^[a-zA-Z0-9_\s.\-()><=%+,\[\]]+$/, { message: 'Preset name can only contain alphanumeric characters, spaces, underscores, dots, hyphens, and safe descriptive characters like (), ><=, %, +, ,, and []' })
-  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, { message: 'Preset name cannot contain HTML tags or tag-like structures' })
+  @Matches(/^[a-zA-Z0-9_\s.\-()><=%+,\[\]/]+$/, { message: 'Preset name can only contain alphanumeric characters, spaces, underscores, dots, hyphens, slashes (/), and safe descriptive characters like (), ><=, %, +, ,, and []' })
+  @Matches(/^(?!.*<[a-zA-Z!/])(?!.*\.\.)(?!.*\/\/)(?!^\/).*$/, { message: 'Preset name cannot contain HTML tags or path-traversal sequences' })
   name: string;
 
   @IsObject()
@@ -25,8 +25,8 @@ export class UpdateStrategyPresetDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
-  @Matches(/^[a-zA-Z0-9_\s.\-()><=%+,\[\]]+$/, { message: 'Preset name can only contain alphanumeric characters, spaces, underscores, dots, hyphens, and safe descriptive characters like (), ><=, %, +, ,, and []' })
-  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, { message: 'Preset name cannot contain HTML tags or tag-like structures' })
+  @Matches(/^[a-zA-Z0-9_\s.\-()><=%+,\[\]/]+$/, { message: 'Preset name can only contain alphanumeric characters, spaces, underscores, dots, hyphens, slashes (/), and safe descriptive characters like (), ><=, %, +, ,, and []' })
+  @Matches(/^(?!.*<[a-zA-Z!/])(?!.*\.\.)(?!.*\/\/)(?!^\/).*$/, { message: 'Preset name cannot contain HTML tags or path-traversal sequences' })
   name: string;
 
   @IsObject()
@@ -48,11 +48,11 @@ export class PatchStrategyPresetDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(100, { message: 'Target strategy label cannot exceed 100 characters' })
-  @Matches(/^[a-zA-Z0-9_\s.\-()><=%+,\[\]]*$/, {
-    message: 'Target strategy label can only contain alphanumeric characters, spaces, underscores, dots, hyphens, and safe descriptive characters like (), ><=, %, +, ,, and []',
+  @Matches(/^[a-zA-Z0-9_\s.\-()><=%+,\[\]/]*$/, {
+    message: 'Target strategy label can only contain alphanumeric characters, spaces, underscores, dots, hyphens, slashes (/), and safe descriptive characters like (), ><=, %, +, ,, and []',
   })
-  @Matches(/^(?!.*<[a-zA-Z!/]).*$/, {
-    message: 'Target strategy label cannot contain HTML tags or tag-like structures',
+  @Matches(/^(?!.*<[a-zA-Z!/])(?!.*\.\.)(?!.*\/\/).*$/, {
+    message: 'Target strategy label cannot contain HTML tags or path-traversal sequences',
   })
   target_strategy_label?: string;
 }

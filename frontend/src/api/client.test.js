@@ -520,6 +520,21 @@ describe('formatApiErrorMessage & sessionAPI.start timeout', () => {
       formatApiErrorMessage({ response: { status: 409, data: { message: 'Session already running' } } }),
       'Session already running'
     )
+    assert.equal(
+      formatApiErrorMessage({
+        response: {
+          status: 400,
+          data: {
+            message: [
+              'Preset name can only contain safe chars []',
+              'config.Strategy label can only contain safe chars []',
+            ],
+            error: 'Bad Request',
+          },
+        },
+      }),
+      'Preset name can only contain safe chars []; Strategy label can only contain safe chars []'
+    )
     assert.equal(formatApiErrorMessage(null, 'Fallback msg'), 'Fallback msg')
   })
 })

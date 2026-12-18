@@ -742,11 +742,30 @@ export const formatApiErrorMessage = (error, fallback = 'Request failed') => {
     return 'Network Error: Failed to reach backend. Check your connection or backend health.';
   }
   const data = error.response?.data;
+  const cleanValidationText = (text) => String(text || '')
+    .trim()
+    .replace(/^(?:[a-z_][a-z0-9_]*(?:\.\d+)?\.)+(?=[A-Z])/g, '');
   const extract = (val) => {
     if (!val) return '';
-    if (typeof val === 'string') return val.trim();
+    if (typeof val === 'string') return cleanValidationText(val);
     if (Array.isArray(val)) {
-      return val.map(item => (typeof item === 'string' ? item : (item?.message || (item?.constraints ? Object.values(item.constraints).join(', ') : JSON.stringify(item))))).filter(Boolean).join('; ');
+      return val.map(item => {
+        if (typeof item === 'string') return cleanValidationText(item);
+        if (item && typeof item === 'object') {
+          const parts = [];
+          if (item.message) parts.push(cleanValidationText(item.message));
+          if (item.constraints) {
+            const constraintText = Object.values(item.constraints).join(', ');
+            parts.push(item.property ? `${item.property}: ${constraintText}` : constraintText);
+          }
+          if (Array.isArray(item.children) && item.children.length > 0) {
+            const childText = extract(item.children);
+            if (childText) parts.push(childText);
+          }
+          return parts.filter(Boolean).join('; ');
+        }
+        return '';
+      }).filter(Boolean).join('; ');
     }
     if (typeof val === 'object') {
       return Object.values(val).map(v => extract(v)).filter(Boolean).join('; ');

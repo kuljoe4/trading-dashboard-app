@@ -52,7 +52,8 @@ export class PresetsController {
     }
     // SEC-SENTINEL: Validate input pattern to prevent directory traversal, SQL injection, null-bytes, or malicious attacks
     if (
-      name.includes('/') ||
+      name.startsWith('/') ||
+      name.includes('//') ||
       name.includes('\\') ||
       name.includes('..') ||
       name.includes(';') ||
@@ -65,7 +66,7 @@ export class PresetsController {
       throw new BadRequestException("Preset name cannot contain HTML tags or tag-like structures");
     }
     // SEC-SENTINEL: Enforce strict character whitelist matching CreateStrategyPresetDto to prevent injection vectors
-    if (!/^[a-zA-Z0-9_\s.\-()><=%+,\[\]]+$/.test(name)) {
+    if (!/^[a-zA-Z0-9_\s.\-()><=%+,\[\]/]+$/.test(name)) {
       throw new BadRequestException("Preset name contains invalid characters");
     }
   }

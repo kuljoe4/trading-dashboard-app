@@ -177,6 +177,8 @@ describe("PresetsController", () => {
       const req = { ip: "127.0.0.1", headers: {} } as any;
       const maliciousNames = [
         "../test",
+        "/etc/passwd",
+        "foo//bar",
         "test; DROP TABLE StrategyPreset;",
         "test<script>alert(1)</script>",
         "test\0",
@@ -336,6 +338,30 @@ describe("PresetsController", () => {
 
       const errors = await validate(dto);
       expect(errors.length).toBeGreaterThan(0);
+    });
+
+    it("should pass validation for descriptive slashes like timeframe ratios (1h/5m)", async () => {
+      const { plainToInstance } = require("class-transformer");
+      const dto = plainToInstance(CreateStrategyPresetDto, {
+        name: "LLN Low-Risk Impulse 1h/5m",
+        config: {
+          strategy_label: "LLN Low-Risk Impulse 1h/5m",
+          paused_strategies: ["Previous Day Breakout (1h/1d)"],
+        },
+      });
+
+      const errors = await validate(dto);
+      expect(errors.length).toBe(0);
+    });
+
+    it("should fail validation for path traversal or leading/double slashes in preset name", async () => {
+      for (const badName of ["/leading/slash", "double//slash", "../escape", "sub/../escape"]) {
+        const dto = new CreateStrategyPresetDto();
+        dto.name = badName;
+        dto.config = new SessionConfig();
+        const errors = await validate(dto);
+        expect(errors.length).toBeGreaterThan(0);
+      }
     });
 
     it("should fail validation for HTML tag structures (Stored XSS mitigation)", async () => {

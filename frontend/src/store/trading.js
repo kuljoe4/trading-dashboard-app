@@ -9,7 +9,7 @@ import {
 } from '../utils/engineMode.js'
 import { createWithEqualityFn } from 'zustand/traditional'
 import { persist, createJSONStorage } from 'zustand/middleware'
-import { sessionAPI, normalizeUrl, setApiEngineMode } from '../api/client.js'
+import { sessionAPI, normalizeUrl, setApiEngineMode, formatApiErrorMessage } from '../api/client.js'
 import { CONFIG_LIMITS, ENGINE_CONSTANTS } from '../constants/configLimits.js'
 import { pickBestRotationCandidate, extractHtfEmaCross, formatHtfCrossCompact } from '../utils/htfEmaCross.js'
 import { isGatingState } from '../utils/gating.js'
@@ -1338,7 +1338,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   addAlert: (alert) => {
      const now = Date.now();
      const id = Math.random().toString(36).substring(2, 11);
-     const newAlert = { id, ts: now, level: 'info', ...alert };
+     const rawMsg = alert?.message;
+     const normalizedMsg = Array.isArray(rawMsg)
+       ? rawMsg.map(item => (typeof item === 'string' ? item.trim() : JSON.stringify(item))).filter(Boolean).join('; ')
+       : (rawMsg !== undefined && rawMsg !== null && typeof rawMsg !== 'string' ? String(rawMsg) : rawMsg);
+     const newAlert = { id, ts: now, level: 'info', ...alert, message: normalizedMsg };
 
      set(st => {
        const alerts = st.alerts || [];
@@ -2588,7 +2592,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       return false;
     } catch (e) {
       console.error('Failed to update active trade config:', e);
-      const errMsg = e?.response?.data?.message || e.message || 'Could not save parameters.';
+      const errMsg = formatApiErrorMessage(e, 'Could not save parameters.');
       get().addAlert({ level: 'error', title: 'Save Failed', message: errMsg });
       throw e;
     }
@@ -2685,7 +2689,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             }
           } catch (_) {}
         }
-        const errMsg = e?.response?.data?.message || e?.message || 'Could not persist configuration change to backend.';
+        const errMsg = formatApiErrorMessage(e, 'Could not persist configuration change to backend.');
         get().addAlert({ level: 'error', title: 'Update Failed', message: errMsg });
       } finally {
         set({ configSyncing: false, lastLocalConfigEditTs: Date.now() });

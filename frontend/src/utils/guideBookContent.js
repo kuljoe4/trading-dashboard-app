@@ -340,7 +340,7 @@ export const GUIDE_BOOK_CHAPTERS = [
     id: 'lln-low-risk',
     number: '08',
     title: 'Law of Large Numbers, Low Risk & Expectancy Math',
-    summary: 'Mathematical proof of how high trade count (LLN) and very low fractional risk protect thin edges from volatility drag, collapse drawdown risk exponentially, and scale across concurrent slots — plus the exact fee-drag limit.',
+    summary: 'Mathematical proof of how high trade count (LLN) and very low fractional risk protect thin edges from volatility drag, collapse drawdown risk exponentially, scale across slots — plus the underlying conjectures, fee-drag limits, and recommended tuning workflow.',
     sections: [
       {
         heading: '8.1 Strong Law of Large Numbers (LLN) & Required Sample Size',
@@ -392,7 +392,66 @@ export const GUIDE_BOOK_CHAPTERS = [
         ],
       },
       {
-        heading: '8.5 Operational Checklist for Applying LLN + Very Low Risk',
+        heading: '8.5 Underlying Conjectures & False Traps to Watch',
+        paragraphs: [
+          'Every mathematical theorem above rests on empirical conjectures about live market behavior. Understanding where those assumptions break keeps you from over-trusting backtests or ultra-thin Paper Profit Factors (1.01–1.05).',
+        ],
+        table: {
+          columns: ['Conjecture / Assumption', 'Where Live Markets Break It', 'Defense in This Terminal'],
+          rows: [
+            ['Positive Net Drift (μ_R > 0)', 'PF 1.01–1.04 over 300–450 trades has Z ≈ 0.14–0.51 (noise range); live slippage can turn μ_R ≤ 0.', 'Require Paper PF ≥ 1.25–1.35 and positive Testnet validation before deploying Live capital.'],
+            ['Stationarity (Constant μ_R)', 'Market regime shifts before a tiny edge can reach N_95 (~7,000 trades).', 'Raise μ_R via What-If + Multi-R Verdict so N_95 drops to 150–300 trades, and enable Regime Scaler.'],
+            ['Low Correlation (ρ ≪ 1)', 'During BTC liquidation cascades, altcoin pairs spike to ρ → 0.85–0.95 simultaneously.', 'Keep max_total_risk_pct tight (1.5%–2.5%) even with 0.25%–0.50% per-trade risk.'],
+            ['Bounded −1R Losses (Thin Tails)', 'Flash wicks or illiquid closes (close_blocked) cause −2R to −5R slippage shocks.', 'Avoid overly tight stops near book spread; honor SL bounds and monitor Risk Width Buckets.'],
+            ['Execution Symmetry (Paper ≈ Live)', 'Paper fills underestimate spread crossing and queue priority as size grows.', 'Validate fee-adjusted R on Testnet/small Live size and keep initial risk conservative.'],
+            ['False Trap: "Martingale + Tiny Start"', 'Finite bankrolls or reset caps still preserve negative/unchanged EV while concentrating tail blowups.', 'Prefer Fractional Kelly (0.25×), Cold Throttle, or Regime Scaler over Martingale on thin edges.'],
+          ],
+        },
+      },
+      {
+        heading: '8.6 Recommendations: How to Give Your Strategy a Durable Edge',
+        paragraphs: [
+          'The optimal architecture pairs very low risk (which eliminates compounding drag and drawdown blowups) with deliberate expectancy amplification (which cuts the LLN sample requirement from thousands of trades down to a few hundred):',
+        ],
+        steps: [
+          'Keep base risk very low (0.25%–0.50% per trade, or Fractional Kelly 0.25× capped at 0.25%–1.5%): once you are comfortably below 0.25× Kelly, variance drag drops under ~12% while drawdown probability collapses exponentially.',
+          'Upgrade thin PF (1.01–1.05) before scaling Live: use History → RR Optimization (Multi-R Verdict) and What-If Timelines to widen Profit Factor toward ≥ 1.25–1.50 (μ_R ≥ +0.15R). Moving PF from 1.04 to 1.35 cuts N_95 statistical proof from ~7,000 trades to ~200 trades.',
+          'Enforce a sensible Stop-Loss floor (sl_min_pct ≥ 0.8%–1.0% on fast timeframes) or inspect Risk Width Buckets in Analytics: if Tight (<0.6%) buckets underperform Medium (0.6%–1.5%), fee drag in R-units is eating your edge.',
+          'Scale breadth instead of size: run 3–5 uncorrelated slots at 0.35%–0.50% each (max_total_risk_pct ≤ 2.5%) with Anti-Whipsaw enabled so you collect independent samples faster without concentrating correlated risk.',
+          'Match exit style to your signal archetype: avoid forcing tight 0.67R harvests on trend strategies with fat right tails (P90/P50 ≥ 2.1×), and avoid wide trend trails on mean-reversion setups whose MFE peaks early.',
+        ],
+      },
+      {
+        heading: '8.7 Recommended Strategy Configs (LLN + Very Low Risk Blueprints)',
+        paragraphs: [
+          'Two validated Strategy Config blueprints put the LLN + Very Low Risk math into practice using exact engine parameters. Both enforce a hard stop-loss floor (to keep fee drag ≤ 0.10R), cap fractional risk well below 0.25× Kelly, and use delayed R:R ratchets so winners carry positive expectancy without starving sample throughput:',
+        ],
+        table: {
+          columns: ['Blueprint Variant', 'Entry Confluence (ALL)', 'Stop-Loss & Time Stop', 'Exit Ladder & Risk Sizing'],
+          rows: [
+            ['Blueprint A: LLN Low-Risk Impulse (1h / 5m)', 'efficiency_ratio (1h, ≥0.35, dir) + atr_percentile (1h, 30–85%) + ema_dual (5m, 14/50) + macd_impulse (5m, window 1–2b, zero_trough ≤2)', 'lookback_low/high (5m, 5b) · sl_min_pct 0.80% / sl_max_pct 2.50% (reject) · MFE Time Stop 18b (<0.4R)', 'exp_rr_seq [1.5, 3.0, 6.0, 10.0] → Lock [0.0, 0.9, 2.5, 5.5] · risk_pct_per_trade 0.40% · fractional_kelly 0.25× (0.25%–0.75%) · 5 slots / 2.0% cap'],
+            ['Blueprint B: High-WR Pullback Variant (1h)', 'ema_dual (1h, 5/9 + MACD filter 12/26/9) + macd_pbc (1h, EMA 50, LB 10, Cont 10) + atr_percentile (1h, 30–85%)', 'sl_min_pct 1.00% / sl_max_pct 3.00% (reject) · Anti-Whipsaw sl_only (1b on 1h)', 'exp_rr_seq [1.1, 2.0, 3.5] → Lock [0.0, 0.7, 1.5] (tp_ratio 5.0) · risk_pct_per_trade 0.35% · 4 slots / 1.5% cap'],
+          ],
+        },
+        example: {
+          title: 'Exact Parameter Reference: Blueprint A (LLN Low-Risk Impulse 1h/5m)',
+          meta: 'entry_side: both · scan_interval: 1h · discovery_mode: volume · watchlist_size: 25 · scan_min_volume_usdt: 15000000',
+          columns: ['SessionConfig Key', 'Recommended Value', 'Role in LLN & Risk Math'],
+          rows: [
+            ['enabled_signals / signal_logic', "['efficiency_ratio', 'atr_percentile', 'ema_dual', 'macd_impulse'] / 'all'", '4 non-redundant trend + volatility + momentum gates keep trade count healthy for LLN convergence.'],
+            ['signal_timeframes', "{ efficiency_ratio: '1h', atr_percentile: '1h', ema_dual: '5m', macd_impulse: '5m' }", '1h regime filters paired with 5m impulse entry timing.'],
+            ['signal_params (Regime & Entry)', 'er_min_threshold: 0.35, atr_pct_min: 30, atr_pct_max: 85, ema_fast: 14, ema_slow: 50, macd_impulse_max_entry_candle: 2, macd_max_pullbacks_after_ema_dual: 2', 'Rejects choppy sideways regimes and late #3+ MACD troughs without stacking duplicate filters.'],
+            ['sl_min_pct / sl_max_pct / action', '0.80% / 2.50% / reject', 'Keeps 0.08% round-trip taker fee drag ≤ 0.10R per trade instead of −0.216R on 0.37% micro-stops.'],
+            ['tp_mode / live_rr_sequence / exit_rr_sequence', "exp_rr_seq / [1.5, 3.0, 6.0, 10.0] / [0.0, 0.9, 2.5, 5.5]", 'Defers Breakeven to +1.5R to ride right-tail runners and target PF ≥ 1.30 (N_95 ≈ 175–250 trades).'],
+            ['risk_pct_per_trade / risk_scaling_mode', '0.40% / fractional_kelly (0.25×, bounds 0.25%–0.75%)', 'Minimizes quadratic Kelly volatility drag and automatically throttles down during cold runs.'],
+            ['max_open_trades / max_total_risk_pct', '5 (1/symbol) / 2.0% hard cap (adaptive_scale_max_total_risk: false)', 'Captures multi-slot Sharpe scaling (~1.58× at ρ=0.25) while capping correlated BTC shocks.'],
+            ['time_stop_enabled / anti_whipsaw_sl_only', '18 candles (< 0.4R MFE) / 1b delay on 1h & 5m after SL only', 'Recycles dead sideways slots faster for LLN throughput while blocking immediate SL revenge re-entries.'],
+          ],
+          note: 'Validate in Paper for 50–100 closed trades and inspect History → Analytics → RR Optimization & Risk Width Buckets (confirming 0.8%–2.5% stops outperform <0.6% stops and net PF ≥ 1.25) before stepping up to Testnet and Live.',
+        },
+      },
+      {
+        heading: '8.8 Operational Checklist for Applying LLN + Very Low Risk',
         steps: [
           'Verify gross expectancy is comfortably positive after realistic fees (target Paper Profit Factor ≥ 1.25–1.50 before scaling Live).',
           'Size trades in the 0.25%–0.50% risk band (or enable Fractional Kelly at 0.25×) so volatility drag ½·f²·σ_R² stays negligible relative to f·μ_R.',

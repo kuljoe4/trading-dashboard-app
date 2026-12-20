@@ -280,6 +280,199 @@ export function computeMACD(closes, fast = 12, slow = 26, signalPeriod = 9) {
 }
 
 /**
+ * Computes per-bar MACD PBC (Pullback-to-Continuation) states for histogram color-coding.
+ * Mirrors backend `macdPbcSignal` in `signal-engine.macd.ts`:
+ *  - Trend filter: close > EMA(trendEma) for LONG, close < EMA(trendEma) for SHORT
+ *  - Pullback: histogram slope contracts against trend (h < prevH for LONG, h > prevH for SHORT)
+ *  - Entry window: slope reverses back into trend within `lookback` bars of a pullback,
+ *    for bars 1..`maxContinuation` -> phase 'entry'
+ *  - Late continuation: continuation count > `maxContinuation` -> phase 'late'
+ *  - Off-trend / no prior pullback: phase 'off_trend' / 'neutral' (renders with momentum shades)
+ */
+export function computeMacdPbcStates(
+  candles = [],
+  histogram = [],
+  { trendEma = 50, lookback = 10, maxContinuation = 2, entrySide = 'BOTH' } = {}
+) {
+  const len = Array.isArray(candles) ? candles.length : 0;
+  const states = new Array(len).fill(null);
+  if (len === 0 || !Array.isArray(histogram) || histogram.length !== len) return states;
+
+  const emaPeriod = Math.max(2, Math.min(500, Math.floor(Number(trendEma) || 50)));
+  const lb = Math.max(1, Math.min(100, Math.floor(Number(lookback) || 10)));
+  const maxCont = Math.max(1, Math.min(50, Math.floor(Number(maxContinuation) || 2)));
+  const rawSide = String(entrySide || 'BOTH').trim().toUpperCase();
+  const normSide = rawSide === 'LONG' || rawSide === 'SHORT' ? rawSide : 'BOTH';
+
+  const closes = new Array(len);
+  for (let i = 0; i < len; i++) closes[i] = Number(candles[i]?.close);
+  const emaSeries = computeEMA(closes, emaPeriod);
+
+  for (let i = 0; i < len; i++) {
+    const h = histogram[i];
+    if (h === null || h === undefined || !Number.isFinite(h)) continue;
+    const prevH = i > 0 ? histogram[i - 1] : null;
+    const emaVal = emaSeries[i];
+    const close = closes[i];
+    if (
+      prevH === null ||
+      prevH === undefined ||
+      !Number.isFinite(prevH) ||
+      emaVal === null ||
+      emaVal === undefined ||
+      !Number.isFinite(close)
+    ) {
+      states[i] = { phase: 'warmup', side: null, continuationCount: 0, trendAligned: false };
+      continue;
+    }
+
+    const isBullishTrend = close > emaVal;
+    const side = isBullishTrend
+      ? (normSide !== 'SHORT' ? 'LONG' : null)
+      : (normSide !== 'LONG' ? 'SHORT' : null);
+
+    if (!side) {
+      states[i] = { phase: 'off_trend', side: null, continuationCount: 0, trendAligned: false };
+      continue;
+    }
+
+    const slopeExpanding = side === 'LONG' ? h > prevH : h < prevH;
+    const slopePullback = side === 'LONG' ? h < prevH : h > prevH;
+
+    if (slopePullback) {
+      states[i] = { phase: 'pullback', side, continuationCount: 0, trendAligned: true };
+      continue;
+    }
+
+    if (slopeExpanding) {
+      let hadPullback = false;
+      const startScan = i - 1;
+      const endScan = Math.max(1, i - lb);
+      for (let j = startScan; j >= endScan; j--) {
+        const hj = histogram[j];
+        const hjPrev = histogram[j - 1];
+        if (hj === null || hj === undefined || hjPrev === null || hjPrev === undefined) break;
+        if (side === 'LONG' ? hj < hjPrev : hj > hjPrev) {
+          hadPullback = true;
+          break;
+        }
+      }
+
+      if (hadPullback) {
+        let continuationCount = 0;
+        let idx = i;
+        while (
+          idx >= 1 &&
+          histogram[idx] !== null &&
+          histogram[idx] !== undefined &&
+          histogram[idx - 1] !== null &&
+          histogram[idx - 1] !== undefined &&
+          (side === 'LONG'
+            ? histogram[idx] > histogram[idx - 1]
+            : histogram[idx] < histogram[idx - 1])
+        ) {
+          continuationCount++;
+          idx--;
+        }
+
+        states[i] = {
+          phase: continuationCount <= maxCont ? 'entry' : 'late',
+          side,
+          continuationCount,
+          trendAligned: true,
+        };
+        continue;
+      }
+    }
+
+    states[i] = { phase: 'neutral', side, continuationCount: 0, trendAligned: true };
+  }
+
+  return states;
+}
+
+/**
+ * Resolves MACD histogram bar styling:
+ *  - Momentum bars always use 4-shade green/red shading (strong when expanding, pale when fading).
+ *  - When MACD PBC state is supplied, PBC phases are explicitly color-coded on the histogram:
+ *      - 'entry' LONG  -> Electric Cyan (#22d3ee) + bright cyan tip cap
+ *      - 'entry' SHORT -> Vivid Orange (#fb923c) + bright orange tip cap
+ *      - 'pullback'    -> Cool Blue (#60a5fa) (coiling/arming in trend)
+ *      - 'late'        -> Muted Purple (#a855f7) (past maxContinuation entry window)
+ *      - other phases  -> 4-shade green/red momentum shading
+ */
+export function getMacdHistogramBarStyle(h, prevH = null, pbcState = null) {
+  const isPos = Number(h) >= 0;
+  const hasPrev = prevH !== null && prevH !== undefined && Number.isFinite(Number(prevH));
+  const isExpanding = !hasPrev
+    ? true
+    : isPos
+      ? Number(h) > Number(prevH)
+      : Number(h) < Number(prevH);
+
+  if (pbcState && pbcState.phase === 'entry') {
+    if (pbcState.side === 'SHORT') {
+      return {
+        fill: 'rgba(251, 146, 60, 0.92)',
+        cap: '#fed7aa',
+        tag: `PBC SHORT #${pbcState.continuationCount || 1}`,
+        phase: 'entry',
+        side: 'SHORT',
+        isExpanding,
+      };
+    }
+    return {
+      fill: 'rgba(34, 211, 238, 0.92)',
+      cap: '#a5f3fc',
+      tag: `PBC LONG #${pbcState.continuationCount || 1}`,
+      phase: 'entry',
+      side: 'LONG',
+      isExpanding,
+    };
+  }
+
+  if (pbcState && pbcState.phase === 'pullback') {
+    return {
+      fill: 'rgba(96, 165, 250, 0.56)',
+      cap: null,
+      tag: pbcState.side ? `PBC PB (${pbcState.side === 'SHORT' ? 'S' : 'L'})` : 'PBC PB',
+      phase: 'pullback',
+      side: pbcState.side || null,
+      isExpanding,
+    };
+  }
+
+  if (pbcState && pbcState.phase === 'late') {
+    return {
+      fill: 'rgba(168, 85, 247, 0.48)',
+      cap: null,
+      tag: `PBC LATE #${pbcState.continuationCount || ''}`.trim(),
+      phase: 'late',
+      side: pbcState.side || null,
+      isExpanding,
+    };
+  }
+
+  // Standard 4-shade momentum coloring (strong vs fading green/red)
+  const fill = isPos
+    ? isExpanding
+      ? 'rgba(14, 203, 129, 0.78)'
+      : 'rgba(14, 203, 129, 0.26)'
+    : isExpanding
+      ? 'rgba(246, 70, 93, 0.78)'
+      : 'rgba(246, 70, 93, 0.26)';
+
+  return {
+    fill,
+    cap: null,
+    tag: null,
+    phase: pbcState?.phase || 'momentum',
+    side: isPos ? 'LONG' : 'SHORT',
+    isExpanding,
+  };
+}
+
+/**
  * Computes MACD Impulse 2nd-candle engulfing target zones for Candlestick Chart visualization.
  * Mirrors backend `macdImpulseSignal` (direction-agnostic candle #1, 3 engulfing modes):
  *   - 'body': c2 body engulfs c1 body in trade direction
@@ -288,7 +481,7 @@ export function computeMACD(closes, fast = 12, slow = 26, signalPeriod = 9) {
  */
 export function computeMacdSecondEngulfZones(
   candles = [],
-  { fast = 12, slow = 26, signal = 9, mode = 'body', allowFirstOpposite = false } = {}
+  { fast = 12, slow = 26, signal = 9, mode = 'body', allowFirstOpposite = false, allowFirstAny = false } = {}
 ) {
   const len = Array.isArray(candles) ? candles.length : 0;
   if (len < 10) return { zones: [], activeZone: null };
@@ -348,8 +541,8 @@ export function computeMacdSecondEngulfZones(
       continue;
     }
 
-    // Optional fast-track: Candle #1 engulfs opposite-direction preceding Candle #0
-    if (allowFirstOpposite && i >= 1) {
+    // Optional fast-track: Candle #1 engulfs preceding Candle #0 (either any direction or opposite-only)
+    if ((allowFirstAny || allowFirstOpposite) && i >= 1) {
       const c0 = candles[i - 1];
       const c0Open = Number(c0.open);
       const c0Close = Number(c0.close);
@@ -357,7 +550,7 @@ export function computeMacdSecondEngulfZones(
       const c0Low = Number(c0.low);
       const isOpp = side === 'LONG' ? c0Close < c0Open : c0Close > c0Open;
       if (
-        isOpp &&
+        (allowFirstAny || isOpp) &&
         Number.isFinite(c0Open) &&
         Number.isFinite(c0Close) &&
         Number.isFinite(c0High) &&
@@ -679,6 +872,7 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
   let macdFast = Number(sp.macd_fast ?? cfg.macd_fast ?? 12) || 12;
   let macdSlow = Number(sp.macd_slow ?? cfg.macd_slow ?? 26) || 26;
   let macdSig = Number(sp.macd_signal ?? cfg.macd_signal ?? 9) || 9;
+  let macdPbcSpec = null;
   let wantsErOscillator = Boolean(cfg.er_filter_enabled);
   let erPeriod = Number(cfg.er_filter_period ?? sp.er_period ?? 10) || 10;
   let erThreshold = Number(cfg.er_filter_min_threshold ?? sp.er_min_threshold ?? 0.30);
@@ -854,8 +1048,15 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
         macdSlow = Number(p('macd_slow', macdSlow)) || macdSlow;
         macdSig = Number(p('macd_signal', macdSig)) || macdSig;
         if (base === 'macd_pbc') {
-          const trendEma = Number(p('macd_pbc_trend_ema', 50)) || 50;
+          const trendEma = Math.max(2, Math.min(500, Math.floor(Number(p('macd_pbc_trend_ema', 50)) || 50)));
+          const lookback = Math.max(1, Math.min(100, Math.floor(Number(p('macd_pbc_lookback', 10)) || 10)));
+          const maxContinuation = Math.max(1, Math.min(50, Math.floor(Number(p('macd_pbc_max_continuation', 2)) || 2)));
+          const rawSide = String(cfg.entry_side || 'BOTH').trim().toUpperCase();
+          const entrySide = rawSide === 'LONG' || rawSide === 'SHORT' ? rawSide : 'BOTH';
           addEmaPeriod(trendEma);
+          if (!macdPbcSpec || purpose === 'entry') {
+            macdPbcSpec = { trendEma, lookback, maxContinuation, entrySide };
+          }
         }
         if (base === 'macd_impulse') {
           const engulfMode = String(
@@ -866,18 +1067,26 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
               'macd_impulse_first_candle_engulf_opposite',
               cfg.macd_impulse_first_candle_engulf_opposite ?? false
             );
+            const allowFirstAnyRaw = p(
+              'macd_impulse_first_candle_engulf_any',
+              cfg.macd_impulse_first_candle_engulf_any ?? false
+            );
             const allowFirstOpposite = allowFirstOppRaw === true || allowFirstOppRaw === 'true';
+            const allowFirstAny = allowFirstAnyRaw === true || allowFirstAnyRaw === 'true';
             const modeShort =
               engulfMode === 'body' ? 'Body' : engulfMode === 'range' ? 'Range' : 'Close>H/L';
+            const firstSuffix = allowFirstAny ? '-1any' : allowFirstOpposite ? '-1opp' : '';
+            const firstLabelSuffix = allowFirstAny ? ' +1st Any' : allowFirstOpposite ? ' +1st Opp' : '';
             addOverlay({
-              id: `macd-2nd-engulf-${engulfMode}${allowFirstOpposite ? '-1opp' : ''}`,
+              id: `macd-2nd-engulf-${engulfMode}${firstSuffix}`,
               type: 'macd_second_engulf',
               mode: engulfMode,
               allowFirstOpposite,
+              allowFirstAny,
               fast: macdFast,
               slow: macdSlow,
               signal: macdSig,
-              label: `MACD 2nd Engulf (${modeShort}${allowFirstOpposite ? ' +1st Opp' : ''})`,
+              label: `MACD 2nd Engulf (${modeShort}${firstLabelSuffix})`,
               color: '#f59e0b',
             });
           }
@@ -943,7 +1152,10 @@ export function extractStrategyIndicatorSpecs(strategyConfig = {}) {
       fast: macdFast,
       slow: macdSlow,
       signal: macdSig,
-      label: `MACD (${macdFast},${macdSlow},${macdSig})`,
+      label: macdPbcSpec
+        ? `MACD PBC (${macdFast},${macdSlow},${macdSig})`
+        : `MACD (${macdFast},${macdSlow},${macdSig})`,
+      ...(macdPbcSpec ? { pbc: macdPbcSpec } : {}),
     };
   } else if (hasToken(/\brsi\b|rsi_/)) {
     const period = Number(sp.rsi_period ?? cfg.rsi_period ?? 14) || 14;
@@ -1017,6 +1229,7 @@ export function computeCandlestickIndicators(candles = [], strategyConfig = {}) 
           signal: spec.signal,
           mode: spec.mode,
           allowFirstOpposite: Boolean(spec.allowFirstOpposite),
+          allowFirstAny: Boolean(spec.allowFirstAny),
         }),
       };
     }
@@ -1030,9 +1243,14 @@ export function computeCandlestickIndicators(candles = [], strategyConfig = {}) 
       series: computeRSI(closes, specs.oscillator.period),
     };
   } else if (specs.oscillator?.type === 'macd') {
+    const macd = computeMACD(closes, specs.oscillator.fast, specs.oscillator.slow, specs.oscillator.signal);
+    const pbcStates = specs.oscillator.pbc
+      ? computeMacdPbcStates(candles, macd.histogram, specs.oscillator.pbc)
+      : null;
     oscillator = {
       ...specs.oscillator,
-      ...computeMACD(closes, specs.oscillator.fast, specs.oscillator.slow, specs.oscillator.signal),
+      ...macd,
+      ...(pbcStates ? { pbcStates } : {}),
     };
   } else if (specs.oscillator?.type === 'efficiency_ratio') {
     oscillator = {

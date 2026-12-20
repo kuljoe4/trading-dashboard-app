@@ -28,6 +28,13 @@ import {
   evaluateCounterpartModeAntiWhipsaw,
 } from '../utils/candidateConditions.js';
 import { getStrategyRulesDiagnostics, buildStrategyNarrative } from '../utils/strategyDiagnostics.js';
+import {
+  computeCandlestickIndicators,
+  computeMacdPbcStates,
+  computeMacdSecondEngulfZones,
+  extractStrategyIndicatorSpecs,
+  getMacdHistogramBarStyle,
+} from '../utils/candlestickIndicators.js';
 
 test('CandidateConditionsGauge helper suite', async (t) => {
   await t.test('timeframeToMs handles m, h, d, w, M units', () => {
@@ -2122,5 +2129,191 @@ test('CandidateConditionsGauge helper suite', async (t) => {
     assert.strictEqual(pbcItem.stateLabel, 'PASS');
     assert.ok(pbcItem.liveText.includes('-0.000006'), `Expected 6-decimal precision in liveText, got: ${pbcItem.liveText}`);
     assert.ok(pbcItem.meterReadout.includes('past'), `Expected positive past readout when LONG currHist > prevHist < 0, got: ${pbcItem.meterReadout}`);
+
+    // Snapshot hydration & metadata-only fallback regression checks
+    const detailSrc = fs.readFileSync(new URL('../views/StrategyDetailView.jsx', import.meta.url), 'utf-8');
+    assert.ok(detailSrc.includes('sessionAPI.getTrade('), 'StrategyDetailView must fetch full entry_signal_snapshot on demand for closed Snaps');
+    assert.ok(detailSrc.includes('isSnapshotLoading'), 'StrategyDetailView must propagate loading flag while snapshot hydrates');
+    assert.ok(
+      gaugeSrc.includes('effectiveOpp?.isEntrySnapshot && effectiveOpp?.isSnapshotLoading') &&
+      !gaugeSrc.includes('effectiveOpp?.isEntrySnapshot && effectiveOpp?.isMetadataOnlySnapshot && model.conditions.length === 0'),
+      'CandidateConditionsGauge must render metadata fallback when entry telemetry is absent regardless of enabled_signals count'
+    );
+  });
+
+  await t.test('normal engulfing without opposing dir works across schema, sanitizer, condition models, chart zones, and diagnostics', () => {
+    const constantsSrc = fs.readFileSync(new URL('../components/config/configConstants.js', import.meta.url), 'utf-8');
+    const clientSrc = fs.readFileSync(new URL('../api/client.js', import.meta.url), 'utf-8');
+    const modalSrc = fs.readFileSync(new URL('../components/ConfigModal.jsx', import.meta.url), 'utf-8');
+    const tradeDetailSrc = fs.readFileSync(new URL('../components/trade/TradeDetailContent.jsx', import.meta.url), 'utf-8');
+
+    assert.ok(constantsSrc.includes("addParam('engulfing_require_opposite', 'boolean', true"), 'configConstants must register engulfing_require_opposite schema field');
+    assert.ok(constantsSrc.includes("addParam('macd_impulse_first_candle_engulf_any', 'boolean', false"), 'configConstants must register macd_impulse_first_candle_engulf_any schema field');
+    assert.ok(clientSrc.includes("'engulfing_require_opposite'"), 'client allowlist must permit engulfing_require_opposite');
+    assert.ok(modalSrc.includes("'engulfing_require_opposite'"), 'ConfigModal must sync engulfing_require_opposite');
+    assert.ok(tradeDetailSrc.includes("key: 'engulfing_require_opposite'") && tradeDetailSrc.includes("key: 'macd_impulse_first_candle_engulf_any'"));
+
+    const configSample = {
+      enabled_signals: ['engulfing', 'macd_impulse'],
+      engulfing_require_opposite: false,
+      signal_params: {
+        engulfing_require_opposite: false,
+        macd_impulse_second_candle_engulf: 'body',
+        macd_impulse_first_candle_engulf_any: true,
+      },
+    };
+
+    const engModel = buildEngulfingPatternModel({
+      sigKey: 'engulfing',
+      signalDetail: { fired: true, engulfing_pattern: { direction: 'bullish', mode: 'range', require_opposite: false, streak_required: 1, streak_found: 1 } },
+      strategyConfig: configSample,
+      isLong: true,
+    });
+    assert.strictEqual(engModel.requireOpposite, false);
+
+    const macdModel = buildMacdFilterModel({
+      sigKey: 'macd_impulse',
+      signalDetail: {
+        fired: true,
+        macd_filter: {
+          enabled: true,
+          mode: 'macd_impulse',
+          histogram: 0.005,
+          bar_count: 1,
+          max_entry_candle: 2,
+          second_candle_engulf: 'body',
+          second_candle_engulf_passed: true,
+          first_candle_engulf_any: true,
+          first_candle_engulf_passed: true,
+          second_candle_engulf_ref: { ref_source: 'c0_any', side: 'LONG', target_low: 100, target_high: 102, live_close: 103 },
+        },
+      },
+      strategyConfig: configSample,
+      isLong: true,
+    });
+    assert.strictEqual(macdModel.firstCandleEngulfAny, true);
+    assert.strictEqual(macdModel.secondCandleEngulfRef?.ref_source, 'c0_any');
+
+    const specs = extractStrategyIndicatorSpecs(configSample);
+    const macdEngOverlay = specs.overlays.find((o) => o.type === 'macd_second_engulf');
+    assert.ok(macdEngOverlay && macdEngOverlay.allowFirstAny === true);
+    assert.ok(macdEngOverlay.label.includes('+1st Any'));
+
+    const diag = getStrategyRulesDiagnostics({ strategyConfig: configSample });
+    const diagText = JSON.stringify(diag);
+    assert.ok(diagText.includes('Any-Dir'), 'Diagnostics should indicate Any-Dir for engulfing without opposing dir');
+    assert.ok(diagText.includes('(+1st Any)'), 'Diagnostics should indicate (+1st Any) for macd_impulse 1st-candle any-dir engulfing');
+
+    const closes = [];
+    for (let i = 0; i < 40; i++) closes.push(100);
+    for (let i = 0; i < 15; i++) closes.push(100 - i * 1.1);
+    for (let i = 0; i < 8; i++) closes.push(closes[closes.length - 1] + 2.8);
+    const candles = closes.map((c, idx) => ({
+      time: 1700000000000 + idx * 60000,
+      open: c - 0.5,
+      high: c + 0.3,
+      low: c - 0.7,
+      close: c,
+      volume: 100,
+    }));
+    const zonesStrict = computeMacdSecondEngulfZones(candles, { mode: 'body', allowFirstOpposite: true, allowFirstAny: false });
+    const zonesAny = computeMacdSecondEngulfZones(candles, { mode: 'body', allowFirstOpposite: false, allowFirstAny: true });
+    assert.ok(zonesStrict && zonesAny);
+  });
+
+  await t.test('MACD histogram uses 4-shade momentum coloring and explicit MACD PBC phase color-coding', () => {
+    // 1. Regular momentum bars use 4 shades (bright vs faded green & red)
+    const bullExp = getMacdHistogramBarStyle(0.5, 0.2, null);
+    const bullFade = getMacdHistogramBarStyle(0.2, 0.5, null);
+    const bearExp = getMacdHistogramBarStyle(-0.5, -0.2, null);
+    const bearFade = getMacdHistogramBarStyle(-0.2, -0.5, null);
+    assert.strictEqual(bullExp.isExpanding, true);
+    assert.strictEqual(bullFade.isExpanding, false);
+    assert.strictEqual(bearExp.isExpanding, true);
+    assert.strictEqual(bearFade.isExpanding, false);
+    assert.notStrictEqual(bullExp.fill, bullFade.fill);
+    assert.notStrictEqual(bearExp.fill, bearFade.fill);
+    assert.strictEqual(bullExp.cap, null);
+    assert.strictEqual(bullExp.tag, null);
+
+    // 2. MACD PBC phase color-coding overrides with distinct cyan/orange/blue/purple colors
+    const pbcLong = getMacdHistogramBarStyle(0.4, 0.1, { phase: 'entry', side: 'LONG', continuationCount: 1 });
+    const pbcShort = getMacdHistogramBarStyle(-0.4, -0.1, { phase: 'entry', side: 'SHORT', continuationCount: 2 });
+    const pbcPb = getMacdHistogramBarStyle(0.1, 0.4, { phase: 'pullback', side: 'LONG', continuationCount: 0 });
+    const pbcLate = getMacdHistogramBarStyle(0.8, 0.6, { phase: 'late', side: 'LONG', continuationCount: 3 });
+    const pbcOffTrend = getMacdHistogramBarStyle(0.5, 0.2, { phase: 'off_trend', side: null, continuationCount: 0 });
+    assert.strictEqual(pbcLong.tag, 'PBC LONG #1');
+    assert.ok(pbcLong.cap, 'LONG PBC entry bar should include bright tip cap');
+    assert.strictEqual(pbcShort.tag, 'PBC SHORT #2');
+    assert.ok(pbcShort.cap, 'SHORT PBC entry bar should include bright tip cap');
+    assert.notStrictEqual(pbcLong.fill, pbcShort.fill);
+    assert.strictEqual(pbcPb.tag, 'PBC PB (L)');
+    assert.strictEqual(pbcLate.tag, 'PBC LATE #3');
+    assert.strictEqual(pbcOffTrend.fill, bullExp.fill, 'Off-trend bars fall back to momentum shades');
+
+    // 3. computeMacdPbcStates tracks pullback -> entry (1..maxCont) -> late (>maxCont) and entrySide filtering
+    const candles = Array.from({ length: 12 }, (_, idx) => ({
+      time: 1700000000000 + idx * 60000,
+      open: 100 + idx,
+      high: 102 + idx,
+      low: 99 + idx,
+      close: 101 + idx, // steadily rising => above EMA(3)
+      volume: 100,
+    }));
+    const histogram = [null, null, 0.5, 0.7, 0.4, 0.2, 0.35, 0.55, 0.75, 0.9, 0.6, 0.8];
+    const states = computeMacdPbcStates(candles, histogram, {
+      trendEma: 3,
+      lookback: 5,
+      maxContinuation: 2,
+      entrySide: 'BOTH',
+    });
+    assert.strictEqual(states[4]?.phase, 'pullback');
+    assert.strictEqual(states[5]?.phase, 'pullback');
+    assert.strictEqual(states[6]?.phase, 'entry');
+    assert.strictEqual(states[6]?.side, 'LONG');
+    assert.strictEqual(states[6]?.continuationCount, 1);
+    assert.strictEqual(states[7]?.phase, 'entry');
+    assert.strictEqual(states[7]?.continuationCount, 2);
+    assert.strictEqual(states[8]?.phase, 'late');
+    assert.strictEqual(states[8]?.continuationCount, 3);
+    assert.strictEqual(states[10]?.phase, 'pullback');
+    assert.strictEqual(states[11]?.phase, 'entry');
+    assert.strictEqual(states[11]?.continuationCount, 1);
+
+    const shortOnlyStates = computeMacdPbcStates(candles, histogram, {
+      trendEma: 3,
+      lookback: 5,
+      maxContinuation: 2,
+      entrySide: 'SHORT',
+    });
+    assert.strictEqual(shortOnlyStates[6]?.phase, 'off_trend');
+
+    // 4. extractStrategyIndicatorSpecs & computeCandlestickIndicators wire pbc spec only when macd_pbc is configured
+    const pbcCfg = {
+      enabled_signals: ['macd_pbc'],
+      entry_side: 'LONG',
+      signal_params: { macd_pbc_trend_ema: 20, macd_pbc_lookback: 8, macd_pbc_max_continuation: 2 },
+    };
+    const pbcSpecs = extractStrategyIndicatorSpecs(pbcCfg);
+    assert.deepStrictEqual(pbcSpecs.oscillator?.pbc, {
+      trendEma: 20,
+      lookback: 8,
+      maxContinuation: 2,
+      entrySide: 'LONG',
+    });
+    const impSpecs = extractStrategyIndicatorSpecs({ enabled_signals: ['macd_impulse'] });
+    assert.strictEqual(impSpecs.oscillator?.pbc, undefined);
+
+    const longCandles = Array.from({ length: 60 }, (_, idx) => ({
+      time: 1700000000000 + idx * 60000,
+      open: 100 + Math.sin(idx / 4) * 3 + idx * 0.2,
+      high: 101 + Math.sin(idx / 4) * 3 + idx * 0.2,
+      low: 99 + Math.sin(idx / 4) * 3 + idx * 0.2,
+      close: 100.5 + Math.sin(idx / 4) * 3 + idx * 0.2,
+      volume: 100,
+    }));
+    const computed = computeCandlestickIndicators(longCandles, pbcCfg);
+    assert.ok(Array.isArray(computed.oscillator?.pbcStates));
+    assert.strictEqual(computed.oscillator.pbcStates.length, longCandles.length);
   });
 });

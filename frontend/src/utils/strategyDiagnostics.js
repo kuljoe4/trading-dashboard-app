@@ -130,11 +130,13 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
     const lookback = p('engulfing_lookback', config.engulfing_lookback || 1);
     const streak = p('engulfing_streak', config.engulfing_streak || 1);
     const seq = p('engulfing_sequential', config.engulfing_sequential !== false);
+    const reqOpp = p('engulfing_require_opposite', config.engulfing_require_opposite !== false);
     const timing = p('engulfing_timing', config.engulfing_timing || 'is_opportunity');
     const vol = p('engulfing_volume_confirm', config.engulfing_volume_confirm || false);
     const maxExp = Number(p('engulfing_max_expansion_pct', config.engulfing_max_expansion_pct ?? 0));
     tokens.push(`${mode}`);
     tokens.push(`W${lookback}/S${streak}${seq ? ' Seq' : ''}`);
+    if (reqOpp === false || reqOpp === 'false') tokens.push('Any-Dir');
     if (timing === 'after_opportunity') tokens.push('Next-Bar');
     if (vol === true || vol === 'true') tokens.push('Vol↑');
     if (maxExp > 0) tokens.push(`Cap ${maxExp}%`);
@@ -148,10 +150,15 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
       tokens.push(strict === true || strict === 'true' ? 'Strict' : 'Soft');
       const secondEngulf = String(p('macd_impulse_second_candle_engulf', 'off') || 'off').toLowerCase();
       const firstOppVal = p('macd_impulse_first_candle_engulf_opposite', false);
-      const firstOppSuffix = (firstOppVal === true || firstOppVal === 'true') ? ' (+1st Opp)' : '';
-      if (secondEngulf === 'body') tokens.push(`2nd Engulf: Body${firstOppSuffix}`);
-      else if (secondEngulf === 'range') tokens.push(`2nd Engulf: Range${firstOppSuffix}`);
-      else if (secondEngulf === 'close_range') tokens.push(`2nd Engulf: Close>H/L${firstOppSuffix}`);
+      const firstAnyVal = p('macd_impulse_first_candle_engulf_any', false);
+      const firstSuffix = (firstAnyVal === true || firstAnyVal === 'true')
+        ? ' (+1st Any)'
+        : (firstOppVal === true || firstOppVal === 'true')
+          ? ' (+1st Opp)'
+          : '';
+      if (secondEngulf === 'body') tokens.push(`2nd Engulf: Body${firstSuffix}`);
+      else if (secondEngulf === 'range') tokens.push(`2nd Engulf: Range${firstSuffix}`);
+      else if (secondEngulf === 'close_range') tokens.push(`2nd Engulf: Close>H/L${firstSuffix}`);
     }
     if (baseType === 'macd_pbc') {
       const ema = p('macd_pbc_trend_ema', config.macd_pbc_trend_ema || 50);

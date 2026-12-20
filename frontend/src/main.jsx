@@ -143,9 +143,10 @@ const App = () => {
       }
 
       if (isChunkError) {
-        console.error('Global chunk load error detected:', error);
         const lastReload = Number(sessionStorage.getItem('last-chunk-error-reload') || 0);
         if (Date.now() - lastReload > 10000) {
+          event.preventDefault();
+          console.warn('Global chunk load error detected, reloading to sync assets...', error);
           sessionStorage.setItem('last-chunk-error-reload', String(Date.now()));
           window.location.reload();
         }

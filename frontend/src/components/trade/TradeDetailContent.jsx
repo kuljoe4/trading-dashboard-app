@@ -458,6 +458,15 @@ const getSignalInfo = (key, config) => {
             key: 'macd_impulse_first_candle_engulf_opposite',
             type: 'boolean',
           });
+          const allowFirstAny = resolve('macd_impulse_first_candle_engulf_any', false);
+          const allowFirstAnyBool = allowFirstAny === true || allowFirstAny === 'true';
+          params.push({
+            label: 'Allow 1st Any Engulf',
+            value: allowFirstAnyBool ? 'Yes' : 'No',
+            rawValue: allowFirstAnyBool,
+            key: 'macd_impulse_first_candle_engulf_any',
+            type: 'boolean',
+          });
         }
       }
       if (base !== 'macd_fade') {
@@ -505,6 +514,8 @@ const getSignalInfo = (key, config) => {
       const streak = resolve('engulfing_streak', config?.engulfing_streak ?? 1);
       const mode = resolve('engulfing_mode', config?.engulfing_mode ?? 'range');
       const volConfirm = resolve('engulfing_volume_confirm', config?.engulfing_volume_confirm ?? false);
+      const reqOppositeRaw = resolve('engulfing_require_opposite', config?.engulfing_require_opposite ?? true);
+      const reqOpposite = !(reqOppositeRaw === false || reqOppositeRaw === 'false');
       const maxExp = resolve('engulfing_max_expansion_pct', config?.engulfing_max_expansion_pct ?? 0);
       params.push({ label: 'Lookback', value: lookback, key: 'engulfing_lookback', type: 'number' });
       params.push({ label: 'Streak', value: streak, key: 'engulfing_streak', type: 'number' });
@@ -523,6 +534,7 @@ const getSignalInfo = (key, config) => {
           { value: 'soft_body', label: 'Partial Body (Close > Body)' }
         ]
       });
+      params.push({ label: 'Req Opposite', value: reqOpposite ? 'Yes' : 'Any Dir', rawValue: reqOpposite, key: 'engulfing_require_opposite', type: 'boolean' });
       params.push({ label: 'Vol Conf', value: volConfirm ? 'Yes' : 'No', rawValue: volConfirm, key: 'engulfing_volume_confirm', type: 'boolean' });
       params.push({ label: 'Max Expansion Cap', value: maxExp > 0 ? `${maxExp}%` : 'Disabled', rawValue: maxExp, key: 'engulfing_max_expansion_pct', type: 'number' });
       break;

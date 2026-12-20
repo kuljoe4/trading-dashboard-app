@@ -268,6 +268,7 @@ export const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit =
       { value: 'after_opportunity', label: 'After Opportunity' }
     ], {}, 'Timing');
     addParam('engulfing_sequential', 'boolean', true, null, {}, 'Sequential');
+    addParam('engulfing_require_opposite', 'boolean', true, null, {}, 'Require Opposite Prior Candle');
     addParam('engulfing_volume_confirm', 'boolean', false, null, {}, 'Vol Confirmation');
     addParam('engulfing_max_expansion_pct', 'number', 0, null, { min: 0, max: 100, step: 0.5 }, 'Max Expansion Cap %');
   } else if (['macd_impulse', 'macd_fade', 'macd_pbc', 'macd_divergence', 'macd_convergence'].includes(baseType)) {
@@ -287,6 +288,7 @@ export const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit =
         { value: 'body', label: 'Body (O/C)' },
       ], {}, '2nd Candle Engulf');
       addParam('macd_impulse_first_candle_engulf_opposite', 'boolean', false, null, {}, 'Allow 1st Candle if Engulfs Opposite');
+      addParam('macd_impulse_first_candle_engulf_any', 'boolean', false, null, {}, 'Allow 1st Candle if Engulfs Prev (Any Dir)');
       if (isEntry || (!isEntry && !isExit)) {
         addParam('macd_impulse_max_pullbacks', 'number', 0, null, { min: 0, max: 20, step: 1 }, 'Max Pullbacks After EMA Dual');
         addParam('macd_impulse_pullback_mode', 'text', 'zero_trough', PULLBACK_MODE_OPTS, {}, 'Pullback Count Mode');
@@ -510,6 +512,7 @@ export const TOOLTIPS = {
   engulfing_lookback: "Maximum search window: Number of previous candles to scan for a reversal streak.",
   engulfing_streak: "Required streak: Number of consecutive reversal candles to find within the window.",
   engulfing_sequential: "If enabled, the reversal streak MUST be immediately adjacent to the signal candle. If disabled, finds the NEAREST streak within the window.",
+  engulfing_require_opposite: "When enabled (classic reversal engulfing), prior streak candle(s) must be opposite-colored (bearish for LONG, bullish for SHORT). Disable for normal continuation engulfing where prior candle(s) may be any direction.",
   engulfing_volume_confirm: "When enabled, the engulfing candle MUST have higher volume than the engulfed candle.",
   engulfing_max_expansion_pct: "Maximum allowed expansion percentage beyond the lookback extreme/boundary (0 = disabled). If signal candle close extends beyond this cap %, entry is rejected to prevent overextended/late entries.",
   ema_dual_macd_filter: "When enabled, requires MACD histogram to be Red (bearish) when fast EMA crosses below slow EMA for SHORT, or Green (bullish) when fast EMA crosses above slow EMA for LONG.",
@@ -520,6 +523,7 @@ export const TOOLTIPS = {
   macd_impulse_max_entry_candle: "Limits MACD Impulse entry to the first histogram color-change candle, or allows the first and second candles. Later same-color bars are rejected as late entries.",
   macd_impulse_second_candle_engulf: "Waits for the 2nd MACD color-change candle to engulf candle #1 before entering — candle #1 does not need to be in the opposite direction. Choose Body (O/C), Full Range (H/L), or Close beyond 1st candle's High/Low.",
   macd_impulse_first_candle_engulf_opposite: "When 2nd Candle Engulf is enabled, allows candle #1 to enter immediately if it engulfs the preceding opposite-direction candle (bearish for LONG, bullish for SHORT) using the selected engulf mode; otherwise waits for candle #2 to engulf candle #1.",
+  macd_impulse_first_candle_engulf_any: "When 2nd Candle Engulf is enabled, allows candle #1 to enter immediately if it engulfs the immediately preceding candle regardless of prior candle direction (normal/continuation engulfing); otherwise waits for candle #2 to engulf candle #1.",
   macd_impulse_max_pullbacks: "Caps how many MACD troughs or histogram pullbacks may occur after the latest aligned EMA Dual crossover before entry (0 = disabled, 1 = 1st pullback only, 2 = up to 2nd). Anchors automatically to your enabled EMA Dual timeframe.",
   macd_impulse_pullback_mode: "Zero-Line Troughs counts each separate opposite-color histogram wave (Red for LONG, Green for SHORT). Histogram Slope Pullbacks counts each histogram contraction wave even without crossing zero.",
   macd_pbc_trend_ema: "The EMA period used as the trend filter. Price must be above this for long entries, and below for short entries.",
@@ -744,6 +748,7 @@ export const flattenConfig = (config) => {
       engulfing_lookback: config.engulfing_lookback || 1,
       engulfing_streak: config.engulfing_streak || 1,
       engulfing_sequential: config.engulfing_sequential !== false,
+      engulfing_require_opposite: config.engulfing_require_opposite !== false,
       engulfing_max_expansion_pct: config.engulfing_max_expansion_pct || 0,
       macd_pbc_trend_ema: config.macd_pbc_trend_ema || 50,
       macd_pbc_lookback: config.macd_pbc_lookback || 10,
@@ -921,7 +926,7 @@ export const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'htf_breakout_ref_timeframe', 'htf_breakout_trigger_timeframe', 'htf_breakout_mode',
       'htf_breakout_reference_level', 'htf_breakout_lookback', 'htf_breakout_buffer_pct', 'htf_breakout_max_expansion_pct',
       'engulfing_mode', 'engulfing_timing', 'engulfing_volume_confirm', 'engulfing_lookback',
-      'engulfing_streak', 'engulfing_sequential', 'engulfing_max_expansion_pct',
+      'engulfing_streak', 'engulfing_sequential', 'engulfing_require_opposite', 'engulfing_max_expansion_pct',
       'macd_pbc_trend_ema', 'macd_pbc_lookback', 'macd_pbc_max_continuation',
       'macd_div_mode', 'macd_div_min_score', 'macd_div_pivot_window',
       'trigger_candle_exit_n', 'trigger_candle_exit_offset_mode', 'trigger_candle_exit_mode',

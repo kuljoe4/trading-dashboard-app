@@ -328,6 +328,7 @@ const sessionConfigAllowedKeys = [
   'engulfing_lookback',
   'engulfing_streak',
   'engulfing_sequential',
+  'engulfing_require_opposite',
   'engulfing_max_expansion_pct',
   'macd_pbc_trend_ema',
   'macd_pbc_lookback',

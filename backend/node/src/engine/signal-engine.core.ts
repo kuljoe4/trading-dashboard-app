@@ -118,6 +118,7 @@ export function engulfingSignal(
     const lookbackVal = ctx.resolveSignalParam(params, signalType, 'engulfing', 'engulfing_lookback', config.engulfing_lookback || 1);
     const streakVal = ctx.resolveSignalParam(params, signalType, 'engulfing', 'engulfing_streak', config.engulfing_streak || 1);
     const sequentialVal = ctx.resolveSignalParam(params, signalType, 'engulfing', 'engulfing_sequential', config.engulfing_sequential !== false);
+    const requireOppositeVal = ctx.resolveSignalParam(params, signalType, 'engulfing', 'engulfing_require_opposite', config.engulfing_require_opposite !== false);
     const modeVal = ctx.resolveSignalParam(params, signalType, 'engulfing', 'engulfing_mode', config.engulfing_mode || 'range');
     const volConfirmVal = ctx.resolveSignalParam(params, signalType, 'engulfing', 'engulfing_volume_confirm', config.engulfing_volume_confirm || false);
     const maxExpansionVal = ctx.resolveSignalParam(params, signalType, 'engulfing', 'engulfing_max_expansion_pct', config.engulfing_max_expansion_pct ?? config.engulfing_expansion_cap_pct ?? 0);
@@ -125,6 +126,7 @@ export function engulfingSignal(
     const lookback = Math.max(parseInt(String(lookbackVal), 10) || 1, 1);
     const streakReq = Math.min(Math.max(parseInt(String(streakVal), 10) || lookback, 1), lookback);
     const sequential = sequentialVal === true || sequentialVal === 'true';
+    const requireOpposite = !(requireOppositeVal === false || requireOppositeVal === 'false');
     const mode = String(modeVal);
     const volConfirm = volConfirmVal === true || volConfirmVal === 'true';
     const maxExpansion = Math.max(0, parseFloat(String(maxExpansionVal)) || 0);
@@ -151,7 +153,13 @@ export function engulfingSignal(
     let foundStreakStart = -1;
     let foundStreakEnd = -1;
 
-    if (sequential) {
+    if (!requireOpposite) {
+      const sStart = signalIdx - streakReq;
+      if (sStart >= searchStartIdx) {
+        foundStreakStart = sStart;
+        foundStreakEnd = signalIdx;
+      }
+    } else if (sequential) {
       const sStart = signalIdx - streakReq;
       if (sStart >= searchStartIdx) {
         let allReverse = true;
@@ -199,6 +207,7 @@ export function engulfingSignal(
           streak_required: streakReq,
           streak_found: 0,
           sequential,
+          require_opposite: requireOpposite,
           volume_confirm: volConfirm,
           close_only: closeOnlyMode,
           soft_mode: softMode,
@@ -375,7 +384,7 @@ export function engulfingSignal(
       unit: 'price',
       metric: (closeOnlyMode || softMode) ? 'Close Engulf' : 'Engulfing',
       description: fired
-        ? (softMode ? `Live candle broke through ${streakReq}-candle cluster` : closeOnlyMode ? `Closed candle close-engulfed ${streakReq}-candle streak` : `Engulfing pattern (${mode}) detected`)
+        ? (softMode ? `Live candle broke through ${streakReq}-candle cluster` : closeOnlyMode ? `Closed candle close-engulfed ${streakReq}-candle streak` : requireOpposite ? `Engulfing pattern (${mode}) detected` : `Normal engulfing (${mode}, any prior dir) detected`)
         : (reason || 'No engulfing pattern'),
       threshold_is_price: true,
       pattern_low: aggregateLow !== Infinity ? aggregateLow : undefined,
@@ -398,6 +407,7 @@ export function engulfingSignal(
         streak_required: streakReq,
         streak_found: Math.max(0, foundStreakEnd - foundStreakStart),
         sequential,
+        require_opposite: requireOpposite,
         volume_confirm: volConfirm,
         volume_passed: volumePassed,
         close_only: closeOnlyMode,

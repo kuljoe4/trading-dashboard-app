@@ -1289,6 +1289,7 @@ export function buildMacdFilterModel({
       secondCandleEngulfPassed: Boolean(raw.second_candle_engulf_passed),
       secondCandleEngulfArmed: Boolean(raw.second_candle_engulf_armed),
       firstCandleEngulfOpposite: Boolean(raw.first_candle_engulf_opposite),
+      firstCandleEngulfAny: Boolean(raw.first_candle_engulf_any),
       firstCandleEngulfPassed: Boolean(raw.first_candle_engulf_passed),
       secondCandleEngulfRef: raw.second_candle_engulf_ref && typeof raw.second_candle_engulf_ref === 'object'
         ? raw.second_candle_engulf_ref
@@ -1409,8 +1410,10 @@ export function buildMacdFilterModel({
       ? String(resolveParam('macd_impulse_second_candle_engulf', 'off') || 'off').trim().toLowerCase()
       : 'off';
 
+    const hasValue = Number.isFinite(valNum) || histVal !== null || prevHistVal !== null || Boolean(signalDetail?.fired);
     return {
       enabled: true,
+      hasValue,
       mode: baseType,
       fast,
       slow,
@@ -1431,6 +1434,12 @@ export function buildMacdFilterModel({
         fallbackSecondEngulf !== 'off' &&
         (resolveParam('macd_impulse_first_candle_engulf_opposite', false) === true ||
           resolveParam('macd_impulse_first_candle_engulf_opposite', false) === 'true')
+      ),
+      firstCandleEngulfAny: Boolean(
+        baseType === 'macd_impulse' &&
+        fallbackSecondEngulf !== 'off' &&
+        (resolveParam('macd_impulse_first_candle_engulf_any', false) === true ||
+          resolveParam('macd_impulse_first_candle_engulf_any', false) === 'true')
       ),
       firstCandleEngulfPassed: false,
       secondCandleEngulfRef: null,
@@ -1467,6 +1476,7 @@ export function buildEngulfingPatternModel({
   const streakRequired = Math.max(1, Number(raw.streak_required ?? resolveSignalParamClient(params, sigKey, baseType, 'engulfing_streak', strategyConfig.engulfing_streak || 1)) || 1);
   const streakFound = Math.max(0, Number(raw.streak_found ?? (signalDetail.streak_end - signalDetail.streak_start)) || 0);
   const sequentialRaw = raw.sequential ?? resolveSignalParamClient(params, sigKey, baseType, 'engulfing_sequential', strategyConfig.engulfing_sequential !== false);
+  const requireOppositeRaw = raw.require_opposite ?? resolveSignalParamClient(params, sigKey, baseType, 'engulfing_require_opposite', strategyConfig.engulfing_require_opposite !== false);
   const volumeRaw = raw.volume_confirm ?? resolveSignalParamClient(params, sigKey, baseType, 'engulfing_volume_confirm', strategyConfig.engulfing_volume_confirm || false);
   const configuredMaxExp = Number(
     raw.max_expansion_pct ??
@@ -1541,6 +1551,7 @@ export function buildEngulfingPatternModel({
     streakRequired,
     streakFound,
     sequential: sequentialRaw === true || sequentialRaw === 'true',
+    requireOpposite: !(requireOppositeRaw === false || requireOppositeRaw === 'false'),
     volumeConfirm,
     volumePassed,
     closeOnly: Boolean(raw.close_only || mode === 'close_range' || mode === 'close_body'),
@@ -1751,7 +1762,9 @@ export function buildEfficiencyRatioModel({
 
   const isFilter = baseType === 'er_filter' || Boolean(signalDetail?.is_filter);
   const params = strategyConfig?.signal_params || {};
-  const erVal = Number(signalDetail?.er ?? signalDetail?.value);
+  const rawEr = signalDetail?.er ?? signalDetail?.value;
+  const erVal = (rawEr !== undefined && rawEr !== null && rawEr !== '') ? Number(rawEr) : NaN;
+  const hasValue = !Boolean(signalDetail?.insufficientData) && Number.isFinite(erVal);
   const thrVal = Number(
     signalDetail?.threshold ??
     (isFilter ? (strategyConfig?.er_filter_min_threshold ?? 0.30) : resolveSignalParamClient(params, sigKey, baseType, 'er_min_threshold', 0.35))
@@ -1761,10 +1774,12 @@ export function buildEfficiencyRatioModel({
     (isFilter ? (strategyConfig?.er_filter_period ?? 10) : resolveSignalParamClient(params, sigKey, baseType, 'er_period', 10))
   ) || 10;
 
-  const er = Number.isFinite(erVal) ? Math.max(0, Math.min(1, erVal)) : 0;
+  const er = hasValue ? Math.max(0, Math.min(1, erVal)) : 0;
   const threshold = Number.isFinite(thrVal) ? Math.max(0.05, Math.min(0.95, thrVal)) : 0.35;
   const direction = String(signalDetail?.direction || 'NEUTRAL').toUpperCase();
-  const regime = String(signalDetail?.regime || (er >= Math.max(threshold, 0.45) ? 'TREND' : er >= threshold * 0.7 ? 'MODERATE' : 'CHOP')).toUpperCase();
+  const regime = hasValue
+    ? String(signalDetail?.regime || (er >= Math.max(threshold, 0.45) ? 'TREND' : er >= threshold * 0.7 ? 'MODERATE' : 'CHOP')).toUpperCase()
+    : 'WARMING';
   const directional = Boolean(
     signalDetail?.directional !== undefined
       ? signalDetail.directional
@@ -1791,6 +1806,7 @@ export function buildEfficiencyRatioModel({
 
   return {
     er,
+    hasValue,
     threshold,
     period,
     direction,
@@ -1906,8 +1922,10 @@ export function buildRegimeIndicatorModel({
   if (!type) return null;
 
   const params = strategyConfig?.signal_params || {};
-  const val = Number(signalDetail?.value);
-  const hasVal = Number.isFinite(val);
+  const rawVal = signalDetail?.value;
+  const val = (rawVal !== undefined && rawVal !== null && rawVal !== '') ? Number(rawVal) : NaN;
+  const isWarming = Boolean(signalDetail?.insufficientData);
+  const hasVal = !isWarming && Number.isFinite(val);
   const thr = Number(signalDetail?.threshold);
   const hasThr = Number.isFinite(thr);
   const fired = Boolean(signalDetail?.fired);
@@ -1921,10 +1939,11 @@ export function buildRegimeIndicatorModel({
       : '';
     return {
       type,
+      hasValue: hasVal,
       label: 'ADX Trend',
       valueText: hasVal ? adx.toFixed(1) : '---',
       targetText: `≥${minAdx.toFixed(0)}`,
-      badge: fired ? 'TRENDING' : 'WEAK',
+      badge: !hasVal ? 'WARMING' : fired ? 'TRENDING' : 'WEAK',
       pct: Math.max(0, Math.min(100, Math.round((adx / 50) * 100))),
       thrPct: Math.max(5, Math.min(95, Math.round((minAdx / 50) * 100))),
       detailText: diText,
@@ -1938,36 +1957,44 @@ export function buildRegimeIndicatorModel({
     const chop = hasVal ? val : 50;
     return {
       type,
+      hasValue: hasVal,
       label: 'Choppiness',
       valueText: hasVal ? chop.toFixed(1) : '---',
       targetText: `≤${maxChop.toFixed(0)}`,
-      badge: fired ? 'CLEAN TREND' : 'CHOPPY',
-      pct: Math.max(0, Math.min(100, Math.round(chop))),
+      badge: !hasVal ? 'WARMING' : fired ? 'CLEAN TREND' : 'CHOPPY',
+      pct: hasVal ? Math.max(0, Math.min(100, Math.round(chop))) : 0,
       thrPct: Math.max(5, Math.min(95, Math.round(maxChop))),
       inverted: true,
-      detailText: 'Lower = directional',
+      detailText: hasVal ? 'Lower = directional' : 'Awaiting candle history',
       fired,
       rejected,
     };
   }
 
   if (type === 'atr_percentile') {
-    const minP = Number(signalDetail?.min_pct ?? resolveSignalParamClient(params, sigKey, baseType, 'atr_pct_min', 30)) || 30;
-    const maxP = Number(signalDetail?.max_pct ?? resolveSignalParamClient(params, sigKey, baseType, 'atr_pct_max', 90)) || 90;
-    const pVal = hasVal ? Math.max(0, Math.min(100, val)) : 50;
-    const regimeTag = pVal < minP ? 'DEAD VOL' : pVal > maxP ? 'SPIKE VOL' : 'IN BAND';
+    const minP = Number(signalDetail?.min_pct ?? signalDetail?.atr_pct_min ?? resolveSignalParamClient(params, sigKey, baseType, 'atr_pct_min', 30)) || 30;
+    const maxP = Number(signalDetail?.max_pct ?? signalDetail?.atr_pct_max ?? resolveSignalParamClient(params, sigKey, baseType, 'atr_pct_max', 90)) || 90;
+    const pVal = hasVal ? Math.max(0, Math.min(100, val)) : null;
+    const regimeTag = !hasVal
+      ? 'WARMING'
+      : pVal < minP
+        ? 'DEAD VOL'
+        : pVal > maxP
+          ? 'SPIKE VOL'
+          : 'IN BAND';
     return {
       type,
+      hasValue: hasVal,
       label: 'ATR %ile',
       valueText: hasVal ? `${Math.round(pVal)}%` : '---',
       targetText: `${Math.round(minP)}–${Math.round(maxP)}%`,
       badge: regimeTag,
-      pct: Math.round(pVal),
+      pct: hasVal ? Math.round(pVal) : null,
       bandMinPct: Math.max(0, Math.min(95, Math.round(minP))),
       bandMaxPct: Math.max(5, Math.min(100, Math.round(maxP))),
-      detailText: 'Sweet-spot volatility',
+      detailText: hasVal ? 'Sweet-spot volatility' : 'Awaiting ATR history',
       fired,
-      rejected: rejected || pVal < minP || pVal > maxP,
+      rejected: hasVal ? (rejected || pVal < minP || pVal > maxP) : false,
     };
   }
 
@@ -1976,10 +2003,11 @@ export function buildRegimeIndicatorModel({
     const rvol = hasVal ? val : 0;
     return {
       type,
+      hasValue: hasVal,
       label: 'Rel Vol',
       valueText: hasVal ? `${rvol.toFixed(2)}x` : '---',
       targetText: `≥${minRatio.toFixed(2)}x`,
-      badge: fired ? 'SURGE' : 'LOW VOL',
+      badge: !hasVal ? 'WARMING' : fired ? 'SURGE' : 'LOW VOL',
       pct: Math.max(0, Math.min(100, Math.round((rvol / Math.max(2.5, minRatio * 1.6)) * 100))),
       thrPct: Math.max(5, Math.min(95, Math.round((minRatio / Math.max(2.5, minRatio * 1.6)) * 100))),
       detailText: 'vs SMA volume',
@@ -1994,10 +2022,11 @@ export function buildRegimeIndicatorModel({
     const dirLabel = slope > 0 ? 'RISING' : slope < 0 ? 'FALLING' : 'FLAT';
     return {
       type,
+      hasValue: hasVal,
       label: 'EMA Slope',
       valueText: hasVal ? `${slope >= 0 ? '+' : ''}${slope.toFixed(3)}%` : '---',
       targetText: `|≥${minSlope.toFixed(2)}%|`,
-      badge: fired ? `${dirLabel} OK` : dirLabel,
+      badge: !hasVal ? 'WARMING' : fired ? `${dirLabel} OK` : dirLabel,
       pct: Math.max(0, Math.min(100, Math.round((Math.abs(slope) / Math.max(0.25, minSlope * 2.5)) * 100))),
       thrPct: Math.max(5, Math.min(95, Math.round((minSlope / Math.max(0.25, minSlope * 2.5)) * 100))),
       detailText: `Period ${signalDetail?.period || resolveSignalParamClient(params, sigKey, baseType, 'ema_slope_period', 50)}`,
@@ -2010,8 +2039,9 @@ export function buildRegimeIndicatorModel({
   const mode = String(signalDetail?.mode || resolveSignalParamClient(params, sigKey, baseType, 'vwap_mode', 'trend_side'));
   const anchor = String(signalDetail?.anchor || resolveSignalParamClient(params, sigKey, baseType, 'vwap_anchor', 'utc_day'));
   const maxDist = Number(signalDetail?.max_dist_pct ?? resolveSignalParamClient(params, sigKey, baseType, 'vwap_max_dist_pct', 1.5));
-  const distPct = Number(signalDetail?.dist_pct ?? val);
-  const hasDist = Number.isFinite(distPct);
+  const rawDist = signalDetail?.dist_pct ?? rawVal;
+  const distPct = (rawDist !== undefined && rawDist !== null && rawDist !== '') ? Number(rawDist) : NaN;
+  const hasDist = !isWarming && Number.isFinite(distPct);
   const absDist = hasDist ? Math.abs(distPct) : 0;
   const modeLabel = mode === 'band_pullback' ? 'Pullback Band' : mode === 'reclaim' ? 'Reclaim' : 'Trend Side';
   const anchorLabel = anchor === 'rolling' ? 'Rolling' : 'UTC Day';
@@ -2020,10 +2050,11 @@ export function buildRegimeIndicatorModel({
 
   return {
     type,
+    hasValue: hasDist,
     label: `VWAP · ${modeLabel}`,
     valueText: hasDist ? `${distPct >= 0 ? '+' : ''}${distPct.toFixed(2)}%` : '---',
     targetText: Number.isFinite(maxDist) && maxDist > 0 ? `≤${maxDist.toFixed(2)}%` : 'Aligned',
-    badge: overMax ? 'EXTENDED' : fired ? 'ALIGNED' : 'OFFSIDE',
+    badge: !hasDist ? 'WARMING' : overMax ? 'EXTENDED' : fired ? 'ALIGNED' : 'OFFSIDE',
     pct: Math.max(0, Math.min(100, Math.round((absDist / scaleCap) * 100))),
     thrPct: Number.isFinite(maxDist) && maxDist > 0 ? Math.max(10, Math.min(92, Math.round((maxDist / scaleCap) * 100))) : null,
     inverted: Number.isFinite(maxDist) && maxDist > 0,

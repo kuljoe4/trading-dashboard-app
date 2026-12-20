@@ -1,4 +1,4 @@
-import { SessionConfig } from '../models/SessionConfig';
+import type { SessionConfig } from '../models/SessionConfig';
 
 export type RiskScalingMode =
   | 'fixed'

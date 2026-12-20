@@ -468,5 +468,32 @@ describe('Frontend Diagnostics & Condition Visualization Models', () => {
     assert.equal(summary.weightedScore?.total, 84);
     assert.ok(summary.conditions.some((c) => c.momentumPullbackMeta?.stage === 3));
     assert.ok(summary.conditions.some((c) => c.regimeMeta?.type === 'vwap_filter'));
+
+    // Regression: missing / insufficientData ATR %ile and ER must report WARMING instead of false IN BAND or CHOP
+    const atrMissing = buildRegimeIndicatorModel({
+      sigKey: 'atr_percentile',
+      signalDetail: {},
+      strategyConfig: { signal_params: { atr_pct_min: 30, atr_pct_max: 85 } },
+    });
+    assert.equal(atrMissing.hasValue, false);
+    assert.equal(atrMissing.badge, 'WARMING');
+    assert.equal(atrMissing.valueText, '---');
+    assert.equal(atrMissing.rejected, false);
+
+    const atrWarmingPlaceholder = buildRegimeIndicatorModel({
+      sigKey: 'atr_percentile',
+      signalDetail: { value: 50, atr_percentile: 50, insufficientData: true, min_pct: 30, max_pct: 85 },
+      strategyConfig: { signal_params: { atr_pct_min: 30, atr_pct_max: 85 } },
+    });
+    assert.equal(atrWarmingPlaceholder.hasValue, false);
+    assert.equal(atrWarmingPlaceholder.badge, 'WARMING');
+
+    const erMissing = buildEfficiencyRatioModel({
+      sigKey: 'er_filter',
+      signalDetail: {},
+      strategyConfig,
+    });
+    assert.equal(erMissing.hasValue, false);
+    assert.equal(erMissing.regime, 'WARMING');
   });
 });

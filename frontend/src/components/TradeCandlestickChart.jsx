@@ -23,6 +23,7 @@ import {
   resolveChartIntervalForStrategy,
   computeCandlestickIndicators,
   computeMACD,
+  getMacdHistogramBarStyle,
   computeEfficiencyRatioSeries,
   computeNoiseBandSeries,
   detectMacdDivConvPattern,
@@ -320,6 +321,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         mdp: rawMergedConfig.macd_div_pivot_window,
         msce: rawMergedConfig.macd_impulse_second_candle_engulf,
         mfceo: rawMergedConfig.macd_impulse_first_candle_engulf_opposite,
+        mfcea: rawMergedConfig.macd_impulse_first_candle_engulf_any,
         erf: rawMergedConfig.er_filter_enabled,
         erp: rawMergedConfig.er_filter_period,
         ert: rawMergedConfig.er_filter_min_threshold,
@@ -1505,9 +1507,13 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
           const m = osc.macdLine?.[targetIdx];
           const s = osc.signalLine?.[targetIdx];
           const h = osc.histogram?.[targetIdx];
+          const prevH = targetIdx > 0 ? osc.histogram?.[targetIdx - 1] : null;
+          const pbcState = osc.pbcStates?.[targetIdx] || null;
+          const barStyle = Number.isFinite(h) ? getMacdHistogramBarStyle(h, prevH, pbcState) : null;
+          const pbcSuffix = barStyle?.tag ? ` · ${barStyle.tag}` : '';
           oscValRef.current.textContent =
             Number.isFinite(m) && Number.isFinite(s)
-              ? `DIF ${m.toFixed(3)} · DEA ${s.toFixed(3)} · H ${(h || 0).toFixed(3)}`
+              ? `DIF ${m.toFixed(3)} · DEA ${s.toFixed(3)} · H ${(h || 0).toFixed(3)}${pbcSuffix}`
               : '—';
         }
       }
@@ -2578,10 +2584,22 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         for (let i = drawStart; i <= drawEnd; i++) {
           const h = osc.histogram[i];
           if (h === null || h === undefined) continue;
+          const prevH = i > 0 ? osc.histogram[i - 1] : null;
+          const pbcState = osc.pbcStates?.[i] || null;
+          const barStyle = getMacdHistogramBarStyle(h, prevH, pbcState);
           const x = xOf(i);
           const yh = yMacd(h);
-          ctx.fillStyle = h >= 0 ? 'rgba(14, 203, 129, 0.45)' : 'rgba(246, 70, 93, 0.45)';
-          ctx.fillRect(x - bodyW / 2, Math.min(zeroY, yh), bodyW, Math.max(1, Math.abs(yh - zeroY)));
+          const rawH = Math.abs(yh - zeroY);
+          const barH = Math.max(barStyle.cap ? 2.5 : 1, rawH);
+          const barTop = h >= 0 ? zeroY - barH : zeroY;
+          ctx.fillStyle = barStyle.fill;
+          ctx.fillRect(x - bodyW / 2, barTop, bodyW, barH);
+          if (barStyle.cap) {
+            ctx.fillStyle = barStyle.cap;
+            const capH = Math.min(2, barH);
+            const capY = h >= 0 ? barTop : barTop + barH - capH;
+            ctx.fillRect(x - bodyW / 2, capY, bodyW, capH);
+          }
         }
 
         const drawOscLine = (arr, color) => {
@@ -3512,6 +3530,34 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
                 </span>
                 <span ref={oscValRef} className="text-[#eaecef]/90" />
               </button>
+            )}
+            {indicators.oscillator?.type === 'macd' && indicators.oscillator?.pbc && showOscillator && (
+              <span
+                data-testid="chart-macd-pbc-legend"
+                className="inline-flex items-center gap-1.5 text-[9px] font-mono bg-[#161a1e]/75 px-1.5 py-0.5 rounded border border-[#2b3139]/70 text-[#848e9c] whitespace-nowrap shrink-0"
+                title={`MACD PBC Histogram: Blue = Pullback, Cyan = LONG Entry (1–${indicators.oscillator.pbc.maxContinuation}b), Orange = SHORT Entry (1–${indicators.oscillator.pbc.maxContinuation}b), Purple = Late (>${indicators.oscillator.pbc.maxContinuation}b). Momentum bars shade bright/dim green & red.`}
+              >
+                <span className="inline-flex items-center gap-0.5 text-blue-400">
+                  <span className="w-1.5 h-1.5 rounded-xs bg-blue-400/80" />
+                  PB
+                </span>
+                {indicators.oscillator.pbc.entrySide !== 'SHORT' && (
+                  <span className="inline-flex items-center gap-0.5 text-cyan-300">
+                    <span className="w-1.5 h-1.5 rounded-xs bg-cyan-400" />
+                    L
+                  </span>
+                )}
+                {indicators.oscillator.pbc.entrySide !== 'LONG' && (
+                  <span className="inline-flex items-center gap-0.5 text-orange-300">
+                    <span className="w-1.5 h-1.5 rounded-xs bg-orange-400" />
+                    S
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-0.5 text-purple-300">
+                  <span className="w-1.5 h-1.5 rounded-xs bg-purple-400/75" />
+                  Late
+                </span>
+              </span>
             )}
             {showDivConv && (
               activeDivConvPattern ? (

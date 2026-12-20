@@ -1424,7 +1424,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       'htf_breakout_ref_timeframe', 'htf_breakout_trigger_timeframe', 'htf_breakout_mode',
       'htf_breakout_reference_level', 'htf_breakout_lookback', 'htf_breakout_buffer_pct', 'htf_breakout_max_expansion_pct',
       'engulfing_mode', 'engulfing_timing', 'engulfing_volume_confirm', 'engulfing_lookback',
-      'engulfing_streak', 'engulfing_sequential', 'engulfing_max_expansion_pct',
+      'engulfing_streak', 'engulfing_sequential', 'engulfing_require_opposite', 'engulfing_max_expansion_pct',
       'macd_pbc_trend_ema', 'macd_pbc_lookback', 'macd_pbc_max_continuation',
       'macd_div_mode', 'macd_div_min_score', 'macd_div_pivot_window',
       'trigger_candle_exit_n', 'trigger_candle_exit_offset_mode', 'trigger_candle_exit_mode',

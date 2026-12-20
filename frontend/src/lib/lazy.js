@@ -7,30 +7,43 @@ import { lazy } from 'react';
  */
 export const lazyWithRetry = (componentImport) =>
   lazy(async () => {
-    try {
-      return await componentImport();
-    } catch (error) {
-      const isChunkError = error.name === 'ChunkLoadError' ||
-                          /failed to fetch dynamically imported module/i.test(error.message) ||
-                          /error loading dynamically imported module/i.test(error.message);
+    const isChunkLoadError = (err) =>
+      err?.name === 'ChunkLoadError' ||
+      /failed to fetch dynamically imported module/i.test(err?.message || '') ||
+      /error loading dynamically imported module/i.test(err?.message || '') ||
+      /importing a module script failed/i.test(err?.message || '');
 
-      if (isChunkError) {
-        const lastReload = Number(sessionStorage.getItem('last-chunk-error-reload') || 0);
-        const now = Date.now();
+    const retryDelaysMs = [350, 1000];
+    let lastError = null;
 
-        // Prevent infinite reload loops (only reload if last reload was > 10s ago)
-        if (now - lastReload > 10000) {
-          console.warn('Chunk load error detected, forcing page reload to sync assets...', error);
-          sessionStorage.setItem('last-chunk-error-reload', String(now));
-          window.location.reload();
-
-          // Return a pending promise to stop the current render cycle
-          // while the browser handles the reload.
-          return new Promise(() => {});
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      try {
+        return await componentImport();
+      } catch (error) {
+        lastError = error;
+        if (!isChunkLoadError(error) || attempt === retryDelaysMs.length) {
+          break;
         }
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
       }
-
-      // If we already tried reloading recently or it's not a chunk error, bubble it up
-      throw error;
     }
+
+    if (isChunkLoadError(lastError)) {
+      const lastReload = Number(sessionStorage.getItem('last-chunk-error-reload') || 0);
+      const now = Date.now();
+
+      // Prevent infinite reload loops (only reload if last reload was > 10s ago)
+      if (now - lastReload > 10000) {
+        console.warn('Chunk load error detected after retries, reloading to sync assets...', lastError);
+        sessionStorage.setItem('last-chunk-error-reload', String(now));
+        window.location.reload();
+
+        // Return a pending promise to stop the current render cycle
+        // while the browser handles the reload.
+        return new Promise(() => {});
+      }
+    }
+
+    // If we already tried reloading recently or it's not a chunk error, bubble it up
+    throw lastError;
   });

@@ -454,6 +454,16 @@ export function macdImpulseSignal(
       'macd_impulse_first_candle_engulf_opposite',
       config.macd_impulse_first_candle_engulf_opposite ?? false,
     );
+    const firstCandleEngulfAnyVal = ctx.resolveSignalParam(
+      params,
+      signalType,
+      'macd_impulse',
+      'macd_impulse_first_candle_engulf_any',
+      config.macd_impulse_first_candle_engulf_any ?? false,
+    );
+    const allowFirstCandleEngulfAny =
+      secondCandleEngulf !== 'off' &&
+      (firstCandleEngulfAnyVal === true || firstCandleEngulfAnyVal === 'true');
     const allowFirstCandleEngulfOpposite =
       secondCandleEngulf !== 'off' &&
       (firstCandleEngulfOppVal === true || firstCandleEngulfOppVal === 'true');
@@ -570,7 +580,7 @@ export function macdImpulseSignal(
       refCandle: Candle,
       liveCandle: Candle | null,
       tradeSide: 'LONG' | 'SHORT',
-      refSource: 'c1' | 'c0_opposite' = 'c1',
+      refSource: 'c1' | 'c0_opposite' | 'c0_any' = 'c1',
     ) => {
       const refBodyLow = Math.min(refCandle.open, refCandle.close);
       const refBodyHigh = Math.max(refCandle.open, refCandle.close);
@@ -627,6 +637,7 @@ export function macdImpulseSignal(
                   second_candle_engulf_passed: false,
                   second_candle_engulf_armed: false,
                   first_candle_engulf_opposite: allowFirstCandleEngulfOpposite,
+                  first_candle_engulf_any: allowFirstCandleEngulfAny,
                   first_candle_engulf_passed: false,
                 }
               : {}),
@@ -689,25 +700,31 @@ export function macdImpulseSignal(
           if (count === 1) {
             const c0 = candles.length >= 2 ? candles[candles.length - 2] : null;
             const c1 = candles[candles.length - 1];
-            const canTryFirstOpposite = Boolean(
-              allowFirstCandleEngulfOpposite && c0 && c1 && isOppositeCandle(c0, 'LONG'),
+            const isC0Opposite = Boolean(c0 && isOppositeCandle(c0, 'LONG'));
+            const canTryFirst = Boolean(
+              c0 && c1 && (allowFirstCandleEngulfAny || (allowFirstCandleEngulfOpposite && isC0Opposite)),
             );
-            if (canTryFirstOpposite && evaluateSecondCandleEngulf(c0!, c1, 'LONG')) {
+            const firstRefSource: 'c0_opposite' | 'c0_any' = isC0Opposite ? 'c0_opposite' : 'c0_any';
+            if (canTryFirst && evaluateSecondCandleEngulf(c0!, c1, 'LONG')) {
               firstCandleEngulfPassed = true;
               secondEngulfPassed = true;
-              secondEngulfRef = buildSecondEngulfRef(c0!, c1, 'LONG', 'c0_opposite');
+              secondEngulfRef = buildSecondEngulfRef(c0!, c1, 'LONG', firstRefSource);
               fired = true;
               rejected = false;
-              description = `MACD Impulse Green #1 engulfed opposite prev candle (${engulfModeLabel})`;
+              description = isC0Opposite
+                ? `MACD Impulse Green #1 engulfed opposite prev candle (${engulfModeLabel})`
+                : `MACD Impulse Green #1 engulfed prev candle (any dir, ${engulfModeLabel})`;
             } else {
-              secondEngulfRef = canTryFirstOpposite
-                ? buildSecondEngulfRef(c0!, c1, 'LONG', 'c0_opposite')
+              secondEngulfRef = canTryFirst
+                ? buildSecondEngulfRef(c0!, c1, 'LONG', firstRefSource)
                 : (c1 ? buildSecondEngulfRef(c1, null, 'LONG', 'c1') : null);
               secondEngulfPassed = false;
               fired = false;
               rejected = false;
-              description = canTryFirstOpposite
-                ? `MACD Impulse Green #1 armed — waiting for candle #2 or #1 engulf of opposite prev candle (${engulfModeLabel})`
+              description = canTryFirst
+                ? (allowFirstCandleEngulfAny && !isC0Opposite
+                    ? `MACD Impulse Green #1 armed — waiting for candle #2 or #1 engulf of prev candle (${engulfModeLabel})`
+                    : `MACD Impulse Green #1 armed — waiting for candle #2 or #1 engulf of opposite prev candle (${engulfModeLabel})`)
                 : `MACD Impulse Green #1 armed — waiting for candle #2 to engulf (${engulfModeLabel})`;
             }
           } else if (count === 2) {
@@ -784,6 +801,7 @@ export function macdImpulseSignal(
                   second_candle_engulf_passed: false,
                   second_candle_engulf_armed: false,
                   first_candle_engulf_opposite: allowFirstCandleEngulfOpposite,
+                  first_candle_engulf_any: allowFirstCandleEngulfAny,
                   first_candle_engulf_passed: false,
                 }
               : {}),
@@ -846,25 +864,31 @@ export function macdImpulseSignal(
           if (count === 1) {
             const c0 = candles.length >= 2 ? candles[candles.length - 2] : null;
             const c1 = candles[candles.length - 1];
-            const canTryFirstOpposite = Boolean(
-              allowFirstCandleEngulfOpposite && c0 && c1 && isOppositeCandle(c0, 'SHORT'),
+            const isC0Opposite = Boolean(c0 && isOppositeCandle(c0, 'SHORT'));
+            const canTryFirst = Boolean(
+              c0 && c1 && (allowFirstCandleEngulfAny || (allowFirstCandleEngulfOpposite && isC0Opposite)),
             );
-            if (canTryFirstOpposite && evaluateSecondCandleEngulf(c0!, c1, 'SHORT')) {
+            const firstRefSource: 'c0_opposite' | 'c0_any' = isC0Opposite ? 'c0_opposite' : 'c0_any';
+            if (canTryFirst && evaluateSecondCandleEngulf(c0!, c1, 'SHORT')) {
               firstCandleEngulfPassed = true;
               secondEngulfPassed = true;
-              secondEngulfRef = buildSecondEngulfRef(c0!, c1, 'SHORT', 'c0_opposite');
+              secondEngulfRef = buildSecondEngulfRef(c0!, c1, 'SHORT', firstRefSource);
               fired = true;
               rejected = false;
-              description = `MACD Impulse Red #1 engulfed opposite prev candle (${engulfModeLabel})`;
+              description = isC0Opposite
+                ? `MACD Impulse Red #1 engulfed opposite prev candle (${engulfModeLabel})`
+                : `MACD Impulse Red #1 engulfed prev candle (any dir, ${engulfModeLabel})`;
             } else {
-              secondEngulfRef = canTryFirstOpposite
-                ? buildSecondEngulfRef(c0!, c1, 'SHORT', 'c0_opposite')
+              secondEngulfRef = canTryFirst
+                ? buildSecondEngulfRef(c0!, c1, 'SHORT', firstRefSource)
                 : (c1 ? buildSecondEngulfRef(c1, null, 'SHORT', 'c1') : null);
               secondEngulfPassed = false;
               fired = false;
               rejected = false;
-              description = canTryFirstOpposite
-                ? `MACD Impulse Red #1 armed — waiting for candle #2 or #1 engulf of opposite prev candle (${engulfModeLabel})`
+              description = canTryFirst
+                ? (allowFirstCandleEngulfAny && !isC0Opposite
+                    ? `MACD Impulse Red #1 armed — waiting for candle #2 or #1 engulf of prev candle (${engulfModeLabel})`
+                    : `MACD Impulse Red #1 armed — waiting for candle #2 or #1 engulf of opposite prev candle (${engulfModeLabel})`)
                 : `MACD Impulse Red #1 armed — waiting for candle #2 to engulf (${engulfModeLabel})`;
             }
           } else if (count === 2) {
@@ -963,6 +987,7 @@ export function macdImpulseSignal(
               second_candle_engulf_passed: engulfConfirmed,
               second_candle_engulf_armed: secondEngulfArmed,
               first_candle_engulf_opposite: allowFirstCandleEngulfOpposite,
+              first_candle_engulf_any: allowFirstCandleEngulfAny,
               first_candle_engulf_passed: count === 1 && firstCandleEngulfPassed,
               ...(secondEngulfRef ? { second_candle_engulf_ref: secondEngulfRef } : {}),
             }
@@ -1007,16 +1032,18 @@ export function macdImpulseSignal(
             ? [
                 {
                   key: 'second_candle_engulf',
-                  label: allowFirstCandleEngulfOpposite
-                    ? `Engulf #1 Opp / #2 (${engulfModeLabel})`
-                    : `2nd Engulf (${engulfModeLabel})`,
+                  label: allowFirstCandleEngulfAny
+                    ? `Engulf #1 Any / #2 (${engulfModeLabel})`
+                    : allowFirstCandleEngulfOpposite
+                      ? `Engulf #1 Opp / #2 (${engulfModeLabel})`
+                      : `2nd Engulf (${engulfModeLabel})`,
                   passed: engulfConfirmed,
                   rejected: count > maxEntryCandle,
                   armed: secondEngulfArmed,
                   value:
                     count === 1
                       ? firstCandleEngulfPassed
-                        ? '#1 Engulfed Opp'
+                        ? (secondEngulfRef?.ref_source === 'c0_any' ? '#1 Engulfed Any' : '#1 Engulfed Opp')
                         : 'Bar #1 armed'
                       : count === 2
                         ? secondEngulfPassed

@@ -8,15 +8,15 @@ import { MotionSegmentedPill } from './ui/SmoothMotion'
 
 const preloadView = (path) => {
   if (path === '/') {
-    import('../views/DashboardView');
-    import('../views/StrategyDetailView');
+    import('../views/DashboardView').catch(() => {});
+    import('../views/StrategyDetailView').catch(() => {});
   } else if (path === '/trades') {
-    import('../views/TradesView');
-    import('../views/TradeDetailView');
+    import('../views/TradesView').catch(() => {});
+    import('../views/TradeDetailView').catch(() => {});
   } else if (path === '/history') {
-    import('../views/HistoryView');
+    import('../views/HistoryView').catch(() => {});
   } else if (path === '/settings') {
-    import('../views/SettingsView');
+    import('../views/SettingsView').catch(() => {});
   }
 };
 

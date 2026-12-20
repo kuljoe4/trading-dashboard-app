@@ -1248,13 +1248,15 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
   const isEmaFilter = macdFilter.mode === 'ema_filter';
   const histNum = macdFilter.histogram;
   const hasHistNum = Number.isFinite(histNum);
+  const bars = (Array.isArray(macdFilter.recentHist) ? macdFilter.recentHist : []).slice(-6);
+  const hasMacdTelemetry = hasHistNum || bars.length > 0 || Boolean(macdFilter.aligned) || Boolean(macdFilter.rejected) || macdFilter.hasValue === true;
   const expectPositive = macdFilter.expectedSign !== 'negative';
   const isHistGreen = hasHistNum
     ? histNum >= 0
     : (macdFilter.aligned ? expectPositive : !expectPositive);
 
-  const histColorClass = isHistGreen ? 'text-green' : 'text-red';
-  const histColorLabel = isHistGreen ? 'Hist. Green' : 'Hist. Red';
+  const histColorClass = !hasMacdTelemetry ? 'text-dim' : (isHistGreen ? 'text-green' : 'text-red');
+  const histColorLabel = !hasMacdTelemetry ? 'Awaiting histogram' : (isHistGreen ? 'Hist. Green' : 'Hist. Red');
 
   const isImpulse = macdFilter.mode === 'macd_impulse';
   const isPbc = macdFilter.mode === 'macd_pbc';
@@ -1310,7 +1312,6 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
       : macdFilter.secondCandleEngulf === 'close_range'
         ? 'Close > 1st H/L'
         : null;
-  const bars = (Array.isArray(macdFilter.recentHist) ? macdFilter.recentHist : []).slice(-6);
   const maxAbs = Math.max(0.00000001, ...bars.map((v) => Math.abs(Number(v) || 0)));
   void changeInfo;
 
@@ -1324,23 +1325,91 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
         <span className={cn('font-black tracking-wider transition-colors duration-200 shrink-0', statusColorClass)}>{statusLabel}</span>
       </div>
       <div className="flex items-end gap-1 h-7" aria-label={`${histColorLabel}; ${statusLabel}`}>
-        {bars.length > 0 ? bars.map((value, idx) => {
-          const n = Number(value) || 0;
-          const scaleY = Math.max(0.12, Math.min(1, Math.abs(n) / maxAbs));
-          const eligible = isImpulse && idx >= bars.length - maxEntryCandle && (n >= 0) === isHistGreen;
-          return (
-            <span
-              key={idx}
-              className={cn(
-                'flex-1 min-w-[3px] max-w-3 h-6 rounded-t-sm origin-bottom transition-transform duration-200',
-                n >= 0 ? 'bg-green/75' : 'bg-red/75',
-                eligible && 'ring-1 ring-accent ring-offset-1 ring-offset-bg'
-              )}
-              style={{ transform: `scaleY(${scaleY.toFixed(3)})` }}
-              title={`${n >= 0 ? 'Green' : 'Red'} histogram ${n}`}
-            />
-          );
-        }) : <span className="text-dim self-center">Histogram warming up</span>}
+        {bars.length > 0 ? (() => {
+          const contGate = isPbc ? macdFilter.gates?.find((g) => g.key === 'cont_window') : null;
+          const trendGate = isPbc ? macdFilter.gates?.find((g) => g.key === 'trend_ema') : null;
+          const trendPassed = !trendGate || trendGate.passed !== false;
+          const maxContMatch = contGate?.label?.match(/1[–-](\d+)b/i) || contGate?.value?.match(/\/\s*(\d+)/);
+          const pbcMaxCont = Math.max(1, Number(maxContMatch?.[1]) || 2);
+          const latestContMatch = contGate?.value?.match(/#?(\d+)/);
+          const latestContCount = latestContMatch ? Number(latestContMatch[1]) : null;
+
+          return bars.map((value, idx) => {
+            const n = Number(value) || 0;
+            const prevN = idx > 0 ? Number(bars[idx - 1]) : null;
+            const scaleY = Math.max(0.12, Math.min(1, Math.abs(n) / maxAbs));
+            const isPos = n >= 0;
+            const isExpanding = prevN === null ? true : (isPos ? n > prevN : n < prevN);
+            const eligible = isImpulse && idx >= bars.length - maxEntryCandle && isPos === isHistGreen;
+
+            let barToneClass = isPos
+              ? (isExpanding ? 'bg-green/85' : 'bg-green/30')
+              : (isExpanding ? 'bg-red/85' : 'bg-red/30');
+            let pbcPhaseTitle = isExpanding ? 'Expanding' : 'Fading';
+            let pbcHighlightClass = '';
+
+            if (isPbc && trendPassed && prevN !== null) {
+              const pbcExpanding = expectPositive ? n > prevN : n < prevN;
+              const pbcPullback = expectPositive ? n < prevN : n > prevN;
+              if (pbcPullback) {
+                barToneClass = 'bg-blue-400/70';
+                pbcPhaseTitle = 'PBC Pullback';
+              } else if (pbcExpanding) {
+                let hadPbBefore = false;
+                for (let j = idx - 1; j >= 1; j--) {
+                  const cur = Number(bars[j]);
+                  const prv = Number(bars[j - 1]);
+                  if (expectPositive ? cur < prv : cur > prv) {
+                    hadPbBefore = true;
+                    break;
+                  }
+                }
+                const isLastBar = idx === bars.length - 1;
+                if (hadPbBefore || (isLastBar && (macdFilter.aligned || (Number.isFinite(latestContCount) && latestContCount > 0)))) {
+                  let run = 0;
+                  let k = idx;
+                  while (k >= 1) {
+                    const cur = Number(bars[k]);
+                    const prv = Number(bars[k - 1]);
+                    if (expectPositive ? cur > prv : cur < prv) {
+                      run++;
+                      k--;
+                    } else {
+                      break;
+                    }
+                  }
+                  const effectiveCount = isLastBar && Number.isFinite(latestContCount) && latestContCount > 0
+                    ? latestContCount
+                    : run;
+                  if (effectiveCount <= pbcMaxCont) {
+                    barToneClass = expectPositive ? 'bg-cyan-400/90' : 'bg-orange-400/90';
+                    pbcHighlightClass = expectPositive
+                      ? 'ring-1 ring-cyan-300/75 ring-offset-1 ring-offset-bg'
+                      : 'ring-1 ring-orange-300/75 ring-offset-1 ring-offset-bg';
+                    pbcPhaseTitle = `PBC ${expectPositive ? 'LONG' : 'SHORT'} #${effectiveCount}`;
+                  } else {
+                    barToneClass = 'bg-purple-400/65';
+                    pbcPhaseTitle = `PBC Late #${effectiveCount}`;
+                  }
+                }
+              }
+            }
+
+            return (
+              <span
+                key={idx}
+                className={cn(
+                  'flex-1 min-w-[3px] max-w-3 h-6 rounded-t-sm origin-bottom transition-transform duration-200',
+                  barToneClass,
+                  eligible && 'ring-1 ring-accent ring-offset-1 ring-offset-bg',
+                  pbcHighlightClass
+                )}
+                style={{ transform: `scaleY(${scaleY.toFixed(3)})` }}
+                title={`${isPos ? 'Green' : 'Red'} histogram ${n} (${pbcPhaseTitle})`}
+              />
+            );
+          });
+        })() : <span className="text-dim self-center">Histogram warming up</span>}
       </div>
       <div className="flex items-center justify-between gap-2">
         <span className={cn('font-semibold', histColorClass)}>{histColorLabel}</span>
@@ -1388,15 +1457,23 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
         >
           <div className="flex items-center justify-between gap-2 min-w-0">
             <span className="text-dim truncate">
-              {secondEngulfRef.ref_source === 'c0_opposite' ? 'Prev Opp Target' : 'C1 Target'} · {secondEngulfModeLabel}
+              {secondEngulfRef.ref_source === 'c0_any'
+                ? 'Prev Any Target'
+                : secondEngulfRef.ref_source === 'c0_opposite'
+                  ? 'Prev Opp Target'
+                  : 'C1 Target'} · {secondEngulfModeLabel}
             </span>
             <span className={cn('font-black tracking-wider shrink-0', macdFilter.secondCandleEngulfPassed ? 'text-green' : 'text-amber')}>
               {macdFilter.firstCandleEngulfPassed
-                ? '#1 ENGULFED OPP'
+                ? (secondEngulfRef.ref_source === 'c0_any' ? '#1 ENGULFED' : '#1 ENGULFED OPP')
                 : macdFilter.secondCandleEngulfPassed
                   ? 'ENGULFED'
                   : barCount === 1
-                    ? (secondEngulfRef.ref_source === 'c0_opposite' ? 'BAR #1 · OPP' : 'BAR #1 ARMED')
+                    ? (secondEngulfRef.ref_source === 'c0_any'
+                        ? 'BAR #1 · ANY'
+                        : secondEngulfRef.ref_source === 'c0_opposite'
+                          ? 'BAR #1 · OPP'
+                          : 'BAR #1 ARMED')
                     : 'AWAIT ENGULF'}
             </span>
           </div>
@@ -1412,7 +1489,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
                 <strong>{fmtPrice(secondEngulfRef.target_low)}–{fmtPrice(secondEngulfRef.target_high)}</strong>
               </span>
             )}
-            {(barCount === 2 || secondEngulfRef.ref_source === 'c0_opposite') && Number.isFinite(Number(secondEngulfRef.live_close)) && (
+            {(barCount === 2 || secondEngulfRef.ref_source === 'c0_opposite' || secondEngulfRef.ref_source === 'c0_any') && Number.isFinite(Number(secondEngulfRef.live_close)) && (
               <span className="text-dim shrink-0">
                 Live <strong className="text-text">{fmtPrice(secondEngulfRef.live_close)}</strong>
               </span>
@@ -1505,12 +1582,25 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
   return (
     <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1.5 text-[9.5px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="engulfing-pattern-strip">
       <div className="flex items-center justify-between gap-2 min-w-0">
-        <span className="text-dim truncate">{bullish ? 'Bullish' : 'Bearish'} · {String(pattern.mode).replace(/_/g, ' ')}</span>
+        <span className="text-dim truncate">
+          {bullish ? 'Bullish' : 'Bearish'} · {String(pattern.mode).replace(/_/g, ' ')}
+          {pattern.requireOpposite === false ? ' · Any Prior' : ''}
+        </span>
         <span className={cn('font-black tracking-wider shrink-0', stateClass)}>{stateLabel}</span>
       </div>
-      <div className="flex items-center gap-1 h-7 min-w-0 overflow-hidden" aria-label={`${pattern.streakFound} of ${pattern.streakRequired} reversal candles found`}>
+      <div className="flex items-center gap-1 h-7 min-w-0 overflow-hidden" aria-label={`${pattern.streakFound} of ${pattern.streakRequired} ${pattern.requireOpposite === false ? 'prior' : 'reversal'} candles found`}>
         {Array.from({ length: shownStreak }).map((_, idx) => (
-          <span key={idx} className={cn('relative w-3 h-5 rounded-sm border shrink-0', idx < pattern.streakFound ? (bullish ? 'border-red/70 bg-red/30' : 'border-green/70 bg-green/30') : 'border-border/50 bg-surface/40')}>
+          <span
+            key={idx}
+            className={cn(
+              'relative w-3 h-5 rounded-sm border shrink-0',
+              idx < pattern.streakFound
+                ? (pattern.requireOpposite === false
+                    ? 'border-text/50 bg-text/15'
+                    : (bullish ? 'border-red/70 bg-red/30' : 'border-green/70 bg-green/30'))
+                : 'border-border/50 bg-surface/40'
+            )}
+          >
             <span className="absolute left-1/2 -translate-x-1/2 -top-1 -bottom-1 w-px bg-current opacity-50" />
           </span>
         ))}
@@ -1698,18 +1788,20 @@ export const EfficiencyRatioStrip = React.memo(function EfficiencyRatioStrip({ e
       : erMeta.regime === 'MODERATE'
         ? 'text-amber'
         : 'text-dim';
+  const hasErValue = erMeta.hasValue !== false;
+  const erDisplayTone = !hasErValue ? 'text-dim' : regimeTone;
   return (
     <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="efficiency-ratio-strip">
       <div className="flex items-center justify-between gap-2 min-w-0">
         <span className="text-dim truncate min-w-0">
-          ER({erMeta.period}) <strong className={regimeTone}>{erMeta.er.toFixed(2)}</strong>
+          ER({erMeta.period}) <strong className={erDisplayTone}>{hasErValue ? erMeta.er.toFixed(2) : '---'}</strong>
           <span className="text-dim/70">
             {hasHyst ? ` / ${erMeta.disableThreshold.toFixed(2)}–${erMeta.threshold.toFixed(2)}` : ` / ${erMeta.threshold.toFixed(2)}`}
           </span>
         </span>
-        <span className={cn('font-bold uppercase shrink-0', regimeTone)}>
-          {hasHyst ? `HYST ${erMeta.hysteresisState}` : erMeta.regime}
-          {erMeta.directional && erMeta.direction !== 'NEUTRAL' ? ` · ${erMeta.direction}` : ''}
+        <span className={cn('font-bold uppercase shrink-0', erDisplayTone)}>
+          {!hasErValue ? 'WARMING' : (hasHyst ? `HYST ${erMeta.hysteresisState}` : erMeta.regime)}
+          {hasErValue && erMeta.directional && erMeta.direction !== 'NEUTRAL' ? ` · ${erMeta.direction}` : ''}
         </span>
       </div>
       <div className="relative h-1.5 rounded-full bg-surface/80 border border-border/40 overflow-hidden">
@@ -1797,16 +1889,21 @@ export const MomentumPullbackStrip = React.memo(function MomentumPullbackStrip({
 /** Compact telemetry strip for ADX, Choppiness, ATR Percentile band, RVOL, EMA Slope, and VWAP Filter. */
 export const RegimeIndicatorStrip = React.memo(function RegimeIndicatorStrip({ regimeMeta }) {
   if (!regimeMeta) return null;
-  const toneClass = regimeMeta.rejected
-    ? 'text-red'
-    : regimeMeta.fired
-      ? 'text-green'
-      : 'text-amber';
-  const fillClass = regimeMeta.rejected
-    ? 'bg-red/80'
-    : regimeMeta.fired
-      ? 'bg-green'
-      : 'bg-amber/80';
+  const hasVal = regimeMeta.hasValue !== false;
+  const toneClass = !hasVal
+    ? 'text-dim'
+    : regimeMeta.rejected
+      ? 'text-red'
+      : regimeMeta.fired
+        ? 'text-green'
+        : 'text-amber';
+  const fillClass = !hasVal
+    ? 'bg-dim/50'
+    : regimeMeta.rejected
+      ? 'bg-red/80'
+      : regimeMeta.fired
+        ? 'bg-green'
+        : 'bg-amber/80';
   const isBand = regimeMeta.type === 'atr_percentile' && Number.isFinite(regimeMeta.bandMinPct) && Number.isFinite(regimeMeta.bandMaxPct);
   return (
     <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid={`regime-strip-${regimeMeta.type}`}>
@@ -1826,16 +1923,18 @@ export const RegimeIndicatorStrip = React.memo(function RegimeIndicatorStrip({ r
               className="absolute top-0 bottom-0 bg-green/20 border-x border-green/50"
               style={{ left: `${regimeMeta.bandMinPct}%`, width: `${Math.max(2, regimeMeta.bandMaxPct - regimeMeta.bandMinPct)}%` }}
             />
-            <div
-              className={cn('absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-bg', fillClass)}
-              style={{ left: `${Math.max(3, Math.min(97, regimeMeta.pct))}%` }}
-            />
+            {Number.isFinite(regimeMeta.pct) && hasVal && (
+              <div
+                className={cn('absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-bg', fillClass)}
+                style={{ left: `${Math.max(3, Math.min(97, regimeMeta.pct))}%` }}
+              />
+            )}
           </>
         ) : (
           <>
             <div
               className={cn('h-full rounded-full transition-all duration-300', fillClass)}
-              style={{ width: `${Math.max(2, Math.min(100, regimeMeta.pct))}%` }}
+              style={{ width: `${hasVal ? Math.max(2, Math.min(100, regimeMeta.pct)) : 0}%` }}
             />
             {Number.isFinite(regimeMeta.thrPct) && (
               <div
@@ -2390,6 +2489,21 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                   {configuredExitRules.length} {configuredExitRules.length === 1 ? 'rule' : 'rules'} armed
                 </span>
               </div>
+            ) : effectiveOpp?.isEntrySnapshot && !isInPos && effectiveOpp?.isSnapshotLoading ? (
+              <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold tabular-nums whitespace-nowrap shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-accent animate-pulse" />
+                <span className="text-accent whitespace-nowrap">LOADING SNAPSHOT</span>
+              </div>
+            ) : effectiveOpp?.isEntrySnapshot && !isInPos && effectiveOpp?.isMetadataOnlySnapshot ? (
+              <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold tabular-nums whitespace-nowrap shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-green" />
+                <span className="text-green whitespace-nowrap">EXECUTED</span>
+                {Number(effectiveOpp.score) > 0 && (
+                  <span className="text-dim font-normal whitespace-nowrap">
+                    · Score {Number(effectiveOpp.score).toFixed(0)}
+                  </span>
+                )}
+              </div>
             ) : (
               <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold tabular-nums whitespace-nowrap shrink-0">
                 <span className={cn('w-1.5 h-1.5 rounded-full shrink-0 transition-colors duration-200', ZONE_DOT_CLASS[compositeDial.dialZone] || 'bg-dim')} />
@@ -2838,7 +2952,12 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 <span className="text-accent/90">Previewing configured exit rules</span>
               </div>
             </div>
-          ) : effectiveOpp?.isEntrySnapshot && effectiveOpp?.isMetadataOnlySnapshot && model.conditions.length === 0 ? (
+          ) : effectiveOpp?.isEntrySnapshot && effectiveOpp?.isSnapshotLoading ? (
+            <ConditionCardsSkeleton
+              compact={compact}
+              count={Math.max(2, Math.min(4, model.conditions.length || 4))}
+            />
+          ) : effectiveOpp?.isEntrySnapshot && effectiveOpp?.isMetadataOnlySnapshot ? (
             /* Fallback Entry Metadata Card for In-Pos / Closed trades that lack deep signalResult telemetry */
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 font-mono tabular-nums">
               <div className="rounded-xl border border-border/55 bg-bg/50 p-2.5 flex flex-col gap-1">
@@ -2859,7 +2978,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
               <div className="rounded-xl border border-border/55 bg-bg/50 p-2.5 flex flex-col gap-1">
                 <span className="text-[10px] font-bold uppercase text-dim">Target R:R</span>
                 <span className="text-xs font-bold text-accent">{Number(effectiveOpp.exitSnapshot?.targetRr || 2.0).toFixed(1)}R</span>
-                <span className="text-[10px] text-dim">Telemetry captured on new fills</span>
+                <span className="text-[10px] text-dim">No signal telemetry stored on this fill</span>
               </div>
             </div>
           ) : isSyncing && !effectiveOpp?.isEntrySnapshot ? (

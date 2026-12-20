@@ -10,7 +10,7 @@ import { Zap, Turtle, Flame, PauseCircle, RefreshCw } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 
 const preloadScannerOverlay = () => {
-  import('./ScannerOverlay');
+  import('./ScannerOverlay').catch(() => {});
 };
 
 export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embedded = false, strategyPaused = false, pauseReason = '' }) => {

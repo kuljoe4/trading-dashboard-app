@@ -16,7 +16,7 @@ import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpand
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
-  import('../components/TradeDetailModal');
+  import('../components/TradeDetailModal').catch(() => {});
 };
 
 import { Filter, SlidersHorizontal, ChevronDown, RotateCcw } from 'lucide-react'

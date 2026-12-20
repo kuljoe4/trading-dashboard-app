@@ -317,4 +317,61 @@ describe('SignalEngineService - Engulfing Expert Mode', () => {
     });
   });
 
+  describe('Normal Engulfing (Without Opposing Prior Direction)', () => {
+    it('should preserve default require_opposite=true and reject same-direction prior candle', () => {
+      const candles = [
+        createCandle(100, 104, 98, 103), // Prev Bullish (same direction as LONG)
+        createCandle(102, 109, 96, 108), // Curr Bullish engulfs prev H/L
+      ];
+      mockKlineStore.getRawCandles.mockReturnValue(candles);
+      const config = { enabled_signals: ['engulfing'], engulfing_mode: 'range' };
+
+      const result = service.checkEntry('BTCUSDT', config as any, '1m', 'LONG');
+      expect(result.allFired).toBe(false);
+      expect(result.details?.engulfing.description).toBe('Previous 1 candles not bearish');
+      expect(result.details?.engulfing.engulfing_pattern?.require_opposite).toBe(true);
+    });
+
+    it('should fire LONG when engulfing_require_opposite is false and prev candle is bullish', () => {
+      const candles = [
+        createCandle(100, 104, 98, 103), // Prev Bullish (Body 100-103, Range 98-104)
+        createCandle(99, 109, 96, 108),  // Curr Bullish (Body 99-108, Range 96-109)
+      ];
+      mockKlineStore.getRawCandles.mockReturnValue(candles);
+      const config = {
+        enabled_signals: ['engulfing'],
+        engulfing_mode: 'range',
+        signal_params: { engulfing_require_opposite: false },
+      };
+
+      const result = service.checkEntry('BTCUSDT', config as any, '1m', 'LONG');
+      expect(result.allFired).toBe(true);
+      expect(result.details?.engulfing.fired).toBe(true);
+      expect(result.details?.engulfing.engulfing_pattern?.require_opposite).toBe(false);
+      expect(result.details?.engulfing.engulfing_pattern?.streak_found).toBe(1);
+      expect(result.details?.engulfing.description).toContain('any prior dir');
+    });
+
+    it('should fire SHORT when engulfing_require_opposite is false across mixed/same-dir multi-bar lookback', () => {
+      const candles = [
+        createCandle(106, 108, 103, 104), // Bearish
+        createCandle(104, 107, 102, 105), // Bullish
+        createCandle(107, 110, 99, 100),  // Bearish engulfs combined body (104-106) and range (102-108)
+      ];
+      mockKlineStore.getRawCandles.mockReturnValue(candles);
+      const config = {
+        enabled_signals: ['engulfing'],
+        engulfing_mode: 'strict',
+        engulfing_lookback: 2,
+        engulfing_streak: 2,
+        engulfing_require_opposite: false,
+      };
+
+      const result = service.checkEntry('ETHUSDT', config as any, '1m', 'SHORT');
+      expect(result.allFired).toBe(true);
+      expect(result.details?.engulfing.engulfing_pattern?.require_opposite).toBe(false);
+      expect(result.details?.engulfing.engulfing_pattern?.streak_found).toBe(2);
+    });
+  });
+
 });

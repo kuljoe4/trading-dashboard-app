@@ -439,8 +439,8 @@ const MonthlyRevenueChart = React.memo(({
               </div>
             </div>
 
-            {/* Reserved Period Detail Banner (Fixed height on mobile & desktop for 0.000 CLS on hover/select) */}
-            <div className="min-h-[38px] bg-accent/5 border border-accent/20 px-3 py-2 rounded-xl h-[58px] sm:h-[42px] flex flex-col justify-center sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-3 text-xs font-mono overflow-hidden transition-colors">
+            {/* Reserved Period Detail Banner (Min-height on mobile & desktop so content never clips) */}
+            <div className="min-h-[38px] bg-accent/5 border border-accent/20 px-3 py-2 rounded-xl sm:min-h-[42px] flex flex-col justify-center sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-3 text-xs font-mono transition-colors">
         {(() => {
           const activeIdx = hoveredIndex !== null ? hoveredIndex : selectedIndex;
           const activeBucket = activeIdx !== null ? buckets[activeIdx] : null;
@@ -448,11 +448,11 @@ const MonthlyRevenueChart = React.memo(({
           if (!activeBucket) {
             return (
               <>
-                <span className="flex items-center gap-1.5 text-dim/80 font-sans text-[11px] font-medium truncate leading-tight">
+                <span className="flex items-center gap-1.5 text-dim/80 font-sans text-[11px] font-medium min-w-0 leading-tight">
                   <Info size={12} className="text-accent/70 shrink-0" />
                   <span className="truncate">Hover or tap a bar to inspect period breakdown</span>
                 </span>
-                <span className="font-mono text-[10px] text-dim/75 flex items-center gap-1.5 shrink-0 tabular-nums whitespace-nowrap leading-tight">
+                <span className="font-mono text-[10px] text-dim/75 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 shrink-0 tabular-nums leading-tight">
                   {showLoadingMetrics && <RefreshCw size={10} className="animate-spin text-accent shrink-0" />}
                   {buckets.length} Periods ({timeframe}) · {scopeText} · {periodTradesCount} closed
                 </span>
@@ -470,17 +470,17 @@ const MonthlyRevenueChart = React.memo(({
                   {activeBucket.label} <span className="text-dim font-medium">({activeBucket.subLabel})</span>
                 </span>
               </div>
-              <div className="flex items-center gap-2 sm:gap-2.5 text-[11px] font-medium tabular-nums whitespace-nowrap overflow-hidden leading-tight">
-                <span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:gap-x-2.5 text-[11px] font-medium tabular-nums leading-tight">
+                <span className="whitespace-nowrap">
                   Net <strong className={cn("font-semibold", pnlClass(activeBucket.pnl))}>{activeBucket.pnl >= 0 ? '+' : ''}{fmtUSD(activeBucket.pnl)}</strong>{' '}
                   <span className={cn("text-[10px] opacity-85", pnlClass(activeBucket.pnl))}>({activePct >= 0 ? '+' : ''}{activePct.toFixed(2)}%)</span>
                 </span>
                 <span aria-hidden="true" className="text-dim/35">·</span>
-                <span className="text-dim">
+                <span className="text-dim whitespace-nowrap">
                   Trades <strong className="text-text font-semibold">{activeBucket.tradesCount}</strong>
                 </span>
                 <span aria-hidden="true" className="text-dim/35">·</span>
-                <span className="text-dim">
+                <span className="text-dim whitespace-nowrap">
                   Win <strong className="text-text font-semibold">{activeBucket.tradesCount > 0 ? Math.round((activeBucket.winCount / activeBucket.tradesCount) * 100) : 0}%</strong>
                 </span>
               </div>
@@ -594,9 +594,9 @@ const MonthlyRevenueChart = React.memo(({
 });
 MonthlyRevenueChart.displayName = 'MonthlyRevenueChart';
 
-const preloadStrategyDetailView = () => { import('./StrategyDetailView'); };
-const preloadConfigModal = () => { import('../components/ConfigModal'); };
-const preloadScannerOverlay = () => { import('../components/ScannerOverlay'); };
+const preloadStrategyDetailView = () => { import('./StrategyDetailView').catch(() => {}); };
+const preloadConfigModal = () => { import('../components/ConfigModal').catch(() => {}); };
+const preloadScannerOverlay = () => { import('../components/ScannerOverlay').catch(() => {}); };
 
 const ModalLoadingFallback = () => (
   <div className="w-full h-full flex flex-col bg-background" role="status" aria-busy="true" aria-label="Loading configuration">
@@ -853,7 +853,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
         <div className="flex flex-col gap-1.5 min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className={cn(
-              "font-extrabold font-mono tracking-tight truncate leading-snug text-text group-hover:text-accent transition-colors",
+              "font-extrabold font-mono tracking-tight break-words min-w-0 leading-snug text-text group-hover:text-accent transition-colors",
               isCompact ? "text-[13px] sm:text-xs" : "text-[14px] sm:text-sm"
             )}>
               {s.strategy_label}
@@ -975,7 +975,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
 
         if (isCompact) {
           return (
-            <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1 flex-nowrap overflow-hidden">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1">
               <span className="text-text font-semibold whitespace-nowrap">WR: {hitRate.toFixed(0)}%</span>
               <span aria-hidden="true" className="opacity-40">·</span>
               <span className="text-accent font-semibold whitespace-nowrap">PF: {pfText}</span>
@@ -984,7 +984,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
         }
 
         return (
-          <div className="flex items-center gap-2 flex-nowrap overflow-hidden text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1">
             <Tooltip content={`Win Rate: ${hitRate.toFixed(1)}% (${s.hitCount || 0} wins / ${s.entryCount || 0} trades)`}>
               <span className="text-text font-semibold cursor-help whitespace-nowrap">WR: {hitRate.toFixed(0)}%</span>
             </Tooltip>
@@ -1014,11 +1014,11 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2.5 sm:gap-2.5 items-start pt-2.5 sm:pt-2 border-t border-border/30 mt-auto">
         <div className="flex flex-col min-w-0">
           <span className="text-[11px] text-dim font-semibold leading-none">Active P&amp;L</span>
-          <div className="flex items-baseline gap-1 mt-1.5 flex-nowrap whitespace-nowrap overflow-hidden min-h-[18px]">
-            <span className="font-bold font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums truncate" style={{ color: pnlColor(s.activePnl) }}>
+          <div className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5 mt-1.5 min-h-[18px]">
+            <span className="font-bold font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums whitespace-nowrap" style={{ color: pnlColor(s.activePnl) }}>
               {fmtUSD(s.activePnl)}
             </span>
-            <span className="text-[11px] font-semibold font-mono tabular-nums shrink-0" style={{ color: pnlColor(s.activePnl) }}>
+            <span className="text-[11px] font-semibold font-mono tabular-nums whitespace-nowrap shrink-0" style={{ color: pnlColor(s.activePnl) }}>
               {(() => {
                 const currentAccBal = storeBalance || startingBalance;
                 const activePct = currentAccBal > 0 ? (s.activePnl / currentAccBal) * 100 : 0;
@@ -1027,15 +1027,14 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
             </span>
           </div>
           {!isCompact && (
-            <div className="flex items-center flex-nowrap overflow-hidden gap-x-1.5 text-[10.5px] text-dim font-mono leading-snug mt-1 min-h-[15px] tabular-nums whitespace-nowrap">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-dim font-mono leading-snug mt-1 min-h-[15px] tabular-nums">
               {(activeEstPnl !== 0 || totalEstToRealize !== 0) ? (
                 <>
-                  <span>Est <strong className="font-bold" style={{ color: pnlColor(activeEstPnl) }}>{fmtUSD(activeEstPnl)}</strong></span>
-                  <span aria-hidden="true" className="opacity-40">·</span>
-                  <span>Proj <strong className="font-bold" style={{ color: pnlColor(totalEstToRealize) }}>{fmtUSD(totalEstToRealize)}</strong></span>
+                  <span className="whitespace-nowrap">Est <strong className="font-bold" style={{ color: pnlColor(activeEstPnl) }}>{fmtUSD(activeEstPnl)}</strong></span>
+                  <span className="whitespace-nowrap">Proj <strong className="font-bold" style={{ color: pnlColor(totalEstToRealize) }}>{fmtUSD(totalEstToRealize)}</strong></span>
                 </>
               ) : (
-                <span className="truncate">{formatTakeProfitDescriptor(config).compactText}</span>
+                <span className="break-words">{formatTakeProfitDescriptor(config).compactText}</span>
               )}
             </div>
           )}
@@ -1043,16 +1042,16 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
 
         <div className="flex flex-col items-end text-right sm:items-start sm:text-left min-w-0">
           <span className="text-[11px] text-dim font-semibold leading-none">Session</span>
-          <div className="flex items-baseline justify-end sm:justify-start gap-1 mt-1.5 flex-nowrap whitespace-nowrap overflow-hidden min-h-[18px]">
-            <span className="font-bold font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums truncate" style={{ color: pnlColor(s.totalPnl) }}>
+          <div className="flex flex-wrap items-baseline justify-end sm:justify-start gap-x-1 gap-y-0.5 mt-1.5 min-h-[18px]">
+            <span className="font-bold font-mono tracking-tight leading-none text-[15px] sm:text-sm tabular-nums whitespace-nowrap" style={{ color: pnlColor(s.totalPnl) }}>
               {fmtUSD(s.totalPnl)}
             </span>
-            <span className="text-[11px] font-semibold font-mono tabular-nums shrink-0" style={{ color: pnlColor(s.totalPnl) }}>
+            <span className="text-[11px] font-semibold font-mono tabular-nums whitespace-nowrap shrink-0" style={{ color: pnlColor(s.totalPnl) }}>
               ({sessionReturnPct >= 0 ? '+' : ''}{sessionReturnPct.toFixed(2)}%)
             </span>
           </div>
           {!isCompact && (
-            <span className="text-[10.5px] text-dim font-mono leading-snug mt-1 min-h-[15px] tabular-nums truncate max-w-full">
+            <span className="text-[10.5px] text-dim font-mono leading-snug mt-1 min-h-[15px] tabular-nums whitespace-nowrap">
               Closed <strong className="font-bold" style={{ color: pnlColor(closedPnl) }}>{fmtUSD(closedPnl)}</strong>
             </span>
           )}
@@ -2651,7 +2650,7 @@ export function DashboardView({ initialStrategy }) {
             transition={{ duration: 0.18, ease: MOTION_EASE.outExpo }}
             className={cn(
               "grid gap-2.5 sm:gap-3 min-h-[118px]",
-              cardViewMode === 'list' ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2 auto-rows-fr items-stretch"
+              cardViewMode === 'list' ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2 md:auto-rows-fr items-stretch"
             )}
           >
             {!isEngineSwitching && sessionActive ? (

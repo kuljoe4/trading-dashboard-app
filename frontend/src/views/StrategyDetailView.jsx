@@ -57,12 +57,12 @@ const LazyMacdDivConvRankPanel = lazyWithRetry(() => import('../components/MacdD
 const LazyTradeActivityConfigChart = lazyWithRetry(() => import('../components/TradeActivityConfigChart').then(m => ({ default: m.TradeActivityConfigChart })))
 const LazyActiveTradeCard = lazyWithRetry(() => import('../components/ActiveTradeCard').then(m => ({ default: m.ActiveTradeCard })))
 const preloadActiveTradeCard = () => {
-  import('../components/ActiveTradeCard');
+  import('../components/ActiveTradeCard').catch(() => {});
 };
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
-  import('../components/TradeDetailModal');
+  import('../components/TradeDetailModal').catch(() => {});
 };
 
 const VerdictTag = React.memo(({ status, customLabel }) => {
@@ -308,10 +308,15 @@ const CompactKpiCell = React.memo(({
 ));
 CompactKpiCell.displayName = 'CompactKpiCell';
 
-const entrySnapshotOpportunity = (trade) => {
+const entrySnapshotOpportunity = (trade, opts = {}) => {
   if (!trade || !trade.symbol) return null;
   const snapshot = trade.entry_signal_snapshot || null;
-  const hasFullSignalResult = Boolean(snapshot?.signalResult);
+  const rawSignalResult = snapshot?.signalResult || null;
+  const rawSignalsMap = rawSignalResult?.signals || rawSignalResult?.details || {};
+  const hasFullSignalResult = Boolean(rawSignalResult && (
+    Object.keys(rawSignalsMap).length > 0 ||
+    (Array.isArray(rawSignalResult.firedSignals) && rawSignalResult.firedSignals.length > 0)
+  ));
   const entryPrice = Number(trade.entry_price || snapshot?.candidate_price || 0);
   if (!hasFullSignalResult && entryPrice <= 0 && trade.status !== 'OPEN') return null;
 
@@ -339,13 +344,16 @@ const entrySnapshotOpportunity = (trade) => {
     dir: String(snapshot?.direction || trade.direction || 'LONG').toLowerCase(),
     direction: String(snapshot?.direction || trade.direction || 'LONG').toLowerCase(),
     score: Number(snapshot?.candidate_score || 0),
-    signalResult: snapshot?.signalResult || { allFired: true, firedSignals: [], details: {} },
+    signalResult: hasFullSignalResult
+      ? { ...rawSignalResult, signals: rawSignalsMap, details: rawSignalsMap }
+      : { allFired: true, firedSignals: [], signals: {}, details: {} },
     isMetadataOnlySnapshot: !hasFullSignalResult,
+    isSnapshotLoading: Boolean(opts.isSnapshotLoading) && !hasFullSignalResult,
     entryReason: trade.entry_reason || snapshot?.entry_reason || '',
     breakout_rank: snapshot?.breakout_rank,
     capRespected: snapshot?.cap_respected,
     snapshotConfig: snapshot?.config,
-    snapshotCapturedAt: snapshot?.captured_at_ms || trade.created_at || trade.entry_ts,
+    snapshotCapturedAt: snapshot?.captured_at_ms || trade.entry_ts || trade.created_at,
     sl_dist_pct: computedSlDistPct,
     isEntrySnapshot: true,
     snapshotTradeStatus: trade.status || 'OPEN',
@@ -451,6 +459,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   const [expandedReasonIds, setExpandedReasonIds] = useState({})
   const [visibleReasonsLimit, setVisibleReasonsLimit] = useState(25)
   const [decisionLogNowMs, setDecisionLogNowMs] = useState(() => Date.now())
+  const [fetchedTradesById, setFetchedTradesById] = useState({})
+  const [loadingSnapshotTradeIds, setLoadingSnapshotTradeIds] = useState({})
+  const fetchingSnapshotIdsRef = useRef(new Set())
   const inspectLiveRef = useRef(null)
 
   const scrollToInspectLive = useCallback(() => {
@@ -937,16 +948,20 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         const tradeId = selectedFocusSymbol.startsWith('snapshot:')
           ? selectedFocusSymbol.slice(9)
           : selectedFocusSymbol.slice(6);
-        const selectedSnapshotTrade = [...strategyActiveTrades, ...strategyTrades]
+        const baseSnapshotTrade = [...strategyActiveTrades, ...strategyTrades]
           .find(t => String(t.id) === tradeId);
-        const snapshotOpp = entrySnapshotOpportunity(selectedSnapshotTrade);
+        const hydrated = fetchedTradesById[tradeId]
+          ? { ...(baseSnapshotTrade || {}), ...fetchedTradesById[tradeId] }
+          : baseSnapshotTrade;
+        const isSnapshotLoading = Boolean(loadingSnapshotTradeIds[tradeId]) && !hydrated?.entry_signal_snapshot?.signalResult;
+        const snapshotOpp = entrySnapshotOpportunity(hydrated, { isSnapshotLoading });
         if (snapshotOpp) return snapshotOpp;
-        if (selectedSnapshotTrade) {
+        if (hydrated) {
           return {
-            symbol: selectedSnapshotTrade.symbol,
+            symbol: hydrated.symbol,
             pct: 0,
-            dir: String(selectedSnapshotTrade.direction || 'LONG').toLowerCase(),
-            close: Number(selectedSnapshotTrade.current_price || selectedSnapshotTrade.entry_price || 0),
+            dir: String(hydrated.direction || 'LONG').toLowerCase(),
+            close: Number(hydrated.current_price || hydrated.entry_price || 0),
           };
         }
       } else {
@@ -984,7 +999,70 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       };
     }
     return { symbol: '---', pct: 0, dir: '---' };
-  }, [selectedFocusSymbol, autoHeldSymbol, strategyScannerResults, proximityLeaderboard, strategyActiveTrades, strategyTrades]);
+  }, [selectedFocusSymbol, autoHeldSymbol, strategyScannerResults, proximityLeaderboard, strategyActiveTrades, strategyTrades, fetchedTradesById, loadingSnapshotTradeIds]);
+
+  // On-demand hydration of full entry_signal_snapshot for closed/open snapshot inspections
+  // (/session/history omits heavy entry_signal_snapshot JSONB until GET /session/trade/:id is fetched).
+  useEffect(() => {
+    if (!selectedFocusSymbol || (!selectedFocusSymbol.startsWith('snapshot:') && !selectedFocusSymbol.startsWith('trade:'))) {
+      return undefined;
+    }
+    const tradeId = selectedFocusSymbol.startsWith('snapshot:')
+      ? selectedFocusSymbol.slice(9)
+      : selectedFocusSymbol.slice(6);
+    if (!tradeId) return undefined;
+    const baseTrade = [...strategyActiveTrades, ...strategyTrades].find(t => String(t.id) === tradeId);
+    const hydrated = fetchedTradesById[tradeId]
+      ? { ...(baseTrade || {}), ...fetchedTradesById[tradeId] }
+      : baseTrade;
+    if (hydrated?.entry_signal_snapshot?.signalResult || hydrated?._snapshotChecked) {
+      return undefined;
+    }
+    if (fetchingSnapshotIdsRef.current.has(tradeId)) {
+      return undefined;
+    }
+    let cancelled = false;
+    fetchingSnapshotIdsRef.current.add(tradeId);
+    setLoadingSnapshotTradeIds(prev => (prev[tradeId] ? prev : { ...prev, [tradeId]: true }));
+    sessionAPI.getTrade(tradeId)
+      .then((res) => {
+        if (cancelled) return;
+        const fullTrade = res?.data?.trade || res?.data;
+        if (fullTrade && typeof fullTrade === 'object') {
+          setFetchedTradesById(prev => ({
+            ...prev,
+            [tradeId]: { ...fullTrade, _snapshotChecked: true },
+          }));
+        } else {
+          setFetchedTradesById(prev => ({
+            ...prev,
+            [tradeId]: { id: tradeId, _snapshotChecked: true },
+          }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFetchedTradesById(prev => ({
+            ...prev,
+            [tradeId]: { ...(baseTrade || { id: tradeId }), _snapshotChecked: true },
+          }));
+        }
+      })
+      .finally(() => {
+        fetchingSnapshotIdsRef.current.delete(tradeId);
+        if (!cancelled) {
+          setLoadingSnapshotTradeIds(prev => {
+            if (!prev[tradeId]) return prev;
+            const next = { ...prev };
+            delete next[tradeId];
+            return next;
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFocusSymbol, strategyActiveTrades, strategyTrades, fetchedTradesById]);
 
   const bestOpp = focusedOpp;
   const diagnosticStrategyConfig = useMemo(() => {

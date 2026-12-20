@@ -360,6 +360,10 @@ export class SessionConfig {
   @IsOptional()
   engulfing_sequential?: boolean = true;
 
+  @IsBoolean()
+  @IsOptional()
+  engulfing_require_opposite?: boolean = true;
+
   @IsNumber()
   @Min(0)
   @Max(100)

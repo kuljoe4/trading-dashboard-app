@@ -484,12 +484,79 @@ describe('MACD and Supertrend Signal Engine Tests', () => {
       expect(resShortOppPass.details?.macd_impulse?.fired).toBe(true);
       expect(resShortOppPass.details?.macd_impulse?.macd_filter?.first_candle_engulf_passed).toBe(true);
 
-      // Same-direction bearish s0 should stay armed on bar #1
+      // Same-direction bearish s0 should stay armed on bar #1 when only first_candle_engulf_opposite is enabled
       s0.open = s0.close + 0.8;
       klineStore.getRawCandles.mockReturnValue(sliceShort);
       const resShortSameWait = service.checkEntry('ETHUSDT', cfgShortClose, '1m', 'SHORT');
       expect(resShortSameWait.details?.macd_impulse?.fired).toBe(false);
       expect(resShortSameWait.details?.macd_impulse?.rejected).toBe(false);
+    });
+
+    it('allows candle #1 to fire immediately on any preceding candle direction when macd_impulse_first_candle_engulf_any is enabled', () => {
+      // LONG flip with same-direction bullish c0 engulfed by bullish c1
+      const longPrices = Array(80).fill(100);
+      for (let i = 40; i < 75; i++) longPrices[i] = 100 - (i - 40) * 1.2;
+      for (let i = 75; i < 80; i++) longPrices[i] = longPrices[74] + (i - 74) * 3.5;
+      const longCandles = generateCandles(longPrices);
+      const { histogram: longHist } = service.calculateMACD(longCandles, 12, 26, 9, 'BTCUSDT', '1m');
+      const firstLongIdx = longHist.findIndex((v, i) => i > 50 && longHist[i - 1] <= 0 && v > 0);
+      expect(firstLongIdx).toBeGreaterThan(50);
+
+      const sliceLong = longCandles.slice(0, firstLongIdx + 1).map((c) => ({ ...c }));
+      const c0 = sliceLong[sliceLong.length - 2];
+      const c1 = sliceLong[sliceLong.length - 1];
+      // Make c0 bullish (same direction as LONG) and c1 bullish engulfing c0 body & range
+      c0.open = c0.close - 0.8;
+      c0.low = c0.open - 0.2;
+      c0.high = c0.close + 0.2;
+      c1.open = c0.open - 0.3;
+      c1.low = c0.low - 0.3;
+      c1.high = Math.max(c1.close + 0.4, c0.high + 0.4);
+      klineStore.getRawCandles.mockReturnValue(sliceLong);
+
+      const cfgAny = new SessionConfig();
+      cfgAny.enabled_signals = ['macd_impulse'];
+      cfgAny.signal_params = {
+        macd_strict_expansion: false,
+        macd_impulse_second_candle_engulf: 'body',
+        macd_impulse_first_candle_engulf_any: true,
+      };
+      const resLongAny = service.checkEntry('BTCUSDT', cfgAny, '1m', 'LONG');
+      expect(resLongAny.details?.macd_impulse?.fired).toBe(true);
+      expect(resLongAny.details?.macd_impulse?.macd_filter?.first_candle_engulf_any).toBe(true);
+      expect(resLongAny.details?.macd_impulse?.macd_filter?.first_candle_engulf_passed).toBe(true);
+      expect(resLongAny.details?.macd_impulse?.macd_filter?.second_candle_engulf_passed).toBe(true);
+      expect(resLongAny.details?.macd_impulse?.macd_filter?.second_candle_engulf_ref?.ref_source).toBe('c0_any');
+
+      // SHORT flip with same-direction bearish s0 engulfed by bearish s1
+      const shortPrices = Array(80).fill(100);
+      for (let i = 40; i < 75; i++) shortPrices[i] = 100 + (i - 40) * 1.2;
+      for (let i = 75; i < 80; i++) shortPrices[i] = shortPrices[74] - (i - 74) * 3.5;
+      const shortCandles = generateCandles(shortPrices);
+      const { histogram: shortHist } = service.calculateMACD(shortCandles, 12, 26, 9, 'ETHUSDT', '1m');
+      const firstShortIdx = shortHist.findIndex((v, i) => i > 50 && shortHist[i - 1] >= 0 && v < 0);
+      expect(firstShortIdx).toBeGreaterThan(50);
+
+      const sliceShort = shortCandles.slice(0, firstShortIdx + 1).map((c) => ({ ...c }));
+      const s0 = sliceShort[sliceShort.length - 2];
+      const s1 = sliceShort[sliceShort.length - 1];
+      s0.open = s0.close + 0.8; // bearish (same direction as SHORT)
+      s0.high = s0.open + 0.2;
+      s1.open = s0.open + 0.3;
+      klineStore.getRawCandles.mockReturnValue(sliceShort);
+
+      const cfgShortAny = new SessionConfig();
+      cfgShortAny.enabled_signals = ['macd_impulse'];
+      cfgShortAny.signal_params = {
+        macd_strict_expansion: false,
+        macd_impulse_second_candle_engulf: 'close_range',
+        macd_impulse_first_candle_engulf_any: true,
+      };
+      const resShortAny = service.checkEntry('ETHUSDT', cfgShortAny, '1m', 'SHORT');
+      expect(resShortAny.details?.macd_impulse?.fired).toBe(true);
+      expect(resShortAny.details?.macd_impulse?.macd_filter?.first_candle_engulf_any).toBe(true);
+      expect(resShortAny.details?.macd_impulse?.macd_filter?.first_candle_engulf_passed).toBe(true);
+      expect(resShortAny.details?.macd_impulse?.macd_filter?.second_candle_engulf_ref?.ref_source).toBe('c0_any');
     });
   });
 

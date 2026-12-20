@@ -3,6 +3,8 @@ import { NestFactory, HttpAdapterHost } from "@nestjs/core";
 import { ValidationPipe, LogLevel, Logger } from "@nestjs/common";
 import express, { Request, Response, NextFunction, json, urlencoded } from "express";
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { gzip } from "node:zlib";
 import { SharedMarketData } from "./engine/shared-market-data";
 import { DynamicLogger } from "./lib/logger";
@@ -34,42 +36,41 @@ process.on("uncaughtException", (err: Error) => {
   processLogger.error(`Uncaught Exception caught: ${err.stack || err.message}`);
 });
 
-async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: SharedMarketData) {
-  const isProduction = process.env.NODE_ENV === "production";
-  const forceDebug = process.env.DEBUG === "true";
+const BACKEND_API_PREFIXES = [
+  "/paper-engine",
+  "/session",
+  "/presets",
+  "/auth",
+  "/settings/keys",
+  "/monitoring",
+  "/health",
+  "/healthz",
+  "/startup-checklist",
+  "/binance",
+];
 
-  // Default to quiet logs even in dev, unless forceDebug is set.
-  // DynamicLogger will upgrade these levels at runtime if a session starts with debug_mode: true.
-  const logLevels: LogLevel[] = forceDebug
-    ? ["log", "error", "warn", "debug", "verbose"]
-    : ["log", "warn", "error"];
+function isBackendApiPath(pathname: string): boolean {
+  const p = pathname || "/";
+  return BACKEND_API_PREFIXES.some((prefix) => p === prefix || p.startsWith(prefix + "/"));
+}
 
-  const logger = DynamicLogger.getInstance();
-  logger.setLogLevels(logLevels);
+function resolveStaticFrontendDir(): string | null {
+  const candidates = [
+    process.env.STATIC_FRONTEND_DIR,
+    resolve(__dirname, "..", "public"),
+    resolve(process.cwd(), "public"),
+  ].filter((d): d is string => Boolean(d && d.trim()));
 
-  const app = await NestFactory.create(AppModule.register(engineMode, sharedMarket), {
-    logger,
-    abortOnError: !sharedMarket,
-    bodyParser: false, // Disable default body parser to configure limits manually
-  });
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "index.html"))) {
+      return dir;
+    }
+  }
+  return null;
+}
 
-  // Enable graceful shutdown hooks so that onApplicationShutdown is called
-  if (!sharedMarket) app.enableShutdownHooks(['SIGTERM', 'SIGINT', 'SIGQUIT']);
-
-  // Security: Enable 'trust proxy' for accurate client IP detection behind load balancers/reverse proxies
-  const expressInstance = app.getHttpAdapter().getInstance();
-  expressInstance.set('trust proxy', 1);
-
-  // Security: Disable X-Powered-By header to reduce information disclosure
-  app.getHttpAdapter().getInstance().disable("x-powered-by");
-
-  // Security: Limit JSON and URL-encoded payload size to prevent DoS attacks
-  app.use(json({ limit: ENGINE_CONSTANTS.HTTP_BODY_LIMIT }));
-  app.use(urlencoded({ limit: ENGINE_CONSTANTS.HTTP_BODY_LIMIT, extended: true }));
-
-  // Performance: Compress JSON/text HTTP responses >= 1 KB when client supports gzip.
-  // Streaming/NDJSON/SSE endpoints bypass buffering immediately on first write.
-  app.use((req: Request, res: Response, next: NextFunction) => {
+function createGzipMiddleware() {
+  return (req: Request, res: Response, next: NextFunction) => {
     const acceptEncoding = String(req.headers["accept-encoding"] || "");
     if (req.method === "HEAD" || !acceptEncoding.includes("gzip")) {
       return next();
@@ -165,8 +166,105 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
       return res;
     };
 
-    next();
+    return next();
+  };
+}
+
+function mountStaticFrontend(targetApp: express.Express, staticDir: string, nodeEnv: string) {
+  const staticGzip = createGzipMiddleware();
+  const assetsStatic = express.static(join(staticDir, "assets"), {
+    maxAge: "1y",
+    immutable: true,
+    etag: true,
+    fallthrough: true,
   });
+  const rootStatic = express.static(staticDir, {
+    index: "index.html",
+    etag: true,
+    lastModified: true,
+    maxAge: "1h",
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith("index.html")) {
+        res.setHeader("Cache-Control", "no-cache");
+      }
+    },
+  });
+  const indexHtmlPath = join(staticDir, "index.html");
+  const frontendCsp =
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; upgrade-insecure-requests;";
+
+  targetApp.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    if (isBackendApiPath(req.path)) return next();
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Content-Security-Policy", frontendCsp);
+    if (nodeEnv === "production") {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+
+    return staticGzip(req, res, () => {
+      if (req.path.startsWith("/assets/")) {
+        const origUrl = req.url;
+        req.url = req.url.slice("/assets".length) || "/";
+        return assetsStatic(req, res, (err) => {
+          req.url = origUrl;
+          if (err) return next(err);
+          return res.status(404).end();
+        });
+      }
+
+      return rootStatic(req, res, (err) => {
+        if (err) return next(err);
+        const accept = String(req.headers.accept || "");
+        if (accept.includes("text/html")) {
+          res.setHeader("Cache-Control", "no-cache");
+          return res.sendFile(indexHtmlPath);
+        }
+        return next();
+      });
+    });
+  });
+}
+
+async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: SharedMarketData, serveStaticHere = false) {
+  const isProduction = process.env.NODE_ENV === "production";
+  const forceDebug = process.env.DEBUG === "true";
+
+  // Default to quiet logs even in dev, unless forceDebug is set.
+  // DynamicLogger will upgrade these levels at runtime if a session starts with debug_mode: true.
+  const logLevels: LogLevel[] = forceDebug
+    ? ["log", "error", "warn", "debug", "verbose"]
+    : ["log", "warn", "error"];
+
+  const logger = DynamicLogger.getInstance();
+  logger.setLogLevels(logLevels);
+
+  const app = await NestFactory.create(AppModule.register(engineMode, sharedMarket), {
+    logger,
+    abortOnError: !sharedMarket,
+    bodyParser: false, // Disable default body parser to configure limits manually
+  });
+
+  // Enable graceful shutdown hooks so that onApplicationShutdown is called
+  if (!sharedMarket) app.enableShutdownHooks(['SIGTERM', 'SIGINT', 'SIGQUIT']);
+
+  // Security: Enable 'trust proxy' for accurate client IP detection behind load balancers/reverse proxies
+  const expressInstance = app.getHttpAdapter().getInstance();
+  expressInstance.set('trust proxy', 1);
+
+  // Security: Disable X-Powered-By header to reduce information disclosure
+  app.getHttpAdapter().getInstance().disable("x-powered-by");
+
+  // Security: Limit JSON and URL-encoded payload size to prevent DoS attacks
+  app.use(json({ limit: ENGINE_CONSTANTS.HTTP_BODY_LIMIT }));
+  app.use(urlencoded({ limit: ENGINE_CONSTANTS.HTTP_BODY_LIMIT, extended: true }));
+
+  // Performance: Compress JSON/text HTTP responses >= 1 KB when client supports gzip.
+  // Streaming/NDJSON/SSE endpoints bypass buffering immediately on first write.
+  app.use(createGzipMiddleware());
 
   const configService = app.get(ConfigService);
 
@@ -322,6 +420,14 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
     res.removeHeader("Server");
     next();
   });
+
+  if (serveStaticHere) {
+    const staticDir = resolveStaticFrontendDir();
+    if (staticDir) {
+      mountStaticFrontend(expressInstance, staticDir, nodeEnv);
+      serverLogger.log(`Serving static frontend directly from ${staticDir}`);
+    }
+  }
 
   await app.init();
   const httpServer = app.getHttpServer();
@@ -771,8 +877,9 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
 }
 
 async function bootstrap() {
+  const staticFrontendDir = resolveStaticFrontendDir();
   if (process.env.TRADING_SHARED_MARKET !== "true") {
-    const { app, port } = await createEngine(getEngineMode());
+    const { app, port } = await createEngine(getEngineMode(), undefined, Boolean(staticFrontendDir));
     await app.listen(port, "0.0.0.0");
     new Logger("Server").log(`Trading Dashboard Backend running on port ${port}`);
     return;
@@ -780,10 +887,14 @@ async function bootstrap() {
 
   const shared = new SharedMarketData(process.env.PROXY_URL || process.env.HTTPS_PROXY);
   // Initialize Live first so the shared candle store uses the established market history.
-  const live = await createEngine("live", shared);
+  const live = await createEngine("live", shared, false);
   let paper: Awaited<ReturnType<typeof createEngine>> | undefined;
   const router = express();
   router.disable("x-powered-by");
+  if (staticFrontendDir) {
+    mountStaticFrontend(router, staticFrontendDir, process.env.NODE_ENV || "development");
+    new Logger("Server").log(`Serving static frontend directly from ${staticFrontendDir}`);
+  }
   router.use("/paper-engine", (req, res, next) => {
     if (!paper) return res.status(503).json({ message: "Paper engine is unavailable." });
     return paper.app.getHttpAdapter().getInstance()(req, res, next);

@@ -48,8 +48,8 @@ export class KlineStoreService implements OnApplicationShutdown {
   private static readonly PERSIST_FLUSH_DELAY_MS = 1500;
   private static readonly PERSIST_MAX_BATCH_BUFFER = 500;
   private static readonly DEFAULT_TTL_MS = 30 * 60 * 1000; // 30 minutes TTL for unmonitored candle buffers
-  private static readonly SOFT_1M_RETENTION_MS = 20 * 60 * 1000; // Retain fresh off-watchlist 1m buffers in RAM up to 20m
-  private static readonly SOFT_1M_MAX_OFF_WATCHLIST = 100;
+  private static readonly SOFT_1M_RETENTION_MS = 10 * 60 * 1000; // Retain fresh off-watchlist 1m buffers in RAM up to 10m
+  private static readonly SOFT_1M_MAX_OFF_WATCHLIST = 30;
 
   constructor(
     @InjectRepository(KlineEntity)

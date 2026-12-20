@@ -21,17 +21,31 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const ctx = host.switchToHttp();
 
+    const rawErrStatus =
+      exception && typeof exception === 'object'
+        ? Number((exception as any).status ?? (exception as any).statusCode)
+        : NaN;
+    const isClientTransportError =
+      !(exception instanceof HttpException) &&
+      Number.isInteger(rawErrStatus) &&
+      rawErrStatus >= 400 &&
+      rawErrStatus < 500;
+
     const httpStatus =
       exception instanceof HttpException
         ? exception.getStatus()
-        : HttpStatus.INTERNAL_SERVER_ERROR;
+        : isClientTransportError
+          ? rawErrStatus
+          : HttpStatus.INTERNAL_SERVER_ERROR;
 
     let message: any = 'Internal server error';
     if (exception instanceof HttpException) {
       const response = exception.getResponse();
       message = (typeof response === 'object' && (response as any).message) ? (response as any).message : exception.message;
+    } else if (isClientTransportError && exception instanceof Error) {
+      message = exception.message || 'Bad request';
     } else if (exception instanceof Error) {
-        message = 'Internal server error';
+      message = 'Internal server error';
     }
 
     const responseBody: any = {

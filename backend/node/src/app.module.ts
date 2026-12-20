@@ -44,7 +44,7 @@ export class AppModule {
             logging: false,
             // PERFORMANCE: Optimize PostgreSQL for trading workloads (configurable pool sizing prevents exhaustion under concurrent HTTP/WS/flush queries)
             extra: {
-              max: Math.max(2, Math.min(20, Number(configService.get<string>('DB_POOL_MAX')) || 6)),
+              max: Math.max(2, Math.min(20, Number(configService.get<string>('DB_POOL_MAX')) || 4)),
               idleTimeoutMillis: 30000,
               connectionTimeoutMillis: 5000,
               // SRE: Optimize checkpoint behavior to protect the Node.js event loop from I/O stalls.

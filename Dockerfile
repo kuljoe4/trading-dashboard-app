@@ -41,7 +41,7 @@ FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production \
     NODE_OPTIONS=--max-old-space-size=320 \
-    KLINE_MAX_CANDLES=150 \
+    KLINE_MAX_CANDLES=200 \
     DB_POOL_MAX=3 \
     STATIC_FRONTEND_DIR=/app/public
 

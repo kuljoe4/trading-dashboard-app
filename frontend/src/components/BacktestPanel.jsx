@@ -15,6 +15,12 @@ import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/s
 import { formatSignalLabel } from '../utils/strategyDiagnostics.js'
 import { extractHtfEmaCross, formatHtfCrossCompact } from '../utils/htfEmaCross'
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
+import {
+  normalizeStreamProgress,
+  computeSmoothDisplayPct,
+  formatElapsedDuration,
+  formatEtaDuration,
+} from '../utils/streamProgress'
 import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, Search,
@@ -116,12 +122,26 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const abortControllerRef = useRef(null)
   const pendingProgressRef = useRef(null)
   const progressRafRef = useRef(null)
+  const runStartRef = useRef(Date.now())
+  const lastProgressFrameAtRef = useRef(Date.now())
+  const highWaterPctRef = useRef(0)
+  const hasServerFramesRef = useRef(false)
+  const [progressClockNow, setProgressClockNow] = useState(() => Date.now())
 
   const flushProgressFrame = useCallback(() => {
     progressRafRef.current = null
-    if (!pendingProgressRef.current) return
-    setLiveProgress(pendingProgressRef.current)
+    const next = pendingProgressRef.current
+    if (!next) return
     pendingProgressRef.current = null
+    lastProgressFrameAtRef.current = Date.now()
+    const nextPct = Number(next?.pct ?? next?.percent ?? 0)
+    if (Number.isFinite(nextPct) && nextPct > highWaterPctRef.current) {
+      highWaterPctRef.current = nextPct
+    }
+    if (next?.phase && next.phase !== 'init') {
+      hasServerFramesRef.current = true
+    }
+    setLiveProgress(next)
   }, [])
 
   const scheduleProgressUpdate = useCallback((frame) => {
@@ -131,6 +151,39 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     if (progressRafRef.current !== null) return
     progressRafRef.current = requestAnimationFrame(flushProgressFrame)
   }, [flushProgressFrame])
+
+  useEffect(() => {
+    if (!isExecuting) return undefined
+    const id = setInterval(() => {
+      setProgressClockNow(Date.now())
+    }, 250)
+    return () => clearInterval(id)
+  }, [isExecuting])
+
+  const normalizedLiveProgress = useMemo(
+    () => normalizeStreamProgress(liveProgress, 'Simulating strategy across candles…'),
+    [liveProgress]
+  )
+
+  const backtestSilentMs = Math.max(0, progressClockNow - lastProgressFrameAtRef.current)
+  const backtestDisplayPct = computeSmoothDisplayPct({
+    highWaterPct: Math.max(highWaterPctRef.current, normalizedLiveProgress.pct),
+    msSinceLastServerFrame: backtestSilentMs,
+    hasServerFrames: hasServerFramesRef.current,
+  })
+  const backtestElapsedMs = Math.max(
+    Math.max(0, progressClockNow - runStartRef.current),
+    normalizedLiveProgress.elapsedMs || 0
+  )
+  const backtestEtaLabel = formatEtaDuration(normalizedLiveProgress.etaMs)
+  const backtestIdleHints = [
+    'Downloading historical candles from exchange…',
+    'Warming up strategy indicators & HTF context…',
+    'Evaluating entries, stops & trailing exits…',
+  ]
+  const backtestTickerMessage = backtestSilentMs >= 3200
+    ? `${normalizedLiveProgress.message} · ${backtestIdleHints[Math.floor((backtestSilentMs - 3200) / 2800) % backtestIdleHints.length]}`
+    : normalizedLiveProgress.message
 
   useEffect(() => {
     return () => {
@@ -350,10 +403,19 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
     setIsExecuting(true)
     setExecutionErr(null)
+    runStartRef.current = Date.now()
+    lastProgressFrameAtRef.current = Date.now()
+    highWaterPctRef.current = 2
+    hasServerFramesRef.current = false
+    setProgressClockNow(Date.now())
     setLiveProgress({
       phase: 'fetching',
       pct: 2,
       symbol: selectedSymbols[0],
+      interval: scanInterval,
+      message: selectedSymbols[0]
+        ? `Fetching ${selectedSymbols[0]} (1/${selectedSymbols.length}) · ${scanInterval} candles…`
+        : `Loading ${selectedSymbols.length} pairs…`,
       symbolsDone: 0,
       symbolsTotal: selectedSymbols.length,
       barsProcessed: 0,
@@ -1121,33 +1183,35 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       {/* Results Workspace View */}
       {isExecuting ? (
         <div className="flex flex-col gap-5 min-w-0">
-          {/* Lightweight Real-Time Streaming Progress Card (GPU-composited scaleX, RAF-throttled) */}
+          {/* Lightweight Real-Time Streaming Progress Card (GPU-composited scaleX, animated ticker & shimmer) */}
           <div
             role="status"
             aria-live="polite"
             className="bg-surface border border-accent/35 rounded-2xl p-4 sm:p-5 flex flex-col gap-4 min-w-0 overflow-hidden"
           >
               <div className="flex items-start justify-between gap-3 min-w-0">
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <RefreshCw size={16} className="text-accent animate-spin shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-text truncate">
-                      {liveProgress?.phase === 'fetching'
-                        ? `Loading historical candles${liveProgress?.symbol ? ` · ${liveProgress.symbol}` : ''}`
-                        : liveProgress?.phase === 'finalizing'
-                          ? 'Finalizing performance metrics…'
-                          : 'Simulating strategy across candles…'}
+                  <div className="min-w-0 flex-1">
+                    <div className="overflow-hidden h-[20px] leading-[20px]">
+                      <span
+                        key={backtestTickerMessage}
+                        className="block text-sm font-semibold text-text truncate animate-ticker-in"
+                        title={backtestTickerMessage}
+                      >
+                        {backtestTickerMessage}
+                      </span>
                     </div>
                     <div className="text-[11px] font-mono tabular-nums text-dim mt-0.5">
-                      {liveProgress?.elapsedMs ? `${(liveProgress.elapsedMs / 1000).toFixed(1)}s elapsed` : 'Starting…'}
-                      {liveProgress?.etaMs != null && liveProgress.etaMs > 400 ? ` · ~${Math.max(1, Math.ceil(liveProgress.etaMs / 1000))}s left` : ''}
+                      {`${formatElapsedDuration(backtestElapsedMs)} elapsed`}
+                      {backtestEtaLabel ? ` · ${backtestEtaLabel}` : ''}
                     </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="text-sm font-mono font-bold tabular-nums text-accent">
-                    {Math.min(100, Math.max(0, Number(liveProgress?.pct) || 0))}%
+                    {backtestDisplayPct}%
                   </span>
                   <button
                     type="button"
@@ -1159,11 +1223,11 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </div>
               </div>
 
-              {/* Compositor-only Progress Bar (zero layout reflows) */}
+              {/* Compositor-only Progress Bar (zero layout reflows + smooth active shimmer) */}
               <div className="w-full h-2 rounded-full bg-background/80 border border-border/40 overflow-hidden">
                 <div
-                  className="h-full w-full bg-accent origin-left will-change-transform transition-transform duration-150 ease-out"
-                  style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, (Number(liveProgress?.pct) || 2) / 100))})` }}
+                  className="h-full w-full bg-gradient-to-r from-accent via-accent to-blue-400 origin-left will-change-transform transition-transform duration-300 ease-out live-progress-shimmer"
+                  style={{ transform: `scaleX(${Math.max(0.03, Math.min(1, backtestDisplayPct / 100))})` }}
                 />
               </div>
 

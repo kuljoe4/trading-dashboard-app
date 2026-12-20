@@ -24,6 +24,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { cn, Tooltip } from './ui/primitives';
+import { LiveProgressTicker } from './ui/LiveProgressTicker';
 import { fmtUSD } from '../lib/theme';
 import { fmtR } from '../lib/analytics';
 import { lazyWithRetry } from '../lib/lazy';
@@ -265,7 +266,6 @@ const WhatIfOverlayDrawer = React.memo(({
   const effectiveSymbolCount = Math.min(symbolLimit, availableSymbols.length || symbolLimit);
   const isRunning = marketReplayState?.status === 'running';
   const progress = marketReplayState?.progress || null;
-  const pct = Math.max(0, Math.min(100, Number(progress?.percent || 0)));
 
   const hasLiveOverlay =
     activeSummary &&
@@ -1373,21 +1373,20 @@ const WhatIfOverlayDrawer = React.memo(({
             </div>
 
             {isRunning && (
-              <div className="flex flex-col gap-1 pt-0.5">
-                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-purple-300">
-                  <span className="inline-flex items-center gap-1.5 font-sans">
-                    <Sparkles size={11} className="shrink-0" />
-                    {progress?.message || 'Replaying market candles...'}
-                  </span>
-                  <span>{pct}%</span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-background/80 overflow-hidden border border-border/30">
-                  <div
-                    className="h-full bg-purple-400 transition-all duration-150"
-                    style={{ width: `${Math.max(4, pct)}%` }}
-                  />
-                </div>
-              </div>
+              <LiveProgressTicker
+                isRunning={isRunning}
+                progress={progress}
+                accent="purple"
+                icon="sparkles"
+                bordered={false}
+                fallbackMessage="Replaying market candles…"
+                idleHints={[
+                  'Downloading historical candles from exchange…',
+                  'Evaluating altered entry & exit rules…',
+                  'Tracking simulated stops, targets & equity curve…',
+                ]}
+                className="pt-1"
+              />
             )}
 
             {marketReplayState?.status === 'error' && marketReplayState?.error && (

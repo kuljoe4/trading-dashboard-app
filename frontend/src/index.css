@@ -342,7 +342,54 @@ html[data-low-glare="true"] .animate-pulse {
     animation-fill-mode: forwards;
     will-change: transform;
   }
+
+  /* GPU-composited live progress shimmer & animated status ticker */
+  @keyframes live-progress-shimmer {
+    0% {
+      transform: translate3d(-100%, 0, 0);
+    }
+    100% {
+      transform: translate3d(200%, 0, 0);
+    }
+  }
+  .live-progress-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+  .live-progress-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 50%;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.36) 50%,
+      transparent 100%
+    );
+    transform: translate3d(-100%, 0, 0);
+    animation: live-progress-shimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  @keyframes ticker-slide-in {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 6px, 0);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+  .animate-ticker-in {
+    animation: ticker-slide-in 240ms var(--ease-out-expo) both;
+    will-change: transform, opacity;
+  }
+
   html[data-low-glare="true"] .skeleton-shimmer::after,
+  html[data-low-glare="true"] .live-progress-shimmer::after,
   html[data-low-glare="true"] .animate-focus-sweep {
     animation: none !important;
     opacity: 0 !important;
@@ -355,11 +402,13 @@ html[data-low-glare="true"] .animate-pulse {
     .animate-event-arrive,
     .animate-handoff-slide,
     .animate-focus-sweep,
+    .animate-ticker-in,
     .animate-in {
       animation: none !important;
       will-change: auto !important;
     }
-    .skeleton-shimmer::after {
+    .skeleton-shimmer::after,
+    .live-progress-shimmer::after {
       animation: none !important;
       opacity: 0 !important;
     }

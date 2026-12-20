@@ -90,6 +90,8 @@ export interface BacktestProgressEvent {
   phase: 'fetching' | 'simulating' | 'finalizing';
   pct: number;
   symbol?: string;
+  interval?: string;
+  message?: string;
   symbolsDone: number;
   symbolsTotal: number;
   barsProcessed: number;
@@ -439,6 +441,8 @@ export class BacktestService {
       phase: 'fetching',
       pct: 1,
       symbol: symbols[0],
+      interval: scanInterval,
+      message: `Fetching ${symbols[0]} (1/${symbols.length}) · ${scanInterval} candles…`,
       symbolsDone: 0,
       symbolsTotal: symbols.length,
       barsProcessed: 0,
@@ -453,6 +457,25 @@ export class BacktestService {
     let fetchedCount = 0;
     for (const symbol of symbols) {
       checkAborted();
+      if (fetchedCount > 0) {
+        const preFetchPct = Math.max(2, Math.min(34, Math.round(((fetchedCount + 0.15) / symbols.length) * 35)));
+        emitProgress({
+          phase: 'fetching',
+          pct: preFetchPct,
+          symbol,
+          interval: scanInterval,
+          message: `Fetching ${symbol} (${fetchedCount + 1}/${symbols.length}) · ${scanInterval} candles…`,
+          symbolsDone: fetchedCount,
+          symbolsTotal: symbols.length,
+          barsProcessed: 0,
+          barsTotal: 0,
+          tradesClosed: 0,
+          openPositions: 0,
+          runningPnl: 0,
+          elapsedMs: Date.now() - startMs,
+          etaMs: null,
+        }, true);
+      }
       const symCfg = symbolConfigMap.get(symbol) || config;
       const baseWarmup = this.getWarmupForInterval(symCfg, scanInterval, true);
       const totalCandlesNeeded = Math.ceil((days * 24 * 60 * 60 * 1000) / intervalMs) + baseWarmup + 2;
@@ -475,7 +498,30 @@ export class BacktestService {
             ? Math.max(days * 24 * 60 * 60 * 1000, baseRes.candles[baseRes.candles.length - 1].time - baseRes.candles[0].time)
             : days * 24 * 60 * 60 * 1000;
 
+          let extraIdx = 0;
           for (const tf of extraIntervals) {
+            checkAborted();
+            extraIdx++;
+            const tfPct = Math.max(
+              2,
+              Math.min(34, Math.round(((fetchedCount + 0.5 + (extraIdx / (extraIntervals.size + 1)) * 0.45) / symbols.length) * 35))
+            );
+            emitProgress({
+              phase: 'fetching',
+              pct: tfPct,
+              symbol,
+              interval: tf,
+              message: `Fetching ${symbol} ${tf} context (${fetchedCount + 1}/${symbols.length})…`,
+              symbolsDone: fetchedCount,
+              symbolsTotal: symbols.length,
+              barsProcessed: 0,
+              barsTotal: 0,
+              tradesClosed: 0,
+              openPositions: 0,
+              runningPnl: 0,
+              elapsedMs: Date.now() - startMs,
+              etaMs: null,
+            });
             const tfMs = this.parseIntervalToMs(tf);
             const tfWarmup = this.getWarmupForInterval(symCfg, tf, false);
             const tfNeeded = Math.ceil(spanMs / tfMs) + tfWarmup + 5;
@@ -501,10 +547,15 @@ export class BacktestService {
       fetchedCount++;
       const elapsed = Date.now() - startMs;
       const fetchPct = Math.max(2, Math.min(35, Math.round((fetchedCount / symbols.length) * 35)));
+      const nextSymbol = symbols[fetchedCount];
       emitProgress({
         phase: 'fetching',
         pct: fetchPct,
-        symbol,
+        symbol: nextSymbol || symbol,
+        interval: scanInterval,
+        message: nextSymbol
+          ? `Loaded ${symbol} (${fetchedCount}/${symbols.length}) · Next: ${nextSymbol}`
+          : `Loaded all ${fetchedCount}/${symbols.length} pairs · Preparing replay…`,
         symbolsDone: fetchedCount,
         symbolsTotal: symbols.length,
         barsProcessed: 0,
@@ -514,7 +565,7 @@ export class BacktestService {
         runningPnl: 0,
         elapsedMs: elapsed,
         etaMs: null,
-      }, fetchedCount === symbols.length);
+      }, true);
     }
 
     if (symbolCandlesMap.size === 0) {
@@ -589,6 +640,8 @@ export class BacktestService {
     emitProgress({
       phase: 'simulating',
       pct: 36,
+      interval: scanInterval,
+      message: `Replaying ${totalSimBars.toLocaleString()} ${scanInterval} candles across ${activeSymbolsCount} pair${activeSymbolsCount === 1 ? '' : 's'}…`,
       symbolsDone: activeSymbolsCount,
       symbolsTotal: symbols.length,
       barsProcessed: 0,
@@ -1007,7 +1060,7 @@ export class BacktestService {
 
         // Cooperative event-loop yield & throttled progress emission (prevents event-loop starvation during long runs)
         const barsProcessed = i - maxWarmup + 1;
-        if ((barsProcessed & 63) === 0 || i === fullCandles.length - 1) {
+        if ((barsProcessed & 31) === 0 || i === fullCandles.length - 1) {
           checkAborted();
           const now = Date.now();
           if (onProgress && (now - lastProgressEmitMs >= 150 || i === fullCandles.length - 1)) {
@@ -1017,6 +1070,8 @@ export class BacktestService {
             emitProgress({
               phase: 'simulating',
               pct: Math.min(97, 36 + Math.round(simFrac * 61)),
+              interval: scanInterval,
+              message: `Replaying ${barsProcessed.toLocaleString()}/${totalSimBars.toLocaleString()} candles · ${closedTrades.length} closed${activePositions.size > 0 ? `, ${activePositions.size} open` : ''}`,
               symbolsDone: activeSymbolsCount,
               symbolsTotal: symbols.length,
               barsProcessed,
@@ -1105,6 +1160,8 @@ export class BacktestService {
     emitProgress({
       phase: 'finalizing',
       pct: 99,
+      interval: scanInterval,
+      message: `Finalizing equity curve & metrics (${closedTrades.length} trades)…`,
       symbolsDone: activeSymbolsCount,
       symbolsTotal: symbols.length,
       barsProcessed: totalSimBars,

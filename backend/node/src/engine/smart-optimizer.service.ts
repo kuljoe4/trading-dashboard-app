@@ -32,6 +32,28 @@ export interface StrategyRecommendation {
   evaluatedAt: number;
 }
 
+export interface SmartOptimizerProgressEvent {
+  phase: 'preparing' | 'evaluating' | 'ranking';
+  pct: number;
+  iteration: number;
+  totalIterations: number;
+  candidateName?: string;
+  candidateInterval?: string;
+  subPhase?: 'fetching' | 'simulating' | 'finalizing';
+  symbol?: string;
+  validCount: number;
+  bestScore: number | null;
+  bestName?: string;
+  elapsedMs: number;
+  etaMs: number | null;
+  message: string;
+}
+
+export interface SmartOptimizerRunOptions {
+  onProgress?: (event: SmartOptimizerProgressEvent) => void;
+  signal?: AbortSignal;
+}
+
 export class RunOptimizationDto {
   @IsOptional()
   @IsObject()
@@ -100,12 +122,37 @@ export class SmartOptimizerService {
    * Runs smart randomized strategy optimization over paper trade simulations.
    * PERF: Leverages cached kline evaluations across iterations for high-performance throughput.
    */
-  public async runOptimization(dto: RunOptimizationDto): Promise<{
+  public async runOptimization(
+    dto: RunOptimizationDto,
+    options?: SmartOptimizerRunOptions,
+  ): Promise<{
     testedCount: number;
     topRecommendations: StrategyRecommendation[];
     executionTimeMs: number;
   }> {
     const startMs = Date.now();
+    const onProgress = options?.onProgress;
+    const signal = options?.signal;
+    const checkAborted = () => {
+      if (signal?.aborted) {
+        const abortErr = new Error('Smart optimization cancelled by client');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+    };
+    let lastEmitMs = 0;
+    const emitProgress = (event: SmartOptimizerProgressEvent, force = false) => {
+      if (!onProgress || signal?.aborted) return;
+      const now = Date.now();
+      if (!force && now - lastEmitMs < 150) return;
+      lastEmitMs = now;
+      try {
+        onProgress(event);
+      } catch {
+        // Ignore stream callback errors
+      }
+    };
+
     const iterations = dto.iterations || 15;
     const days = dto.days || 14;
     const startingBalance = dto.startingBalance || 10000;
@@ -115,6 +162,18 @@ export class SmartOptimizerService {
     const topCount = dto.topCount || 5;
 
     this.logger.log(`Starting Smart Strategy Optimization (${iterations} iterations, ${days} days, ${symbols.length} symbols)...`);
+
+    emitProgress({
+      phase: 'preparing',
+      pct: 2,
+      iteration: 0,
+      totalIterations: iterations,
+      validCount: 0,
+      bestScore: null,
+      elapsedMs: Date.now() - startMs,
+      etaMs: null,
+      message: `Generating ${iterations} strategy variations across ${symbols.length} pairs…`,
+    }, true);
 
     const candidates: { config: SessionConfig; name: string }[] = [];
     const baseConfig = dto.baseConfig || new SessionConfig();
@@ -127,18 +186,76 @@ export class SmartOptimizerService {
 
     // 2. Evaluate Each Candidate via Backtest Engine
     const newRecommendations: StrategyRecommendation[] = [];
+    let bestScore: number | null = null;
+    let bestName: string | undefined = undefined;
+    const evalStartMs = Date.now();
 
     for (let i = 0; i < candidates.length; i++) {
+      checkAborted();
       const { config, name } = candidates[i];
+      const iterNum = i + 1;
+      const sliceStart = 3 + (i / candidates.length) * 92;
+      const sliceSpan = 92 / candidates.length;
+      const elapsedSoFar = Date.now() - evalStartMs;
+      const baseEtaMs = i > 0 ? Math.round((elapsedSoFar / i) * (candidates.length - i)) : null;
+
+      emitProgress({
+        phase: 'evaluating',
+        pct: Math.max(3, Math.min(95, Math.round(sliceStart))),
+        iteration: iterNum,
+        totalIterations: candidates.length,
+        candidateName: name,
+        candidateInterval: config.scan_interval,
+        validCount: newRecommendations.length,
+        bestScore,
+        bestName,
+        elapsedMs: Date.now() - startMs,
+        etaMs: baseEtaMs,
+        message: `Testing ${iterNum}/${candidates.length} · ${name} (${config.scan_interval})…`,
+      }, true);
 
       try {
-        const backtestResult = await this.backtestService.runBacktest({
-          config,
-          symbols,
-          days,
-          startingBalance,
-          useGlobalScanner: config.global_scanner_enabled !== false,
-        });
+        const backtestResult = await this.backtestService.runBacktest(
+          {
+            config,
+            symbols,
+            days,
+            startingBalance,
+            useGlobalScanner: config.global_scanner_enabled !== false,
+          },
+          {
+            signal,
+            onProgress: (bt) => {
+              const subFrac = Math.max(0, Math.min(1, (bt.pct || 0) / 100));
+              const combinedPct = Math.max(3, Math.min(95, Math.round(sliceStart + subFrac * sliceSpan)));
+              const completedUnits = i + subFrac;
+              const dynEtaMs = completedUnits > 0.25
+                ? Math.round(((Date.now() - evalStartMs) / completedUnits) * Math.max(0, candidates.length - completedUnits))
+                : baseEtaMs;
+              const subDetail = bt.phase === 'fetching' && bt.symbol
+                ? `fetching ${bt.symbol}`
+                : bt.phase === 'simulating' && bt.barsTotal > 0
+                  ? `${bt.barsProcessed.toLocaleString()}/${bt.barsTotal.toLocaleString()} bars`
+                  : 'scoring';
+              emitProgress({
+                phase: 'evaluating',
+                pct: combinedPct,
+                iteration: iterNum,
+                totalIterations: candidates.length,
+                candidateName: name,
+                candidateInterval: config.scan_interval,
+                subPhase: bt.phase,
+                symbol: bt.symbol,
+                validCount: newRecommendations.length,
+                bestScore,
+                bestName,
+                elapsedMs: Date.now() - startMs,
+                etaMs: dynEtaMs,
+                message: `Testing ${iterNum}/${candidates.length} · ${name} (${subDetail})`,
+              });
+            },
+          },
+        );
 
         const score = this.calculateCompositeScore(backtestResult);
 
@@ -170,11 +287,53 @@ export class SmartOptimizerService {
           };
 
           newRecommendations.push(rec);
+          if (bestScore === null || score > bestScore) {
+            bestScore = score;
+            bestName = name;
+          }
         }
+
+        const doneUnits = i + 1;
+        const doneEtaMs = doneUnits < candidates.length
+          ? Math.round(((Date.now() - evalStartMs) / doneUnits) * (candidates.length - doneUnits))
+          : 0;
+        emitProgress({
+          phase: 'evaluating',
+          pct: Math.max(4, Math.min(96, Math.round(3 + (doneUnits / candidates.length) * 92))),
+          iteration: iterNum,
+          totalIterations: candidates.length,
+          candidateName: name,
+          candidateInterval: config.scan_interval,
+          validCount: newRecommendations.length,
+          bestScore,
+          bestName,
+          elapsedMs: Date.now() - startMs,
+          etaMs: doneEtaMs,
+          message: bestScore !== null
+            ? `Finished ${iterNum}/${candidates.length} · ${newRecommendations.length} qualified · Best ${bestScore.toFixed(1)}`
+            : `Finished ${iterNum}/${candidates.length} · Scanning for qualifying edge…`,
+        }, true);
       } catch (err) {
+        if ((err instanceof Error && err.name === 'AbortError') || signal?.aborted) {
+          throw err;
+        }
         this.logger.warn(`Candidate ${name} backtest failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+
+    checkAborted();
+    emitProgress({
+      phase: 'ranking',
+      pct: 98,
+      iteration: candidates.length,
+      totalIterations: candidates.length,
+      validCount: newRecommendations.length,
+      bestScore,
+      bestName,
+      elapsedMs: Date.now() - startMs,
+      etaMs: 0,
+      message: `Ranking top ${topCount} strategies from ${newRecommendations.length} qualified candidates…`,
+    }, true);
 
     // 3. Merge with existing in-memory recommendations and sort by score descending
     const merged = [...this.topRecommendations, ...newRecommendations];

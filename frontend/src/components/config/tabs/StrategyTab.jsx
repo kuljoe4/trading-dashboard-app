@@ -18,6 +18,7 @@ import {
   InfoHelpButton,
   ListInput,
   SignalListWithCollapse,
+  SignalParamsGrid,
   Toggle,
 } from '../ConfigPrimitives'
 
@@ -62,7 +63,7 @@ export function StrategyTab({
               onToggle={() => setOpenSectionId(openSectionId === 'strategy_entry' ? null : 'strategy_entry')}
             >
               <div className="flex flex-col gap-2 mb-4">
-                <div className="flex justify-between items-center gap-2">
+                <div className="flex flex-wrap justify-between items-center gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[10px] font-black text-dim uppercase tracking-widest truncate">Entry Signal Logic</span>
                     <InfoHelpButton
@@ -72,9 +73,9 @@ export function StrategyTab({
                     />
                   </div>
                   <div className="flex bg-background p-1 rounded-lg border border-border shadow-inner shrink-0">
-                    <button type="button" className={cn("px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", (cfg.signal_logic || 'all') === 'any' ? "bg-accent text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('signal_logic', 'any')}>ANY</button>
-                    <button type="button" className={cn("px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", (cfg.signal_logic || 'all') === 'all' ? "bg-accent text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('signal_logic', 'all')}>ALL (AND)</button>
-                    <button type="button" className={cn("px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", (cfg.signal_logic || 'all') === 'combo' ? "bg-accent text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('signal_logic', 'combo')}>COMBO</button>
+                    <button type="button" className={cn("px-2.5 sm:px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", (cfg.signal_logic || 'all') === 'any' ? "bg-accent text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('signal_logic', 'any')}>ANY</button>
+                    <button type="button" className={cn("px-2.5 sm:px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", (cfg.signal_logic || 'all') === 'all' ? "bg-accent text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('signal_logic', 'all')}>ALL (AND)</button>
+                    <button type="button" className={cn("px-2.5 sm:px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", (cfg.signal_logic || 'all') === 'combo' ? "bg-accent text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('signal_logic', 'combo')}>COMBO</button>
                   </div>
                 </div>
                 {expandedHelpMap.entry_signal_logic && (
@@ -158,11 +159,11 @@ export function StrategyTab({
                   });
 
                   return (
-                    <div className="flex flex-col gap-6 text-left">
+                    <div className="flex flex-col gap-4 sm:gap-6 text-left">
                       {/* Global fallback parameters */}
-                      <div className="bg-background/20 p-4 rounded-2xl border border-border/50">
-                        <div className="text-[9px] font-black text-dim uppercase tracking-[0.2em] mb-4">Global Parameters</div>
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+                      <div className="bg-background/20 p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-border/50">
+                        <div className="text-[9px] font-black text-dim uppercase tracking-[0.2em] mb-3 sm:mb-4">Global Parameters</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 sm:gap-5">
                           {globalSchema.map(field => (
                             <ConfigField
                               label={field.label}
@@ -187,68 +188,32 @@ export function StrategyTab({
                         const bActive = uniqueActiveSignals.includes(b.key) || uniqueActiveSignals.includes(getBaseSignalType(b.key));
                         if (aActive !== bActive) return aActive ? -1 : 1;
                         return 0;
-                      }).map(card => {
-                        const isBooleanOnly = card.schema.every(s => s.type === 'boolean');
-                        return (
-                          <div key={card.key} className={cn(
-                            "p-4 rounded-2xl border transition-all flex flex-col gap-4 animate-in fade-in slide-in-from-top-2 duration-300",
-                            card.isLayered ? "border-purple/30 bg-purple/[0.01]" : "bg-background/20 border-border/50"
-                          )}>
-                            <div className="flex items-center justify-between">
-                              <span className={cn(
-                                "text-[9px] font-black uppercase tracking-[0.2em]",
-                                card.isLayered ? "text-purple-400" : "text-accent"
-                              )}>
-                                {card.label}
-                              </span>
-                            </div>
-
-                            <div className={cn(
-                              "grid gap-6",
-                              isBooleanOnly ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2 md:grid-cols-4"
+                      }).map(card => (
+                        <div key={card.key} className={cn(
+                          "p-3 sm:p-4 rounded-xl sm:rounded-2xl border transition-all flex flex-col gap-3 sm:gap-4 animate-in fade-in slide-in-from-top-2 duration-300",
+                          card.isLayered ? "border-purple/30 bg-purple/[0.01]" : "bg-background/20 border-border/50"
+                        )}>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={cn(
+                              "text-[9.5px] sm:text-[9px] font-black uppercase tracking-[0.18em] sm:tracking-[0.2em]",
+                              card.isLayered ? "text-purple-400" : "text-accent"
                             )}>
-                              {card.schema.map(field => {
-                                const tooltipText = TOOLTIPS[field.baseParamKey];
-                                if (field.type === 'boolean') {
-                                  return (
-                                    <div key={field.key} className="flex flex-col gap-1.5 justify-center h-full min-h-[44px]">
-                                      <div className="flex justify-between items-center gap-2">
-                                        <CollapsibleHelpTitle
-                                          title={field.label}
-                                          titleClassName="text-[10px] text-dim font-black tracking-widest uppercase"
-                                          helpText={tooltipText}
-                                        />
-                                        <Toggle
-                                          value={cfg[field.key] !== undefined ? cfg[field.key] === true : field.defaultValue}
-                                          onChange={(v) => setField(field.key, v)}
-                                          color={card.isLayered ? "bg-purple" : "bg-accent"}
-                                        />
-                                      </div>
-                                    </div>
-                                  );
-                                }
-
-                                return (
-                                  <ConfigField
-                                    key={field.key}
-                                    label={field.label}
-                                    id={`config-${field.key}`}
-                                    name={field.key}
-                                    type={field.type}
-                                    value={cfg[field.key] !== undefined ? cfg[field.key] : field.defaultValue}
-                                    onChange={setField}
-                                    error={errors[field.key]}
-                                    warning={errors[`${field.key}_warn`]}
-                                    opts={field.opts}
-                                    helpText={tooltipText}
-                                    attrs={{ ...field.attrs, onFocus: handleInputFocus }}
-                                  />
-                                );
-                              })}
-                            </div>
+                              {card.label}
+                            </span>
                           </div>
-                        );
-                      })}
+
+                          <SignalParamsGrid
+                            schema={card.schema}
+                            cfg={cfg}
+                            errors={errors}
+                            setField={setField}
+                            tooltips={TOOLTIPS}
+                            onInputFocus={handleInputFocus}
+                            idPrefix="config"
+                            accentColor={card.isLayered ? "bg-purple" : "bg-accent"}
+                          />
+                        </div>
+                      ))}
                     </div>
                   );
                 })()}
@@ -287,19 +252,21 @@ export function StrategyTab({
               isOpen={openSectionId === 'strategy_exit'}
               onToggle={() => setOpenSectionId(openSectionId === 'strategy_exit' ? null : 'strategy_exit')}
             >
-              <div className="flex items-start justify-between gap-4 p-3.5 mb-4 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all">
+              <div className="p-3 sm:p-3.5 mb-4 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all">
                 <CollapsibleHelpTitle
                   title="Exit Logic Override"
                   titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
                   helpText="Bypass ratcheting/trailing, immediately cancel SL, and drop exit signal delays to 0 when trade profit exceeds exit targets."
-                />
-                <Toggle
-                  value={cfg.exit_signals_override_ratchet || false}
-                  onChange={(v) => setField('exit_signals_override_ratchet', v)}
+                  action={
+                    <Toggle
+                      value={cfg.exit_signals_override_ratchet || false}
+                      onChange={(v) => setField('exit_signals_override_ratchet', v)}
+                    />
+                  }
                 />
               </div>
               <div className="flex flex-col gap-2 mb-4">
-                <div className="flex justify-between items-center gap-2">
+                <div className="flex flex-wrap justify-between items-center gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[10px] font-black text-dim uppercase tracking-widest truncate">Exit Signal Logic</span>
                     <InfoHelpButton
@@ -309,9 +276,9 @@ export function StrategyTab({
                     />
                   </div>
                   <div className="flex bg-background p-1 rounded-lg border border-border shadow-inner shrink-0">
-                    <button type="button" className={cn("px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", (cfg.exit_signal_logic || 'any') === 'any' ? "bg-red text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('exit_signal_logic', 'any')}>ANY</button>
-                    <button type="button" className={cn("px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", cfg.exit_signal_logic === 'all' ? "bg-red text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('exit_signal_logic', 'all')}>ALL (AND)</button>
-                    <button type="button" className={cn("px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", cfg.exit_signal_logic === 'combo' ? "bg-red text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('exit_signal_logic', 'combo')}>COMBO</button>
+                    <button type="button" className={cn("px-2.5 sm:px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", (cfg.exit_signal_logic || 'any') === 'any' ? "bg-red text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('exit_signal_logic', 'any')}>ANY</button>
+                    <button type="button" className={cn("px-2.5 sm:px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", cfg.exit_signal_logic === 'all' ? "bg-red text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('exit_signal_logic', 'all')}>ALL (AND)</button>
+                    <button type="button" className={cn("px-2.5 sm:px-3 py-1 rounded text-[9px] font-bold uppercase tracking-wider transition-all", cfg.exit_signal_logic === 'combo' ? "bg-red text-white shadow-sm" : "text-dim hover:text-text")} onClick={() => setField('exit_signal_logic', 'combo')}>COMBO</button>
                   </div>
                 </div>
                 {expandedHelpMap.exit_signal_logic && (
@@ -405,21 +372,21 @@ export function StrategyTab({
                       )}
                     </div>
                   </div>
-                  <div className="flex items-start justify-between gap-3 pt-2 border-t border-border/20">
+                  <div className="pt-2.5 border-t border-border/20">
                     <CollapsibleHelpTitle
                       title="Per-Strategy Cooldown Isolation"
                       titleClassName="text-[10px] font-black text-text uppercase tracking-widest"
                       helpText={'When enabled (default), anti-whipsaw cooldowns apply strictly within this strategy or variant so one strategy never blocks another. Signals above Max Timeframe (e.g. 1d macro) are excluded; Knife Catch trades can bypass via "Allow Knife Re-entry".'}
+                      action={<Toggle value={cfg.anti_whipsaw_per_strategy !== false} onChange={(v) => setField('anti_whipsaw_per_strategy', v)} />}
                     />
-                    <Toggle value={cfg.anti_whipsaw_per_strategy !== false} onChange={(v) => setField('anti_whipsaw_per_strategy', v)} />
                   </div>
-                  <div className="flex items-start justify-between gap-3 pt-2 border-t border-border/20">
+                  <div className="pt-2.5 border-t border-border/20">
                     <CollapsibleHelpTitle
                       title="Trigger Cooldown After Stop-Loss Only"
                       titleClassName="text-[10px] font-black text-text uppercase tracking-widest"
                       helpText="Optional: when enabled, the candle re-entry cooldown (e.g. 6 candles) activates only after a Stop-Loss exit, allowing immediate re-entry after Take-Profit exits."
+                      action={<Toggle value={!!cfg.anti_whipsaw_sl_only} onChange={(v) => setField('anti_whipsaw_sl_only', v)} />}
                     />
-                    <Toggle value={!!cfg.anti_whipsaw_sl_only} onChange={(v) => setField('anti_whipsaw_sl_only', v)} />
                   </div>
                 </div>
               </div>
@@ -479,15 +446,13 @@ export function StrategyTab({
 
                 <div className="pt-4 border-t border-border/40 flex flex-col gap-3">
                   <div className="p-3.5 bg-surface/40 border border-border/30 rounded-xl flex flex-col gap-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <CollapsibleHelpTitle
-                        title="Allow Knife Re-entry (Bypass)"
-                        icon={Zap}
-                        titleClassName="text-[10px] font-black text-amber uppercase tracking-widest"
-                        helpText="If a trade was closed by Knife Catch engine, allow re-entering the symbol in the same candle provided the candidate is still a Knife Catch trade."
-                      />
-                      <Toggle value={cfg.anti_whipsaw_allow_knife === true} onChange={(v) => setField('anti_whipsaw_allow_knife', v)} color="bg-amber" />
-                    </div>
+                    <CollapsibleHelpTitle
+                      title="Allow Knife Re-entry (Bypass)"
+                      icon={Zap}
+                      titleClassName="text-[10px] font-black text-amber uppercase tracking-widest"
+                      helpText="If a trade was closed by Knife Catch engine, allow re-entering the symbol in the same candle provided the candidate is still a Knife Catch trade."
+                      action={<Toggle value={cfg.anti_whipsaw_allow_knife === true} onChange={(v) => setField('anti_whipsaw_allow_knife', v)} color="bg-amber" />}
+                    />
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-border/20">
                       {renderField('Anti-Whipsaw Candle Delay', 'anti_whipsaw_candle_delay', 'number', null, {
@@ -503,14 +468,14 @@ export function StrategyTab({
                     </div>
                   </div>
 
-                  <div className="flex items-start justify-between gap-3 p-3.5 bg-surface/40 border border-border/30 rounded-xl hover:border-amber/20 transition-all">
+                  <div className="p-3 sm:p-3.5 bg-surface/40 border border-border/30 rounded-xl hover:border-amber/20 transition-all">
                     <CollapsibleHelpTitle
                       title="Allow 1 Knife Trade When Gated"
                       icon={Zap}
                       titleClassName="text-[10px] font-black text-amber uppercase tracking-widest"
                       helpText="Allow entering up to 1 Knife Catch trade even when strategy gating is active (e.g. max open trades, SL guard, or rolling period limits), provided 0 active knife trades exist."
+                      action={<Toggle value={cfg.allow_knife_when_gated === true} onChange={(v) => setField('allow_knife_when_gated', v)} color="bg-amber" />}
                     />
-                    <Toggle value={cfg.allow_knife_when_gated === true} onChange={(v) => setField('allow_knife_when_gated', v)} color="bg-amber" />
                   </div>
                 </div>
               </div>

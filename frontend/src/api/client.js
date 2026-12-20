@@ -567,106 +567,20 @@ export const createSessionAPI = (apiInstance = api) => ({
     config: sanitizeSessionConfig(payload.config || {}),
   }, { timeout: 120000, ...requestConfig }),
   backtestStream: async (payload, { onProgress, signal } = {}) => {
-    if (typeof window !== 'undefined') {
-      await authInitialized;
-    }
     const sanitizedBody = {
       ...payload,
       config: sanitizeSessionConfig(payload.config || {}),
     };
-    const base = apiInstance.defaults?.baseURL || currentBaseURL || '';
-    const streamUrl = `${base.replace(/\/+$/, '')}/session/backtest/stream`;
-    const headers = { 'Content-Type': 'application/json' };
-    const activeEngine = getSelectedEngine();
-    if (activeEngine) headers['X-Trading-Engine'] = activeEngine;
-    if (adminKey) headers['X-API-Key'] = adminKey;
-
-    if (typeof fetch !== 'function') {
-      const res = await apiInstance.post('/session/backtest', sanitizedBody, { timeout: 120000, signal });
-      return res.data;
-    }
-
-    let response;
-    try {
-      response = await fetch(streamUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(sanitizedBody),
-        signal,
-      });
-    } catch (fetchErr) {
-      if (signal?.aborted || fetchErr?.name === 'AbortError') throw fetchErr;
-      // Fallback to standard axios backtest endpoint (inherits same-origin failover)
-      const res = await apiInstance.post('/session/backtest', sanitizedBody, { timeout: 120000, signal });
-      return res.data;
-    }
-
-    // Backward-compatible fallback if older backend does not expose /session/backtest/stream
-    if (response.status === 404 || response.status === 405 || !response.body) {
-      const res = await apiInstance.post('/session/backtest', sanitizedBody, { timeout: 120000, signal });
-      return res.data;
-    }
-
-    if (!response.ok) {
-      let errMsg = `Backtest failed (HTTP ${response.status})`;
-      try {
-        const errJson = await response.json();
-        errMsg = errJson?.message || errJson?.error || errMsg;
-      } catch {
-        // Ignore non-JSON error body
-      }
-      throw new Error(Array.isArray(errMsg) ? errMsg.join('; ') : String(errMsg));
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let finalResult = null;
-
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let newlineIdx;
-        while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, newlineIdx).trim();
-          buffer = buffer.slice(newlineIdx + 1);
-          if (!line) continue;
-          let frame;
-          try {
-            frame = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          if (frame.type === 'progress') {
-            if (typeof onProgress === 'function') onProgress(frame);
-          } else if (frame.type === 'result') {
-            finalResult = frame.data;
-          } else if (frame.type === 'error') {
-            throw new Error(frame.message || 'Backtest execution failed');
-          }
-        }
-      }
-
-      const trailing = buffer.trim();
-      if (trailing) {
-        try {
-          const frame = JSON.parse(trailing);
-          if (frame.type === 'result') finalResult = frame.data;
-          else if (frame.type === 'error') throw new Error(frame.message || 'Backtest execution failed');
-        } catch (parseErr) {
-          if (parseErr instanceof Error && !/JSON/i.test(parseErr.message)) throw parseErr;
-        }
-      }
-    } finally {
-      try { reader.releaseLock(); } catch {}
-    }
-
-    if (!finalResult) {
-      throw new Error('Backtest stream ended before delivering results');
-    }
-    return finalResult;
+    return postNdjsonStream({
+      apiInstance,
+      streamPath: '/session/backtest/stream',
+      fallbackPath: '/session/backtest',
+      body: sanitizedBody,
+      onProgress,
+      signal,
+      timeout: 120000,
+      errorLabel: 'Backtest',
+    });
   },
   checkAgreementStatus: () => apiInstance.get('/session/agreement/status'),
   signTradFiAgreement: () => apiInstance.post('/session/agreement/sign-tradfi'),
@@ -720,11 +634,134 @@ export const presetsAPI = {
   delete: (name) => api.delete(`/presets/${encodeURIComponent(name)}`),
 }
 
+const postNdjsonStream = async ({
+  apiInstance = api,
+  streamPath,
+  fallbackPath,
+  body,
+  onProgress,
+  signal,
+  timeout = 120000,
+  errorLabel = 'Stream',
+}) => {
+  if (typeof window !== 'undefined') {
+    await authInitialized;
+  }
+  const base = apiInstance.defaults?.baseURL || currentBaseURL || '';
+  const streamUrl = `${base.replace(/\/+$/, '')}${streamPath}`;
+  const headers = { 'Content-Type': 'application/json' };
+  const activeEngine = getSelectedEngine();
+  if (activeEngine) headers['X-Trading-Engine'] = activeEngine;
+  if (adminKey) headers['X-API-Key'] = adminKey;
+
+  if (typeof fetch !== 'function') {
+    const res = await apiInstance.post(fallbackPath, body, { timeout, signal });
+    return res.data;
+  }
+
+  let response;
+  try {
+    response = await fetch(streamUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (fetchErr) {
+    if (signal?.aborted || fetchErr?.name === 'AbortError') throw fetchErr;
+    const res = await apiInstance.post(fallbackPath, body, { timeout, signal });
+    return res.data;
+  }
+
+  // Backward-compatible fallback if older backend does not expose the streaming route
+  if (response.status === 404 || response.status === 405 || !response.body) {
+    const res = await apiInstance.post(fallbackPath, body, { timeout, signal });
+    return res.data;
+  }
+
+  if (!response.ok) {
+    let errMsg = `${errorLabel} failed (HTTP ${response.status})`;
+    try {
+      const errJson = await response.json();
+      errMsg = errJson?.message || errJson?.error || errMsg;
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new Error(Array.isArray(errMsg) ? errMsg.join('; ') : String(errMsg));
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalResult = null;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx;
+      while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, newlineIdx).trim();
+        buffer = buffer.slice(newlineIdx + 1);
+        if (!line) continue;
+        let frame;
+        try {
+          frame = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (frame.type === 'progress') {
+          if (typeof onProgress === 'function') onProgress(frame);
+        } else if (frame.type === 'result') {
+          finalResult = frame.data;
+        } else if (frame.type === 'error') {
+          throw new Error(frame.message || `${errorLabel} execution failed`);
+        }
+      }
+    }
+
+    const trailing = buffer.trim();
+    if (trailing) {
+      try {
+        const frame = JSON.parse(trailing);
+        if (frame.type === 'result') finalResult = frame.data;
+        else if (frame.type === 'error') throw new Error(frame.message || `${errorLabel} execution failed`);
+      } catch (parseErr) {
+        if (parseErr instanceof Error && !/JSON/i.test(parseErr.message)) throw parseErr;
+      }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+
+  if (!finalResult) {
+    throw new Error(`${errorLabel} stream ended before delivering results`);
+  }
+  return finalResult;
+};
+
 export const smartOptimizerAPI = {
-  run: (payload) => api.post('/session/smart-optimizer/run', {
+  run: (payload, requestConfig = {}) => api.post('/session/smart-optimizer/run', {
     ...payload,
     baseConfig: sanitizeSessionConfig(payload?.baseConfig || {}),
-  }),
+  }, { timeout: 300000, ...requestConfig }),
+  runStream: async (payload, { onProgress, signal } = {}) => {
+    const sanitizedBody = {
+      ...payload,
+      baseConfig: sanitizeSessionConfig(payload?.baseConfig || {}),
+    };
+    return postNdjsonStream({
+      apiInstance: api,
+      streamPath: '/session/smart-optimizer/run/stream',
+      fallbackPath: '/session/smart-optimizer/run',
+      body: sanitizedBody,
+      onProgress,
+      signal,
+      timeout: 300000,
+      errorLabel: 'Smart Optimizer',
+    });
+  },
   getRecommendations: () => api.get('/session/smart-optimizer/recommendations'),
   clearRecommendations: () => api.delete('/session/smart-optimizer/recommendations'),
 }

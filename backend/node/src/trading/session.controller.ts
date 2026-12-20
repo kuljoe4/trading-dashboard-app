@@ -289,6 +289,76 @@ export class SessionController {
     });
   }
 
+  @Post("smart-optimizer/run/stream")
+  async runSmartOptimizationStream(@Body() body: RunOptimizationDto, @Req() req: Request, @Res() res: Response) {
+    const optDto = plainToInstance(RunOptimizationDto, body || {});
+    const dtoErrors = await validate(optDto, { whitelist: true, forbidNonWhitelisted: true });
+    if (dtoErrors.length > 0) {
+      const detailedErrors = formatValidationErrors(dtoErrors);
+      throw new BadRequestException({
+        message: "Invalid smart optimizer parameters",
+        detail: detailedErrors,
+      });
+    }
+
+    const baseConfig = plainToInstance(SessionConfig, optDto.baseConfig || {});
+    const errors = await validate(baseConfig, { whitelist: true, forbidNonWhitelisted: true });
+    if (errors.length > 0) {
+      const detailedErrors = formatValidationErrors(errors);
+      throw new BadRequestException({
+        message: "Invalid base strategy configuration in smart optimizer",
+        detail: detailedErrors,
+      });
+    }
+
+    res.status(200);
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on("close", onClose);
+
+    const writeFrame = (frame: Record<string, unknown>) => {
+      if (res.writableEnded || res.destroyed || abortController.signal.aborted) return;
+      try {
+        res.write(`${JSON.stringify(frame)}\n`);
+        (res as any).flush?.();
+      } catch {
+        abortController.abort();
+      }
+    };
+
+    try {
+      const result = await this.smartOptimizerService.runOptimization(
+        { ...optDto, baseConfig },
+        {
+          signal: abortController.signal,
+          onProgress: (progress) => writeFrame({ type: "progress", ...progress }),
+        },
+      );
+      writeFrame({ type: "result", data: result });
+    } catch (err: any) {
+      if (err?.name !== "AbortError" && !abortController.signal.aborted) {
+        const resp = typeof err?.getResponse === "function" ? err.getResponse() : null;
+        const msg = (typeof resp === "object" && resp?.message) || err?.message || "Smart optimization failed";
+        writeFrame({ type: "error", message: Array.isArray(msg) ? msg.join("; ") : String(msg) });
+      }
+    } finally {
+      res.off("close", onClose);
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  }
+
   @Get("smart-optimizer/recommendations")
   async getSmartRecommendations() {
     return {

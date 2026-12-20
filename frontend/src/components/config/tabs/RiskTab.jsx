@@ -54,7 +54,7 @@ export function RiskTab({
               onToggle={() => setOpenSectionId(openSectionId === 'risk_guards' ? null : 'risk_guards')}
               {...getSectionErrorInfo('risk_guards')}
             >
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-5">
                 {renderField('Risk % Per Trade', 'risk_pct_per_trade', 'number', null, { min: CONFIG_LIMITS.RISK_PER_TRADE_MIN, max: CONFIG_LIMITS.RISK_PER_TRADE_MAX, step: 0.1 })}
                 {renderField('Max Total Risk %', 'max_total_risk_pct', 'number', null, { min: CONFIG_LIMITS.MAX_TOTAL_RISK_MIN, max: CONFIG_LIMITS.MAX_TOTAL_RISK_MAX })}
                 {renderField('Max Open Trades', 'max_open_trades', 'number', null, { min: CONFIG_LIMITS.MAX_OPEN_TRADES_MIN })}
@@ -63,6 +63,7 @@ export function RiskTab({
                   min: 0,
                   max: 100,
                   step: 0.1,
+                  wrapperClassName: 'col-span-2 sm:col-span-1',
                   helpText: "Warn when execution slippage exceeds this percentage. Invalid legacy values must be corrected before saving; this does not change the separate abort threshold."
                 })}
                 {renderField('Max Fee Drag (% of 1R)', 'max_fee_drag_pct', 'number', null, {
@@ -70,25 +71,26 @@ export function RiskTab({
                   max: 50,
                   step: 0.5,
                   placeholder: '5',
+                  wrapperClassName: 'col-span-2 sm:col-span-1',
                   helpText: "Skips entries when estimated 0.08% round-trip taker fee exceeds this % of 1R risk (5% requires SL distance ≥ 1.60%). Increase (e.g. 25%) for tight stops or set 0 to disable."
                 })}
               </div>
 
-              <div className="p-4 my-4 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all flex flex-col gap-4">
-                <div className="flex items-start justify-between gap-4">
-                  <CollapsibleHelpTitle
-                    title="Est. P&L Risk Release"
-                    titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
-                    helpText="Release risk lock (risk_usdt = 0) when active estimated P&L reaches a configured USDT or R:R floor, even before the physical stop-loss ratchets."
-                  />
-                  <Toggle
-                    value={cfg.release_risk_on_est_pnl_be || false}
-                    onChange={(v) => setField('release_risk_on_est_pnl_be', v)}
-                  />
-                </div>
+              <div className="p-3 sm:p-4 my-4 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all flex flex-col gap-3.5 sm:gap-4">
+                <CollapsibleHelpTitle
+                  title="Est. P&L Risk Release"
+                  titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
+                  helpText="Release risk lock (risk_usdt = 0) when active estimated P&L reaches a configured USDT or R:R floor, even before the physical stop-loss ratchets."
+                  action={
+                    <Toggle
+                      value={cfg.release_risk_on_est_pnl_be || false}
+                      onChange={(v) => setField('release_risk_on_est_pnl_be', v)}
+                    />
+                  }
+                />
 
                 {cfg.release_risk_on_est_pnl_be && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-border/20">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 pt-2 border-t border-border/20">
                     {renderField('Threshold Unit', 'release_risk_est_pnl_mode', 'text', [
                       { value: 'usdt', label: 'USDT value' },
                       { value: 'rr', label: 'Risk:Reward (R)' },
@@ -115,19 +117,19 @@ export function RiskTab({
               </div>
 
               {/* Dynamic Auto-Adjust Max Open Trades on Zero Risk */}
-              <div className="p-4 my-4 bg-surface/40 border border-border/30 rounded-xl flex flex-col gap-4">
-                <div className="flex items-start justify-between gap-4">
-                  <CollapsibleHelpTitle
-                    title="Auto-Adjust Max Open Trades (Zero Risk)"
-                    icon={Zap}
-                    titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
-                    helpText="Dynamically step up max allowed trades when strategy active risk reaches 0 (all open positions risk-protected). Step down when active risk is re-locked."
-                  />
-                  <Toggle
-                    value={cfg.auto_adjust_max_trades_enabled || false}
-                    onChange={(v) => setField('auto_adjust_max_trades_enabled', v)}
-                  />
-                </div>
+              <div className="p-3 sm:p-4 my-4 bg-surface/40 border border-border/30 rounded-xl flex flex-col gap-3.5 sm:gap-4">
+                <CollapsibleHelpTitle
+                  title="Auto-Adjust Max Open Trades (Zero Risk)"
+                  icon={Zap}
+                  titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
+                  helpText="Dynamically step up max allowed trades when strategy active risk reaches 0 (all open positions risk-protected). Step down when active risk is re-locked."
+                  action={
+                    <Toggle
+                      value={cfg.auto_adjust_max_trades_enabled || false}
+                      onChange={(v) => setField('auto_adjust_max_trades_enabled', v)}
+                    />
+                  }
+                />
 
                 {cfg.auto_adjust_max_trades_enabled && (
                   <div className="grid grid-cols-3 gap-4 pt-2 border-t border-border/20">
@@ -787,15 +789,17 @@ export function RiskTab({
                   { value: 'reject', label: 'Reject Entry' }
                 ]) : <div />}
                 {cfg.sl_type !== 'pct' && (
-                  <div className="md:col-span-2 flex items-start justify-between gap-3 p-3.5 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all">
+                  <div className="md:col-span-2 p-3 sm:p-3.5 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all">
                     <CollapsibleHelpTitle
                       title="Reject Entry If SL Exceeds Max"
                       titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
                       helpText="Pre-filter scanner opportunities where calculated prospective SL exceeds the max stop ceiling, rejecting wide high-risk moves to free up slots for better setups."
-                    />
-                    <Toggle
-                      value={cfg.reject_entry_if_sl_exceeds_max !== false}
-                      onChange={(v) => setField('reject_entry_if_sl_exceeds_max', v)}
+                      action={
+                        <Toggle
+                          value={cfg.reject_entry_if_sl_exceeds_max !== false}
+                          onChange={(v) => setField('reject_entry_if_sl_exceeds_max', v)}
+                        />
+                      }
                     />
                   </div>
                 )}
@@ -836,15 +840,17 @@ export function RiskTab({
                       })}
                       {renderField('Lookback TF', 'sl_lookback_timeframe', 'text', ['1m', '5m', '15m', '1h', '4h', '1d'])}
                     </div>
-                    <div className="flex items-start justify-between gap-3 p-3.5 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all">
+                    <div className="p-3 sm:p-3.5 bg-surface/40 border border-border/30 rounded-xl hover:border-accent/15 transition-all">
                       <CollapsibleHelpTitle
                         title="Include Forming Candle in SL Lookback"
                         titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
                         helpText="When enabled, incorporates the actively forming candle's wick into High/Low extremes. When disabled, uses completed candles only to avoid intrabar wick false breakouts."
-                      />
-                      <Toggle
-                        value={Boolean(cfg.sl_include_forming_candle)}
-                        onChange={(v) => setField('sl_include_forming_candle', v)}
+                        action={
+                          <Toggle
+                            value={Boolean(cfg.sl_include_forming_candle)}
+                            onChange={(v) => setField('sl_include_forming_candle', v)}
+                          />
+                        }
                       />
                     </div>
                   </div>
@@ -1070,14 +1076,14 @@ export function RiskTab({
                       {renderField('Min Interval (m)', 'min_trade_interval_min', 'number', null, { min: 0 })}
                       {renderField('Window Jitter (%)', 'trades_jitter_pct', 'number', null, { min: 0, max: 100 })}
                     </div>
-                    <div className={cn("flex items-start justify-between gap-3 pt-3 border-t border-border/40 transition-opacity duration-300", cfg.trades_jitter_pct <= 0 && "opacity-40 pointer-events-none")}>
+                    <div className={cn("pt-3 border-t border-border/40 transition-opacity duration-300", cfg.trades_jitter_pct <= 0 && "opacity-40 pointer-events-none")}>
                       <CollapsibleHelpTitle
                         title="Market-Aware Jitter"
                         icon={Target}
                         titleClassName="text-[10px] font-black uppercase tracking-widest"
                         helpText="Prioritize high-quality signals with less random delay when window jitter is active."
+                        action={<Toggle value={cfg.trades_jitter_market_aware === true} onChange={(v) => setField('trades_jitter_market_aware', v)} color="bg-accent" />}
                       />
-                      <Toggle value={cfg.trades_jitter_market_aware === true} onChange={(v) => setField('trades_jitter_market_aware', v)} color="bg-accent" />
                     </div>
                   </motion.div>
                 )}
@@ -1105,13 +1111,13 @@ export function RiskTab({
                     {renderField('Minimum Required TOD Winrate %', 'tod_min_winrate', 'number', null, { min: 0, max: 100 })}
 
                     {cfg.frequency_shaping_enabled && (
-                      <div className="flex items-start justify-between gap-3 pt-3 border-t border-border/40">
+                      <div className="pt-3 border-t border-border/40">
                         <CollapsibleHelpTitle
                           title="Integrated Frequency Guard"
                           titleClassName="text-xs font-bold"
                           helpText="Adaptive trade spacing when historical winrate for the current hour is low."
+                          action={<Toggle value={cfg.frequency_tod_integration === true} onChange={(v) => setField('frequency_tod_integration', v)} color="bg-amber" />}
                         />
-                        <Toggle value={cfg.frequency_tod_integration === true} onChange={(v) => setField('frequency_tod_integration', v)} color="bg-amber" />
                       </div>
                     )}
                   </motion.div>

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Zap, Sparkles, RefreshCw, Check, Save, Award, AlertTriangle, TrendingUp, Activity, Target, ShieldCheck, Layers, SlidersHorizontal, ChevronDown, ChevronRight, XCircle, Trash2 } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../ui/primitives'
+import { LiveProgressTicker } from '../ui/LiveProgressTicker'
 import { smartOptimizerAPI, formatApiErrorMessage } from '../../api/client'
 import { useTradingStore } from '../../store/trading'
 import { fmtUSD } from './configConstants'
@@ -12,11 +13,17 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
   const [startingBalance, setStartingBalance] = useState(10000);
   const [symbolsText, setSymbolsText] = useState('BTCUSDT, ETHUSDT, SOLUSDT');
   const [isRunning, setIsRunning] = useState(false);
+  const [liveProgress, setLiveProgress] = useState(null);
   const [recommendations, setRecommendations] = useState([]);
   const [error, setError] = useState(null);
   const [showHeaderInfo, setShowHeaderInfo] = useState(false);
   const [showEmptyInfo, setShowEmptyInfo] = useState(false);
+  const abortControllerRef = useRef(null);
   const addAlert = useTradingStore(state => state.addAlert);
+
+  useEffect(() => () => {
+    abortControllerRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     const fetchRecs = async () => {
@@ -32,40 +39,89 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
     fetchRecs();
   }, []);
 
+  const handleStopOptimization = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsRunning(false);
+    setLiveProgress(null);
+    if (addAlert) {
+      addAlert({ level: 'info', title: 'Optimizer Cancelled', message: 'Smart strategy optimization stopped by user.' });
+    }
+  };
+
   const handleRunOptimization = async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const parsedSymbols = symbolsText.split(',').map(s => s.trim().toUpperCase()).filter(s => s.endsWith('USDT'));
+    const targetSymbols = parsedSymbols.length > 0 ? parsedSymbols : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
+    const totalIters = Number(iterations) || 15;
+
     setIsRunning(true);
     setError(null);
+    setLiveProgress({
+      phase: 'preparing',
+      pct: 2,
+      iteration: 0,
+      totalIterations: totalIters,
+      validCount: 0,
+      bestScore: null,
+      message: `Generating ${totalIters} strategy variations across ${targetSymbols.length} pairs…`,
+    });
+
     try {
-      const parsedSymbols = symbolsText.split(',').map(s => s.trim().toUpperCase()).filter(s => s.endsWith('USDT'));
       const sanitizedBaseConfig = typeof buildConfigToSave === 'function' ? buildConfigToSave() : cfg;
-      const res = await smartOptimizerAPI.run({
-        iterations: Number(iterations),
+      const payload = {
+        iterations: totalIters,
         days: Number(days),
         startingBalance: Number(startingBalance),
-        symbols: parsedSymbols.length > 0 ? parsedSymbols : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
+        symbols: targetSymbols,
         baseConfig: sanitizedBaseConfig,
         topCount: 5,
-      });
+      };
 
-      if (res?.data?.topRecommendations) {
-        setRecommendations(res.data.topRecommendations);
+      const data = typeof smartOptimizerAPI.runStream === 'function'
+        ? await smartOptimizerAPI.runStream(payload, {
+            signal: controller.signal,
+            onProgress: (frame) => {
+              if (!controller.signal.aborted) {
+                setLiveProgress(frame);
+              }
+            },
+          })
+        : (await smartOptimizerAPI.run(payload, { signal: controller.signal }))?.data;
+
+      if (controller.signal.aborted) return;
+
+      if (data?.topRecommendations) {
+        setRecommendations(data.topRecommendations);
         if (addAlert) {
           addAlert({
             level: 'success',
             title: 'Smart Optimization Complete',
-            message: `Evaluated ${res.data.testedCount} randomized strategy candidates in ${res.data.executionTimeMs}ms! Top strategy recommendations updated in memory.`,
+            message: `Evaluated ${data.testedCount} randomized strategy candidates in ${data.executionTimeMs}ms! Top strategy recommendations updated in memory.`,
           });
         }
       }
     } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+        return;
+      }
       console.error('[SmartOptimizer] Run error:', err);
-      const msg = err.response?.data?.message || err.message || 'Smart optimization failed.';
+      const msg = formatApiErrorMessage(err, 'Smart optimization failed.');
       setError(msg);
       if (addAlert) {
         addAlert({ level: 'error', title: 'Optimizer Error', message: msg });
       }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setIsRunning(false);
+      setLiveProgress(null);
     }
   };
 
@@ -101,19 +157,44 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
               label="Smart Auto-Optimizer"
             />
           </div>
-          <Btn
-            variant="primary"
-            onClick={handleRunOptimization}
-            loading={isRunning}
-            className="px-4 py-2 text-xs font-bold bg-accent text-white hover:bg-accent/90 shadow-[0_0_20px_rgba(91,111,255,0.2)] shrink-0"
-          >
-            {isRunning ? 'Testing...' : '⚡ Run Optimizer'}
-          </Btn>
+          {isRunning ? (
+            <Btn
+              variant="ghost"
+              onClick={handleStopOptimization}
+              className="px-3.5 py-2 text-xs font-bold bg-red/10 border border-red/30 text-red hover:bg-red/20 flex items-center gap-1.5 shrink-0"
+            >
+              <XCircle size={14} /> Stop Optimizer
+            </Btn>
+          ) : (
+            <Btn
+              variant="primary"
+              onClick={handleRunOptimization}
+              className="px-4 py-2 text-xs font-bold bg-accent text-white hover:bg-accent/90 shadow-[0_0_20px_rgba(91,111,255,0.2)] shrink-0"
+            >
+              ⚡ Run Optimizer
+            </Btn>
+          )}
         </div>
         {showHeaderInfo && (
           <InfoDropdownBox>
             Generates & paper-tests randomized strategy variations to find top performers.
           </InfoDropdownBox>
+        )}
+
+        {isRunning && (
+          <LiveProgressTicker
+            isRunning={isRunning}
+            progress={liveProgress}
+            accent="accent"
+            icon="sparkles"
+            fallbackMessage="Testing randomized strategy variations…"
+            idleHints={[
+              'Downloading & caching historical candles…',
+              'Testing entry signals, stops & trailing rules…',
+              'Scoring win rate, profit factor & drawdown…',
+            ]}
+            className="animate-in fade-in duration-200"
+          />
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 pt-2 border-t border-border/40">

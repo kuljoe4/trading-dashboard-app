@@ -20,6 +20,7 @@ import { SmartStrategyNameControl, WatchlistScopeSelector } from './SmartNamingA
 import { getWatchlistScopeDescriptor } from '../../utils/smartStrategyNaming.js';
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../../utils/strategySummary.js';
 import { loadPersistedSectionOrders, savePersistedSectionOrders } from '../../utils/configSectionOrder.js';
+import { SignalParamsGrid } from './ConfigPrimitives';
 
 const TIMEFRAME_OPTIONS = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'];
 
@@ -285,46 +286,19 @@ export const ActiveSummaryPanel = React.memo(({
   const renderSchemaFields = React.useCallback((sigKey, schema, isLayered, accentColor = 'bg-accent') => {
     if (!schema || schema.length === 0) return null;
     return (
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 pt-2.5 min-w-0">
-        {schema.map((field) => {
-          const helpText = TOOLTIPS[field.baseParamKey];
-          if (field.type === 'boolean') {
-            const checked = cfg[field.key] !== undefined ? cfg[field.key] === true : field.defaultValue;
-            return (
-              <div
-                key={field.key}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[36px] min-w-0"
-              >
-                <span className="text-[11px] font-semibold text-text/90 truncate" title={helpText || field.label}>
-                  {field.label}
-                </span>
-                <Toggle
-                  value={checked}
-                  onChange={(v) => setField(field.key, v)}
-                  color={isLayered ? 'bg-purple' : accentColor}
-                />
-              </div>
-            );
-          }
-
-          return (
-            <ConfigField
-              key={field.key}
-              id={`summary-${sigKey}-${field.key}`}
-              name={field.key}
-              label={field.label}
-              type={field.type}
-              value={cfg[field.key] !== undefined ? cfg[field.key] : field.defaultValue}
-              onChange={setField}
-              error={errors[field.key]}
-              warning={errors[`${field.key}_warn`]}
-              opts={field.opts}
-              helpText={helpText}
-              attrs={{ ...field.attrs, onFocus: onInputFocus }}
-            />
-          );
-        })}
-      </div>
+      <SignalParamsGrid
+        schema={schema}
+        cfg={cfg}
+        errors={errors}
+        setField={setField}
+        tooltips={TOOLTIPS}
+        onInputFocus={onInputFocus}
+        idPrefix={`summary-${sigKey}`}
+        accentColor={isLayered ? 'bg-purple' : accentColor}
+        compact
+        ConfigFieldComponent={ConfigField}
+        ToggleComponent={Toggle}
+      />
     );
   }, [ConfigField, TOOLTIPS, Toggle, cfg, errors, onInputFocus, setField]);
 
@@ -513,24 +487,21 @@ export const ActiveSummaryPanel = React.memo(({
 
         {scannerEnabled ? (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 grid-flow-dense">
               {renderField('Timeframe', 'scan_interval', 'text', TIMEFRAME_OPTIONS)}
               {renderField('Entry Side', 'entry_side', 'text', [
                 { value: 'both', label: 'Both (Long & Short)' },
                 { value: 'long', label: 'Long Only' },
                 { value: 'short', label: 'Short Only' },
-              ])}
+              ], { wrapperClassName: 'col-span-2 sm:col-span-1' })}
               {renderField('% Threshold', 'scan_pct_threshold', 'number', null, { min: 0.1, step: 0.1 })}
               {renderField('Watchlist Size', 'watchlist_size', 'number', null, { min: 1, max: 100 })}
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
               {renderField('Discovery Mode', 'discovery_mode', 'text', [
                 { value: 'volume', label: 'Top 24h Volume' },
                 { value: 'change_pct', label: 'Top 24h Gainers' },
                 { value: 'loss_pct', label: 'Top 24h Losers' },
                 { value: 'abs_change_pct', label: 'Top Abs Movers' },
-              ])}
+              ], { wrapperClassName: 'col-span-2 sm:col-span-1' })}
               {renderField('Min Vol ($)', 'scan_min_volume_usdt', 'number', null, { min: 0, step: 100000 })}
               {renderField('Mom. Lookback', 'scan_lookback', 'number', null, { min: 1, max: 100 })}
               {renderField('Signal Depth', 'scanner_signal_depth', 'number', null, { min: 1, max: 50 })}
@@ -981,22 +952,22 @@ export const ActiveSummaryPanel = React.memo(({
         </div>
 
         {slType !== 'pct' && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 items-end">
             {renderField('Floor Min %', 'sl_min_pct', 'number', null, { min: 0.1, step: 0.1 })}
             {renderField('Ceiling Max %', 'sl_max_pct', 'number', null, { min: 0.1, step: 0.1 })}
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[36px]">
-              <span className="text-[11px] font-semibold text-text truncate">Forming Candle</span>
+            <div className="col-span-2 sm:col-span-1 flex items-center justify-between gap-2 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[38px] sm:min-h-[36px]">
+              <span className="text-[11px] font-semibold text-text sm:truncate">Forming Candle</span>
               <Toggle value={Boolean(cfg.sl_include_forming_candle)} onChange={(v) => setField('sl_include_forming_candle', v)} />
             </div>
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[36px]">
-              <span className="text-[11px] font-semibold text-text truncate">Reject &gt; Max</span>
+            <div className="col-span-2 sm:col-span-1 flex items-center justify-between gap-2 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[38px] sm:min-h-[36px]">
+              <span className="text-[11px] font-semibold text-text sm:truncate">Reject &gt; Max</span>
               <Toggle value={cfg.reject_entry_if_sl_exceeds_max !== false} onChange={(v) => setField('reject_entry_if_sl_exceeds_max', v)} />
             </div>
           </div>
         )}
 
         {/* Capital & Portfolio Limits */}
-        <div className="pt-2 border-t border-border/40 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="pt-2 border-t border-border/40 grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
           {renderField('Risk % / Trade', 'risk_pct_per_trade', 'number', null, { min: 0.1, max: 100, step: 0.1 })}
           {renderField('Max Total Risk %', 'max_total_risk_pct', 'number', null, { min: 0.1, max: 100, step: 0.1 })}
           {renderField('Max Open Trades', 'max_open_trades', 'number', null, { min: 1 })}
@@ -1004,17 +975,17 @@ export const ActiveSummaryPanel = React.memo(({
         </div>
 
         {/* Active Protection & Anti-Whipsaw Strip */}
-        <div className="pt-2 border-t border-border/40 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+        <div className="pt-2 border-t border-border/40 grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 items-end">
           {renderField('Whipsaw Candles', 'anti_whipsaw_candle_delay', 'number', null, { min: 0, max: 20 })}
           {renderField('Whipsaw Max TF', 'anti_whipsaw_max_tf', 'text', [...TIMEFRAME_OPTIONS, { value: 'none', label: 'None' }])}
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[36px]">
-            <span className="text-[11px] font-semibold text-text truncate">Auto $5.05 Scale</span>
+          <div className="col-span-2 sm:col-span-1 flex items-center justify-between gap-2 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[38px] sm:min-h-[36px]">
+            <span className="text-[11px] font-semibold text-text sm:truncate">Auto $5.05 Scale</span>
             <Toggle value={cfg.auto_scale_min_notional !== false} onChange={(v) => setField('auto_scale_min_notional', v)} />
           </div>
           {cfg.auto_scale_min_notional !== false ? (
-            renderField('Max Overshoot ×', 'auto_scale_max_overshoot', 'number', null, { min: 1, max: 10, step: 0.1 })
+            renderField('Max Overshoot ×', 'auto_scale_max_overshoot', 'number', null, { min: 1, max: 10, step: 0.1, wrapperClassName: 'col-span-2 sm:col-span-1' })
           ) : (
-            renderField('Max 1-Trade Risk %', 'max_single_trade_risk_pct', 'number', null, { min: 0.1, max: 100, step: 0.5 })
+            renderField('Max 1-Trade Risk %', 'max_single_trade_risk_pct', 'number', null, { min: 0.1, max: 100, step: 0.5, wrapperClassName: 'col-span-2 sm:col-span-1' })
           )}
         </div>
 
@@ -1073,9 +1044,9 @@ export const ActiveSummaryPanel = React.memo(({
         )}
 
         {cfg.risk_use_tod_stats && (
-          <div className="pt-2 border-t border-border/40 grid grid-cols-2 gap-3 items-end">
+          <div className="pt-2 border-t border-border/40 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 items-end">
             {renderField('Min TOD Winrate %', 'tod_min_winrate', 'number', null, { min: 0, max: 100 })}
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[36px]">
+            <div className="flex items-center justify-between gap-2 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[38px] sm:min-h-[36px]">
               <span className="text-[11px] font-semibold text-text">Time-of-Day Guard</span>
               <Toggle value={true} onChange={(v) => setField('risk_use_tod_stats', v)} />
             </div>

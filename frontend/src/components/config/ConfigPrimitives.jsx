@@ -37,24 +37,36 @@ export const InfoHelpButton = React.memo(({ open, onToggle, label = 'details', c
 InfoHelpButton.displayName = 'InfoHelpButton';
 
 export const InfoDropdownBox = React.memo(({ children, className }) => (
-  <div className={cn("px-2.5 py-2 bg-background/75 border border-border/60 rounded-lg text-[10px] text-dim font-medium leading-relaxed text-left animate-in fade-in duration-150", className)}>
+  <div className={cn("px-2.5 py-2 bg-background/75 border border-border/60 rounded-lg text-[11px] sm:text-[10px] text-dim font-medium leading-relaxed text-left animate-in fade-in duration-150", className)}>
     {children}
   </div>
 ));
 InfoDropdownBox.displayName = 'InfoDropdownBox';
 
-export const CollapsibleHelpTitle = React.memo(({ title, helpText, icon: ItemIcon, titleClassName, className, badge }) => {
+export const CollapsibleHelpTitle = React.memo(({
+  title,
+  helpText,
+  icon: ItemIcon,
+  titleClassName,
+  className,
+  badge,
+  action,
+  headerClassName,
+}) => {
   const [open, setOpen] = useState(false);
   return (
-    <div className={cn("flex flex-col text-left min-w-0", className)}>
-      <div className="flex items-center gap-1.5 min-w-0">
-        {ItemIcon && <ItemIcon size={12} className="shrink-0" />}
-        <span className={cn("text-xs font-bold text-text leading-snug break-words", titleClassName)}>{title}</span>
-        {badge}
-        {helpText && <InfoHelpButton open={open} onToggle={() => setOpen(v => !v)} label={typeof title === 'string' ? title : 'details'} />}
+    <div className={cn("flex flex-col text-left min-w-0", action && "w-full", className)}>
+      <div className={cn("flex items-center gap-1.5 min-w-0", action && "justify-between gap-3", headerClassName)}>
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          {ItemIcon && <ItemIcon size={12} className="shrink-0" />}
+          <span className={cn("text-xs font-bold text-text leading-snug break-words", titleClassName)}>{title}</span>
+          {badge}
+          {helpText && <InfoHelpButton open={open} onToggle={() => setOpen(v => !v)} label={typeof title === 'string' ? title : 'details'} />}
+        </div>
+        {action && <div className="shrink-0">{action}</div>}
       </div>
       {open && helpText && (
-        <InfoDropdownBox className="mt-1.5 max-w-xl">
+        <InfoDropdownBox className={cn("mt-1.5", action ? "w-full" : "max-w-xl")}>
           {helpText}
         </InfoDropdownBox>
       )}
@@ -132,7 +144,7 @@ export const CollapsibleSection = ({ id, icon: Icon, title, subtitle, children, 
           <InfoDropdownBox>{subtitle}</InfoDropdownBox>
         </div>
       )}
-      <SmoothCollapse isOpen={isOpen} duration={0.24} innerClassName="p-3 pt-0 border-t border-border/5">
+      <SmoothCollapse isOpen={isOpen} duration={0.24} innerClassName="p-2.5 sm:p-3 pt-0 border-t border-border/5">
         {children}
       </SmoothCollapse>
     </section>
@@ -494,7 +506,7 @@ export const Chip = React.forwardRef(({ active, onClick, children, activeClass =
 ))
 Chip.displayName = 'Chip'
 
-export const ConfigField = React.memo(({ label, id, name, type, value, onChange, error, warning, opts, attrs, helpText }) => {
+export const ConfigField = React.memo(({ label, id, name, type, value, onChange, error, warning, opts, attrs, helpText, className }) => {
   // BOLT-PERF: Local-Sync pattern with debounced idle commit + iOS blur safety.
   // Maintains instant local state while typing and commits safely on pause, blur, or Enter.
   const [localValue, setLocalValue] = useState(value ?? '');
@@ -502,7 +514,7 @@ export const ConfigField = React.memo(({ label, id, name, type, value, onChange,
   const isFocusedRef = useRef(false);
   const commitTimerRef = useRef(null);
 
-  const { tooltip: attrTooltip, helpText: attrHelpText, ...cleanAttrs } = attrs || {};
+  const { tooltip: attrTooltip, helpText: attrHelpText, wrapperClassName, ...cleanAttrs } = attrs || {};
   const resolvedHelp = helpText || attrHelpText || attrTooltip || null;
 
   useEffect(() => {
@@ -546,10 +558,16 @@ export const ConfigField = React.memo(({ label, id, name, type, value, onChange,
   const resolvedEnterKeyHint = attrs?.enterKeyHint ?? (type === 'number' || type === 'text' ? 'next' : undefined);
 
   return (
-    <div className="flex flex-col gap-1 group/field min-w-0">
-      <div className="flex justify-between items-center gap-1.5">
+    <div className={cn("flex flex-col gap-1.5 sm:gap-1 group/field min-w-0", wrapperClassName, className)}>
+      <div className="flex justify-between items-center gap-1.5 min-w-0">
         <div className="flex items-center gap-1 min-w-0">
-          <label htmlFor={id} className="text-[10px] sm:text-[9px] text-dim group-hover/field:text-accent font-black tracking-widest uppercase transition-colors truncate">{label}</label>
+          <label
+            htmlFor={id}
+            title={label}
+            className="text-[10px] sm:text-[9.5px] text-dim group-hover/field:text-accent font-bold sm:font-black tracking-wide sm:tracking-wider uppercase leading-tight transition-colors break-words sm:truncate"
+          >
+            {label}
+          </label>
           {resolvedHelp && (
             <InfoHelpButton
               open={showHelp}
@@ -563,19 +581,22 @@ export const ConfigField = React.memo(({ label, id, name, type, value, onChange,
         {warning && !error && <span role="alert" className="text-[9px] text-amber font-bold uppercase shrink-0">{warning}</span>}
       </div>
       {Array.isArray(opts) ? (
-        <select
-          id={id}
-          value={localValue ?? ''}
-          {...cleanAttrs}
-          onChange={handleSelectChange}
-          className="bg-surface/90 border border-border/80 rounded-lg px-2.5 py-1 min-h-[32px] text-xs font-bold text-text focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none appearance-none transition-all cursor-pointer hover:border-border-hover w-full"
-        >
-          {opts.map((o) => {
-            const val = typeof o === 'string' ? o : o?.value;
-            const lbl = typeof o === 'string' ? o : o?.label;
-            return <option key={val} value={val}>{lbl}</option>;
-          })}
-        </select>
+        <div className="relative w-full">
+          <select
+            id={id}
+            value={localValue ?? ''}
+            {...cleanAttrs}
+            onChange={handleSelectChange}
+            className="bg-surface/90 border border-border/80 rounded-lg pl-2.5 pr-7 py-1.5 sm:py-1 min-h-[36px] sm:min-h-[32px] text-xs font-bold text-text focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none appearance-none transition-all cursor-pointer hover:border-border-hover w-full truncate"
+          >
+            {opts.map((o) => {
+              const val = typeof o === 'string' ? o : o?.value;
+              const lbl = typeof o === 'string' ? o : o?.label;
+              return <option key={val} value={val}>{lbl}</option>;
+            })}
+          </select>
+          <ChevronDown size={13} aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-dim/80" />
+        </div>
       ) : (
         <input
           id={id}
@@ -607,16 +628,152 @@ export const ConfigField = React.memo(({ label, id, name, type, value, onChange,
             }
             cleanAttrs?.onKeyDown?.(e);
           }}
-          className="bg-surface/90 border border-border/80 rounded-lg px-2.5 py-1 min-h-[32px] text-xs font-mono font-bold text-text focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none transition-all hover:border-border-hover w-full tabular-nums"
+          className="bg-surface/90 border border-border/80 rounded-lg px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-[32px] text-xs font-mono font-bold text-text focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none transition-all hover:border-border-hover w-full tabular-nums"
         />
       )}
       {showHelp && resolvedHelp && (
-        <InfoDropdownBox className="mt-0.5">{resolvedHelp}</InfoDropdownBox>
+        <InfoDropdownBox className="mt-0.5 w-full">{resolvedHelp}</InfoDropdownBox>
       )}
     </div>
   );
 })
 ConfigField.displayName = 'ConfigField'
+
+const getMaxOptionLabelLength = (opts) => {
+  if (!Array.isArray(opts) || opts.length === 0) return 0;
+  return opts.reduce((max, o) => {
+    const lbl = typeof o === 'string' ? o : (o?.label || '');
+    return Math.max(max, String(lbl).length);
+  }, 0);
+};
+
+export const getSignalParamFieldSpan = (field, { compact = false } = {}) => {
+  const labelLen = String(field?.label || '').length;
+  const isSelect = Array.isArray(field?.opts);
+  const maxOptLen = isSelect ? getMaxOptionLabelLength(field.opts) : 0;
+
+  // Mobile (< sm, 2-col grid): selects & long-label inputs span full width to avoid label/value clipping;
+  // compact numeric fields pair 2-up for fast tuning.
+  const mobileWide = isSelect || labelLen > 16;
+
+  // Web (sm/md/lg multi-col grid): wide-prose selects & long labels span 2 columns so full text stays visible;
+  // compact inputs & short selects pack densely 3-4 across.
+  const desktopWide = maxOptLen > 20 || labelLen > 22;
+
+  if (compact) {
+    if (mobileWide && desktopWide) return 'col-span-2 sm:col-span-2 lg:col-span-2';
+    if (mobileWide) return 'col-span-2 sm:col-span-1';
+    if (desktopWide) return 'col-span-2 sm:col-span-2 lg:col-span-2';
+    return 'col-span-1';
+  }
+
+  if (mobileWide && desktopWide) return 'col-span-2 md:col-span-2';
+  if (mobileWide) return 'col-span-2 sm:col-span-1';
+  if (desktopWide) return 'col-span-2 md:col-span-2';
+  return 'col-span-1';
+};
+
+export const SignalParamsGrid = React.memo(({
+  schema,
+  cfg,
+  errors,
+  setField,
+  tooltips = TOOLTIPS,
+  onInputFocus,
+  idPrefix = 'config',
+  accentColor = 'bg-accent',
+  compact = false,
+  ConfigFieldComponent = ConfigField,
+  ToggleComponent = Toggle,
+}) => {
+  if (!Array.isArray(schema) || schema.length === 0) return null;
+
+  const valueFields = schema.filter((f) => f.type !== 'boolean');
+  const booleanFields = schema.filter((f) => f.type === 'boolean');
+  const allShortBooleans = booleanFields.length >= 3 && booleanFields.every((f) => String(f.label || '').length <= 18);
+
+  return (
+    <div className={cn("flex flex-col min-w-0", compact ? "gap-2.5 pt-2.5" : "gap-3.5 sm:gap-4")}>
+      {valueFields.length > 0 && (
+        <div
+          data-param-grid="values"
+          className={cn(
+            "grid grid-cols-2 min-w-0",
+            compact
+              ? "sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3"
+              : "sm:grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4"
+          )}
+        >
+          {valueFields.map((field) => {
+            const tooltipText = field.tooltip || tooltips?.[field.baseParamKey];
+            const spanClass = getSignalParamFieldSpan(field, { compact });
+            return (
+              <ConfigFieldComponent
+                key={field.key}
+                id={`${idPrefix}-${field.key}`}
+                name={field.key}
+                label={field.label}
+                type={field.type}
+                value={cfg[field.key] !== undefined ? cfg[field.key] : field.defaultValue}
+                onChange={setField}
+                error={errors?.[field.key]}
+                warning={errors?.[`${field.key}_warn`]}
+                opts={field.opts}
+                helpText={tooltipText}
+                className={spanClass}
+                attrs={{ ...field.attrs, onFocus: onInputFocus }}
+              />
+            );
+          })}
+        </div>
+      )}
+
+      {booleanFields.length > 0 && (
+        <div
+          data-param-grid="booleans"
+          className={cn(
+            valueFields.length > 0 && "pt-2.5 sm:pt-3 border-t border-border/30",
+            "flex flex-col divide-y divide-border/30 rounded-xl border border-border/45 bg-surface/35 overflow-hidden",
+            "sm:grid sm:gap-2.5 sm:divide-y-0 sm:rounded-none sm:border-0 sm:bg-transparent sm:overflow-visible sm:items-start",
+            allShortBooleans ? "sm:grid-cols-2 lg:grid-cols-3" : "sm:grid-cols-2"
+          )}
+        >
+          {booleanFields.map((field) => {
+            const tooltipText = field.tooltip || tooltips?.[field.baseParamKey];
+            const checked = cfg[field.key] !== undefined ? cfg[field.key] === true : field.defaultValue;
+            return (
+              <div
+                key={field.key}
+                className={cn(
+                  "px-3 py-2.5 min-w-0 transition-colors",
+                  "sm:rounded-xl sm:border sm:border-border/50 sm:bg-surface/30 sm:hover:border-border/80 sm:px-3 sm:py-2"
+                )}
+              >
+                <CollapsibleHelpTitle
+                  title={field.label}
+                  titleClassName={cn(
+                    compact
+                      ? "text-[11px] font-semibold text-text/90 tracking-normal normal-case"
+                      : "text-[11px] sm:text-[10px] text-text/90 sm:text-dim font-semibold sm:font-black sm:tracking-wider sm:uppercase"
+                  )}
+                  helpText={tooltipText}
+                  action={
+                    <ToggleComponent
+                      value={checked}
+                      onChange={(v) => setField(field.key, v)}
+                      color={accentColor}
+                    />
+                  }
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
+SignalParamsGrid.displayName = 'SignalParamsGrid';
 
 export const ManualMonitorInput = React.memo(({ onAdd }) => {
   const [value, setValue] = useState('');

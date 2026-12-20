@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { Activity, Zap, RefreshCw, Save, AlertTriangle, Check, CheckCircle2, XCircle, TrendingUp, Target, ShieldCheck, Layers, Clock, ChevronDown, ChevronRight, Sparkles, Award, X, Search, Plus } from 'lucide-react'
 import { cn, Btn, Tooltip, StatCard } from '../ui/primitives'
+import { LiveProgressTicker } from '../ui/LiveProgressTicker'
 import { sessionAPI, formatApiErrorMessage } from '../../api/client'
 import { useTradingStore } from '../../store/trading'
 import { SymbolCatalogPicker } from '../SymbolCatalogPicker'
@@ -24,81 +25,97 @@ export const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigTo
   });
   const [useGlobalScanner, setUseGlobalScanner] = useState(() => cfg?.global_scanner_enabled !== false);
   const [isRunning, setIsRunning] = useState(false);
-  const [progressPct, setProgressPct] = useState(0);
-  const [progressStatus, setProgressStatus] = useState('');
+  const [liveProgress, setLiveProgress] = useState(null);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [showBacktestInfo, setShowBacktestInfo] = useState(false);
   const abortControllerRef = useRef(null);
   const addAlert = useTradingStore(state => state.addAlert);
 
+  useEffect(() => () => {
+    abortControllerRef.current?.abort();
+  }, []);
+
   const handleStopBacktest = () => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
+      abortControllerRef.current = null;
     }
     setIsRunning(false);
-    setProgressStatus('Backtest simulation cancelled.');
+    setLiveProgress(null);
     if (addAlert) {
       addAlert({ level: 'info', title: 'Backtest Cancelled', message: 'Historical simulation stopped by user.' });
     }
   };
 
   const handleRunBacktest = async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const parsedSymbols = symbolText.split(',').map(s => s.trim().toUpperCase()).filter(s => s.endsWith('USDT'));
+    const targetSymbols = parsedSymbols.length > 0 ? parsedSymbols : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
+
     setIsRunning(true);
-    setProgressPct(5);
-    setProgressStatus('Fetching historical klines from Binance...');
     setError(null);
-
-    abortControllerRef.current = new AbortController();
-
-    const progressTimer = setInterval(() => {
-      setProgressPct((prev) => {
-        if (prev >= 90) return prev;
-        return prev + Math.floor(Math.random() * 15) + 5;
-      });
-    }, 250);
+    setLiveProgress({
+      phase: 'fetching',
+      pct: 2,
+      symbol: targetSymbols[0],
+      symbolsDone: 0,
+      symbolsTotal: targetSymbols.length,
+      message: `Fetching ${targetSymbols[0]} (1/${targetSymbols.length})…`,
+    });
 
     try {
       const configToRun = buildConfigToSave();
-      const parsedSymbols = symbolText.split(',').map(s => s.trim().toUpperCase()).filter(s => s.endsWith('USDT'));
-      const res = await sessionAPI.backtest({
+      const payload = {
         config: configToRun,
-        symbols: parsedSymbols.length > 0 ? parsedSymbols : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
+        symbols: targetSymbols,
         days: Number(days),
         startingBalance: Number(startingBalance),
         useGlobalScanner: Boolean(useGlobalScanner),
-      });
+      };
 
-      clearInterval(progressTimer);
-      setProgressPct(100);
-      setProgressStatus('Simulation complete.');
+      const data = typeof sessionAPI.backtestStream === 'function'
+        ? await sessionAPI.backtestStream(payload, {
+            signal: controller.signal,
+            onProgress: (frame) => {
+              if (!controller.signal.aborted) {
+                setLiveProgress(frame);
+              }
+            },
+          })
+        : (await sessionAPI.backtest(payload, { signal: controller.signal }))?.data;
 
-      if (res && res.data) {
-        setResult(res.data);
+      if (controller.signal.aborted) return;
+
+      if (data) {
+        setResult(data);
         if (addAlert) {
           addAlert({
             level: 'success',
             title: 'Backtest Completed',
-            message: `Completed in ${res.data.executionTimeMs}ms across ${res.data.totalTrades} trades! Total PnL: ${fmtUSD(res.data.totalPnl)}`,
+            message: `Completed in ${data.executionTimeMs}ms across ${data.totalTrades} trades! Total PnL: ${fmtUSD(data.totalPnl)}`,
           });
         }
       }
     } catch (err) {
-      clearInterval(progressTimer);
-      if (err.name === 'CanceledError' || err.name === 'AbortError') {
-        setProgressStatus('Backtest cancelled.');
-      } else {
-        console.error('[Backtest] Run error:', err);
-        const msg = err.response?.data?.message || err.message || 'Backtest failed.';
-        setError(msg);
-        if (addAlert) {
-          addAlert({ level: 'error', title: 'Backtest Error', message: msg });
-        }
+      if (controller.signal.aborted || err?.name === 'CanceledError' || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
+        return;
+      }
+      console.error('[Backtest] Run error:', err);
+      const msg = formatApiErrorMessage(err, 'Backtest failed.');
+      setError(msg);
+      if (addAlert) {
+        addAlert({ level: 'error', title: 'Backtest Error', message: msg });
       }
     } finally {
-      clearInterval(progressTimer);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setIsRunning(false);
-      abortControllerRef.current = null;
+      setLiveProgress(null);
     }
   };
 
@@ -191,20 +208,13 @@ export const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigTo
         )}
 
         {isRunning && (
-          <div className="p-3 bg-accent/5 border border-accent/20 rounded-xl flex flex-col gap-2 animate-in fade-in duration-200">
-            <div className="flex items-center justify-between text-xs font-mono font-bold">
-              <span className="text-accent flex items-center gap-1.5">
-                <RefreshCw size={12} className="animate-spin" /> {progressStatus || 'Processing historical klines...'}
-              </span>
-              <span className="text-text">{progressPct}%</span>
-            </div>
-            <div className="w-full bg-surface/80 rounded-full h-2 overflow-hidden border border-border/40">
-              <div
-                className="bg-accent h-full transition-all duration-300 rounded-full"
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-          </div>
+          <LiveProgressTicker
+            isRunning={isRunning}
+            progress={liveProgress}
+            accent="accent"
+            fallbackMessage="Fetching historical klines from Binance…"
+            className="animate-in fade-in duration-200"
+          />
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-border/40">

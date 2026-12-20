@@ -2794,7 +2794,16 @@ export const StrategyPerformanceOverlayChart = ({
     setMarketReplayState((prev) => ({
       ...prev,
       status: 'running',
-      progress: { phase: 'init', percent: 3, message: `Fetching ${symbols.length} pairs...` },
+      progress: {
+        phase: 'fetching',
+        pct: 2,
+        symbol: symbols[0] || null,
+        symbolsDone: 0,
+        symbolsTotal: symbols.length,
+        message: symbols[0]
+          ? `Fetching ${symbols[0]} (1/${symbols.length})…`
+          : `Fetching ${symbols.length} pairs…`,
+      },
       error: null,
       fromCache: false,
     }));

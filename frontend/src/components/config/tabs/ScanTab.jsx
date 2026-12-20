@@ -379,18 +379,18 @@ export function ScanTab({
                 </div>
 
                 {/* Optional Phase 3 Weighted 100-Point Multi-Factor Signal Scoring */}
-                <div className="p-3.5 bg-background/50 border border-border/60 rounded-2xl flex flex-col gap-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <CollapsibleHelpTitle
-                      title="Weighted 100-Point Signal Scoring"
-                      titleClassName="text-[11px] font-black uppercase tracking-wider text-text"
-                      helpText="Optional quality ranking & entry gate across qualifying setups (HTF Trend 25, Regime 25, Pullback 20, Volume 15, Momentum 10, Liquidity 5). Blocks entries below the minimum score while mandatory regime, risk, and liquidity filters still apply independently. Computed in O(1) from live telemetry with zero extra API calls."
-                    />
-                    <Toggle
-                      value={!!cfg.signal_scoring_enabled}
-                      onChange={(v) => setField('signal_scoring_enabled', v)}
-                    />
-                  </div>
+                <div className="p-3 sm:p-3.5 bg-background/50 border border-border/60 rounded-2xl flex flex-col gap-3">
+                  <CollapsibleHelpTitle
+                    title="Weighted 100-Point Signal Scoring"
+                    titleClassName="text-[11px] font-black uppercase tracking-wider text-text"
+                    helpText="Optional quality ranking & entry gate across qualifying setups (HTF Trend 25, Regime 25, Pullback 20, Volume 15, Momentum 10, Liquidity 5). Blocks entries below the minimum score while mandatory regime, risk, and liquidity filters still apply independently. Computed in O(1) from live telemetry with zero extra API calls."
+                    action={
+                      <Toggle
+                        value={!!cfg.signal_scoring_enabled}
+                        onChange={(v) => setField('signal_scoring_enabled', v)}
+                      />
+                    }
+                  />
                   <div className={cn("flex flex-col gap-2.5", !cfg.signal_scoring_enabled && "opacity-45 pointer-events-none")}>
                     {renderField('Minimum Entry Score (0–100)', 'signal_min_entry_score', 'number', null, {
                       min: 0,

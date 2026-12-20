@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
   normalizeStreamProgress,
@@ -144,3 +145,77 @@ describe('Live Progress Ticker & Stream Normalization', () => {
     }
   });
 });
+
+const restartPanels = [
+  ['SmartAutoDiscoveryPanel', 'handleStopOptimization', 'handleRunOptimization', 'runStream'],
+  ['BacktestWorkbenchPanel', 'handleStopBacktest', 'handleRunBacktest', 'backtestStream'],
+];
+
+for (const [panel, stopName, runName, apiMethod] of restartPanels) {
+  it(`${panel} keeps a restarted run visible and stoppable after a delayed abort`, async () => {
+    const source = fs.readFileSync(path.resolve(__dirname, `../components/config/${panel}.jsx`), 'utf8');
+    const extractHandler = (name) => {
+      const start = source.indexOf(`  const ${name} = `);
+      const end = source.indexOf('\n  };', start);
+      assert.ok(start >= 0 && end > start, `Could not find ${name}`);
+      return source.slice(start, end + '\n  };'.length);
+    };
+
+    const requests = [];
+    const api = {
+      [apiMethod](_payload, { signal, onProgress }) {
+        return new Promise((resolve, reject) => requests.push({ signal, onProgress, resolve, reject }));
+      },
+    };
+    let running = false;
+    let progress = null;
+    const context = {
+      AbortController,
+      abortControllerRef: { current: null },
+      symbolsText: 'BTCUSDT',
+      symbolText: 'BTCUSDT',
+      iterations: 5,
+      days: 7,
+      startingBalance: 1000,
+      useGlobalScanner: false,
+      buildConfigToSave: () => ({}),
+      setIsRunning: (value) => { running = value; },
+      setLiveProgress: (value) => { progress = value; },
+      setError: (error) => { assert.equal(error, null); },
+      smartOptimizerAPI: api,
+      sessionAPI: api,
+      addAlert: undefined,
+    };
+    const { run, stop } = vm.runInNewContext(
+      `${extractHandler(stopName)}\n${extractHandler(runName)}\n({ run: ${runName}, stop: ${stopName} });`,
+      context,
+    );
+
+    const first = run();
+    stop();
+    assert.equal(requests[0].signal.aborted, true);
+
+    const second = run();
+    const frame = { pct: 42 };
+    requests[1].onProgress(frame);
+    const abort = Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+    requests[0].reject(abort);
+    await first;
+
+    assert.equal(running, true);
+    assert.equal(progress, frame);
+    assert.equal(requests[1].signal.aborted, false);
+    stop();
+    assert.equal(requests[1].signal.aborted, true);
+    requests[1].reject(abort);
+    await second;
+
+    const third = run();
+    assert.equal(running, true);
+    requests[2].resolve(null);
+    await third;
+    assert.equal(running, false);
+    assert.equal(progress, null);
+    assert.equal(context.abortControllerRef.current, null);
+  });
+}

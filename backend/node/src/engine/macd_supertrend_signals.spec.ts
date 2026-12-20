@@ -50,13 +50,13 @@ describe('MACD and Supertrend Signal Engine Tests', () => {
       expect(result.macdLine.length).toBe(100);
     });
 
-    it('should be mathematically correct and benefit from stable caching with no cross-asset collision', () => {
+    it('reuses stable MACD results and matches a cold calculation without cross-asset collisions', () => {
       const prices = Array(200).fill(100);
       for (let i = 50; i < 200; i++) {
         prices[i] = 100 + (i - 50) * 1.5;
       }
       const candlesBTC = generateCandles(prices);
-      const candlesETH = generateCandles(prices).map((c, idx) => ({ ...c, close: c.close * 0.5 }));
+      const candlesETH = generateCandles(prices).map((c) => ({ ...c, close: c.close * 0.5 }));
 
       // Calculate for BTC
       const resultBTC = service.calculateMACD(candlesBTC, 12, 26, 9, 'BTCUSDT', '1m');
@@ -66,25 +66,20 @@ describe('MACD and Supertrend Signal Engine Tests', () => {
       // Verify that cache separation works and does not collide
       expect(resultBTC.macdLine[199]).not.toBe(resultETH.macdLine[199]);
 
-      // Benchmark cache performance
-      const startOrig = process.hrtime.bigint();
-      // Bypass cache by changing time
-      for (let i = 0; i < 1000; i++) {
-        candlesBTC[199].time = i;
-        service.calculateMACD(candlesBTC, 12, 26, 9, 'BTCUSDT', '1m');
-      }
-      const endOrig = process.hrtime.bigint();
+      // Repeating an unchanged request must reuse the cached result for each asset.
+      expect(service.calculateMACD(candlesBTC, 12, 26, 9, 'BTCUSDT', '1m')).toBe(resultBTC);
+      expect(service.calculateMACD(candlesETH, 12, 26, 9, 'ETHUSDT', '1m')).toBe(resultETH);
 
-      const startCached = process.hrtime.bigint();
-      for (let i = 0; i < 1000; i++) {
-        service.calculateMACD(candlesBTC, 12, 26, 9, 'BTCUSDT', '1m');
-      }
-      const endCached = process.hrtime.bigint();
-
-      const nonCachedTime = Number(endOrig - startOrig);
-      const cachedTime = Number(endCached - startCached);
-      console.log(`[BENCHMARK MACD] Non-cached: ${nonCachedTime} ns, Cached: ${cachedTime} ns. Speedup: ${((nonCachedTime - cachedTime) / nonCachedTime * 100).toFixed(2)}%`);
-      expect(cachedTime).toBeLessThan(nonCachedTime);
+      const revised = candlesBTC.map((candle, index) =>
+        index === candlesBTC.length - 1 ? { ...candle, close: candle.close + 12 } : candle,
+      );
+      const updated = service.calculateMACD(revised, 12, 26, 9, 'BTCUSDT', '1m');
+      // A different cache key forces the full calculation for the same candles.
+      const cold = service.calculateMACD(revised, 12, 26, 9, 'FRESHUSDT', '1m');
+      expect(updated.histogram[199]).not.toBe(resultBTC.histogram[199]);
+      expect(updated).toEqual(cold);
+      expect(service.calculateMACD(revised, 12, 26, 9, 'BTCUSDT', '1m')).toBe(updated);
+      expect(service.calculateMACD(candlesETH, 12, 26, 9, 'ETHUSDT', '1m')).toBe(resultETH);
     });
 
     it('should verify calculateMACDLast matches calculateMACD scalar outputs exactly', () => {

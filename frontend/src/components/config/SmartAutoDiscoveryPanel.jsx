@@ -117,11 +117,12 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
         addAlert({ level: 'error', title: 'Optimizer Error', message: msg });
       }
     } finally {
+      // A stopped request may settle after another run has started.
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
+        setIsRunning(false);
+        setLiveProgress(null);
       }
-      setIsRunning(false);
-      setLiveProgress(null);
     }
   };
 

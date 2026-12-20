@@ -1,3 +1,5 @@
+import { LiveStopVerification } from '../components/LiveStopVerification'
+import { getSelectedEngine } from '../utils/engineMode.js'
 import React, { useState, useEffect, useRef, lazy, Suspense, useMemo } from 'react'
 import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../store/trading'
@@ -22,6 +24,7 @@ const preloadTradeDetailModal = () => {
 import { Filter, SlidersHorizontal, ChevronDown, RotateCcw } from 'lucide-react'
 
 const TradesView = () => {
+  const verificationSession = useTradingStore(state => state.strategyId)
   const { activeTrades, totalPnl, realizedPnl, activePnl: storeActivePnl, lastKnownPnl, totalRiskPct, totalSlUsed, config, healthEnabled, isThrottled, wsStatus, isSyncingOnResume, isEngineSwitching, initialStatusLoaded, lastAuthoritativeUpdateTs, sessionActive, totalEstPnlToRealize } = useTradingStore(state => ({
     activeTrades: state.activeTrades,
     totalPnl: state.totalPnl,
@@ -247,6 +250,10 @@ const TradesView = () => {
           tooltipText={`Currently open trade slots: ${activeTrades.length} / ${config.max_open_trades || 5}`}
         />
       </div>
+
+      {sessionActive && getSelectedEngine() === 'live' && (
+        <LiveStopVerification key={verificationSession} />
+      )}
 
       {/* Extract unique strategy labels from active positions */}
       {(() => {

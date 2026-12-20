@@ -99,6 +99,9 @@ describe('SessionService Validation', () => {
       };
       const runtime = {
         start: jest.fn(), stop: jest.fn(), setBinanceClient: jest.fn(),
+        sessionState: { balanceLive: 0 },
+        initializeStopVerification: jest.fn(),
+        fetchAllPositions: jest.fn().mockResolvedValue([{ symbol: 'OTHERUSDT', positionAmt: '-2', positionSide: 'BOTH' }]),
         startUds: jest.fn(), startBuffering: jest.fn(), replayBuffer: jest.fn(),
       };
       const factory = { createClient: jest.fn().mockReturnValue({}) };
@@ -133,6 +136,10 @@ describe('SessionService Validation', () => {
       expect(live.runtime.start.mock.calls[0][4]).toBe(2500);
       expect(paper.runtime.start.mock.calls[0][4]).toBe(10000);
       expect(live.runtime.startUds).toHaveBeenCalledTimes(1);
+      expect(live.runtime.fetchAllPositions).toHaveBeenCalledTimes(1);
+      expect(live.runtime.initializeStopVerification).toHaveBeenCalledWith(new Map([['OTHERUSDT', -2]]));
+      expect(paper.runtime.initializeStopVerification).not.toHaveBeenCalled();
+      expect(paper.runtime.fetchAllPositions).not.toHaveBeenCalled();
       expect(paper.factory.createClient).not.toHaveBeenCalled();
       expect(paper.runtime.startUds).not.toHaveBeenCalled();
 

@@ -669,6 +669,14 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     return this.engineMode ?? undefined;
   }
 
+  stopVerification(refresh: boolean) {
+    const verifier = this.tradingSessionService.sessionState.stopVerification;
+    if (!this.isSessionRunning() || !verifier || this.engineMode === 'paper') {
+      throw new ConflictException('Stop verification requires a running Live session.');
+    }
+    return refresh ? verifier.verify() : verifier.report ?? null;
+  }
+
   isSessionRunning() {
     return this.sessionRunning && !this.startingSession;
   }
@@ -1081,6 +1089,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     // 2. Reconciliation: Verify and Process Potential Orphans and Active Trades
     // Reconcile open trades with actual exchange positions
     let startupOrdersBySymbol: Map<string, any[]> | undefined;
+    let verificationBaseline: Map<string, number> | undefined;
     let startupPositionsSeed: { symbol: string; amount: number; entryPrice: number }[] = [];
     let startupOrderSymbols: string[] = [];
     let reconciledBalance = currentGlobalBalance;
@@ -1118,12 +1127,21 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         let allOpenOrders: any[] = [];
 
         // 1. Positions: Bulk fetch if >= 2 symbols (5 weight total vs 5*N weight)
-        if (uniqueSymbols.length >= 2) {
+        // Live needs the account-wide startup baseline even with zero or one
+        // tracked trade. Keep reconciliation/adoption scoped to tracked symbols.
+        if (mode === 'live' || uniqueSymbols.length >= 2) {
           this.logger.debug(
             `[Reconciliation] Dispatching bulk positionInformationV3 (Weight: 5) for ${uniqueSymbols.length} symbols`,
           );
           const allExchangePositions =
             await this.tradingSessionService.fetchAllPositions();
+          if (mode === 'live' && !this.tradingSessionService.sessionState.isRateLimited?.(0.95)
+              && allExchangePositions.every(p => p.symbol && String(p.positionAmt ?? '').trim() !== '' && Number.isFinite(Number(p.positionAmt))
+                && (!p.positionSide || p.positionSide === 'BOTH'))) {
+            verificationBaseline = new Map(allExchangePositions
+              .filter(p => Number(p.positionAmt) !== 0)
+              .map(p => [p.symbol, Number(p.positionAmt)]));
+          }
           const targetSymbolSet = new Set(uniqueSymbols);
           activeExPositions = allExchangePositions.filter(
             (p) => targetSymbolSet.has(p.symbol) && Math.abs(parseFloat(p.positionAmt)) > 0,
@@ -1541,6 +1559,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     // CHRONOS: Replay buffered events AFTER engine is fully initialized
     // to ensure any activity during the REST snapshot phase is incorporated.
     if (mode !== "paper") {
+      if (mode === 'live') this.tradingSessionService.initializeStopVerification(verificationBaseline);
       await this.tradingSessionService.replayBuffer();
     }
 

@@ -615,6 +615,7 @@ export class SessionLifecycleService {
         const amount = parseFloat(pos.pa);
         const entryPrice = parseFloat(pos.ep);
 
+        this.sessionState.stopVerification?.update(symbol, amount);
         const prevPos = this.sessionState.realTimePositions.get(symbol);
         this.sessionState.realTimePositions.set(symbol, { amount, entryPrice });
 
@@ -868,6 +869,7 @@ export class SessionLifecycleService {
       currentWs.on("error", (err: any) => {
         if (this.userDataWs !== currentWs) return;
         this.isUdsConnected = false;
+        this.sessionState.stopVerification?.streamInterrupted();
         this.monitoringService.setUdsStatus("DISCONNECTED");
         this.logger.error(
           `User Data Stream error: ${err.message || String(err)}`,
@@ -880,6 +882,7 @@ export class SessionLifecycleService {
           return;
         }
         this.isUdsConnected = false;
+        this.sessionState.stopVerification?.streamInterrupted();
         this.monitoringService.setUdsStatus("DISCONNECTED");
         if (this.running) {
           this.udsReconnectAttempts++;

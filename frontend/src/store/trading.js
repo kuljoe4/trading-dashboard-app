@@ -3925,6 +3925,9 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         }));
       }
       else if (d.type === 'api_status') set({ apiStatus: d });
+      else if (d.type === 'stop_verification' && activeEngine === 'live') {
+        set({ stopVerification: d })
+      }
       else if (d.type === 'alert') {
         get().addAlert(d);
       }

@@ -1,3 +1,4 @@
+import { checkStop } from './stop-verification';
 import { Injectable, Logger, Inject, forwardRef, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -215,6 +216,9 @@ export class OrderManagerService {
   async handleBinanceOrderUpdate(payload: BinanceOrderUpdateEvent) {
     const order = payload.o;
     const symbol = order.s;
+    if (this.sessionState.stopVerification?.amounts.has(symbol)) {
+      this.sessionState.stopVerification.changed();
+    }
     const status = order.X; // Order Status
     const clientOrderId = order.c;
     const orderId = String(order.i);
@@ -2708,6 +2712,29 @@ export class OrderManagerService {
         }
     }
     return []; // Should not reach here
+  }
+
+  // A failed exchange read must never look like an empty order book. Do not
+  // write these snapshots into the execution cache or race the watchdog.
+  async readStopOrders(symbol: string, amount: number): Promise<Record<string, unknown>[]> {
+    const client = this.binanceClient;
+    const available = () => client && client === this.binanceClient && !this.paperMode
+      && !this.sessionState.isRateLimited(0.7);
+    if (!client || !available()) throw new Error('Order verification unavailable');
+    const conditional = await client.restAPI.currentAllAlgoOpenOrders({ symbol });
+    this.updateWeight(conditional.headers);
+    const raw: any = await conditional.data();
+    const algo = Array.isArray(raw) ? raw : raw?.orders;
+    if (!Array.isArray(algo) || !available()) throw new Error('Incomplete conditional order snapshot');
+    // The primary stop path is Algo. Only check standard orders if needed.
+    if (checkStop({ symbol, amount }, algo).status === 'verified') return algo;
+    const standard = await client.restAPI.currentAllOpenOrders({ symbol });
+    this.updateWeight(standard.headers);
+    const normal: unknown = await standard.data();
+    if (!Array.isArray(normal) || !available()) {
+      throw new Error('Incomplete order snapshot');
+    }
+    return [...normal, ...algo];
   }
 
   public async fetchOpenOrders(symbol: string, options: { forceFresh?: boolean } = {}): Promise<(BinanceOrderReceipt | BinanceAlgoOrderReceipt)[]> {

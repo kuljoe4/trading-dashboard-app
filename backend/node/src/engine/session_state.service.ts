@@ -67,6 +67,7 @@ export class SessionStateService {
   public last_scan_ts = 0;
   public next_scan_ts = 0;
   public scan_interval_ms = 15000;
+  stopVerification?: import('./stop-verification').StopVerification;
   public realTimePositions: Map<string, { amount: number; entryPrice: number }> = new Map();
   public realTimeOrders: Map<string, any[]> = new Map();
 
@@ -130,6 +131,7 @@ export class SessionStateService {
   }
 
   reset(config: SessionConfig, initialHistory: Trade[] = [], currentBalance?: number, sessionId?: string, initialOpen: Trade[] = []) {
+    this.stopVerification = undefined;
     this.config = config;
     this.currentSessionId = sessionId || null;
     this.assetBalances.clear();

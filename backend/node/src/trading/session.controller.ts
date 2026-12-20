@@ -684,6 +684,16 @@ export class SessionController {
     );
   }
 
+  @Get("stop-verification")
+  getStopVerification() {
+    return this.sessionService.stopVerification(false);
+  }
+
+  @Post("stop-verification")
+  verifyStops() {
+    return this.sessionService.stopVerification(true);
+  }
+
   @Get("engine-status")
   async getEngineStatus() {
     return {

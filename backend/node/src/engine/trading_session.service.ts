@@ -1,3 +1,4 @@
+import { StopVerification } from './stop-verification';
 import {
   resolveStrategyConfig,
   collectReservedStaticSymbols,
@@ -1266,6 +1267,37 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
     return riskResultToUse;
   }
 
+  initializeStopVerification(positions: Map<string, number> | undefined) {
+    const state = this.sessionState;
+    const sessionId = this.sessionId;
+    const verifier: StopVerification = new StopVerification(
+      (symbol, amount) => this.orderManager.readStopOrders(symbol, amount),
+      () => {
+        if (!this.running || state.stopVerification !== verifier || !this.sessionLifecycle.isUdsConnected ||
+            this.monitoringService.accountStreamStatus() !== 'CONNECTED') {
+          return 'Live account stream unavailable. Check Binance positions and stops.';
+        }
+        if (!positions) return 'Incomplete Binance position baseline. Check Binance directly.';
+        if (state.activeTrades.some(t => t.status === 'OPEN' && !verifier.amounts.has(t.symbol))) {
+          return 'Position and account stream disagree. Check Binance directly.';
+        }
+      },
+      (report, alerts) => {
+        if (!this.running || state.stopVerification !== verifier) return;
+        this.broadcast('stop_verification', { report, sessionId });
+        if (alerts.length) {
+          const alert = { level: 'error', title: 'Live stop verification', message: alerts.join('; ') };
+          this.logger.error(alert.message);
+          this.eventEmitter.emit(ENGINE_EVENTS.ALERT, alert);
+          this.broadcast('alert', alert);
+        }
+      },
+    );
+    state.stopVerification = verifier;
+    positions?.forEach((amount, symbol) => verifier.update(symbol, amount));
+    verifier.changed();
+  }
+
   private async mainLoop() {
     if (!this.running || !this.config || this.mainLoopProcessing) return;
     this.mainLoopProcessing = true;
@@ -1278,6 +1310,9 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
       // AGENTS.md §8: Periodic REST polling for account state is FORBIDDEN when UDS is healthy.
       // Only run fallback reconciliation if the User Data Stream is disconnected/unhealthy.
       const udsHealthy = this.sessionLifecycle?.isUdsConnected === true;
+      this.sessionState.stopVerification?.tick(udsHealthy && this.monitoringService.accountStreamStatus() === 'CONNECTED')?.catch(err => {
+        this.logger.warn('Stop verification unavailable: ' + err.message);
+      });
       const fiveMinutes = 300000;
       if (!udsHealthy && (!this.lastFullReconciliationTs || now - this.lastFullReconciliationTs >= fiveMinutes)) {
         this.lastFullReconciliationTs = now;

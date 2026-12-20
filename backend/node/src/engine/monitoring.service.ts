@@ -86,11 +86,14 @@ export class MonitoringService {
     this.loopPipeline = { stage, symbol, progress, ts: Date.now() };
   }
 
+  accountStreamStatus(now = Date.now()) {
+    return this.udsStatus === 'DISCONNECTED' ? 'DISCONNECTED' :
+      (this.lastUdsPing > 0 && (now - this.lastUdsPing > 180000)) ? 'LAGGING' : this.udsStatus;
+  }
+
   getMetrics() {
     const now = Date.now();
-    const currentUdsStatus = this.udsStatus === 'DISCONNECTED' ? 'DISCONNECTED' :
-      (this.lastUdsPing > 0 && (now - this.lastUdsPing > 180000)) ? 'LAGGING' : this.udsStatus;
-
+    const currentUdsStatus = this.accountStreamStatus(now);
     // Node.js Memory Footprint
     const memUsage = typeof process !== 'undefined' && process.memoryUsage ? process.memoryUsage() : { heapUsed: 0, heapTotal: 0, rss: 0 };
     const heapUsedMb = Math.round((memUsage.heapUsed / 1024 / 1024) * 10) / 10;

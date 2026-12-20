@@ -472,6 +472,8 @@ export const createSessionAPI = (apiInstance = api) => ({
   }, { timeout: 60000 }),
   stop: () => apiInstance.post('/session/stop'),
   status: (config) => apiInstance.get('/session/status', { timeout: 25000, ...(config || {}) }),
+  stopVerification: signal => apiInstance.get('/session/stop-verification', { signal, baseURL: '', headers: { 'X-Trading-Engine': 'live' } }),
+  verifyStops: () => apiInstance.post('/session/stop-verification', {}, { timeout: 30000, baseURL: '', headers: { 'X-Trading-Engine': 'live' } }),
   engineStatus: (mode, signal) => apiInstance.get('/session/engine-status', {
     baseURL: enginePath(mode),
     headers: { 'X-Trading-Engine': mode },

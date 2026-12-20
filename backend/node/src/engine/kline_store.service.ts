@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnApplicationShutdown } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, MoreThanOrEqual, LessThanOrEqual, Between } from 'typeorm';
 import { Kline as KlineEntity } from '../models/entities/Kline.entity';
@@ -13,7 +13,7 @@ export interface Candle {
 }
 
 @Injectable()
-export class KlineStoreService implements OnApplicationShutdown {
+export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown {
   private readonly logger = new Logger(KlineStoreService.name);
   private klines: Map<string, Candle[]> = new Map();
   // O(1) secondary index: symbol -> Set of `${symbol}_${interval}` keys in `this.klines`
@@ -55,6 +55,10 @@ export class KlineStoreService implements OnApplicationShutdown {
     @InjectRepository(KlineEntity)
     private readonly klineRepository: Repository<KlineEntity>,
   ) {}
+
+  async onModuleDestroy(): Promise<void> {
+    await this.flushPendingPersists();
+  }
 
   async onApplicationShutdown(): Promise<void> {
     await this.flushPendingPersists();
@@ -780,6 +784,11 @@ export class KlineStoreService implements OnApplicationShutdown {
       this.persistFlushTimer = null;
     }
     if (this.persistFlushing || this.pendingPersistCandles.size === 0) return;
+    const conn = (this.klineRepository as any)?.manager?.connection;
+    if (conn && typeof conn.isInitialized === 'boolean' && !conn.isInitialized) {
+      this.pendingPersistCandles.clear();
+      return;
+    }
     this.persistFlushing = true;
     try {
       while (this.pendingPersistCandles.size > 0) {

@@ -922,6 +922,14 @@ async function bootstrap() {
       if (!engine) continue;
       for (const socket of engine.wss.clients) socket.terminate();
       engine.wss.close();
+      try {
+        const ts = engine.app.get(TradingSessionService);
+        await ts.gracefulShutdown("SIGTERM");
+      } catch {}
+      try {
+        const ss = engine.app.get(SessionService);
+        await ss.onModuleDestroy();
+      } catch {}
     }
     try {
       await paper?.app.close();

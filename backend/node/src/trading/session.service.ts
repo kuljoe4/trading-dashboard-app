@@ -360,10 +360,16 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     this.logger.log("SessionService initialization complete.");
   }
 
+  private isShuttingDown = false;
+
   async onModuleDestroy() {
     this.logger.log("SessionService destroying, flushing pending trade & log queues...");
+    if (typeof (this.tradingSessionService as any)?.gracefulShutdown === "function") {
+      await (this.tradingSessionService as any).gracefulShutdown("SIGTERM").catch(() => {});
+    }
     await this.saveTradePromiseChain.catch(() => {});
     await this.flushLogQueue();
+    this.isShuttingDown = true;
   }
 
   @OnEvent(ENGINE_EVENTS.LOG_MESSAGE)
@@ -395,13 +401,18 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   private saveTradePromiseChain: Promise<any> = Promise.resolve();
 
   async saveTradeAtomic(trade: any, balance: number) {
-    // Audit Item 13: Mutex/Promise chain to prevent race conditions during atomic saves
-    return (this.saveTradePromiseChain = this.saveTradePromiseChain
-      .then(() => this.executeSaveTradeAtomic(trade, balance))
-      .catch((e) => {
-        this.logger.error(`Atomic save failed in chain: ${e.message}`);
-        throw e;
-      }));
+    // Audit Item 13: Mutex/Promise chain to prevent race conditions during atomic saves.
+    // Keep the internal chain self-healing so one transient DB failure never poisons subsequent saves.
+    const nextSave = this.saveTradePromiseChain.then(() =>
+      this.executeSaveTradeAtomic(trade, balance),
+    );
+    this.saveTradePromiseChain = nextSave.catch(() => {});
+    try {
+      return await nextSave;
+    } catch (e: any) {
+      this.logger.error(`Atomic save failed in chain: ${e?.message || e}`);
+      throw e;
+    }
   }
 
   private async executeSaveTradeAtomic(trade: any, balance: number) {
@@ -416,6 +427,18 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     if (!sessionId) {
       this.logger.warn(
         `Cannot save trade ${trade.symbol}: No sessionId found.`,
+      );
+      return;
+    }
+
+    const dataSource = this.tradeRepository?.manager?.connection as any;
+    const isDriverDisconnected =
+      dataSource &&
+      typeof dataSource.isInitialized === "boolean" &&
+      !dataSource.isInitialized;
+    if (this.isShuttingDown || isDriverDisconnected) {
+      this.logger.warn(
+        `Skipping trade save for ${trade.symbol} during shutdown (DB driver disconnected).`,
       );
       return;
     }

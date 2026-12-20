@@ -2319,7 +2319,7 @@ export const HistoryView = () => {
                     {showCalendarDrawer && (
                       <div className="p-3 border-t border-border/30">
                         <React.Suspense fallback={<ChartSkeleton height={220} />}>
-                          <StrategyCalendarPnL trades={tradeHistory || []} />
+                          <StrategyCalendarPnL trades={tradeHistory || []} strategyConfig={config} />
                         </React.Suspense>
                       </div>
                     )}

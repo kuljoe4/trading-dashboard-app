@@ -1283,3 +1283,309 @@ export function getMarketReplaySignalGroups() {
       .map((k) => ({ key: k, label: formatWhatIfSignalLabel(k) })),
   }));
 }
+
+export const WHAT_IF_SL_TYPES = Object.freeze([
+  { id: 'pct', label: 'Fixed %' },
+  { id: 'lookback_low/high', label: 'Swing H/L' },
+  { id: 'atr_swing', label: 'ATR Swing' },
+  { id: 'engulfing_boundary', label: 'Engulfing' },
+  { id: 'streak_extreme', label: 'Streak' },
+  { id: 'supertrend', label: 'Supertrend' },
+  { id: 'trailing', label: 'Trailing SL' },
+]);
+
+export const WHAT_IF_TP_MODES = Object.freeze([
+  { id: 'fixed', label: 'Fixed R:R' },
+  { id: 'exp_rr_seq', label: 'R-Ladder' },
+  { id: 'exp_rr_seq_switch', label: 'R-Ladder Switch' },
+]);
+
+function safeNum(val, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function safeNumArray(arr, fallback) {
+  if (!Array.isArray(arr) || arr.length === 0) return [...fallback];
+  const parsed = arr.map((v) => Number(v)).filter((n) => Number.isFinite(n));
+  return parsed.length > 0 ? parsed : [...fallback];
+}
+
+export function parseRrSequenceInput(text, fallback) {
+  if (Array.isArray(text)) return safeNumArray(text, fallback);
+  const parts = String(text || '')
+    .split(/[\s,]+/)
+    .map((s) => parseFloat(s.trim()))
+    .filter((n) => Number.isFinite(n) && n >= -2 && n <= 50);
+  return parts.length > 0 ? parts : [...fallback];
+}
+
+export function formatRrSequence(arr) {
+  if (!Array.isArray(arr) || arr.length === 0) return '';
+  return arr.map((n) => Number(n)).filter(Number.isFinite).join(', ');
+}
+
+/**
+ * Hydrates a complete strategy-aware Market Replay draft from a strategy's SessionConfig.
+ * Adapts to Fixed %, Swing H/L, ATR Swing, Engulfing, Streak, Supertrend, Trailing SL,
+ * Fixed R:R vs R-Ladder TP, Trailing Stop, Time Stop, and Trigger Candle Exit.
+ */
+export function buildMarketReplayDraftFromConfig(cfg) {
+  const safe = cfg && typeof cfg === 'object' ? cfg : {};
+  return {
+    enabled_signals: Array.isArray(safe.enabled_signals) ? [...safe.enabled_signals] : [],
+    signal_timeframes: safe.signal_timeframes && typeof safe.signal_timeframes === 'object' ? { ...safe.signal_timeframes } : {},
+    required_signals: Array.isArray(safe.required_signals) ? [...safe.required_signals] : undefined,
+    signal_logic: safe.signal_logic || 'all',
+    entry_side: safe.entry_side || 'both',
+    scan_interval: safe.scan_interval || '15m',
+    // Stop-Loss (strategy-aware)
+    sl_type: safe.sl_type || 'pct',
+    sl_distance_pct: safeNum(safe.sl_distance_pct, 1.5),
+    sl_lookback_period: safeNum(safe.sl_lookback_period, 5),
+    sl_lookback_timeframe: safe.sl_lookback_timeframe || safe.scan_interval || '5m',
+    sl_min_pct: safeNum(safe.sl_min_pct, 0.3),
+    sl_max_pct: safeNum(safe.sl_max_pct, 3.0),
+    sl_atr_period: safeNum(safe.sl_atr_period, 14),
+    sl_atr_buffer_mult: safeNum(safe.sl_atr_buffer_mult, 0.2),
+    sl_min_atr: safeNum(safe.sl_min_atr, 1.2),
+    sl_max_atr: safeNum(safe.sl_max_atr, 2.5),
+    // Take-Profit / R-Ladder
+    tp_mode: safe.tp_mode || 'fixed',
+    tp_ratio: safeNum(safe.tp_ratio, 2.0),
+    live_rr_sequence: safeNumArray(safe.live_rr_sequence, [1.0, 2.0, 4.0]),
+    exit_rr_sequence: safeNumArray(safe.exit_rr_sequence, [0.0, 1.0, 2.0]),
+    peak_rr_switch_threshold: safeNum(safe.peak_rr_switch_threshold, 5.0),
+    switched_live_rr_sequence: safeNumArray(safe.switched_live_rr_sequence, [1.0, 2.0, 3.0]),
+    switched_exit_rr_sequence: safeNumArray(safe.switched_exit_rr_sequence, [0.0, 1.0, 1.5]),
+    // Exit Modifiers
+    trailing_stop_enabled: Boolean(safe.trailing_stop_enabled),
+    trailing_stop_type: safe.trailing_stop_type || 'pct',
+    trailing_stop_distance_pct: safeNum(safe.trailing_stop_distance_pct, 1.0),
+    trailing_stop_rr: safeNum(safe.trailing_stop_rr, 1.0),
+    trailing_activation_rr: safeNum(safe.trailing_activation_rr, 0.0),
+    time_stop_enabled: Boolean(safe.time_stop_enabled),
+    time_stop_candles: safeNum(safe.time_stop_candles, 12),
+    time_stop_min_mfe_r: safeNum(safe.time_stop_min_mfe_r, 0.5),
+    trigger_candle_exit_enabled: Boolean(safe.trigger_candle_exit_enabled),
+    trigger_candle_exit_mode: safe.trigger_candle_exit_mode || 'close',
+    trigger_candle_exit_n: safeNum(safe.trigger_candle_exit_n, 0),
+  };
+}
+
+/**
+ * Deterministic cache key payload covering all editable Market Replay parameters.
+ */
+export function buildMarketReplayCacheSignature(draft) {
+  const d = buildMarketReplayDraftFromConfig(draft);
+  return [
+    [...d.enabled_signals].sort(),
+    d.signal_logic,
+    d.entry_side,
+    d.scan_interval,
+    d.sl_type,
+    d.sl_distance_pct,
+    d.sl_lookback_period,
+    d.sl_lookback_timeframe,
+    d.sl_min_pct,
+    d.sl_max_pct,
+    d.sl_atr_period,
+    d.sl_atr_buffer_mult,
+    d.sl_min_atr,
+    d.sl_max_atr,
+    d.tp_mode,
+    d.tp_ratio,
+    d.live_rr_sequence,
+    d.exit_rr_sequence,
+    d.peak_rr_switch_threshold,
+    d.switched_live_rr_sequence,
+    d.switched_exit_rr_sequence,
+    d.trailing_stop_enabled,
+    d.trailing_stop_type,
+    d.trailing_stop_distance_pct,
+    d.trailing_stop_rr,
+    d.trailing_activation_rr,
+    d.time_stop_enabled,
+    d.time_stop_candles,
+    d.time_stop_min_mfe_r,
+    d.trigger_candle_exit_enabled,
+    d.trigger_candle_exit_mode,
+    d.trigger_candle_exit_n,
+  ];
+}
+
+function sameNumberArray(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (Math.abs(Number(a[i]) - Number(b[i])) > 0.001) return false;
+  }
+  return true;
+}
+
+/**
+ * Diffs a strategy-aware Market Replay draft against the strategy's baseConfig
+ * and returns a SessionConfig-compliant patch + human-readable summary parts.
+ */
+export function diffMarketDraftToPatch(draft, baseConfig) {
+  if (!draft || typeof draft !== 'object') return { patch: {}, parts: [] };
+  const base = buildMarketReplayDraftFromConfig(baseConfig);
+  const cur = buildMarketReplayDraftFromConfig(draft);
+  const patch = {};
+  const parts = [];
+
+  const baseSigKey = [...base.enabled_signals].sort().join(',');
+  const curSigKey = [...cur.enabled_signals].sort().join(',');
+  if (cur.enabled_signals.length > 0 && curSigKey !== baseSigKey) {
+    patch.enabled_signals = cur.enabled_signals;
+    if (draft.signal_timeframes) patch.signal_timeframes = draft.signal_timeframes;
+    parts.push(`${cur.enabled_signals.length} entry signals`);
+  }
+  if (cur.signal_logic !== base.signal_logic) {
+    patch.signal_logic = cur.signal_logic;
+    parts.push(`Logic ${cur.signal_logic.toUpperCase()}`);
+  }
+  if (cur.entry_side !== base.entry_side) {
+    patch.entry_side = cur.entry_side;
+    parts.push(`Side ${cur.entry_side.toUpperCase()}`);
+  }
+  if (cur.scan_interval !== base.scan_interval) {
+    patch.scan_interval = cur.scan_interval;
+    parts.push(`TF ${cur.scan_interval}`);
+  }
+
+  // Stop-Loss diffing (only include fields relevant to active SL type)
+  if (cur.sl_type !== base.sl_type) {
+    patch.sl_type = cur.sl_type;
+    const lbl = WHAT_IF_SL_TYPES.find((o) => o.id === cur.sl_type)?.label || cur.sl_type;
+    parts.push(`SL ${lbl}`);
+  }
+  if (cur.sl_type === 'pct' || cur.sl_type === 'trailing') {
+    if (Math.abs(cur.sl_distance_pct - base.sl_distance_pct) > 0.001) {
+      patch.sl_distance_pct = cur.sl_distance_pct;
+      parts.push(`SL ${cur.sl_distance_pct}%`);
+    }
+  }
+  if (cur.sl_type === 'lookback_low/high') {
+    if (cur.sl_lookback_period !== base.sl_lookback_period) {
+      patch.sl_lookback_period = cur.sl_lookback_period;
+      parts.push(`SL ${cur.sl_lookback_period}b`);
+    }
+    if (cur.sl_lookback_timeframe !== base.sl_lookback_timeframe) {
+      patch.sl_lookback_timeframe = cur.sl_lookback_timeframe;
+      parts.push(`SL TF ${cur.sl_lookback_timeframe}`);
+    }
+  }
+  if (cur.sl_type === 'atr_swing') {
+    if (cur.sl_atr_period !== base.sl_atr_period) {
+      patch.sl_atr_period = cur.sl_atr_period;
+      parts.push(`ATR ${cur.sl_atr_period}`);
+    }
+    if (Math.abs(cur.sl_atr_buffer_mult - base.sl_atr_buffer_mult) > 0.001) {
+      patch.sl_atr_buffer_mult = cur.sl_atr_buffer_mult;
+      parts.push(`ATR buf ${cur.sl_atr_buffer_mult}x`);
+    }
+    if (Math.abs(cur.sl_min_atr - base.sl_min_atr) > 0.001) {
+      patch.sl_min_atr = cur.sl_min_atr;
+      parts.push(`Min ${cur.sl_min_atr} ATR`);
+    }
+    if (Math.abs(cur.sl_max_atr - base.sl_max_atr) > 0.001) {
+      patch.sl_max_atr = cur.sl_max_atr;
+      parts.push(`Max ${cur.sl_max_atr} ATR`);
+    }
+  }
+  if (['lookback_low/high', 'engulfing_boundary', 'streak_extreme', 'supertrend'].includes(cur.sl_type)) {
+    if (Math.abs(cur.sl_min_pct - base.sl_min_pct) > 0.001) {
+      patch.sl_min_pct = cur.sl_min_pct;
+      parts.push(`SL Min ${cur.sl_min_pct}%`);
+    }
+    if (Math.abs(cur.sl_max_pct - base.sl_max_pct) > 0.001) {
+      patch.sl_max_pct = cur.sl_max_pct;
+      parts.push(`SL Max ${cur.sl_max_pct}%`);
+    }
+  }
+
+  // Take-Profit / R-Ladder diffing
+  if (cur.tp_mode !== base.tp_mode) {
+    patch.tp_mode = cur.tp_mode;
+    const lbl = WHAT_IF_TP_MODES.find((o) => o.id === cur.tp_mode)?.label || cur.tp_mode;
+    parts.push(`TP ${lbl}`);
+  }
+  if (cur.tp_mode === 'fixed') {
+    if (Math.abs(cur.tp_ratio - base.tp_ratio) > 0.001) {
+      patch.tp_ratio = cur.tp_ratio;
+      parts.push(`TP ${cur.tp_ratio}R`);
+    }
+  } else {
+    if (!sameNumberArray(cur.live_rr_sequence, base.live_rr_sequence)) {
+      patch.live_rr_sequence = cur.live_rr_sequence;
+      parts.push(`Triggers [${cur.live_rr_sequence.join(',')}]R`);
+    }
+    if (!sameNumberArray(cur.exit_rr_sequence, base.exit_rr_sequence)) {
+      patch.exit_rr_sequence = cur.exit_rr_sequence;
+      parts.push(`Locks [${cur.exit_rr_sequence.join(',')}]R`);
+    }
+    if (cur.tp_mode === 'exp_rr_seq_switch' && Math.abs(cur.peak_rr_switch_threshold - base.peak_rr_switch_threshold) > 0.001) {
+      patch.peak_rr_switch_threshold = cur.peak_rr_switch_threshold;
+      parts.push(`Switch ${cur.peak_rr_switch_threshold}R`);
+    }
+  }
+
+  // Trailing Stop diffing
+  if (cur.trailing_stop_enabled !== base.trailing_stop_enabled) {
+    patch.trailing_stop_enabled = cur.trailing_stop_enabled;
+    parts.push(cur.trailing_stop_enabled ? 'Trailing ON' : 'Trailing OFF');
+  }
+  if (cur.trailing_stop_enabled || cur.sl_type === 'trailing') {
+    if (cur.trailing_stop_type !== base.trailing_stop_type) {
+      patch.trailing_stop_type = cur.trailing_stop_type;
+    }
+    if (cur.trailing_stop_type === 'rr') {
+      if (Math.abs(cur.trailing_stop_rr - base.trailing_stop_rr) > 0.001) {
+        patch.trailing_stop_rr = cur.trailing_stop_rr;
+        parts.push(`Trail ${cur.trailing_stop_rr}R`);
+      }
+    } else if (Math.abs(cur.trailing_stop_distance_pct - base.trailing_stop_distance_pct) > 0.001) {
+      patch.trailing_stop_distance_pct = cur.trailing_stop_distance_pct;
+      parts.push(`Trail ${cur.trailing_stop_distance_pct}%`);
+    }
+    if (Math.abs(cur.trailing_activation_rr - base.trailing_activation_rr) > 0.001) {
+      patch.trailing_activation_rr = cur.trailing_activation_rr;
+      parts.push(`Trail Act ${cur.trailing_activation_rr}R`);
+    }
+  }
+
+  // Time Stop diffing
+  if (cur.time_stop_enabled !== base.time_stop_enabled) {
+    patch.time_stop_enabled = cur.time_stop_enabled;
+    parts.push(cur.time_stop_enabled ? `Time Stop ${cur.time_stop_candles}b` : 'Time Stop OFF');
+  }
+  if (cur.time_stop_enabled) {
+    if (cur.time_stop_candles !== base.time_stop_candles) {
+      patch.time_stop_candles = cur.time_stop_candles;
+      if (base.time_stop_enabled) parts.push(`Time Stop ${cur.time_stop_candles}b`);
+    }
+    if (Math.abs(cur.time_stop_min_mfe_r - base.time_stop_min_mfe_r) > 0.001) {
+      patch.time_stop_min_mfe_r = cur.time_stop_min_mfe_r;
+      parts.push(`Min MFE ${cur.time_stop_min_mfe_r}R`);
+    }
+  }
+
+  // Trigger Candle Exit diffing
+  if (cur.trigger_candle_exit_enabled !== base.trigger_candle_exit_enabled) {
+    patch.trigger_candle_exit_enabled = cur.trigger_candle_exit_enabled;
+    parts.push(cur.trigger_candle_exit_enabled ? 'Trigger Exit ON' : 'Trigger Exit OFF');
+  }
+  if (cur.trigger_candle_exit_enabled) {
+    if (cur.trigger_candle_exit_mode !== base.trigger_candle_exit_mode) {
+      patch.trigger_candle_exit_mode = cur.trigger_candle_exit_mode;
+      parts.push(`Trigger ${cur.trigger_candle_exit_mode}`);
+    }
+    if (cur.trigger_candle_exit_n !== base.trigger_candle_exit_n) {
+      patch.trigger_candle_exit_n = cur.trigger_candle_exit_n;
+      parts.push(`Trigger N=${cur.trigger_candle_exit_n}`);
+    }
+  }
+
+  return { patch, parts };
+}
+

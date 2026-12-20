@@ -20,6 +20,7 @@ import {
   computeSmoothDisplayPct,
   formatElapsedDuration,
   formatEtaDuration,
+  selectAdaptiveTickerMessage,
 } from '../utils/streamProgress'
 import { lazyWithRetry } from '../lib/lazy'
 import {
@@ -126,7 +127,11 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const lastProgressFrameAtRef = useRef(Date.now())
   const highWaterPctRef = useRef(0)
   const hasServerFramesRef = useRef(false)
+  const committedTickerMsgRef = useRef('')
+  const committedTickerPhaseRef = useRef('')
+  const committedTickerAtRef = useRef(0)
   const [progressClockNow, setProgressClockNow] = useState(() => Date.now())
+  const [backtestCommittedMsg, setBacktestCommittedMsg] = useState('')
 
   const flushProgressFrame = useCallback(() => {
     progressRafRef.current = null
@@ -153,7 +158,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   }, [flushProgressFrame])
 
   useEffect(() => {
-    if (!isExecuting) return undefined
+    if (!isExecuting) {
+      committedTickerMsgRef.current = ''
+      committedTickerPhaseRef.current = ''
+      committedTickerAtRef.current = 0
+      setBacktestCommittedMsg('')
+      return undefined
+    }
     const id = setInterval(() => {
       setProgressClockNow(Date.now())
     }, 250)
@@ -176,14 +187,35 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     normalizedLiveProgress.elapsedMs || 0
   )
   const backtestEtaLabel = formatEtaDuration(normalizedLiveProgress.etaMs)
-  const backtestIdleHints = [
-    'Downloading historical candles from exchange…',
-    'Warming up strategy indicators & HTF context…',
-    'Evaluating entries, stops & trailing exits…',
-  ]
-  const backtestTickerMessage = backtestSilentMs >= 3200
-    ? `${normalizedLiveProgress.message} · ${backtestIdleHints[Math.floor((backtestSilentMs - 3200) / 2800) % backtestIdleHints.length]}`
-    : normalizedLiveProgress.message
+
+  useEffect(() => {
+    if (!isExecuting) return
+    const idleHints = [
+      'Downloading historical candles from exchange…',
+      'Warming up strategy indicators & HTF context…',
+      'Evaluating entries, stops & trailing exits…',
+    ]
+    const hintIdx = backtestSilentMs >= 3800
+      ? Math.floor((backtestSilentMs - 3800) / 3000) % idleHints.length
+      : -1
+    const decision = selectAdaptiveTickerMessage({
+      normalized: normalizedLiveProgress,
+      elapsedMs: backtestElapsedMs,
+      lastCommittedMessage: committedTickerMsgRef.current,
+      lastCommittedPhase: committedTickerPhaseRef.current,
+      msSinceLastCommit: committedTickerAtRef.current > 0 ? Math.max(0, progressClockNow - committedTickerAtRef.current) : Infinity,
+      idleHint: hintIdx >= 0 ? idleHints[hintIdx] : '',
+      fallback: 'Simulating strategy across candles…',
+    })
+    if (decision.changed) {
+      committedTickerMsgRef.current = decision.message
+      committedTickerPhaseRef.current = decision.phase
+      committedTickerAtRef.current = progressClockNow
+      setBacktestCommittedMsg(decision.message)
+    }
+  }, [isExecuting, progressClockNow, normalizedLiveProgress, backtestElapsedMs, backtestSilentMs])
+
+  const backtestTickerMessage = backtestCommittedMsg || normalizedLiveProgress.message
 
   useEffect(() => {
     return () => {
@@ -1187,7 +1219,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           <div
             role="status"
             aria-live="polite"
-            className="bg-surface border border-accent/35 rounded-2xl p-4 sm:p-5 flex flex-col gap-4 min-w-0 overflow-hidden"
+            className="bg-surface border border-accent/35 rounded-2xl p-4 sm:p-5 flex flex-col gap-4 min-w-0 overflow-hidden [contain:layout_style]"
           >
               <div className="flex items-start justify-between gap-3 min-w-0">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1202,7 +1234,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         {backtestTickerMessage}
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono tabular-nums text-dim mt-0.5">
+                    <div className="text-[11px] font-mono tabular-nums text-dim mt-0.5 h-[16px] leading-[16px] truncate">
                       {`${formatElapsedDuration(backtestElapsedMs)} elapsed`}
                       {backtestEtaLabel ? ` · ${backtestEtaLabel}` : ''}
                     </div>
@@ -1210,7 +1242,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-sm font-mono font-bold tabular-nums text-accent">
+                  <span className="text-sm font-mono font-bold tabular-nums text-accent min-w-[3.6ch] text-right">
                     {backtestDisplayPct}%
                   </span>
                   <button

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { Zap, Sparkles, RefreshCw, Check, Save, Award, AlertTriangle, TrendingUp, Activity, Target, ShieldCheck, Layers, SlidersHorizontal, ChevronDown, ChevronRight, XCircle, Trash2 } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../ui/primitives'
 import { LiveProgressTicker } from '../ui/LiveProgressTicker'
+import { SmoothCollapse } from '../ui/SmoothMotion'
 import { smartOptimizerAPI, formatApiErrorMessage } from '../../api/client'
 import { useTradingStore } from '../../store/trading'
 import { fmtUSD } from './configConstants'
@@ -181,9 +182,10 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
           </InfoDropdownBox>
         )}
 
-        {isRunning && (
+        <SmoothCollapse isOpen={isRunning}>
           <LiveProgressTicker
             isRunning={isRunning}
+            keepMountedOnStop
             progress={liveProgress}
             accent="accent"
             icon="sparkles"
@@ -193,9 +195,8 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
               'Testing entry signals, stops & trailing rules…',
               'Scoring win rate, profit factor & drawdown…',
             ]}
-            className="animate-in fade-in duration-200"
           />
-        )}
+        </SmoothCollapse>
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 pt-2 border-t border-border/40">
           <div>

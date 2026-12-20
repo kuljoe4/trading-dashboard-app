@@ -4728,7 +4728,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
               <SmoothCollapse isOpen={isCalendarOpen} id="calendar-content">
                 <div className="pt-2 overflow-x-auto">
                   <Suspense fallback={<CalendarGridSkeleton />}>
-                    <LazyStrategyCalendarPnL trades={strategyTrades} strategyFilter="ALL" />
+                    <LazyStrategyCalendarPnL trades={strategyTrades} strategyFilter="ALL" strategyConfig={diagnosticStrategyConfig} />
                   </Suspense>
                 </div>
               </SmoothCollapse>

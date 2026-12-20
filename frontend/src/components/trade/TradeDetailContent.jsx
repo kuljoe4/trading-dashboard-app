@@ -2680,7 +2680,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
           <LazyTradeCandlestickChart
             symbol={trade.symbol}
             trade={trade}
-            strategyConfig={trade.strategy_config || activeSessionConfig}
+            strategyConfig={activeSessionConfig || trade.strategy_config}
             macdPattern={
               trade.macd_pattern ||
               trade.signal_details?.macd_divergence?.macd_pattern ||

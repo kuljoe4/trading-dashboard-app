@@ -741,5 +741,82 @@ describe('Promotion & Demotion Timeline Engine', () => {
     assert.equal(freshModel.events[0].postOutcome.tradesPerDay, null);
     assert.equal(freshModel.events[0].deltas.tradeRateDirection, null);
   });
+
+  test('charts resolve the main execution timeframe rather than scan_interval across multi-timeframe strategies', () => {
+    // 1. 1h scan + 1h regime filters + 5m execution signals (e.g. LLN Low-Risk Impulse 1h/5m) -> 5m
+    assert.equal(
+      resolveChartIntervalForStrategy({
+        scan_interval: '1h',
+        enabled_signals: ['efficiency_ratio', 'atr_percentile', 'ema_dual', 'macd_impulse'],
+        signal_timeframes: {
+          efficiency_ratio: '1h',
+          atr_percentile: '1h',
+          ema_dual: '5m',
+          macd_impulse: '5m',
+        },
+      }),
+      '5m'
+    );
+
+    // 2. Fast 5m scan + explicit 1h execution signals -> 1h (not 5m scan)
+    assert.equal(
+      resolveChartIntervalForStrategy({
+        scan_interval: '5m',
+        enabled_signals: ['ema_dual', 'macd_pbc'],
+        signal_timeframes: { ema_dual: '1h', macd_pbc: '1h' },
+      }),
+      '1h'
+    );
+
+    // 3. HTF Breakout resolves to htf_breakout_trigger_timeframe (not scan_interval and not ref TF)
+    assert.equal(
+      resolveChartIntervalForStrategy({
+        scan_interval: '1m',
+        enabled_signals: ['htf_breakout'],
+        htf_breakout_ref_timeframe: '4h',
+        htf_breakout_trigger_timeframe: '1h',
+      }),
+      '1h'
+    );
+
+    // 4. Execution signal takes priority over faster regime filter
+    assert.equal(
+      resolveChartIntervalForStrategy({
+        scan_interval: '5m',
+        enabled_signals: ['ema_dual', 'adx'],
+        signal_timeframes: { ema_dual: '1h', adx: '15m' },
+      }),
+      '1h'
+    );
+
+    // 5. Partial trade.strategy_config preserves base strategyConfig signal_timeframes + snapshot details
+    assert.equal(
+      resolveChartIntervalForStrategy(
+        {
+          scan_interval: '1h',
+          enabled_signals: ['efficiency_ratio', 'macd_impulse'],
+          signal_timeframes: { efficiency_ratio: '1h', macd_impulse: '5m' },
+        },
+        {
+          strategy_config: { scan_interval: '1h' },
+          entry_signal_snapshot: {
+            signalResult: {
+              details: {
+                efficiency_ratio: { fired: true, timeframe: '1h' },
+                macd_impulse: { fired: true, timeframe: '5m' },
+              },
+            },
+          },
+        }
+      ),
+      '5m'
+    );
+
+    // 6. TradeCandlestickChart deep-merges signal_timeframes & passes full trade into resolver
+    const chartSrc = fs.readFileSync(path.join(FRONTEND_SRC_DIR, 'components/TradeCandlestickChart.jsx'), 'utf-8');
+    assert.ok(chartSrc.includes('signal_timeframes: {'), 'TradeCandlestickChart must deep-merge signal_timeframes');
+    assert.ok(chartSrc.includes('resolveChartIntervalForStrategy(effectiveConfig, trade)'), 'TradeCandlestickChart must pass full trade to execution timeframe resolver');
+    assert.ok(chartSrc.includes('Main execution timeframe'), 'TradeCandlestickChart must label the main execution timeframe');
+  });
 });
 

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { cn, Tooltip } from './ui/primitives';
 import { LiveProgressTicker } from './ui/LiveProgressTicker';
+import { SmoothCollapse } from './ui/SmoothMotion';
 import { fmtUSD } from '../lib/theme';
 import { fmtR } from '../lib/analytics';
 import { lazyWithRetry } from '../lib/lazy';
@@ -33,11 +34,16 @@ import {
   getMarketReplaySignalGroups,
   formatWhatIfSignalLabel,
   isFilterWhatIfModified,
+  WHAT_IF_SL_TYPES,
+  WHAT_IF_TP_MODES,
+  diffMarketDraftToPatch,
+  parseRrSequenceInput,
+  formatRrSequence,
 } from '../utils/whatIfReplay';
 
 const LazyTradeCandlestickChart = lazyWithRetry(() => import('./TradeCandlestickChart'));
 
-const SCAN_INTERVALS = ['1m', '5m', '15m', '30m', '1h', '4h'];
+const SCAN_INTERVALS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const TP_CAP_OPTIONS = [
   { label: 'Off', value: null },
   { label: '1.5R', value: 1.5 },
@@ -121,8 +127,11 @@ function buildStageablePatch(mode, filterParams, marketDraftConfig, baseConfig) 
       parts.push(`TP ${filterParams.tpCapR}R`);
     }
     if (filterParams.breakevenTriggerR && Number(filterParams.breakevenTriggerR) > 0) {
-      patch.breakeven_trigger_r = Number(filterParams.breakevenTriggerR);
-      parts.push(`BE ${filterParams.breakevenTriggerR}R`);
+      const beTrig = Number(filterParams.breakevenTriggerR);
+      patch.tp_mode = 'exp_rr_seq';
+      patch.live_rr_sequence = [beTrig, Number((beTrig + 1).toFixed(2)), Number((beTrig + 2).toFixed(2))];
+      patch.exit_rr_sequence = [0.0, beTrig, Number((beTrig + 1).toFixed(2))];
+      parts.push(`BE @ ${beTrig}R`);
     }
     if (Object.keys(patch).length === 0) return null;
     return {
@@ -135,44 +144,7 @@ function buildStageablePatch(mode, filterParams, marketDraftConfig, baseConfig) 
   }
 
   if (!marketDraftConfig) return null;
-  const patch = {};
-  const parts = [];
-  const baseSignals = Array.isArray(baseConfig?.enabled_signals) ? baseConfig.enabled_signals : [];
-  const draftSignals = Array.isArray(marketDraftConfig.enabled_signals) ? marketDraftConfig.enabled_signals : [];
-  const baseSigKey = [...baseSignals].sort().join(',');
-  const draftSigKey = [...draftSignals].sort().join(',');
-  if (draftSignals.length > 0 && draftSigKey !== baseSigKey) {
-    patch.enabled_signals = draftSignals;
-    if (marketDraftConfig.signal_timeframes) {
-      patch.signal_timeframes = marketDraftConfig.signal_timeframes;
-    }
-    parts.push(`${draftSignals.length} entry signals`);
-  }
-  if (marketDraftConfig.signal_logic && marketDraftConfig.signal_logic !== (baseConfig?.signal_logic || 'all')) {
-    patch.signal_logic = marketDraftConfig.signal_logic;
-    parts.push(`Logic ${String(marketDraftConfig.signal_logic).toUpperCase()}`);
-  }
-  if (marketDraftConfig.entry_side && marketDraftConfig.entry_side !== (baseConfig?.entry_side || 'both')) {
-    patch.entry_side = marketDraftConfig.entry_side;
-    parts.push(`Side ${String(marketDraftConfig.entry_side).toUpperCase()}`);
-  }
-  if (marketDraftConfig.scan_interval && marketDraftConfig.scan_interval !== baseConfig?.scan_interval) {
-    patch.scan_interval = marketDraftConfig.scan_interval;
-    parts.push(`TF ${marketDraftConfig.scan_interval}`);
-  }
-  const baseSl = Number(baseConfig?.sl_distance_pct);
-  const draftSl = Number(marketDraftConfig.sl_distance_pct);
-  if (Number.isFinite(draftSl) && draftSl > 0 && (!Number.isFinite(baseSl) || Math.abs(draftSl - baseSl) > 0.001)) {
-    patch.sl_distance_pct = draftSl;
-    parts.push(`SL ${draftSl}%`);
-  }
-  const baseTp = Number(baseConfig?.tp_ratio);
-  const draftTp = Number(marketDraftConfig.tp_ratio);
-  if (Number.isFinite(draftTp) && draftTp > 0 && (!Number.isFinite(baseTp) || Math.abs(draftTp - baseTp) > 0.001)) {
-    patch.tp_ratio = draftTp;
-    parts.push(`TP ${draftTp}R`);
-  }
-
+  const { patch, parts } = diffMarketDraftToPatch(marketDraftConfig, baseConfig);
   if (Object.keys(patch).length === 0) return null;
   return {
     patch,
@@ -544,7 +516,136 @@ const WhatIfOverlayDrawer = React.memo(({
             </div>
           </div>
 
-          <div className="overflow-x-auto no-scrollbar">
+          {/* Mobile Stacked Cards (zero horizontal clipping on narrow screens) */}
+          <div className="flex flex-col gap-1.5 sm:hidden font-mono tabular-nums text-[10.5px]">
+            {activeSummary && (
+              <div className="rounded-lg border border-border/35 bg-background/40 px-2.5 py-2 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-sans font-semibold text-text min-w-0 truncate">
+                    <span className="w-3 h-0.5 bg-green rounded-full shrink-0" />
+                    Actual Baseline
+                  </span>
+                  <span className="font-bold text-text shrink-0">{fmtUSD(activeSummary.actualPnl)}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-dim">
+                  <span>WR {Number(activeSummary.actualHitRate || 0).toFixed(1)}%</span>
+                  {Number.isFinite(activeSummary.actualMaxDrawdown) && (
+                    <span>DD {fmtUSD(activeSummary.actualMaxDrawdown)}</span>
+                  )}
+                  <span>{activeSummary.totalTrades} trades</span>
+                </div>
+              </div>
+            )}
+
+            {hasLiveOverlay && (
+              <div
+                onClick={() => onFocusTimeline('live')}
+                className={cn(
+                  'rounded-lg border px-2.5 py-2 flex flex-col gap-1 cursor-pointer transition-colors',
+                  focusedTimelineId === 'live'
+                    ? 'bg-purple/12 border-purple/50 text-text'
+                    : 'bg-background/40 border-border/35 text-dim'
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-sans font-semibold text-text min-w-0 truncate">
+                    <span className="w-3 border-t-2 border-dashed border-purple-400 shrink-0" />
+                    <span className="truncate">{mode === 'market' ? 'Live Replay' : 'Live Filter'}</span>
+                    <span className="text-[9.5px] text-dim font-mono shrink-0">
+                      · {forkPoint ? `#${(forkPoint.rawIndex ?? 0) + 1}` : 'full'}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-right">
+                    <span className="font-bold text-purple-300">{fmtUSD(activeSummary.totalPnl)}</span>{' '}
+                    <span className={cn('text-[9.5px]', activeSummary.deltaPnl >= 0 ? 'text-green' : 'text-red')}>
+                      ({fmtSignedUsd(activeSummary.deltaPnl)})
+                    </span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5 text-[10px] text-dim">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <span>
+                      WR <span className="text-text">{activeSummary.hitRate.toFixed(1)}%</span>{' '}
+                      <span className={cn('text-[9.5px]', activeSummary.deltaHitRate >= 0 ? 'text-green' : 'text-red')}>
+                        ({fmtSignedPct(activeSummary.deltaHitRate)})
+                      </span>
+                    </span>
+                    <span>Avg {fmtR(activeSummary.avgR || 0, 2)}</span>
+                    <span>DD {fmtUSD(activeSummary.maxDrawdown || 0)}</span>
+                    <span>
+                      {mode === 'filter' ? `${activeSummary.keptTrades}/${activeSummary.totalTrades}` : activeSummary.totalTrades}t
+                    </span>
+                  </div>
+                  <span className="text-[9.5px] font-sans font-semibold text-purple-300 shrink-0">
+                    {focusedTimelineId === 'live' ? 'Viewing' : 'Inspect'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {pinnedTimelines.map((tl) => {
+              const isFocused = focusedTimelineId === tl.id;
+              const s = tl.summary;
+              return (
+                <div
+                  key={tl.id}
+                  onClick={() => onFocusTimeline(tl.id)}
+                  className={cn(
+                    'rounded-lg border px-2.5 py-2 flex flex-col gap-1 cursor-pointer transition-colors',
+                    isFocused ? 'bg-surface/90 border-purple/45 text-text' : 'bg-background/40 border-border/35 text-dim',
+                    !tl.visible && 'opacity-55'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-sans font-semibold text-text min-w-0 truncate">
+                      <span className="w-3 border-t-2 border-dashed shrink-0" style={{ borderColor: tl.color }} />
+                      <span className="truncate">{tl.name}</span>
+                    </span>
+                    <span className="shrink-0 text-right">
+                      <span className="font-bold text-text">{fmtUSD(s.totalPnl)}</span>{' '}
+                      <span className={cn('text-[9.5px]', s.deltaPnl >= 0 ? 'text-green' : 'text-red')}>
+                        ({fmtSignedUsd(s.deltaPnl)})
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-dim">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>
+                        WR <span className="text-text">{s.hitRate.toFixed(1)}%</span>{' '}
+                        <span className={cn('text-[9.5px]', s.deltaHitRate >= 0 ? 'text-green' : 'text-red')}>
+                          ({fmtSignedPct(s.deltaHitRate)})
+                        </span>
+                      </span>
+                      <span>Avg {fmtR(s.avgR || 0, 2)}</span>
+                      <span>DD {fmtUSD(s.maxDrawdown || 0)}</span>
+                      <span>{s.keptTrades ?? s.totalTrades}t</span>
+                    </div>
+                    <div className="inline-flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => onTogglePinnedVisibility(tl.id)}
+                        aria-label={tl.visible ? `Hide ${tl.name}` : `Show ${tl.name}`}
+                        className="p-1 text-dim hover:text-text cursor-pointer"
+                      >
+                        {tl.visible ? <Eye size={11} /> : <EyeOff size={11} />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemovePinnedTimeline(tl.id)}
+                        aria-label={`Remove ${tl.name}`}
+                        className="p-1 text-dim hover:text-red cursor-pointer"
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop / Tablet Full Comparison Table */}
+          <div className="hidden sm:block overflow-x-auto no-scrollbar">
             <table className="w-full text-left border-collapse font-mono tabular-nums text-[10.5px]">
               <thead>
                 <tr className="border-b border-border/30 text-[9.5px] font-sans uppercase tracking-wider text-dim">
@@ -874,7 +975,18 @@ const WhatIfOverlayDrawer = React.memo(({
               symbol={inspectedDiff.symbol}
               trade={inspectedDiff.trade}
               compareTrade={inspectedDiff.compareTrade}
-              strategyConfig={baseConfig}
+              strategyConfig={
+                mode === 'market' && marketDraftConfig
+                  ? {
+                      ...(baseConfig || {}),
+                      ...marketDraftConfig,
+                      signal_timeframes: {
+                        ...(baseConfig?.signal_timeframes || {}),
+                        ...(marketDraftConfig.signal_timeframes || {}),
+                      },
+                    }
+                  : baseConfig
+              }
               contextLabel={`What-If Diff · ${inspectedDiff.reason}`}
               defaultHeight={280}
             />
@@ -1175,8 +1287,11 @@ const WhatIfOverlayDrawer = React.memo(({
 
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">TF</span>
-                <div className="inline-flex items-center bg-background/60 border border-border/40 rounded-lg p-0.5">
-                  {SCAN_INTERVALS.map((tf) => (
+                <div className="inline-flex flex-wrap items-center bg-background/60 border border-border/40 rounded-lg p-0.5">
+                  {(baseConfig?.scan_interval && !SCAN_INTERVALS.includes(baseConfig.scan_interval)
+                    ? [...SCAN_INTERVALS, baseConfig.scan_interval]
+                    : SCAN_INTERVALS
+                  ).map((tf) => (
                     <button
                       key={tf}
                       type="button"
@@ -1193,44 +1308,6 @@ const WhatIfOverlayDrawer = React.memo(({
                   ))}
                 </div>
               </div>
-
-              <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
-                <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">SL %</span>
-                <input
-                  type="number"
-                  min="0.1"
-                  max="25"
-                  step="0.1"
-                  value={draftConfig.sl_distance_pct ?? 1.5}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    onMarketConfigDraftChange({
-                      ...draftConfig,
-                      sl_distance_pct: Number.isFinite(v) ? Math.max(0.1, Math.min(25, v)) : 1.5,
-                    });
-                  }}
-                  className="w-16 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
-                />
-              </label>
-
-              <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
-                <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">TP R:R</span>
-                <input
-                  type="number"
-                  min="0.2"
-                  max="20"
-                  step="0.1"
-                  value={draftConfig.tp_ratio ?? 2.0}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    onMarketConfigDraftChange({
-                      ...draftConfig,
-                      tp_ratio: Number.isFinite(v) ? Math.max(0.2, Math.min(20, v)) : 2.0,
-                    });
-                  }}
-                  className="w-16 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
-                />
-              </label>
 
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Pairs</span>
@@ -1252,6 +1329,465 @@ const WhatIfOverlayDrawer = React.memo(({
                     </button>
                   ))}
                 </div>
+              </div>
+            </div>
+
+            {/* Strategy-Aware Risk & Exit Controls (adapts dynamically to active SL type, TP mode & exit modifiers) */}
+            <div className="flex flex-col gap-2 pt-2 border-t border-border/25">
+              {/* Stop-Loss Row */}
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider">SL Mode</span>
+                  <select
+                    aria-label="Stop-Loss Mode"
+                    value={draftConfig.sl_type || 'pct'}
+                    onChange={(e) => onMarketConfigDraftChange({ ...draftConfig, sl_type: e.target.value })}
+                    className="min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[10.5px] font-mono font-semibold focus:border-purple focus:outline-none cursor-pointer"
+                  >
+                    {WHAT_IF_SL_TYPES.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+
+                {((draftConfig.sl_type || 'pct') === 'pct' || draftConfig.sl_type === 'trailing') && (
+                  <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                    <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">
+                      {draftConfig.sl_type === 'trailing' ? 'Base SL %' : 'SL %'}
+                    </span>
+                    <input
+                      type="number"
+                      min="0.1"
+                      max="25"
+                      step="0.1"
+                      value={draftConfig.sl_distance_pct ?? 1.5}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onMarketConfigDraftChange({
+                          ...draftConfig,
+                          sl_distance_pct: Number.isFinite(v) ? Math.max(0.1, Math.min(25, v)) : 1.5,
+                        });
+                      }}
+                      className="w-16 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                    />
+                  </label>
+                )}
+
+                {draftConfig.sl_type === 'lookback_low/high' && (
+                  <>
+                    <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                      <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">Bars</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        step="1"
+                        value={draftConfig.sl_lookback_period ?? 5}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          onMarketConfigDraftChange({
+                            ...draftConfig,
+                            sl_lookback_period: Number.isFinite(v) ? Math.max(1, Math.min(100, v)) : 5,
+                          });
+                        }}
+                        className="w-14 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                      <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">SL TF</span>
+                      <select
+                        value={draftConfig.sl_lookback_timeframe || draftConfig.scan_interval || '5m'}
+                        onChange={(e) => onMarketConfigDraftChange({ ...draftConfig, sl_lookback_timeframe: e.target.value })}
+                        className="min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[10.5px] font-mono focus:border-purple focus:outline-none cursor-pointer"
+                      >
+                        {SCAN_INTERVALS.map((tf) => (
+                          <option key={tf} value={tf}>{tf}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
+
+                {draftConfig.sl_type === 'atr_swing' && (
+                  <>
+                    <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                      <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">ATR</span>
+                      <input
+                        type="number"
+                        min="2"
+                        max="100"
+                        step="1"
+                        value={draftConfig.sl_atr_period ?? 14}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          onMarketConfigDraftChange({
+                            ...draftConfig,
+                            sl_atr_period: Number.isFinite(v) ? Math.max(2, Math.min(100, v)) : 14,
+                          });
+                        }}
+                        className="w-14 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                      <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">Buf ×</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="5"
+                        step="0.1"
+                        value={draftConfig.sl_atr_buffer_mult ?? 0.2}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          onMarketConfigDraftChange({
+                            ...draftConfig,
+                            sl_atr_buffer_mult: Number.isFinite(v) ? Math.max(0, Math.min(5, v)) : 0.2,
+                          });
+                        }}
+                        className="w-14 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-[10.5px] text-dim font-mono">
+                      <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">ATR Bounds</span>
+                      <input
+                        type="number"
+                        min="0.1"
+                        max="10"
+                        step="0.1"
+                        aria-label="Min ATR"
+                        value={draftConfig.sl_min_atr ?? 1.2}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          onMarketConfigDraftChange({
+                            ...draftConfig,
+                            sl_min_atr: Number.isFinite(v) ? Math.max(0.1, Math.min(10, v)) : 1.2,
+                          });
+                        }}
+                        className="w-14 min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                      />
+                      <span>–</span>
+                      <input
+                        type="number"
+                        min="0.2"
+                        max="15"
+                        step="0.1"
+                        aria-label="Max ATR"
+                        value={draftConfig.sl_max_atr ?? 2.5}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          onMarketConfigDraftChange({
+                            ...draftConfig,
+                            sl_max_atr: Number.isFinite(v) ? Math.max(0.2, Math.min(15, v)) : 2.5,
+                          });
+                        }}
+                        className="w-14 min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                      />
+                    </label>
+                  </>
+                )}
+
+                {['lookback_low/high', 'engulfing_boundary', 'streak_extreme', 'supertrend'].includes(draftConfig.sl_type) && (
+                  <label className="inline-flex items-center gap-1 text-[10.5px] text-dim font-mono">
+                    <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">SL Clamp %</span>
+                    <input
+                      type="number"
+                      min="0.1"
+                      max="15"
+                      step="0.1"
+                      aria-label="Min SL %"
+                      value={draftConfig.sl_min_pct ?? 0.3}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onMarketConfigDraftChange({
+                          ...draftConfig,
+                          sl_min_pct: Number.isFinite(v) ? Math.max(0.1, Math.min(15, v)) : 0.3,
+                        });
+                      }}
+                      className="w-14 min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                    />
+                    <span>–</span>
+                    <input
+                      type="number"
+                      min="0.2"
+                      max="25"
+                      step="0.1"
+                      aria-label="Max SL %"
+                      value={draftConfig.sl_max_pct ?? 3.0}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onMarketConfigDraftChange({
+                          ...draftConfig,
+                          sl_max_pct: Number.isFinite(v) ? Math.max(0.2, Math.min(25, v)) : 3.0,
+                        });
+                      }}
+                      className="w-14 min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* Take-Profit / R-Ladder Row */}
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider">TP Mode</span>
+                  <select
+                    aria-label="Take-Profit Mode"
+                    value={draftConfig.tp_mode || 'fixed'}
+                    onChange={(e) => onMarketConfigDraftChange({ ...draftConfig, tp_mode: e.target.value })}
+                    className="min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[10.5px] font-mono font-semibold focus:border-purple focus:outline-none cursor-pointer"
+                  >
+                    {WHAT_IF_TP_MODES.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+
+                {(draftConfig.tp_mode || 'fixed') === 'fixed' ? (
+                  <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                    <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">TP R:R</span>
+                    <input
+                      type="number"
+                      min="0.2"
+                      max="20"
+                      step="0.1"
+                      value={draftConfig.tp_ratio ?? 2.0}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onMarketConfigDraftChange({
+                          ...draftConfig,
+                          tp_ratio: Number.isFinite(v) ? Math.max(0.2, Math.min(20, v)) : 2.0,
+                        });
+                      }}
+                      className="w-16 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                    />
+                  </label>
+                ) : (
+                  <>
+                    <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                      <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">Trigger R</span>
+                      <input
+                        type="text"
+                        defaultValue={formatRrSequence(draftConfig.live_rr_sequence || [1.0, 2.0, 4.0])}
+                        key={`live-rr-${formatRrSequence(draftConfig.live_rr_sequence)}`}
+                        onBlur={(e) => onMarketConfigDraftChange({
+                          ...draftConfig,
+                          live_rr_sequence: parseRrSequenceInput(e.target.value, [1.0, 2.0, 4.0]),
+                        })}
+                        placeholder="1, 2, 4"
+                        className="w-24 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                      <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">Lock SL R</span>
+                      <input
+                        type="text"
+                        defaultValue={formatRrSequence(draftConfig.exit_rr_sequence || [0.0, 1.0, 2.0])}
+                        key={`exit-rr-${formatRrSequence(draftConfig.exit_rr_sequence)}`}
+                        onBlur={(e) => onMarketConfigDraftChange({
+                          ...draftConfig,
+                          exit_rr_sequence: parseRrSequenceInput(e.target.value, [0.0, 1.0, 2.0]),
+                        })}
+                        placeholder="0, 1, 2"
+                        className="w-24 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                      />
+                    </label>
+                    {draftConfig.tp_mode === 'exp_rr_seq_switch' && (
+                      <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                        <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">Switch R</span>
+                        <input
+                          type="number"
+                          min="0.5"
+                          max="30"
+                          step="0.5"
+                          value={draftConfig.peak_rr_switch_threshold ?? 5.0}
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            onMarketConfigDraftChange({
+                              ...draftConfig,
+                              peak_rr_switch_threshold: Number.isFinite(v) ? Math.max(0.5, Math.min(30, v)) : 5.0,
+                            });
+                          }}
+                          className="w-14 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                        />
+                      </label>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Dynamic Exit Modifiers (Trailing Stop, Time Stop, Trigger Candle Exit) */}
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+                <button
+                  type="button"
+                  aria-pressed={Boolean(draftConfig.trailing_stop_enabled)}
+                  onClick={() => onMarketConfigDraftChange({
+                    ...draftConfig,
+                    trailing_stop_enabled: !draftConfig.trailing_stop_enabled,
+                  })}
+                  className={cn(
+                    'min-h-[28px] px-2 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer',
+                    draftConfig.trailing_stop_enabled
+                      ? 'bg-purple/20 border-purple/50 text-purple-200'
+                      : 'bg-background/50 border-border/40 text-dim hover:text-text'
+                  )}
+                >
+                  Trailing {draftConfig.trailing_stop_enabled ? 'ON' : 'Off'}
+                </button>
+
+                {(draftConfig.trailing_stop_enabled || draftConfig.sl_type === 'trailing') && (
+                  <div className="inline-flex flex-wrap items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                    <div className="inline-flex items-center bg-background/60 border border-border/40 rounded-lg p-0.5">
+                      {['pct', 'rr'].map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => onMarketConfigDraftChange({ ...draftConfig, trailing_stop_type: t })}
+                          className={cn(
+                            'px-1.5 py-0.5 min-h-[24px] rounded text-[10px] font-mono uppercase font-semibold cursor-pointer',
+                            (draftConfig.trailing_stop_type || 'pct') === t
+                              ? 'bg-purple/25 text-purple-200'
+                              : 'text-dim hover:text-text'
+                          )}
+                        >
+                          {t === 'pct' ? '%' : 'R'}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="number"
+                      min="0.1"
+                      max="15"
+                      step="0.1"
+                      aria-label="Trailing distance"
+                      value={
+                        (draftConfig.trailing_stop_type || 'pct') === 'rr'
+                          ? (draftConfig.trailing_stop_rr ?? 1.0)
+                          : (draftConfig.trailing_stop_distance_pct ?? 1.0)
+                      }
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        const safe = Number.isFinite(v) ? Math.max(0.1, Math.min(15, v)) : 1.0;
+                        onMarketConfigDraftChange(
+                          (draftConfig.trailing_stop_type || 'pct') === 'rr'
+                            ? { ...draftConfig, trailing_stop_rr: safe }
+                            : { ...draftConfig, trailing_stop_distance_pct: safe }
+                        );
+                      }}
+                      className="w-14 min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                    />
+                    <span className="font-sans text-[10px]">Act R</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="10"
+                      step="0.1"
+                      aria-label="Trailing activation R"
+                      value={draftConfig.trailing_activation_rr ?? 0}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onMarketConfigDraftChange({
+                          ...draftConfig,
+                          trailing_activation_rr: Number.isFinite(v) ? Math.max(0, Math.min(10, v)) : 0,
+                        });
+                      }}
+                      className="w-14 min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  aria-pressed={Boolean(draftConfig.time_stop_enabled)}
+                  onClick={() => onMarketConfigDraftChange({
+                    ...draftConfig,
+                    time_stop_enabled: !draftConfig.time_stop_enabled,
+                  })}
+                  className={cn(
+                    'min-h-[28px] px-2 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer',
+                    draftConfig.time_stop_enabled
+                      ? 'bg-purple/20 border-purple/50 text-purple-200'
+                      : 'bg-background/50 border-border/40 text-dim hover:text-text'
+                  )}
+                >
+                  Time Stop {draftConfig.time_stop_enabled ? 'ON' : 'Off'}
+                </button>
+
+                {draftConfig.time_stop_enabled && (
+                  <div className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                    <input
+                      type="number"
+                      min="1"
+                      max="200"
+                      step="1"
+                      aria-label="Time stop candles"
+                      value={draftConfig.time_stop_candles ?? 12}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value, 10);
+                        onMarketConfigDraftChange({
+                          ...draftConfig,
+                          time_stop_candles: Number.isFinite(v) ? Math.max(1, Math.min(200, v)) : 12,
+                        });
+                      }}
+                      className="w-14 min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                    />
+                    <span className="font-sans text-[10px]">bars · MFE</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="5"
+                      step="0.1"
+                      aria-label="Time stop min MFE R"
+                      value={draftConfig.time_stop_min_mfe_r ?? 0.5}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onMarketConfigDraftChange({
+                          ...draftConfig,
+                          time_stop_min_mfe_r: Number.isFinite(v) ? Math.max(0, Math.min(5, v)) : 0.5,
+                        });
+                      }}
+                      className="w-14 min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
+                    />
+                    <span className="font-sans text-[10px]">R</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  aria-pressed={Boolean(draftConfig.trigger_candle_exit_enabled)}
+                  onClick={() => onMarketConfigDraftChange({
+                    ...draftConfig,
+                    trigger_candle_exit_enabled: !draftConfig.trigger_candle_exit_enabled,
+                  })}
+                  className={cn(
+                    'min-h-[28px] px-2 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer',
+                    draftConfig.trigger_candle_exit_enabled
+                      ? 'bg-purple/20 border-purple/50 text-purple-200'
+                      : 'bg-background/50 border-border/40 text-dim hover:text-text'
+                  )}
+                >
+                  Trigger Exit {draftConfig.trigger_candle_exit_enabled ? 'ON' : 'Off'}
+                </button>
+
+                {draftConfig.trigger_candle_exit_enabled && (
+                  <div className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                    <div className="inline-flex items-center bg-background/60 border border-border/40 rounded-lg p-0.5">
+                      {['close', 'wick'].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => onMarketConfigDraftChange({ ...draftConfig, trigger_candle_exit_mode: m })}
+                          className={cn(
+                            'px-1.5 py-0.5 min-h-[24px] rounded text-[10px] font-mono capitalize font-semibold cursor-pointer',
+                            (draftConfig.trigger_candle_exit_mode || 'close') === m
+                              ? 'bg-purple/25 text-purple-200'
+                              : 'text-dim hover:text-text'
+                          )}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1372,9 +1908,10 @@ const WhatIfOverlayDrawer = React.memo(({
               </div>
             </div>
 
-            {isRunning && (
+            <SmoothCollapse isOpen={isRunning}>
               <LiveProgressTicker
                 isRunning={isRunning}
+                keepMountedOnStop
                 progress={progress}
                 accent="purple"
                 icon="sparkles"
@@ -1387,7 +1924,7 @@ const WhatIfOverlayDrawer = React.memo(({
                 ]}
                 className="pt-1"
               />
-            )}
+            </SmoothCollapse>
 
             {marketReplayState?.status === 'error' && marketReplayState?.error && (
               <div
@@ -1409,52 +1946,93 @@ const WhatIfOverlayDrawer = React.memo(({
             Adjust a Filter rule or run Market Replay to compare per-symbol performance diffs.
           </div>
         ) : (
-          <div data-testid="whatif-symbols-table" className="overflow-x-auto no-scrollbar">
-            <table className="w-full text-left border-collapse font-mono tabular-nums text-[10.5px]">
-              <thead>
-                <tr className="border-b border-border/30 text-[9.5px] font-sans uppercase tracking-wider text-dim">
-                  <th className="py-1.5 pr-2 font-semibold">Symbol</th>
-                  <th className="py-1.5 px-2 text-right font-semibold">Actual</th>
-                  <th className="py-1.5 px-2 text-right font-semibold">What-If</th>
-                  <th className="py-1.5 px-2 text-right font-semibold">Delta</th>
-                  <th className="py-1.5 px-2 text-right font-semibold">Trades</th>
-                  <th className="py-1.5 pl-2 text-right font-semibold">WR%</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/20">
-                {focusedSymbols.map((row) => (
-                  <tr
-                    key={row.symbol}
-                    onClick={() => handleJumpSymbol(row.symbol)}
-                    className="hover:bg-background/50 cursor-pointer transition-colors"
-                  >
-                    <td className="py-1.5 pr-2 font-semibold text-text whitespace-nowrap">
-                      {row.symbol}
-                    </td>
-                    <td className={cn('py-1.5 px-2 text-right', row.actualPnl >= 0 ? 'text-green' : 'text-red')}>
-                      {fmtUSD(row.actualPnl)}
-                    </td>
-                    <td className="py-1.5 px-2 text-right text-purple-300 font-semibold">
-                      {fmtUSD(row.altPnl)}
-                    </td>
-                    <td
-                      className={cn(
-                        'py-1.5 px-2 text-right font-bold',
-                        row.deltaPnl > 0 ? 'text-green' : row.deltaPnl < 0 ? 'text-red' : 'text-dim'
-                      )}
-                    >
-                      {fmtSignedUsd(row.deltaPnl)}
-                    </td>
-                    <td className="py-1.5 px-2 text-right text-dim">
-                      {row.actualTrades} → <span className="text-text">{row.altTrades}</span>
-                    </td>
-                    <td className="py-1.5 pl-2 text-right text-dim">
-                      {row.actualWr.toFixed(0)}% → <span className="text-text">{row.altWr.toFixed(0)}%</span>
-                    </td>
+          <div data-testid="whatif-symbols-table">
+            {/* Mobile Compact 2-Line Rows (zero horizontal clipping) */}
+            <div className="divide-y divide-border/20 sm:hidden font-mono tabular-nums text-[10.5px]">
+              {focusedSymbols.map((row) => (
+                <div
+                  key={row.symbol}
+                  onClick={() => handleJumpSymbol(row.symbol)}
+                  className="py-2 flex flex-col gap-0.5 hover:bg-background/50 cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-text truncate">{row.symbol}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className={cn('text-[10px]', row.actualPnl >= 0 ? 'text-green' : 'text-red')}>
+                        {fmtUSD(row.actualPnl)}
+                      </span>
+                      <span className="text-dim">→</span>
+                      <span className="text-purple-300 font-semibold">{fmtUSD(row.altPnl)}</span>
+                      <span
+                        className={cn(
+                          'font-bold text-[10px]',
+                          row.deltaPnl > 0 ? 'text-green' : row.deltaPnl < 0 ? 'text-red' : 'text-dim'
+                        )}
+                      >
+                        ({fmtSignedUsd(row.deltaPnl)})
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-dim">
+                    <span>
+                      Trades {row.actualTrades} → <span className="text-text">{row.altTrades}</span>
+                    </span>
+                    <span>
+                      WR {row.actualWr.toFixed(0)}% → <span className="text-text">{row.altWr.toFixed(0)}%</span>
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Full Symbols Table */}
+            <div className="hidden sm:block overflow-x-auto no-scrollbar">
+              <table className="w-full text-left border-collapse font-mono tabular-nums text-[10.5px]">
+                <thead>
+                  <tr className="border-b border-border/30 text-[9.5px] font-sans uppercase tracking-wider text-dim">
+                    <th className="py-1.5 pr-2 font-semibold">Symbol</th>
+                    <th className="py-1.5 px-2 text-right font-semibold">Actual</th>
+                    <th className="py-1.5 px-2 text-right font-semibold">What-If</th>
+                    <th className="py-1.5 px-2 text-right font-semibold">Delta</th>
+                    <th className="py-1.5 px-2 text-right font-semibold">Trades</th>
+                    <th className="py-1.5 pl-2 text-right font-semibold">WR%</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-border/20">
+                  {focusedSymbols.map((row) => (
+                    <tr
+                      key={row.symbol}
+                      onClick={() => handleJumpSymbol(row.symbol)}
+                      className="hover:bg-background/50 cursor-pointer transition-colors"
+                    >
+                      <td className="py-1.5 pr-2 font-semibold text-text whitespace-nowrap">
+                        {row.symbol}
+                      </td>
+                      <td className={cn('py-1.5 px-2 text-right', row.actualPnl >= 0 ? 'text-green' : 'text-red')}>
+                        {fmtUSD(row.actualPnl)}
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-purple-300 font-semibold">
+                        {fmtUSD(row.altPnl)}
+                      </td>
+                      <td
+                        className={cn(
+                          'py-1.5 px-2 text-right font-bold',
+                          row.deltaPnl > 0 ? 'text-green' : row.deltaPnl < 0 ? 'text-red' : 'text-dim'
+                        )}
+                      >
+                        {fmtSignedUsd(row.deltaPnl)}
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-dim">
+                        {row.actualTrades} → <span className="text-text">{row.altTrades}</span>
+                      </td>
+                      <td className="py-1.5 pl-2 text-right text-dim">
+                        {row.actualWr.toFixed(0)}% → <span className="text-text">{row.altWr.toFixed(0)}%</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )
       )}

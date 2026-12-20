@@ -6,6 +6,7 @@ import {
   computeSmoothDisplayPct,
   formatElapsedDuration,
   formatEtaDuration,
+  selectAdaptiveTickerMessage,
 } from '../../utils/streamProgress';
 
 const DEFAULT_IDLE_HINTS = [
@@ -22,7 +23,6 @@ const ACCENT_STYLES = {
     message: 'text-purple-200',
     pct: 'text-purple-300',
     bar: 'bg-gradient-to-r from-purple-500 via-purple-400 to-fuchsia-400',
-    dot: 'bg-purple-400',
   },
   accent: {
     container: 'bg-accent/5 border-accent/25',
@@ -30,21 +30,21 @@ const ACCENT_STYLES = {
     message: 'text-text',
     pct: 'text-accent',
     bar: 'bg-gradient-to-r from-accent via-accent to-blue-400',
-    dot: 'bg-accent',
   },
 };
 
 /**
- * Reusable live streaming progress bar & animated message ticker.
+ * Reusable live streaming progress bar & adaptive, zero-CLS message ticker.
  *
- * - Smooth GPU-composited `scaleX` bar with subtle `.live-progress-shimmer` highlight
- * - Animated `.animate-ticker-in` message swaps as backend stages/symbols/bars stream
- * - Live client-side elapsed timer & monotonic progress smoothing so multi-second
- *   Binance kline fetches never appear frozen at 0%
+ * - Fast runs (< 3.5s): displays calm, high-level phase summaries instead of rapid chatter
+ * - Long runs (>= 3.5s): automatically expands to detailed per-symbol/bar/variation updates
+ *   throttled to a readable >= 1.35s dwell per message
+ * - Zero CLS: fixed single-line slot heights, fixed-width tabular percentage, and CSS layout containment
  */
 export const LiveProgressTicker = ({
   progress = null,
   isRunning = false,
+  keepMountedOnStop = false,
   accent = 'accent',
   icon = 'spinner',
   fallbackMessage = 'Processing simulation…',
@@ -65,21 +65,35 @@ export const LiveProgressTicker = ({
   const highWaterPctRef = useRef(0);
   const hasServerFramesRef = useRef(false);
 
+  const committedMsgRef = useRef('');
+  const committedPhaseRef = useRef('');
+  const committedAtRef = useRef(0);
+
   const [tickNow, setTickNow] = useState(() => Date.now());
-  const [hintIdx, setHintIdx] = useState(0);
+  const [committedMessage, setCommittedMessage] = useState('');
 
   // Reset run trackers whenever a new run begins
   useEffect(() => {
-    if (!isRunning) return;
+    if (!isRunning) {
+      if (!keepMountedOnStop) {
+        committedMsgRef.current = '';
+        committedPhaseRef.current = '';
+        committedAtRef.current = 0;
+        setCommittedMessage('');
+      }
+      return;
+    }
     const now = Date.now();
     runStartRef.current = now;
     lastServerFrameAtRef.current = now;
     lastServerSignatureRef.current = '';
     highWaterPctRef.current = Math.max(2, normalized.pct || 0);
     hasServerFramesRef.current = Boolean(progress && progress.phase && progress.phase !== 'init');
+    committedMsgRef.current = '';
+    committedPhaseRef.current = '';
+    committedAtRef.current = 0;
     setTickNow(now);
-    setHintIdx(0);
-  }, [isRunning]);
+  }, [isRunning, keepMountedOnStop]);
 
   // Track real incoming backend progress frames monotonically
   useEffect(() => {
@@ -97,23 +111,45 @@ export const LiveProgressTicker = ({
     }
   }, [isRunning, progress, normalized]);
 
-  // Lightweight 250ms ticker clock for smooth elapsed timer, progress glide, and idle hint rotation
+  // Lightweight 250ms clock for smooth elapsed timer, progress glide, and dwell-paced message updates
   useEffect(() => {
     if (!isRunning) return undefined;
     const id = setInterval(() => {
-      const now = Date.now();
-      setTickNow(now);
-      const silentMs = now - lastServerFrameAtRef.current;
-      if (silentMs >= 3200 && Array.isArray(idleHints) && idleHints.length > 0) {
-        setHintIdx(Math.floor((silentMs - 3200) / 2800) % idleHints.length);
-      } else {
-        setHintIdx(0);
-      }
+      setTickNow(Date.now());
     }, 250);
     return () => clearInterval(id);
-  }, [isRunning, idleHints]);
+  }, [isRunning]);
 
-  if (!isRunning) return null;
+  // Adaptive ticker message selection (fast = concise summaries, long = detailed with readable dwell)
+  useEffect(() => {
+    if (!isRunning) return;
+    const now = tickNow;
+    const elapsedMs = Math.max(0, now - runStartRef.current, normalized.elapsedMs || 0);
+    const silentMs = Math.max(0, now - lastServerFrameAtRef.current);
+    const hintIdx = silentMs >= 3800 && Array.isArray(idleHints) && idleHints.length > 0
+      ? Math.floor((silentMs - 3800) / 3000) % idleHints.length
+      : -1;
+    const idleHint = hintIdx >= 0 ? idleHints[hintIdx] : '';
+
+    const decision = selectAdaptiveTickerMessage({
+      normalized,
+      elapsedMs,
+      lastCommittedMessage: committedMsgRef.current,
+      lastCommittedPhase: committedPhaseRef.current,
+      msSinceLastCommit: committedAtRef.current > 0 ? Math.max(0, now - committedAtRef.current) : Infinity,
+      idleHint,
+      fallback: fallbackMessage,
+    });
+
+    if (decision.changed) {
+      committedMsgRef.current = decision.message;
+      committedPhaseRef.current = decision.phase;
+      committedAtRef.current = now;
+      setCommittedMessage(decision.message);
+    }
+  }, [isRunning, tickNow, normalized, idleHints, fallbackMessage]);
+
+  if (!isRunning && !keepMountedOnStop) return null;
 
   const silentMs = Math.max(0, tickNow - lastServerFrameAtRef.current);
   const displayPct = computeSmoothDisplayPct({
@@ -125,13 +161,9 @@ export const LiveProgressTicker = ({
   const clientElapsedMs = Math.max(0, tickNow - runStartRef.current);
   const effectiveElapsedMs = Math.max(clientElapsedMs, normalized.elapsedMs || 0);
   const etaLabel = formatEtaDuration(normalized.etaMs);
+  const activeMessage = committedMessage || normalized.message || fallbackMessage;
 
-  const showIdleHint = silentMs >= 3200 && Array.isArray(idleHints) && idleHints.length > 0;
-  const activeMessage = showIdleHint
-    ? `${normalized.message} · ${idleHints[hintIdx]}`
-    : normalized.message;
-
-  // Build compact inline telemetry details from available structured fields
+  // Compact single-line telemetry (fixed height so it never triggers CLS)
   const telemetryParts = [];
   if (normalized.totalIterations > 0) {
     telemetryParts.push(`Var ${Math.min(normalized.totalIterations, Math.max(1, normalized.iteration))}/${normalized.totalIterations}`);
@@ -160,19 +192,19 @@ export const LiveProgressTicker = ({
       role="status"
       aria-live="polite"
       className={cn(
-        'flex flex-col gap-1.5 min-w-0',
+        'flex flex-col gap-1.5 min-w-0 [contain:layout_style]',
         bordered && `p-3 rounded-xl border ${palette.container}`,
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 min-w-0">
+      <div className="flex items-center justify-between gap-2 min-w-0 h-[18px]">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {icon === 'sparkles' ? (
             <Sparkles size={12} className={cn('shrink-0 animate-pulse', palette.icon)} />
           ) : (
             <RefreshCw size={12} className={cn('shrink-0 animate-spin', palette.icon)} />
           )}
-          <div className="min-w-0 flex-1 overflow-hidden h-[17px] leading-[17px]">
+          <div className="min-w-0 flex-1 overflow-hidden h-[18px] leading-[18px]">
             <span
               key={activeMessage}
               className={cn(
@@ -185,13 +217,13 @@ export const LiveProgressTicker = ({
             </span>
           </div>
         </div>
-        <span className={cn('text-[11px] font-mono font-bold tabular-nums shrink-0', palette.pct)}>
+        <span className={cn('text-[11px] font-mono font-bold tabular-nums shrink-0 min-w-[3.4ch] text-right', palette.pct)}>
           {displayPct}%
         </span>
       </div>
 
       {/* GPU-composited scaleX progress bar with smooth shimmer sweep */}
-      <div className="w-full h-1.5 rounded-full bg-background/85 border border-border/40 overflow-hidden">
+      <div className="w-full h-1.5 rounded-full bg-background/85 border border-border/40 overflow-hidden shrink-0">
         <div
           className={cn(
             'h-full w-full rounded-full origin-left will-change-transform transition-transform duration-300 ease-out live-progress-shimmer',
@@ -201,19 +233,22 @@ export const LiveProgressTicker = ({
         />
       </div>
 
-      {showTelemetry && telemetryParts.length > 0 && (
-        <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-dim min-w-0">
-          <span className="truncate">{telemetryParts.join(' · ')}</span>
-          {normalized.runningPnl !== null && normalized.phase === 'simulating' && (
-            <span
-              className={cn(
-                'shrink-0 font-semibold',
-                normalized.runningPnl >= 0 ? 'text-green' : 'text-red',
-              )}
-            >
-              {normalized.runningPnl >= 0 ? '+' : '-'}${Math.abs(normalized.runningPnl).toFixed(2)}
-            </span>
-          )}
+      {showTelemetry && (
+        <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-dim min-w-0 h-[16px] leading-[16px] overflow-hidden shrink-0">
+          <span className="truncate whitespace-nowrap">{telemetryParts.join(' · ')}</span>
+          <span
+            className={cn(
+              'shrink-0 font-semibold min-w-[1px] text-right whitespace-nowrap',
+              normalized.runningPnl !== null && normalized.phase === 'simulating'
+                ? (normalized.runningPnl >= 0 ? 'text-green' : 'text-red')
+                : 'opacity-0 select-none',
+            )}
+            aria-hidden={!(normalized.runningPnl !== null && normalized.phase === 'simulating')}
+          >
+            {normalized.runningPnl !== null && normalized.phase === 'simulating'
+              ? `${normalized.runningPnl >= 0 ? '+' : '-'}$${Math.abs(normalized.runningPnl).toFixed(2)}`
+              : ''}
+          </span>
         </div>
       )}
     </div>

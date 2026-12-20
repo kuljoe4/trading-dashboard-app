@@ -16,6 +16,7 @@ import {
 import { sessionAPI } from '../api/client';
 import { cn, Tooltip } from './ui/primitives';
 import { lazyWithRetry } from '../lib/lazy';
+import { INTERVAL_MS, resolveChartIntervalForStrategy } from '../utils/candlestickIndicators';
 
 const LazyTradeCandlestickChart = lazyWithRetry(() => import('./TradeCandlestickChart'));
 
@@ -115,7 +116,23 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
   const [data, setData] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [selectedSymbol, setSelectedSymbol] = useState(null);
-  const [chartInterval, setChartInterval] = useState('15m');
+  const strategyExecInterval = useMemo(
+    () => (strategyConfig ? resolveChartIntervalForStrategy(strategyConfig) : '15m'),
+    [strategyConfig]
+  );
+  const [chartInterval, setChartInterval] = useState(() =>
+    strategyConfig ? resolveChartIntervalForStrategy(strategyConfig) : '15m'
+  );
+  useEffect(() => {
+    setChartInterval(strategyExecInterval);
+  }, [strategyExecInterval]);
+  const chartIntervalOptions = useMemo(() => {
+    const set = new Set(['15m', '1h', '4h']);
+    if (strategyExecInterval && INTERVAL_MS[strategyExecInterval]) {
+      set.add(strategyExecInterval);
+    }
+    return Array.from(set).sort((a, b) => (INTERVAL_MS[a] || 0) - (INTERVAL_MS[b] || 0));
+  }, [strategyExecInterval]);
   const [selectedPair, setSelectedPair] = useState(null);
 
   const symbolsParam = Array.isArray(symbols) && symbols.length > 0
@@ -599,7 +616,7 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
                                 {inlineChart && (
                                   <div className="inline-flex items-center gap-1">
                                     <CandlestickChart size={12} className="text-dim mr-0.5" aria-hidden="true" />
-                                    {['15m', '1h', '4h'].map((tf) => (
+                                    {chartIntervalOptions.map((tf) => (
                                       <button
                                         key={tf}
                                         type="button"
@@ -607,6 +624,7 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
                                           e.stopPropagation();
                                           setChartInterval(tf);
                                         }}
+                                        title={tf === strategyExecInterval ? `${tf} · Main execution timeframe` : `Switch chart to ${tf}`}
                                         className={cn(
                                           'px-2 py-0.5 rounded text-[10px] font-mono cursor-pointer border transition-colors',
                                           chartInterval === tf

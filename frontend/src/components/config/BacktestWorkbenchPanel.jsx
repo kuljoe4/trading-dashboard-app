@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { Activity, Zap, RefreshCw, Save, AlertTriangle, Check, CheckCircle2, XCircle, TrendingUp, Target, ShieldCheck, Layers, Clock, ChevronDown, ChevronRight, Sparkles, Award, X, Search, Plus } from 'lucide-react'
 import { cn, Btn, Tooltip, StatCard } from '../ui/primitives'
 import { LiveProgressTicker } from '../ui/LiveProgressTicker'
+import { SmoothCollapse } from '../ui/SmoothMotion'
 import { sessionAPI, formatApiErrorMessage } from '../../api/client'
 import { useTradingStore } from '../../store/trading'
 import { SymbolCatalogPicker } from '../SymbolCatalogPicker'
@@ -207,15 +208,15 @@ export const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigTo
           <InfoDropdownBox>Simulate strategy on Binance historical klines</InfoDropdownBox>
         )}
 
-        {isRunning && (
+        <SmoothCollapse isOpen={isRunning}>
           <LiveProgressTicker
             isRunning={isRunning}
+            keepMountedOnStop
             progress={liveProgress}
             accent="accent"
             fallbackMessage="Fetching historical klines from Binance…"
-            className="animate-in fade-in duration-200"
           />
-        )}
+        </SmoothCollapse>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-border/40">
           <div>

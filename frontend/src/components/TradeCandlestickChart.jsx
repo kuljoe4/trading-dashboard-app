@@ -196,6 +196,7 @@ function drawRoundedRect(ctx, x, y, w, h, r = 3) {
  */
 export const TradeCandlestickChart = memo(function TradeCandlestickChart({
   symbol,
+  interval: propInterval = null,
   trade = null,
   compareTrade = null,
   opp = null,
@@ -247,6 +248,11 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         ...(base.signal_params || {}),
         ...(snapCfg?.signal_params || {}),
         ...(tradeCfg?.signal_params || {}),
+      },
+      signal_timeframes: {
+        ...(base.signal_timeframes || {}),
+        ...(snapCfg?.signal_timeframes || {}),
+        ...(tradeCfg?.signal_timeframes || {}),
       },
     };
 
@@ -355,12 +361,30 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
     };
   }, [effectiveConfig]);
 
-  const strategyDefaultInterval = useMemo(
-    () => macdPattern?.interval || resolveChartIntervalForStrategy(effectiveConfig, trade?.strategy_config ? { strategy_config: trade.strategy_config } : null),
-    [effectiveConfig, macdPattern?.interval, trade?.strategy_config]
+  const strategyExecutionInterval = useMemo(
+    () => resolveChartIntervalForStrategy(effectiveConfig, trade),
+    [effectiveConfig, trade]
   );
 
+  const strategyDefaultInterval = useMemo(() => {
+    const explicitProp = propInterval && INTERVAL_MS[String(propInterval).toLowerCase()]
+      ? String(propInterval).toLowerCase()
+      : null;
+    return explicitProp || macdPattern?.interval || strategyExecutionInterval;
+  }, [propInterval, macdPattern?.interval, strategyExecutionInterval]);
+
   const [interval, setIntervalState] = useState(strategyDefaultInterval);
+
+  const visibleQuickIntervals = useMemo(() => {
+    const set = new Set(QUICK_INTERVALS);
+    if (strategyExecutionInterval && INTERVAL_MS[strategyExecutionInterval]) {
+      set.add(strategyExecutionInterval);
+    }
+    if (interval && INTERVAL_MS[interval]) {
+      set.add(interval);
+    }
+    return Array.from(set).sort((a, b) => (INTERVAL_MS[a] || 0) - (INTERVAL_MS[b] || 0));
+  }, [strategyExecutionInterval, interval]);
   const [rawCandles, setRawCandles] = useState([]);
   const [source, setSource] = useState('');
   const [loading, setLoading] = useState(true);
@@ -3222,21 +3246,39 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
         {/* Intervals + Right Controls (single scrollable row on mobile so chart stays tall; clean wrap on desktop) */}
         <div className="flex items-center gap-1.5 flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar sm:justify-end min-w-0">
           <div className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0">
-            {QUICK_INTERVALS.map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setIntervalState(tf)}
-                className={cn(
-                  'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
-                  interval === tf
-                    ? 'bg-[#2b3139] text-[#f0b90b]'
-                    : 'text-[#848e9c] hover:text-[#eaecef]'
-                )}
-              >
-                {tf}
-              </button>
-            ))}
+            {visibleQuickIntervals.map((tf) => {
+              const isExecTf = tf === strategyExecutionInterval;
+              const scanTf = String(effectiveConfig?.scan_interval || '').trim().toLowerCase();
+              const tfTitle = isExecTf
+                ? scanTf && scanTf !== tf
+                  ? `${tf} · Main execution timeframe (scan: ${scanTf})`
+                  : `${tf} · Main execution timeframe`
+                : `Switch chart to ${tf}`;
+              return (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setIntervalState(tf)}
+                  title={tfTitle}
+                  className={cn(
+                    'relative inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
+                    interval === tf
+                      ? 'bg-[#2b3139] text-[#f0b90b]'
+                      : isExecTf
+                        ? 'text-[#eaecef] hover:text-[#f0b90b]'
+                        : 'text-[#848e9c] hover:text-[#eaecef]'
+                  )}
+                >
+                  <span>{tf}</span>
+                  {isExecTf && (
+                    <span
+                      className="w-1 h-1 rounded-full bg-[#f0b90b] shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           <button

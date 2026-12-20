@@ -183,3 +183,96 @@ export const computeSmoothDisplayPct = ({
   const crept = base + (maxCreep - base) * (1 - Math.exp(-stallSec / tau));
   return Math.max(2, Math.min(98, Math.round(crept)));
 };
+
+/**
+ * Builds a concise phase-level summary message for fast/short runs (< 3.5s)
+ * so the ticker stays calm and readable instead of flashing 10+ rapid lines.
+ */
+export const buildSummaryTickerMessage = (normalized, fallback = 'Processing simulation…') => {
+  if (!normalized || typeof normalized !== 'object') return fallback;
+  const phase = String(normalized.phase || '').toLowerCase();
+  const interval = normalized.interval ? ` (${normalized.interval})` : '';
+
+  if (phase === 'preparing') {
+    return normalized.totalIterations > 0
+      ? `Preparing ${normalized.totalIterations} variations…`
+      : 'Preparing variations…';
+  }
+  if (phase === 'evaluating') {
+    return normalized.totalIterations > 0
+      ? `Testing ${normalized.totalIterations} strategy variations…`
+      : 'Testing strategy variations…';
+  }
+  if (phase === 'ranking') {
+    return 'Ranking top strategies…';
+  }
+  if (phase === 'fetching' || phase === 'init') {
+    if (normalized.symbolsTotal > 0) {
+      return `Loading ${normalized.symbolsTotal} pair${normalized.symbolsTotal === 1 ? '' : 's'}${interval}…`;
+    }
+    return `Loading historical candles${interval}…`;
+  }
+  if (phase === 'simulating') {
+    if (normalized.barsTotal > 0) {
+      return `Replaying ${normalized.barsTotal.toLocaleString()} candles${interval}…`;
+    }
+    return 'Replaying market candles…';
+  }
+  if (phase === 'finalizing') {
+    return 'Finalizing results…';
+  }
+  return normalized.message || fallback;
+};
+
+/**
+ * Adaptive ticker pacing controller:
+ * - Fast runs (< 3.5s elapsed): shows calm phase summaries, updating only on phase transitions
+ *   (min 650ms dwell so a 1.5s cached replay shows 2 crisp messages instead of rapid flashes).
+ * - Longer runs (>= 3.5s elapsed): automatically reveals richer per-symbol / per-candle /
+ *   per-variation detail, throttled to a comfortable >= 1.35s minimum dwell per message
+ *   (or >= 600ms on major phase change).
+ */
+export const selectAdaptiveTickerMessage = ({
+  normalized,
+  elapsedMs = 0,
+  lastCommittedMessage = '',
+  lastCommittedPhase = '',
+  msSinceLastCommit = Infinity,
+  idleHint = '',
+  fallback = 'Processing simulation…',
+  detailThresholdMs = 3500,
+  phaseDwellMs = 600,
+  detailDwellMs = 1350,
+}) => {
+  const phase = String(normalized?.phase || 'init').toLowerCase();
+  const isDetailedMode = elapsedMs >= detailThresholdMs;
+  const baseCandidate = isDetailedMode
+    ? (normalized?.message || buildProgressTickerMessage(normalized, fallback))
+    : buildSummaryTickerMessage(normalized, fallback);
+  const candidate = idleHint && isDetailedMode ? `${baseCandidate} · ${idleHint}` : baseCandidate;
+
+  // Always commit immediately on first frame
+  if (!lastCommittedMessage) {
+    return { message: candidate, phase, changed: true, mode: isDetailedMode ? 'detailed' : 'summary' };
+  }
+
+  // No change needed
+  if (candidate === lastCommittedMessage) {
+    return { message: lastCommittedMessage, phase: lastCommittedPhase || phase, changed: false, mode: isDetailedMode ? 'detailed' : 'summary' };
+  }
+
+  const phaseChanged = Boolean(lastCommittedPhase && phase !== lastCommittedPhase);
+
+  // During fast/summary window, suppress intra-phase chatter so fast runs stay ultra-clean
+  if (!isDetailedMode && !phaseChanged) {
+    return { message: lastCommittedMessage, phase: lastCommittedPhase || phase, changed: false, mode: 'summary' };
+  }
+
+  const requiredDwell = phaseChanged ? phaseDwellMs : detailDwellMs;
+  if (msSinceLastCommit < requiredDwell) {
+    return { message: lastCommittedMessage, phase: lastCommittedPhase || phase, changed: false, mode: isDetailedMode ? 'detailed' : 'summary' };
+  }
+
+  return { message: candidate, phase, changed: true, mode: isDetailedMode ? 'detailed' : 'summary' };
+};
+

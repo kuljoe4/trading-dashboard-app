@@ -23,29 +23,198 @@ export const INTERVAL_MS = {
   '1d': 86_400_000,
 };
 
+const REGIME_FILTER_SIGNAL_BASES = new Set([
+  'adx',
+  'efficiency_ratio',
+  'er_filter',
+  'choppiness',
+  'ema_slope',
+  'relative_volume',
+  'atr_percentile',
+  'vwap_filter',
+  'vwap',
+  'noise_band',
+  'htf_ema',
+  'htf_trend',
+]);
+
+function normalizeValidChartInterval(raw) {
+  const tok = String(raw || '').trim().toLowerCase();
+  if (!tok || tok === 'default') return null;
+  return INTERVAL_MS[tok] ? tok : null;
+}
+
+function getSignalBaseToken(rawSig) {
+  const tok = String(rawSig || '').trim().toLowerCase();
+  if (!tok) return '';
+  return tok.replace(/__\w+$/, '').replace(/_\d+$/, '');
+}
+
+function resolveSignalExecutionTf(sig, base, cfg, tradeDetails, fallbackScanTf) {
+  // 1. Exact timeframe recorded on the trade's entry signal snapshot
+  const snapTf = normalizeValidChartInterval(
+    tradeDetails?.[sig]?.timeframe ?? tradeDetails?.[base]?.timeframe
+  );
+  if (snapTf) return { tf: snapTf, explicit: true };
+
+  // 2. Per-signal timeframe override configured on the strategy
+  const mapTf = normalizeValidChartInterval(
+    cfg.signal_timeframes?.[sig] ?? cfg.signal_timeframes?.[base]
+  );
+  if (mapTf) return { tf: mapTf, explicit: true };
+
+  // 3. HTF Breakout uses htf_breakout_trigger_timeframe (not ref TF and not scan_interval)
+  if (base === 'htf_breakout' || base === 'prev_day_breakout') {
+    const sp = cfg.signal_params && typeof cfg.signal_params === 'object' ? cfg.signal_params : {};
+    let trigRaw = sp.htf_breakout_trigger_timeframe ?? cfg.htf_breakout_trigger_timeframe;
+    if (sig !== base) {
+      const suffix = sig.slice(base.length);
+      if (sp[`htf_breakout_trigger_timeframe${suffix}`]) {
+        trigRaw = sp[`htf_breakout_trigger_timeframe${suffix}`];
+      }
+    }
+    const trigTf = normalizeValidChartInterval(trigRaw);
+    if (trigTf) return { tf: trigTf, explicit: true };
+  }
+
+  // 4. Signal uses 'default' -> inherits base/scan timeframe
+  return fallbackScanTf ? { tf: fallbackScanTf, explicit: false } : null;
+}
+
+/**
+ * Resolves the strategy's main execution timeframe for candlestick charts,
+ * prioritizing actual entry/execution signal timeframes over `scan_interval`
+ * and higher-timeframe regime filters (e.g., 1h scan/filters + 5m execution -> 5m;
+ * 5m scan + 1h entry signals -> 1h).
+ */
+export function resolveStrategyExecutionInterval(strategyConfig = {}, trade = null) {
+  const baseCfg = strategyConfig && typeof strategyConfig === 'object' ? strategyConfig : {};
+  const snapCfg =
+    trade?.entry_signal_snapshot?.config && typeof trade.entry_signal_snapshot.config === 'object'
+      ? trade.entry_signal_snapshot.config
+      : null;
+  const tradeCfg =
+    trade?.strategy_config && typeof trade.strategy_config === 'object'
+      ? trade.strategy_config
+      : null;
+
+  const cfg = {
+    ...baseCfg,
+    ...(snapCfg || {}),
+    ...(tradeCfg || {}),
+    signal_params: {
+      ...(baseCfg.signal_params || {}),
+      ...(snapCfg?.signal_params || {}),
+      ...(tradeCfg?.signal_params || {}),
+    },
+    signal_timeframes: {
+      ...(baseCfg.signal_timeframes || {}),
+      ...(snapCfg?.signal_timeframes || {}),
+      ...(tradeCfg?.signal_timeframes || {}),
+    },
+  };
+
+  // Explicit execution timeframe override if set directly on config
+  const explicitExecTf = normalizeValidChartInterval(
+    cfg.execution_interval ?? cfg.execution_timeframe ?? cfg.timeframe
+  );
+  if (explicitExecTf) return explicitExecTf;
+
+  const fallbackScanTf = normalizeValidChartInterval(
+    cfg.scan_interval ?? cfg.signal_timeframe ?? cfg.kline_interval
+  );
+
+  const tradeDetails = {
+    ...(trade?.signal_details && typeof trade.signal_details === 'object' ? trade.signal_details : {}),
+    ...(trade?.entry_signal_snapshot?.signalResult?.details &&
+    typeof trade.entry_signal_snapshot.signalResult.details === 'object'
+      ? trade.entry_signal_snapshot.signalResult.details
+      : {}),
+  };
+
+  const entrySignals = [];
+  const pushUnique = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (let i = 0; i < arr.length; i++) {
+      const tok = String(arr[i] || '').trim().toLowerCase();
+      if (tok && !entrySignals.includes(tok)) entrySignals.push(tok);
+    }
+  };
+  pushUnique(cfg.enabled_signals);
+  pushUnique(cfg.entry_signals);
+  pushUnique(cfg.active_signals);
+  pushUnique(cfg.required_signals);
+  if (entrySignals.length === 0) {
+    pushUnique(trade?.entry_signal_snapshot?.signalResult?.firedSignals);
+    pushUnique(Object.keys(tradeDetails));
+  }
+
+  const pickFastest = (list) => {
+    let best = null;
+    let bestMs = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const tf = list[i];
+      const ms = INTERVAL_MS[tf];
+      if (ms && ms < bestMs) {
+        bestMs = ms;
+        best = tf;
+      }
+    }
+    return best;
+  };
+
+  const execTfs = [];
+  const filterTfs = [];
+
+  for (let i = 0; i < entrySignals.length; i++) {
+    const sig = entrySignals[i];
+    const base = getSignalBaseToken(sig);
+    if (!base || base === 'trigger_candle_exit') continue;
+    const resolved = resolveSignalExecutionTf(sig, base, cfg, tradeDetails, fallbackScanTf);
+    if (!resolved) continue;
+    if (REGIME_FILTER_SIGNAL_BASES.has(base)) {
+      filterTfs.push(resolved.tf);
+    } else {
+      execTfs.push(resolved.tf);
+    }
+  }
+
+  // Primary: fastest execution/entry signal timeframe (ignores HTF regime filters & scan_interval)
+  const fastestExec = pickFastest(execTfs);
+  if (fastestExec) return fastestExec;
+
+  // Secondary: if strategy only has filter/band signals (e.g. noise_band + efficiency_ratio)
+  const fastestFilter = pickFastest(filterTfs);
+  if (fastestFilter) return fastestFilter;
+
+  // Tertiary: inspect raw signal_timeframes keys when enabled_signals wasn't provided
+  if (cfg.signal_timeframes && typeof cfg.signal_timeframes === 'object') {
+    const rawExec = [];
+    const rawFilter = [];
+    for (const [k, v] of Object.entries(cfg.signal_timeframes)) {
+      const valid = normalizeValidChartInterval(v);
+      if (!valid) continue;
+      const base = getSignalBaseToken(k);
+      if (REGIME_FILTER_SIGNAL_BASES.has(base)) rawFilter.push(valid);
+      else rawExec.push(valid);
+    }
+    const bestRaw = pickFastest(rawExec) || pickFastest(rawFilter);
+    if (bestRaw) return bestRaw;
+  }
+
+  // Final fallback: scan/base interval or trigger candle timeframe
+  if (fallbackScanTf) return fallbackScanTf;
+  const triggerCandleTf = normalizeValidChartInterval(trade?.trigger_candle_timeframe);
+  if (triggerCandleTf) return triggerCandleTf;
+  return '15m';
+}
+
 /**
  * Resolves the best native chart timeframe for a strategy config or trade snapshot.
+ * Delegates to the strategy's main execution timeframe rather than raw scan_interval.
  */
 export function resolveChartIntervalForStrategy(strategyConfig = {}, trade = null) {
-  const cfg = trade?.strategy_config || strategyConfig || {};
-  const candidates = [
-    cfg.timeframe,
-    cfg.scan_interval,
-    cfg.signal_timeframe,
-    cfg.kline_interval,
-    cfg.signal_timeframes?.ema,
-    cfg.signal_timeframes?.momentum,
-    cfg.signal_timeframes?.breakout,
-    cfg.signal_timeframes?.noise_band,
-    cfg.signal_timeframes?.efficiency_ratio,
-    cfg.signal_timeframes?.rsi,
-    cfg.signal_timeframes?.macd,
-  ];
-  for (let i = 0; i < candidates.length; i++) {
-    const raw = String(candidates[i] || '').trim().toLowerCase();
-    if (INTERVAL_MS[raw]) return raw;
-  }
-  return '15m';
+  return resolveStrategyExecutionInterval(strategyConfig, trade);
 }
 
 /**

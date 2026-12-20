@@ -20,6 +20,10 @@ import {
   computeFilterWhatIfSeries,
   buildMarketReplayOverlaySeries,
   parseConfigMarkerToWhatIf,
+  buildMarketReplayDraftFromConfig,
+  buildMarketReplayCacheSignature,
+  WHAT_IF_SL_TYPES,
+  WHAT_IF_TP_MODES,
 } from '../utils/whatIfReplay';
 
 const LazyTradeCandlestickChart = lazyWithRetry(() => import('./TradeCandlestickChart'));
@@ -33,7 +37,17 @@ function buildTimelineSnapshotName(mode, filterParams, marketDraft, forkPoint) {
     const sigCount = Array.isArray(marketDraft?.enabled_signals) ? marketDraft.enabled_signals.length : 0;
     parts.push(`Replay ${sigCount}sig`);
     if (marketDraft?.signal_logic) parts.push(String(marketDraft.signal_logic).toUpperCase());
-    if (Number.isFinite(Number(marketDraft?.tp_ratio))) parts.push(`TP ${marketDraft.tp_ratio}R`);
+    if (marketDraft?.sl_type && marketDraft.sl_type !== 'pct') {
+      const slLbl = WHAT_IF_SL_TYPES.find((o) => o.id === marketDraft.sl_type)?.label;
+      if (slLbl) parts.push(slLbl);
+    }
+    if (marketDraft?.tp_mode && marketDraft.tp_mode !== 'fixed') {
+      const tpLbl = WHAT_IF_TP_MODES.find((o) => o.id === marketDraft.tp_mode)?.label;
+      if (tpLbl) parts.push(tpLbl);
+    } else if (Number.isFinite(Number(marketDraft?.tp_ratio))) {
+      parts.push(`TP ${marketDraft.tp_ratio}R`);
+    }
+    if (marketDraft?.trailing_stop_enabled) parts.push('Trail');
   } else {
     if (filterParams?.signalLogic && filterParams.signalLogic !== 'actual') {
       parts.push(String(filterParams.signalLogic).toUpperCase());
@@ -81,17 +95,7 @@ function setCachedMarketReplay(key, val) {
 }
 
 function buildMarketDraftFromConfig(cfg) {
-  const safe = cfg && typeof cfg === 'object' ? cfg : {};
-  return {
-    enabled_signals: Array.isArray(safe.enabled_signals) ? [...safe.enabled_signals] : [],
-    signal_timeframes: safe.signal_timeframes && typeof safe.signal_timeframes === 'object' ? { ...safe.signal_timeframes } : {},
-    required_signals: Array.isArray(safe.required_signals) ? [...safe.required_signals] : undefined,
-    signal_logic: safe.signal_logic || 'all',
-    entry_side: safe.entry_side || 'both',
-    scan_interval: safe.scan_interval || '15m',
-    sl_distance_pct: Number.isFinite(Number(safe.sl_distance_pct)) ? Number(safe.sl_distance_pct) : 1.5,
-    tp_ratio: Number.isFinite(Number(safe.tp_ratio)) ? Number(safe.tp_ratio) : 2.0,
-  };
+  return buildMarketReplayDraftFromConfig(cfg);
 }
 
 export const EquityCurve = ({
@@ -979,7 +983,7 @@ export const EquityCurve = ({
   );
 };
 
-export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessionFilter = 'ALL' }) => {
+export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessionFilter = 'ALL', strategyConfig = null }) => {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [viewMode, setViewMode] = useState('GRID'); // 'GRID' | 'LIST'
   const [selectedDayDetail, setSelectedDayDetail] = useState(null);
@@ -1533,7 +1537,7 @@ export const StrategyCalendarPnL = ({ trades = [], strategyFilter = 'ALL', sessi
                                 <LazyTradeCandlestickChart
                                   symbol={t.symbol}
                                   trade={t}
-                                  strategyConfig={t.strategy_config}
+                                  strategyConfig={strategyConfig || t.strategy_config}
                                   contextLabel="Closed Trade"
                                   defaultHeight={240}
                                   onClose={() => setChartTradeKey(null)}
@@ -2765,12 +2769,7 @@ export const StrategyPerformanceOverlayChart = ({
       Math.floor(startTs / 60000),
       Math.floor(endTs / 60000),
       forkPoint?.ts ? Math.floor(forkPoint.ts / 60000) : 0,
-      [...draft.enabled_signals].sort(),
-      draft.signal_logic || 'all',
-      draft.entry_side || 'both',
-      draft.scan_interval || '15m',
-      Number(draft.sl_distance_pct || 1.5),
-      Number(draft.tp_ratio || 2.0),
+      buildMarketReplayCacheSignature(draft),
     ]);
 
     const cached = getCachedMarketReplay(cacheKey);

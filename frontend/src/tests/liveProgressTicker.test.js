@@ -9,7 +9,14 @@ import {
   computeSmoothDisplayPct,
   formatElapsedDuration,
   formatEtaDuration,
+  buildSummaryTickerMessage,
+  selectAdaptiveTickerMessage,
 } from '../utils/streamProgress.js';
+import {
+  buildMarketReplayDraftFromConfig,
+  buildMarketReplayCacheSignature,
+  diffMarketDraftToPatch,
+} from '../utils/whatIfReplay.js';
 import { smartOptimizerAPI } from '../api/client.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -81,14 +88,139 @@ describe('Live Progress Ticker & Stream Normalization', () => {
     assert.ok(bufferedProxy > 30 && bufferedProxy <= 88, `Expected smooth fallback progress, got ${bufferedProxy}`);
   });
 
-  it('wires LiveProgressTicker and real NDJSON streaming across all simulation panels', () => {
+  it('adapts ticker pacing: concise summaries on fast runs (<3.5s) and throttled live details on longer runs', () => {
+    const fetch1 = normalizeStreamProgress({ phase: 'fetching', pct: 10, symbol: 'BTCUSDT', symbolsDone: 0, symbolsTotal: 8, interval: '1h' });
+    const fetch2 = normalizeStreamProgress({ phase: 'fetching', pct: 25, symbol: 'ETHUSDT', symbolsDone: 2, symbolsTotal: 8, interval: '1h' });
+    const sim1 = normalizeStreamProgress({ phase: 'simulating', pct: 55, barsProcessed: 250, barsTotal: 1000, tradesClosed: 4, interval: '1h' });
+    const sim2 = normalizeStreamProgress({ phase: 'simulating', pct: 75, barsProcessed: 700, barsTotal: 1000, tradesClosed: 9, interval: '1h' });
+
+    assert.equal(buildSummaryTickerMessage(fetch1), 'Loading 8 pairs (1h)…');
+
+    // First frame commits immediately in summary mode
+    const first = selectAdaptiveTickerMessage({ normalized: fetch1, elapsedMs: 120 });
+    assert.equal(first.changed, true);
+    assert.equal(first.mode, 'summary');
+    assert.equal(first.message, 'Loading 8 pairs (1h)…');
+
+    // Rapid intra-phase update during fast run (<3.5s) is suppressed
+    const suppressed = selectAdaptiveTickerMessage({
+      normalized: fetch2,
+      elapsedMs: 900,
+      lastCommittedMessage: first.message,
+      lastCommittedPhase: first.phase,
+      msSinceLastCommit: 780,
+    });
+    assert.equal(suppressed.changed, false);
+    assert.equal(suppressed.message, first.message);
+
+    // Phase change after >=600ms dwell updates to concise phase summary
+    const nextPhase = selectAdaptiveTickerMessage({
+      normalized: sim1,
+      elapsedMs: 1600,
+      lastCommittedMessage: first.message,
+      lastCommittedPhase: first.phase,
+      msSinceLastCommit: 1480,
+    });
+    assert.equal(nextPhase.changed, true);
+    assert.equal(nextPhase.mode, 'summary');
+    assert.equal(nextPhase.message, 'Replaying 1,000 candles (1h)…');
+
+    // Longer run (>=3.5s) switches to detailed mode but respects >=1350ms dwell
+    const tooSoonDetail = selectAdaptiveTickerMessage({
+      normalized: sim2,
+      elapsedMs: 4200,
+      lastCommittedMessage: nextPhase.message,
+      lastCommittedPhase: nextPhase.phase,
+      msSinceLastCommit: 500,
+    });
+    assert.equal(tooSoonDetail.changed, false);
+
+    const detailed = selectAdaptiveTickerMessage({
+      normalized: sim2,
+      elapsedMs: 5200,
+      lastCommittedMessage: nextPhase.message,
+      lastCommittedPhase: nextPhase.phase,
+      msSinceLastCommit: 1500,
+    });
+    assert.equal(detailed.changed, true);
+    assert.equal(detailed.mode, 'detailed');
+    assert.match(detailed.message, /Replaying 700\/1,000 candles · 9 closed/);
+  });
+
+  it('hydrates, hashes, and diffs strategy-aware What-If SL/TP/Exit parameters across diverse strategies', () => {
+    const atrLadderBase = {
+      enabled_signals: ['macd_pbc', 'ema_dual'],
+      signal_logic: 'all',
+      entry_side: 'long',
+      scan_interval: '1d',
+      sl_type: 'atr_swing',
+      sl_atr_period: 14,
+      sl_atr_buffer_mult: 0.25,
+      sl_min_atr: 1.0,
+      sl_max_atr: 2.5,
+      tp_mode: 'exp_rr_seq',
+      live_rr_sequence: [1.0, 2.0, 4.0],
+      exit_rr_sequence: [0.0, 1.0, 2.0],
+      trailing_stop_enabled: true,
+      trailing_stop_type: 'rr',
+      trailing_stop_rr: 0.75,
+      trailing_activation_rr: 1.5,
+      time_stop_enabled: false,
+      time_stop_candles: 12,
+      time_stop_min_mfe_r: 0.5,
+    };
+
+    const draft = buildMarketReplayDraftFromConfig(atrLadderBase);
+    assert.equal(draft.sl_type, 'atr_swing');
+    assert.equal(draft.tp_mode, 'exp_rr_seq');
+    assert.equal(draft.scan_interval, '1d');
+    assert.deepEqual(draft.live_rr_sequence, [1.0, 2.0, 4.0]);
+
+    // Unchanged draft yields empty patch
+    assert.deepEqual(diffMarketDraftToPatch(draft, atrLadderBase).patch, {});
+
+    // Changing ATR buffer, R-Ladder triggers, and enabling Time Stop with custom bars busts cache & stages valid SessionConfig keys
+    const modified = {
+      ...draft,
+      sl_atr_buffer_mult: 0.5,
+      live_rr_sequence: [1.0, 2.5, 5.0],
+      trailing_stop_rr: 1.0,
+      time_stop_enabled: true,
+      time_stop_candles: 8,
+    };
+
+    assert.notDeepEqual(
+      buildMarketReplayCacheSignature(draft),
+      buildMarketReplayCacheSignature(modified),
+    );
+
+    const { patch, parts } = diffMarketDraftToPatch(modified, atrLadderBase);
+    assert.equal(patch.sl_atr_buffer_mult, 0.5);
+    assert.deepEqual(patch.live_rr_sequence, [1.0, 2.5, 5.0]);
+    assert.equal(patch.trailing_stop_rr, 1.0);
+    assert.equal(patch.time_stop_enabled, true);
+    assert.equal(patch.time_stop_candles, 8);
+    assert.equal(patch.sl_distance_pct, undefined, 'Fixed SL % must not leak into ATR Swing patch');
+    assert.equal(patch.tp_ratio, undefined, 'Fixed TP R:R must not leak into R-Ladder patch');
+    assert.ok(parts.length >= 4);
+  });
+
+  it('wires LiveProgressTicker, zero-CLS containment, mobile cards, and real NDJSON streaming across panels', () => {
     const whatIfSrc = fs.readFileSync(path.resolve(__dirname, '../components/WhatIfOverlayDrawer.jsx'), 'utf8');
+    const tickerSrc = fs.readFileSync(path.resolve(__dirname, '../components/ui/LiveProgressTicker.jsx'), 'utf8');
     const workbenchSrc = fs.readFileSync(path.resolve(__dirname, '../components/config/BacktestWorkbenchPanel.jsx'), 'utf8');
     const smartSrc = fs.readFileSync(path.resolve(__dirname, '../components/config/SmartAutoDiscoveryPanel.jsx'), 'utf8');
     const backtestSrc = fs.readFileSync(path.resolve(__dirname, '../components/BacktestPanel.jsx'), 'utf8');
 
     assert.ok(whatIfSrc.includes('<LiveProgressTicker'), 'WhatIfOverlayDrawer must render LiveProgressTicker');
     assert.ok(!whatIfSrc.includes('progress?.percent || 0'), 'WhatIfOverlayDrawer must not read legacy percent-only field');
+    assert.ok(whatIfSrc.includes('WHAT_IF_SL_TYPES') && whatIfSrc.includes('WHAT_IF_TP_MODES'), 'WhatIfOverlayDrawer must adapt controls to strategy SL/TP modes');
+    assert.ok(!whatIfSrc.includes('breakeven_trigger_r'), 'WhatIfOverlayDrawer must not stage non-existent breakeven_trigger_r SessionConfig key');
+    assert.ok(whatIfSrc.includes('sm:hidden') && whatIfSrc.includes('hidden sm:block'), 'WhatIfOverlayDrawer must render mobile stacked cards to prevent table clipping');
+    assert.ok(whatIfSrc.includes('<SmoothCollapse isOpen={isRunning}>'), 'WhatIfOverlayDrawer must animate ticker entrance/exit without CLS jump');
+
+    assert.ok(tickerSrc.includes('[contain:layout_style]'), 'LiveProgressTicker must apply CSS layout containment to prevent CLS');
+    assert.ok(tickerSrc.includes('selectAdaptiveTickerMessage'), 'LiveProgressTicker must use adaptive ticker pacing');
 
     assert.ok(workbenchSrc.includes('sessionAPI.backtestStream'), 'BacktestWorkbenchPanel must use streaming backtestStream');
     assert.ok(workbenchSrc.includes('<LiveProgressTicker'), 'BacktestWorkbenchPanel must render LiveProgressTicker');
@@ -100,6 +232,8 @@ describe('Live Progress Ticker & Stream Normalization', () => {
 
     assert.ok(backtestSrc.includes('live-progress-shimmer'), 'BacktestPanel must animate shimmer on progress bar');
     assert.ok(backtestSrc.includes('animate-ticker-in'), 'BacktestPanel must animate ticker messages');
+    assert.ok(backtestSrc.includes('selectAdaptiveTickerMessage'), 'BacktestPanel must use adaptive ticker pacing');
+    assert.ok(backtestSrc.includes('[contain:layout_style]'), 'BacktestPanel progress container must enforce zero-CLS layout containment');
   });
 
   it('streams NDJSON optimizer progress frames via smartOptimizerAPI.runStream', async () => {

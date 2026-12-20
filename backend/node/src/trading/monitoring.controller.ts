@@ -1,4 +1,5 @@
-import { Controller, Get, UseGuards, HttpException, HttpStatus, Req, Optional } from '@nestjs/common';
+import { Controller, Get, UseGuards, HttpException, HttpStatus, Req, Optional, Inject } from '@nestjs/common';
+import { ENGINE_MODE, EngineMode } from '../lib/engine-mode';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { MonitoringService } from '../engine/monitoring.service';
@@ -60,6 +61,7 @@ export class MonitoringController {
     @Optional()
     @InjectRepository(SettingsEntity)
     private readonly settingsRepository?: Repository<SettingsEntity>,
+    @Optional() @Inject(ENGINE_MODE) private readonly engineMode?: EngineMode | null,
   ) {}
 
   /**
@@ -149,11 +151,15 @@ export class MonitoringController {
     const metrics = this.monitoringService.getMetrics();
     const rateLimit = this.sessionState.getBinanceRateLimit();
 
-    const hasActiveSession = !!this.sessionState.config;
-    const isUdsHealthy = !hasActiveSession || metrics.application.exchange_uds_status === 'CONNECTED';
+    const config = this.sessionState.config;
+    // SessionLifecycle starts an account stream only for exchange-backed sessions.
+    // Never let a stale Paper flag suppress the dedicated Live engine's check.
+    const mode = config?.trading_mode || (config?.paper_mode === true ? 'paper' : 'live');
+    const isPaper = this.engineMode !== 'live' && mode === 'paper';
+    const requiresUds = !!config && !isPaper;
     const isWeightHealthy = (rateLimit.used_weight_1m / (rateLimit.weight_limit || 2400)) < 0.9;
 
-    if (!isUdsHealthy) {
+    if (requiresUds && metrics.application.exchange_uds_status !== 'CONNECTED') {
        throw new HttpException({
          status: 'UNREADY',
          reason: 'UDS_STALL',
@@ -169,7 +175,8 @@ export class MonitoringController {
        }, HttpStatus.SERVICE_UNAVAILABLE);
     }
 
-    return { status: 'READY', uds: hasActiveSession ? 'CONNECTED' : 'INACTIVE', weight: rateLimit.used_weight_1m };
+    const uds = !config ? 'INACTIVE' : isPaper ? 'NOT_REQUIRED' : 'CONNECTED';
+    return { status: 'READY', uds, weight: rateLimit.used_weight_1m };
   }
 
   /**

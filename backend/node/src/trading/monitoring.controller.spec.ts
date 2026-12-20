@@ -141,6 +141,62 @@ describe('MonitoringController', () => {
       expect(res.uds).toBe('CONNECTED');
     });
 
+    const readiness = () => controller.getReadiness(mockRequest('127.0.0.1'));
+
+    function setStream(status: 'DISCONNECTED' | 'LAGGING') {
+      jest.mocked(monitoringService.getMetrics).mockReturnValue({
+        ...monitoringService.getMetrics(),
+        application: { ...monitoringService.getMetrics().application, exchange_uds_status: status },
+      });
+    }
+
+    it.each([{ trading_mode: 'paper' }, { paper_mode: true }])(
+      'does not require an account stream for simulated trading with %j',
+      config => {
+        Object.assign(sessionStateService.config!, config);
+        setStream('DISCONNECTED');
+        expect(readiness()).toEqual({ status: 'READY', uds: 'NOT_REQUIRED', weight: 100 });
+      },
+    );
+
+    it.each(['live', 'testnet'])('requires a healthy account stream for %s even with a stale paper flag', mode => {
+      Object.assign(sessionStateService.config!, { trading_mode: mode, paper_mode: true });
+      for (const status of ['DISCONNECTED', 'LAGGING'] as const) {
+        setStream(status);
+        expect(readiness).toThrow(expect.objectContaining({
+          status: 503, response: expect.objectContaining({ reason: 'UDS_STALL' }),
+        }));
+      }
+    });
+
+    it('keeps the shared process Live check strict even with a mislabelled session', () => {
+      Object.assign(sessionStateService.config!, { trading_mode: 'paper', paper_mode: true });
+      setStream('DISCONNECTED');
+      const live = new MonitoringController(monitoringService, sessionStateService, settingsRepository, 'live');
+      const paper = new MonitoringController(monitoringService, sessionStateService, settingsRepository, 'paper');
+      expect(paper.getReadiness(mockRequest('127.0.0.1')).uds).toBe('NOT_REQUIRED');
+      expect(() => live.getReadiness(mockRequest('127.0.0.1'))).toThrow(expect.objectContaining({
+        status: 503, response: expect.objectContaining({ reason: 'UDS_STALL' }),
+      }));
+    });
+
+    it('still rejects Paper at the exchange weight threshold', () => {
+      Object.assign(sessionStateService.config!, { trading_mode: 'paper' });
+      setStream('DISCONNECTED');
+      jest.mocked(sessionStateService.getBinanceRateLimit).mockReturnValue({
+        ...sessionStateService.getBinanceRateLimit(), used_weight_1m: 2160, weight_limit: 2400,
+      });
+      expect(readiness).toThrow(expect.objectContaining({
+        status: 503, response: expect.objectContaining({ reason: 'RATE_LIMIT_EXCEEDED' }),
+      }));
+    });
+
+    it('keeps an idle engine ready without an account stream', () => {
+      sessionStateService.config = null;
+      setStream('DISCONNECTED');
+      expect(readiness().uds).toBe('INACTIVE');
+    });
+
     it('should throttle /healthz/binance if rate limit is exceeded', async () => {
       jest.spyOn(throttle, 'isGeneralRateLimited').mockReturnValueOnce(true);
       await expect(controller.getBinanceHealth(mockRequest('127.0.0.1'))).rejects.toThrow(

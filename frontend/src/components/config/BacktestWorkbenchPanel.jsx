@@ -112,11 +112,12 @@ export const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigTo
         addAlert({ level: 'error', title: 'Backtest Error', message: msg });
       }
     } finally {
+      // A stopped request may settle after another run has started.
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
+        setIsRunning(false);
+        setLiveProgress(null);
       }
-      setIsRunning(false);
-      setLiveProgress(null);
     }
   };
 

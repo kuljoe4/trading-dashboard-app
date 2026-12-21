@@ -60,9 +60,15 @@ map $http_upgrade $connection_upgrade {
 
 server {
     listen ${PORT};
+    ${IPV6_LISTEN}
     server_name localhost;
     root /usr/share/nginx/html;
     index index.html;
+
+    # SRE: Dynamically re-resolve Railway internal DNS (*.railway.internal) every 10s
+    # so backend container redeploys/IP rotations never leave Nginx stuck on stale IPs.
+    resolver ${NGINX_RESOLVER} valid=10s;
+    resolver_timeout 5s;
 
     access_log off;
     gzip on;
@@ -77,9 +83,10 @@ server {
     proxy_busy_buffers_size 256k;
     proxy_temp_file_write_size 256k;
 
-    # SRE P0: WebSocket endpoint — dedicated 24h timeouts, connection upgrade, and backend SNI
+    # SRE P0: WebSocket endpoint — dedicated 24h timeouts, connection upgrade, dynamic DNS, and backend SNI
     location ~ ^/(paper-engine/)?session/ws$ {
-        proxy_pass ${BACKEND_URL};
+        set $backend_upstream "${BACKEND_URL}";
+        proxy_pass $backend_upstream;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
@@ -91,12 +98,13 @@ server {
         proxy_ssl_name ${BACKEND_HOST};
         proxy_read_timeout 86400s;
         proxy_send_timeout 86400s;
-        proxy_connect_timeout 10s;
+        proxy_connect_timeout 5s;
     }
 
-    # SRE P0: REST API endpoints — set Host: ${BACKEND_HOST} to avoid routing loop on Railway public edge
-    location ~ ^/(paper-engine/)?(session|presets|auth|settings|monitoring|healthz|startup-checklist) {
-        proxy_pass ${BACKEND_URL};
+    # SRE P0: REST API endpoints — dynamic DNS + Host: ${BACKEND_HOST} to avoid stale IPs or routing loops
+    location ~ ^/(paper-engine/)?(session|presets|auth|settings|monitoring|healthz|startup-checklist|binance) {
+        set $backend_upstream "${BACKEND_URL}";
+        proxy_pass $backend_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host ${BACKEND_HOST};
         proxy_set_header X-Real-IP $remote_addr;
@@ -106,7 +114,7 @@ server {
         proxy_ssl_name ${BACKEND_HOST};
         proxy_read_timeout 60s;
         proxy_send_timeout 60s;
-        proxy_connect_timeout 10s;
+        proxy_connect_timeout 5s;
     }
 
     # SRE: Exact match for local frontend health check
@@ -140,8 +148,11 @@ if [ -n \"${RAILWAY_STATIC_URL}\" ] && [ \"${BACKEND_HOST}\" = \"${RAILWAY_STATI
   echo '[FATAL] Set BACKEND_URL to Railway private networking (e.g. http://<backend-service>.railway.internal:8080) or the backend service domain.'; \
   exit 1; \
 fi; \
-echo \"[Nginx Startup] Forwarding API traffic to ${BACKEND_URL} (Host: ${BACKEND_HOST}) on port ${PORT}\"; \
-export PORT BACKEND_URL BACKEND_HOST; \
-envsubst '${PORT} ${BACKEND_URL} ${BACKEND_HOST}' < /etc/nginx/conf.d/default.conf.template > /etc/nginx/conf.d/default.conf && \
+NGINX_RESOLVER=$(awk '/^nameserver/{ip=$2; if (index(ip, \":\") > 0) ip=\"[\" ip \"]\"; printf \"%s%s\", (n++ ? \" \" : \"\"), ip}' /etc/resolv.conf 2>/dev/null); \
+if [ -z \"${NGINX_RESOLVER}\" ]; then NGINX_RESOLVER='[fd12::10] 1.1.1.1'; fi; \
+if [ -f /proc/net/if_inet6 ]; then IPV6_LISTEN=\"listen [::]:${PORT};\"; else IPV6_LISTEN=''; fi; \
+echo \"[Nginx Startup] Forwarding API traffic to ${BACKEND_URL} (Host: ${BACKEND_HOST}, Resolver: ${NGINX_RESOLVER}) on port ${PORT}\"; \
+export PORT IPV6_LISTEN NGINX_RESOLVER BACKEND_URL BACKEND_HOST; \
+envsubst '${PORT} ${IPV6_LISTEN} ${NGINX_RESOLVER} ${BACKEND_URL} ${BACKEND_HOST}' < /etc/nginx/conf.d/default.conf.template > /etc/nginx/conf.d/default.conf && \
 nginx -g 'daemon off;' \
 "]

@@ -878,10 +878,19 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
 
 async function bootstrap() {
   const staticFrontendDir = resolveStaticFrontendDir();
+  const preferredHost = process.env.HOST || "::";
   if (process.env.TRADING_SHARED_MARKET !== "true") {
     const { app, port } = await createEngine(getEngineMode(), undefined, Boolean(staticFrontendDir));
-    await app.listen(port, "0.0.0.0");
-    new Logger("Server").log(`Trading Dashboard Backend running on port ${port}`);
+    try {
+      await app.listen(port, preferredHost);
+    } catch (err: any) {
+      if (preferredHost === "::" && (err?.code === "EAFNOSUPPORT" || err?.code === "EADDRNOTAVAIL")) {
+        await app.listen(port, "0.0.0.0");
+      } else {
+        throw err;
+      }
+    }
+    new Logger("Server").log(`Trading Dashboard Backend running on port ${port} (${preferredHost})`);
     return;
   }
 
@@ -943,15 +952,28 @@ async function bootstrap() {
       process.exitCode = 1;
     }));
   }
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(live.port, "0.0.0.0", () => {
-      server.off("error", reject);
-      resolve();
+  const listenOn = (host: string) =>
+    new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(live.port, host, () => {
+        server.off("error", reject);
+        resolve();
+      });
     });
-  });
+
+  let boundHost = preferredHost;
+  try {
+    await listenOn(preferredHost);
+  } catch (err: any) {
+    if (preferredHost === "::" && (err?.code === "EAFNOSUPPORT" || err?.code === "EADDRNOTAVAIL")) {
+      boundHost = "0.0.0.0";
+      await listenOn(boundHost);
+    } else {
+      throw err;
+    }
+  }
   const logger = new Logger("Server");
-  logger.log(`Trading Dashboard Backend running on port ${live.port} with shared market data`);
+  logger.log(`Trading Dashboard Backend running on port ${live.port} (${boundHost}) with shared market data`);
   try {
     const paperEngine = await createEngine("paper", shared);
     if (shuttingDown) await paperEngine.app.close();

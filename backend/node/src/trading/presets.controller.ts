@@ -6,6 +6,8 @@ import {
   Delete,
   Body,
   Param,
+  Query,
+  Optional,
   UseGuards,
   Req,
   Logger,
@@ -19,6 +21,7 @@ import { Request } from "express";
 import { plainToInstance } from "class-transformer";
 import { validate } from "class-validator";
 import { StrategyPreset } from "../models/entities/StrategyPreset.entity";
+import { Session as SessionEntity } from "../models/entities/Session.entity";
 import {
   CreateStrategyPresetDto,
   PatchStrategyPresetDto,
@@ -39,6 +42,9 @@ export class PresetsController {
     @InjectRepository(StrategyPreset)
     private readonly presetRepository: Repository<StrategyPreset>,
     private readonly auditLog: AuditLogService,
+    @Optional()
+    @InjectRepository(SessionEntity)
+    private readonly sessionRepository?: Repository<SessionEntity>,
   ) {}
 
   private validatePresetName(name: string): void {
@@ -154,6 +160,15 @@ export class PresetsController {
     return preset;
   }
 
+  @Patch()
+  async patchPresetByQuery(
+    @Query("name") name: string,
+    @Body() body: PatchStrategyPresetDto,
+    @Req() req: Request,
+  ) {
+    return this.patchPreset(name, body, req);
+  }
+
   @Patch(":name")
   async patchPreset(
     @Param("name") name: string,
@@ -258,29 +273,65 @@ export class PresetsController {
     return preset;
   }
 
+  @Delete()
+  async deletePresetByQuery(@Query("name") name: string, @Req() req: Request) {
+    return this.deletePreset(name, req);
+  }
+
   @Delete(":name")
   async deletePreset(@Param("name") name: string, @Req() req: Request) {
     this.validatePresetName(name);
+    const normalizedName = name.trim();
     const clientIp =
       req.ip || extractIp(req.headers, req.socket?.remoteAddress || "unknown");
 
     const preset = await this.presetRepository.findOne({
-      where: { name },
+      where: { name: normalizedName },
     });
 
     if (!preset) {
-      throw new NotFoundException(`Preset with name "${name}" not found`);
+      throw new NotFoundException(`Preset with name "${normalizedName}" not found`);
+    }
+
+    // Guard: prevent deleting a preset that is actively attached to a running session
+    if (this.sessionRepository) {
+      const activeSessions = await this.sessionRepository.find({
+        where: { status: "active" },
+      });
+      const presetInnerLabel =
+        typeof (preset.config as any)?.strategy_label === "string"
+          ? (preset.config as any).strategy_label.trim()
+          : "";
+      const labelsToCheck = new Set(
+        [normalizedName, presetInnerLabel].filter(Boolean),
+      );
+      for (const s of activeSessions) {
+        const cfg = (s?.config || {}) as Record<string, any>;
+        const baseLabel = String(cfg.strategy_label || "").trim();
+        const variantLabels = Array.isArray(cfg.strategy_variants)
+          ? cfg.strategy_variants
+              .map((v: any) => String(v?.strategy_label || "").trim())
+              .filter(Boolean)
+          : [];
+        const isBase = Boolean(baseLabel && labelsToCheck.has(baseLabel));
+        const isVariant = variantLabels.some((lbl) => labelsToCheck.has(lbl));
+        if (isBase || isVariant) {
+          throw new ConflictException(
+            `Preset "${normalizedName}" is currently attached to an active session as a ${isBase ? "base strategy" : "variant"}. Stop or remove it from the running session first.`,
+          );
+        }
+      }
     }
 
     await this.presetRepository.remove(preset);
-    this.logger.log(`Preset deleted: ${name} by ${clientIp}`);
+    this.logger.log(`Preset deleted: ${normalizedName} by ${clientIp}`);
 
     await this.auditLog.log({
       action: "DELETE_PRESET",
       actor: clientIp,
       ip: clientIp,
       userAgent: req.headers["user-agent"],
-      details: { name },
+      details: { name: normalizedName },
     });
 
     return { success: true };

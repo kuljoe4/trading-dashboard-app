@@ -194,6 +194,49 @@ describe("PresetsController", () => {
         );
       }
     });
+
+    it("should allow deleting presets with timeframe slashes via query-param route", async () => {
+      const slashName = "LLN Low-Risk Impulse 1h/5m";
+      const existing = { name: slashName, config: { strategy_label: slashName } };
+      repo.findOne.mockResolvedValue(existing);
+      repo.remove.mockClear();
+
+      const req = { ip: "127.0.0.1", headers: {} } as any;
+      const res = await controller.deletePresetByQuery(slashName, req);
+      expect(res).toEqual({ success: true });
+      expect(repo.remove).toHaveBeenCalledWith(existing);
+    });
+
+    it("should reject deleting a preset attached to an active session with ConflictException", async () => {
+      const mockSessionRepo = {
+        find: jest.fn().mockResolvedValue([
+          {
+            id: "sess-1",
+            status: "active",
+            config: {
+              strategy_label: "RunningBase",
+              strategy_variants: [{ strategy_label: "RunningVar" }],
+            },
+          },
+        ]),
+      };
+      const guardedController = new PresetsController(
+        repo,
+        auditLog,
+        mockSessionRepo as any,
+      );
+      const req = { ip: "127.0.0.1", headers: {} } as any;
+
+      repo.findOne.mockResolvedValue({ name: "RunningBase", config: {} });
+      await expect(
+        guardedController.deletePreset("RunningBase", req),
+      ).rejects.toThrow(ConflictException);
+
+      repo.findOne.mockResolvedValue({ name: "RunningVar", config: {} });
+      await expect(
+        guardedController.deletePreset("RunningVar", req),
+      ).rejects.toThrow(ConflictException);
+    });
   });
 
   describe("patchPreset", () => {

@@ -1,4 +1,4 @@
-import { engineStorageKey } from '../utils/engineMode.js'
+import { dualEngineEnabled, engineStorageKey } from '../utils/engineMode.js'
 import { useSelectedEngine } from '../hooks/useSelectedEngine'
 import React, { useCallback, useEffect, useMemo, useState, useId, useRef } from 'react'
 import { createPortal } from 'react-dom'
@@ -15,7 +15,7 @@ import PresetDiffCompareModal from './PresetDiffCompareModal'
 import { InlineSearchBar, InlineSearchTrigger } from './InlineExpandableSearch'
 import { CONFIG_LIMITS } from '../constants/configLimits'
 import { settingsAPI, presetsAPI, sessionAPI, smartOptimizerAPI, sessionConfigAllowedKeys, formatApiErrorMessage } from '../api/client'
-import { useTradingStore } from '../store/trading'
+import { useTradingStore, getEngineSnapshotData } from '../store/trading'
 import { shallow } from 'zustand/shallow'
 import { isSignalLayer } from '../utils/signalIdentity.js'
 import {
@@ -38,8 +38,11 @@ import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { ActiveSummaryPanel } from './config/ActiveSummaryPanel'
 import { DraggableSectionList } from './config/DraggableSectionList'
 import {
+  buildPresetRuntimeContext,
   filterAndGroupPresets,
   formatRelativePresetAge,
+  partitionSelectedPresetsForDeletion,
+  resolvePresetRuntimeStatus,
 } from '../utils/presetFiltering.js'
 import {
   formatStopLossDescriptor,
@@ -111,12 +114,16 @@ const ConfigTabFallback = () => (
 
 export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, loading = false, initialEditingVariantIndex = null, baseConfig = null }) => {
   const selectedEngine = useSelectedEngine();
-  const { addAlert, isThrottled, wsStatus, isSyncingOnResume, sessionActive, lifetimeAnalytics, fetchLifetimeAnalytics, apiStatus, sessionList, tradeHistory, fetchTradeHistory, strategyId, updateConfig } = useTradingStore(state => ({
+  const { addAlert, isThrottled, wsStatus, isSyncingOnResume, sessionActive, sessionPaused, pausedStrategies, activeTrades, liveSessionConfig, lifetimeAnalytics, fetchLifetimeAnalytics, apiStatus, sessionList, tradeHistory, fetchTradeHistory, strategyId, updateConfig } = useTradingStore(state => ({
     addAlert: state.addAlert,
     isThrottled: state.isThrottled,
     wsStatus: state.wsStatus,
     isSyncingOnResume: state.isSyncingOnResume,
     sessionActive: state.sessionActive,
+    sessionPaused: state.sessionPaused,
+    pausedStrategies: state.pausedStrategies,
+    activeTrades: state.activeTrades,
+    liveSessionConfig: state.config,
     lifetimeAnalytics: state.lifetimeAnalytics,
     fetchLifetimeAnalytics: state.fetchLifetimeAnalytics,
     apiStatus: state.apiStatus,
@@ -517,6 +524,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     return null;
   });
   const [presetToDelete, setPresetToDelete] = useState(null);
+  const [bulkDeleteConfirmState, setBulkDeleteConfirmState] = useState(null);
   const [compareModalState, setCompareModalState] = useState({ open: false, leftId: '__active__', rightId: '', activeSnapshot: null });
   const [presetSearch, setPresetSearch] = useState('');
   const [presetSearchOpen, setPresetSearchOpen] = useState(false);
@@ -770,6 +778,12 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, [onClose]);
 
 
+  const otherEngineSnapshot = useMemo(() => {
+    if (!dualEngineEnabled || !selectedEngine) return null;
+    const otherMode = selectedEngine === 'live' ? 'paper' : 'live';
+    return getEngineSnapshotData(otherMode);
+  }, [selectedEngine, sessionActive, presets]);
+
   const sessionRecency = useMemo(() => {
     const activeNames = new Set();
     const lastUsedTsByName = new Map();
@@ -782,7 +796,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         s.endTime ? (new Date(s.endTime).getTime() || 0) : 0,
         s.startTime ? (new Date(s.startTime).getTime() || 0) : 0,
       );
-      const isRunning = s.status === 'active' || (sessionActive && !s.endTime);
+      const isRunning = s.status === 'active' || Boolean(sessionActive && strategyId && s.id === strategyId);
       const variantLabels = Array.isArray(s.config?.strategy_variants)
         ? s.config.strategy_variants.map(v => v?.strategy_label).filter(Boolean)
         : [];
@@ -794,8 +808,28 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         }
       }
     }
+    if (sessionActive && liveSessionConfig) {
+      const liveBase = String(liveSessionConfig.strategy_label || '').trim();
+      if (liveBase) activeNames.add(liveBase);
+      if (Array.isArray(liveSessionConfig.strategy_variants)) {
+        for (const v of liveSessionConfig.strategy_variants) {
+          const lbl = String(v?.strategy_label || '').trim();
+          if (lbl) activeNames.add(lbl);
+        }
+      }
+    }
+    if (otherEngineSnapshot?.sessionActive && otherEngineSnapshot.config) {
+      const otherBase = String(otherEngineSnapshot.config.strategy_label || '').trim();
+      if (otherBase) activeNames.add(otherBase);
+      if (Array.isArray(otherEngineSnapshot.config.strategy_variants)) {
+        for (const v of otherEngineSnapshot.config.strategy_variants) {
+          const lbl = String(v?.strategy_label || '').trim();
+          if (lbl) activeNames.add(lbl);
+        }
+      }
+    }
     return { activeNames, lastUsedTsByName };
-  }, [sessionList, sessionActive]);
+  }, [sessionList, sessionActive, strategyId, liveSessionConfig, otherEngineSnapshot]);
 
   const activeBasePresetName = useMemo(() => {
     if (baseConfigBackup) {
@@ -803,6 +837,79 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
     return loadedPresetName || (isEdit ? (initialConfig?.strategy_label || cfg.strategy_label) : null);
   }, [baseConfigBackup, loadedPresetName, isEdit, initialConfig?.strategy_label, cfg.strategy_label]);
+
+  const presetRuntimeContext = useMemo(() => buildPresetRuntimeContext({
+    sessionActive,
+    sessionPaused,
+    pausedStrategies,
+    activeTrades,
+    liveConfig: liveSessionConfig,
+    selectedEngine,
+    sessionList,
+    strategyId,
+    activeBasePresetName,
+    activeVariants,
+    otherEngineSnapshot,
+  }), [sessionActive, sessionPaused, pausedStrategies, activeTrades, liveSessionConfig, selectedEngine, sessionList, strategyId, activeBasePresetName, activeVariants, otherEngineSnapshot]);
+
+  const runtimeStatusByName = useMemo(() => {
+    const map = new Map();
+    if (Array.isArray(presets)) {
+      for (const p of presets) {
+        if (p?.name) {
+          map.set(p.name, resolvePresetRuntimeStatus(p, presetRuntimeContext));
+        }
+      }
+    }
+    if (activeBasePresetName && !map.has(activeBasePresetName)) {
+      map.set(activeBasePresetName, resolvePresetRuntimeStatus(activeBasePresetName, presetRuntimeContext));
+    }
+    for (const v of activeVariants) {
+      if (v?.strategy_label && !map.has(v.strategy_label)) {
+        map.set(v.strategy_label, resolvePresetRuntimeStatus(v.strategy_label, presetRuntimeContext));
+      }
+    }
+    return map;
+  }, [presets, activeBasePresetName, activeVariants, presetRuntimeContext]);
+
+  const presetRuntimeSummary = useMemo(() => {
+    let runningCount = 0;
+    let pausedCount = 0;
+    if (sessionActive && liveSessionConfig) {
+      const liveNames = [];
+      const baseLbl = String(liveSessionConfig.strategy_label || '').trim();
+      if (baseLbl) liveNames.push(baseLbl);
+      if (Array.isArray(liveSessionConfig.strategy_variants)) {
+        for (const v of liveSessionConfig.strategy_variants) {
+          const lbl = String(v?.strategy_label || '').trim();
+          if (lbl && !liveNames.includes(lbl)) liveNames.push(lbl);
+        }
+      }
+      for (const lbl of liveNames) {
+        const st = runtimeStatusByName.get(lbl) || resolvePresetRuntimeStatus(lbl, presetRuntimeContext);
+        if (st.runtimeState === 'running') runningCount++;
+        else if (st.runtimeState === 'paused' || st.runtimeState === 'session_paused') pausedCount++;
+      }
+    }
+
+    let removableVariantsCount = 0;
+    let protectedVariantsCount = 0;
+    for (const v of activeVariants) {
+      const lbl = v?.strategy_label;
+      const st = lbl ? (runtimeStatusByName.get(lbl) || resolvePresetRuntimeStatus(lbl, presetRuntimeContext)) : null;
+      if (st && !st.canRemoveVariant) protectedVariantsCount++;
+      else removableVariantsCount++;
+    }
+
+    return {
+      sessionActive: Boolean(sessionActive),
+      sessionPaused: Boolean(sessionActive && sessionPaused),
+      runningCount,
+      pausedCount,
+      removableVariantsCount,
+      protectedVariantsCount,
+    };
+  }, [sessionActive, sessionPaused, liveSessionConfig, activeVariants, runtimeStatusByName, presetRuntimeContext]);
 
   const presetPartition = useMemo(() => {
     return filterAndGroupPresets(presets, {
@@ -813,10 +920,41 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       activeVariants,
       sessionRecency,
       recentlyUsedNames,
+      runtimeStatusByName,
     });
-  }, [presets, presetSearch, presetTabFilter, presetUsageFilter, activeBasePresetName, activeVariants, sessionRecency, recentlyUsedNames]);
+  }, [presets, presetSearch, presetTabFilter, presetUsageFilter, activeBasePresetName, activeVariants, sessionRecency, recentlyUsedNames, runtimeStatusByName]);
 
   const filteredPresets = presetPartition.items;
+
+  const allVisibleSelected = useMemo(() => {
+    if (!Array.isArray(filteredPresets) || filteredPresets.length === 0) return false;
+    return filteredPresets.every((p) => p?.name && selectedPresetNames.has(p.name));
+  }, [filteredPresets, selectedPresetNames]);
+
+  const selectedDeletionStats = useMemo(() => {
+    const { deletable, blocked } = partitionSelectedPresetsForDeletion(selectedPresetNames, runtimeStatusByName);
+    return {
+      deletableCount: deletable.length,
+      blockedCount: blocked.length,
+      deletableNames: deletable,
+      blockedItems: blocked,
+    };
+  }, [selectedPresetNames, runtimeStatusByName]);
+
+  useEffect(() => {
+    if (!Array.isArray(presets) || selectedPresetNames.size === 0) return;
+    const validNames = new Set(presets.map((p) => p?.name).filter(Boolean));
+    let hasStale = false;
+    for (const name of selectedPresetNames) {
+      if (!validNames.has(name)) {
+        hasStale = true;
+        break;
+      }
+    }
+    if (hasStale) {
+      setSelectedPresetNames((prev) => new Set(Array.from(prev).filter((n) => validNames.has(n))));
+    }
+  }, [presets, selectedPresetNames]);
 
 
   // Persist uncommitted New Session drafts with short debounce so closing right after edits never loses state
@@ -1774,18 +1912,57 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, [validate, cfg, presetName, loadedPresetName, generatedPresetName, buildConfigToSave, addAlert, editingVariantIdx, baseConfigBackup, recordRecentlyUsed, isEdit, persistDraft]);
 
   const loadPreset = React.useCallback((p) => {
+    const presetLabel = p.name || p.config?.strategy_label;
+
+    // Guard: prevent replacing an active running Base that currently holds open trades
+    if (sessionActive && presetRuntimeContext.liveBaseLabel && presetLabel !== presetRuntimeContext.liveBaseLabel) {
+      const baseOpenCount = presetRuntimeContext.openTradesByLabel.get(presetRuntimeContext.liveBaseLabel) || 0;
+      if (baseOpenCount > 0) {
+        addAlert({
+          level: 'warn',
+          title: 'Base Strategy Locked',
+          message: `Running Base "${presetRuntimeContext.liveBaseLabel}" has ${baseOpenCount} open trade${baseOpenCount === 1 ? '' : 's'}. Close open trades before replacing the Base strategy.`
+        });
+        return;
+      }
+    }
+
     hasUserLocalOverrideRef.current = true;
     suppressDraftSaveRef.current = false;
     setEditingVariantIdx(null);
     setBaseConfigBackup(null);
 
-    const presetLabel = p.name || p.config?.strategy_label;
     const baseSourceVariants = baseConfigBackup?.strategy_variants || cfg.strategy_variants || [];
 
     // Load variants from the preset if present, otherwise fall back to non-conflicting existing variants
-    const targetVariants = (Array.isArray(p.config?.strategy_variants) && p.config.strategy_variants.length > 0)
+    const presetSavedVariants = (Array.isArray(p.config?.strategy_variants) && p.config.strategy_variants.length > 0)
       ? p.config.strategy_variants
-      : baseSourceVariants;
+      : null;
+
+    // Safety: during an active session, never silently drop running or in-trade variants when loading another Base preset
+    let targetVariants = presetSavedVariants || baseSourceVariants;
+    let preservedRunningCount = 0;
+    if (sessionActive && presetSavedVariants) {
+      const protectedExisting = baseSourceVariants.filter((v) => {
+        const lbl = v?.strategy_label;
+        if (!lbl || lbl === p.name || lbl === presetLabel) return false;
+        const st = runtimeStatusByName.get(lbl) || resolvePresetRuntimeStatus(lbl, presetRuntimeContext);
+        return Boolean(st && !st.canRemoveVariant);
+      });
+      if (protectedExisting.length > 0) {
+        const seen = new Set(protectedExisting.map((v) => v.strategy_label));
+        const merged = [...protectedExisting];
+        for (const pv of presetSavedVariants) {
+          const pvLbl = pv?.strategy_label;
+          if (!pvLbl || pvLbl === p.name || pvLbl === presetLabel || seen.has(pvLbl)) continue;
+          if (merged.length >= CONFIG_LIMITS.MAX_VARIANTS) break;
+          seen.add(pvLbl);
+          merged.push(pv);
+        }
+        preservedRunningCount = protectedExisting.length;
+        targetVariants = merged;
+      }
+    }
 
     // Deduplicate: If promoting preset "X" to base, strip any matching variant entry from strategy_variants
     const filteredVariants = targetVariants
@@ -1818,14 +1995,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     if (!isEdit) persistDraft(next, p.name);
 
     const dedupNote = wasDeduplicated ? ` (Removed "${p.name}" from variants list)` : '';
+    const preservedNote = preservedRunningCount > 0
+      ? ` Preserved ${preservedRunningCount} running/protected variant${preservedRunningCount === 1 ? '' : 's'}.`
+      : '';
     addAlert({
       level: 'success',
       title: 'Preset Loaded',
       message: (isEdit || sessionActive)
-        ? `Preset "${p.name}" strategy parameters loaded into active ${cfg.trading_mode ? cfg.trading_mode.toUpperCase() : 'PAPER'} session.${dedupNote}`
+        ? `Preset "${p.name}" strategy parameters loaded into active ${cfg.trading_mode ? cfg.trading_mode.toUpperCase() : 'PAPER'} session.${dedupNote}${preservedNote}`
         : `Active base configuration set to "${p.name}".${dedupNote}`
     });
-  }, [validate, addAlert, isEdit, sessionActive, cfg.trading_mode, cfg.paper_mode, cfg.strategy_variants, cfg.strategy_label, baseConfigBackup, recordRecentlyUsed, persistDraft]);
+  }, [validate, addAlert, isEdit, sessionActive, presetRuntimeContext, runtimeStatusByName, cfg.trading_mode, cfg.paper_mode, cfg.strategy_variants, cfg.strategy_label, baseConfigBackup, recordRecentlyUsed, persistDraft]);
 
   // Variant editing handlers - allows customizing a variant without replacing or losing the base configuration
   const startEditingVariant = React.useCallback((variantPresetOrObj, vIndex) => {
@@ -1983,6 +2163,19 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     if (!rawTargetVariant) return;
 
     const variantLabel = rawTargetVariant.strategy_label || 'Promoted Strategy';
+
+    if (sessionActive && presetRuntimeContext.liveBaseLabel && variantLabel !== presetRuntimeContext.liveBaseLabel) {
+      const baseOpenCount = presetRuntimeContext.openTradesByLabel.get(presetRuntimeContext.liveBaseLabel) || 0;
+      if (baseOpenCount > 0) {
+        addAlert({
+          level: 'warn',
+          title: 'Base Strategy Locked',
+          message: `Running Base "${presetRuntimeContext.liveBaseLabel}" has ${baseOpenCount} open trade${baseOpenCount === 1 ? '' : 's'}. Close open trades before promoting "${variantLabel}" to Base.`
+        });
+        return;
+      }
+    }
+
     const remainingVariants = variantsList
       .filter((v, i) => i !== targetIdx && v.strategy_label !== variantLabel)
       .map(v => coerceAndSanitizeConfig(v, true));
@@ -2017,7 +2210,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       message: `"${variantLabel}" is now the active base strategy.`
     });
     setSection('presets');
-  }, [baseConfigBackup, cfg, editingVariantIdx, isEdit, sessionActive, persistDraft, addAlert, recordRecentlyUsed]);
+  }, [baseConfigBackup, cfg, editingVariantIdx, isEdit, sessionActive, presetRuntimeContext, persistDraft, addAlert, recordRecentlyUsed]);
 
   const promoteVariantToBase = React.useCallback(() => {
     promoteVariantToBaseByIndex(editingVariantIdx);
@@ -2532,14 +2725,27 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, [presets, addAlert]);
 
   const deletePreset = React.useCallback(async (name) => {
-    if (sessionActive) {
-      addAlert({ level: 'error', title: 'Action Blocked', message: 'Cannot delete presets while a live session is active.' });
+    if (!name) return;
+    const rt = runtimeStatusByName.get(name) || resolvePresetRuntimeStatus(name, presetRuntimeContext);
+    if (rt && !rt.canDelete) {
+      addAlert({
+        level: 'warn',
+        title: 'Preset Protected',
+        message: rt.deleteLockReason || `"${name}" cannot be deleted while active in a running session.`,
+      });
+      setPresetToDelete(null);
       return;
     }
     try {
       setIsDeleting(true);
       await presetsAPI.delete(name);
       setPresets(prev => (Array.isArray(prev) ? prev.filter(p => p && p.name !== name) : []));
+      setSelectedPresetNames(prev => {
+        if (!prev.has(name)) return prev;
+        const next = new Set(prev);
+        next.delete(name);
+        return next;
+      });
 
       if (loadedPresetName === name) {
         setLoadedPresetName(null);
@@ -2557,12 +2763,12 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       addAlert({ level: 'info', title: 'Preset Deleted', message: `"${name}" has been removed from the database.` });
     } catch (e) {
       console.error('[ConfigModal] Error deleting preset:', e);
-      addAlert({ level: 'error', title: 'Delete Failed', message: `Could not remove preset "${name}".` });
+      addAlert({ level: 'error', title: 'Delete Failed', message: formatApiErrorMessage(e, `Could not remove preset "${name}".`) });
     } finally {
       setIsDeleting(false);
       setPresetToDelete(null);
     }
-  }, [addAlert, loadedPresetName, presetName, sessionActive, updateVariantsList]);
+  }, [addAlert, loadedPresetName, presetName, runtimeStatusByName, presetRuntimeContext, updateVariantsList]);
 
   const handleClearActiveConfig = React.useCallback(() => {
     suppressDraftSaveRef.current = true;
@@ -2622,9 +2828,12 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
 
     setCfg(baseline);
-    setLoadedPresetName(null);
-    setPresetName('');
-    setPresetLoaded(false);
+    const matchingSavedBase = isEdit && initialConfig?.strategy_label && Array.isArray(presets)
+      ? presets.find((p) => p?.name === initialConfig.strategy_label)?.name || null
+      : null;
+    setLoadedPresetName(matchingSavedBase);
+    setPresetName(matchingSavedBase || '');
+    setPresetLoaded(Boolean(matchingSavedBase));
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(engineStorageKey('config_draft'));
       sessionStorage.removeItem(engineStorageKey('loaded_preset_name'));
@@ -2639,7 +2848,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         ? 'Active configuration parameters reset back to last saved session state.'
         : 'All variants and customized strategy parameters have been cleared to default baseline.'
     });
-  }, [addAlert, isEdit, initialConfig]);
+  }, [addAlert, isEdit, initialConfig, presets]);
 
   const handleExportToFile = React.useCallback(() => {
     try {
@@ -2868,13 +3077,27 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, []);
 
   const handleSelectAllPresets = React.useCallback(() => {
-    const safePresets = Array.isArray(presets) ? presets : [];
-    if (selectedPresetNames.size === safePresets.length && safePresets.length > 0) {
-      setSelectedPresetNames(new Set());
+    const visibleList = Array.isArray(filteredPresets) && filteredPresets.length > 0
+      ? filteredPresets
+      : (Array.isArray(presets) ? presets : []);
+    const visibleNames = visibleList.filter(p => p && p.name).map(p => p.name);
+    if (visibleNames.length === 0) return;
+
+    const everyVisibleSelected = visibleNames.every((name) => selectedPresetNames.has(name));
+    if (everyVisibleSelected) {
+      setSelectedPresetNames((prev) => {
+        const next = new Set(prev);
+        visibleNames.forEach((name) => next.delete(name));
+        return next;
+      });
     } else {
-      setSelectedPresetNames(new Set(safePresets.filter(p => p && p.name).map(p => p.name)));
+      setSelectedPresetNames((prev) => {
+        const next = new Set(prev);
+        visibleNames.forEach((name) => next.add(name));
+        return next;
+      });
     }
-  }, [presets, selectedPresetNames]);
+  }, [filteredPresets, presets, selectedPresetNames]);
 
   const handleCopySelectedPresets = React.useCallback(async () => {
     const safePresets = Array.isArray(presets) ? presets : [];
@@ -2907,9 +3130,30 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
   }, [presets, selectedPresetNames, addAlert]);
 
-  const handleDeleteSelectedPresets = React.useCallback(async () => {
-    const names = Array.from(selectedPresetNames);
-    if (names.length === 0 || sessionActive) return;
+  const handleDeleteSelectedPresets = React.useCallback(() => {
+    const { deletable, blocked } = partitionSelectedPresetsForDeletion(selectedPresetNames, runtimeStatusByName);
+    if (deletable.length === 0) {
+      if (blocked.length > 0) {
+        addAlert({
+          level: 'warn',
+          title: 'Presets Protected',
+          message: blocked.length === 1
+            ? blocked[0].reason
+            : `All ${blocked.length} selected presets are running or protected. Stop or pause/remove them first.`,
+        });
+      }
+      return;
+    }
+    setBulkDeleteConfirmState({ names: deletable, skipped: blocked });
+  }, [selectedPresetNames, runtimeStatusByName, addAlert]);
+
+  const confirmDeleteSelectedPresets = React.useCallback(async () => {
+    const names = bulkDeleteConfirmState?.names || [];
+    const skipped = bulkDeleteConfirmState?.skipped || [];
+    if (names.length === 0) {
+      setBulkDeleteConfirmState(null);
+      return;
+    }
     try {
       setIsDeleting(true);
       const results = await Promise.allSettled(names.map(name => presetsAPI.delete(name)));
@@ -2927,12 +3171,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         }
         updateVariantsList(variants => variants.filter(v => !deletedSet.has(v?.strategy_label)));
       }
-      setSelectedPresetNames(new Set());
+      setSelectedPresetNames(prev => {
+        const next = new Set(prev);
+        deletedSet.forEach((n) => next.delete(n));
+        return next;
+      });
 
+      const skippedNote = skipped.length > 0 ? ` (${skipped.length} protected preset${skipped.length === 1 ? '' : 's'} kept)` : '';
       if (failedCount === 0) {
-        addAlert({ level: 'success', title: 'Presets Deleted', message: `Successfully deleted ${deletedSet.size} selected preset(s).` });
+        addAlert({ level: 'success', title: 'Presets Deleted', message: `Deleted ${deletedSet.size} preset${deletedSet.size === 1 ? '' : 's'}${skippedNote}.` });
       } else if (deletedSet.size > 0) {
-        addAlert({ level: 'warning', title: 'Partial Delete', message: `Deleted ${deletedSet.size} preset(s); ${failedCount} failed.` });
+        addAlert({ level: 'warning', title: 'Partial Delete', message: `Deleted ${deletedSet.size} preset(s); ${failedCount} failed${skippedNote}.` });
       } else {
         addAlert({ level: 'error', title: 'Delete Failed', message: 'Failed to delete selected presets.' });
       }
@@ -2940,8 +3189,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       addAlert({ level: 'error', title: 'Delete Failed', message: 'Failed to delete selected presets.' });
     } finally {
       setIsDeleting(false);
+      setBulkDeleteConfirmState(null);
     }
-  }, [selectedPresetNames, sessionActive, loadedPresetName, presetName, updateVariantsList, addAlert]);
+  }, [bulkDeleteConfirmState, loadedPresetName, presetName, updateVariantsList, addAlert]);
 
   const openPatchOverlay = React.useCallback(() => {
     setPasteValue('');
@@ -3126,7 +3376,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
 
     const exists = activeVariants.some((v) => v?.strategy_label === p.name);
-    if (!exists && activeVariants.length >= CONFIG_LIMITS.MAX_VARIANTS) {
+    if (exists) {
+      const rt = runtimeStatusByName.get(p.name) || resolvePresetRuntimeStatus(p.name, presetRuntimeContext);
+      if (rt && !rt.canRemoveVariant) {
+        addAlert({
+          level: 'warn',
+          title: 'Variant Locked',
+          message: rt.removeLockReason || `"${p.name}" is currently running and cannot be removed until paused.`
+        });
+        return;
+      }
+    } else if (activeVariants.length >= CONFIG_LIMITS.MAX_VARIANTS) {
       addAlert({
         level: 'warn',
         title: 'Limit Reached',
@@ -3141,18 +3401,42 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     updateVariantsList(variants => exists
       ? variants.filter((v) => v?.strategy_label !== p.name)
       : [...variants, coerceAndSanitizeConfig({ ...p.config, strategy_label: p.name }, true)]);
-  }, [activeVariants, editingVariantIdx, baseConfigBackup, loadedPresetName, cfg.strategy_label, updateVariantsList, addAlert, recordRecentlyUsed]);
+  }, [activeVariants, editingVariantIdx, baseConfigBackup, loadedPresetName, cfg.strategy_label, runtimeStatusByName, presetRuntimeContext, updateVariantsList, addAlert, recordRecentlyUsed]);
 
   const clearAllVariants = React.useCallback(() => {
     const count = activeVariants.length;
     if (count === 0) return;
-    updateVariantsList(() => []);
+
+    const keptProtected = [];
+    const removable = [];
+    for (const v of activeVariants) {
+      const lbl = v?.strategy_label;
+      const rt = lbl ? (runtimeStatusByName.get(lbl) || resolvePresetRuntimeStatus(lbl, presetRuntimeContext)) : null;
+      if (rt && !rt.canRemoveVariant) {
+        keptProtected.push(v);
+      } else {
+        removable.push(v);
+      }
+    }
+
+    if (removable.length === 0) {
+      addAlert({
+        level: 'warn',
+        title: 'Variants Protected',
+        message: `All ${keptProtected.length} active variant${keptProtected.length === 1 ? ' is' : 's are'} currently running or holding open trades. Pause or close trades first.`
+      });
+      return;
+    }
+
+    updateVariantsList(() => keptProtected);
     addAlert({
       level: 'info',
-      title: 'Variants Cleared',
-      message: `Removed ${count} strategy variant${count > 1 ? 's' : ''} from active orchestration.`
+      title: keptProtected.length > 0 ? 'Removable Variants Cleared' : 'Variants Cleared',
+      message: keptProtected.length > 0
+        ? `Removed ${removable.length} paused/draft variant${removable.length === 1 ? '' : 's'}; kept ${keptProtected.length} running/protected variant${keptProtected.length === 1 ? '' : 's'}.`
+        : `Removed ${removable.length} strategy variant${removable.length === 1 ? '' : 's'} from active orchestration.`
     });
-  }, [activeVariants.length, updateVariantsList, addAlert]);
+  }, [activeVariants, runtimeStatusByName, presetRuntimeContext, updateVariantsList, addAlert]);
 
   const currentModeBalance = cfg.trading_mode === 'paper' ? (cfg.paper_starting_balance || 10000) : cfg.trading_mode === 'testnet' ? (cfg.testnet_starting_balance || 0) : (cfg.live_starting_balance || 0);
   const riskAmount = (currentModeBalance * ((cfg.risk_pct_per_trade || 0) / 100))
@@ -3618,6 +3902,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               activeGroupExpanded={activeGroupExpanded}
               activeVariants={activeVariants}
               addAlert={addAlert}
+              allVisibleSelected={allVisibleSelected}
               baseConfigBackup={baseConfigBackup}
               canonicalModalConfig={canonicalModalConfig}
               cfg={cfg}
@@ -3663,8 +3948,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               promotionPanelMode={promotionPanelMode}
               recentExpanded={recentExpanded}
               recordRecentlyUsed={recordRecentlyUsed}
+              runtimeStatusByName={runtimeStatusByName}
+              runtimeSummary={presetRuntimeSummary}
               savePreset={savePreset}
               searchGroupOverrides={searchGroupOverrides}
+              selectedDeletionStats={selectedDeletionStats}
               selectedPresetNames={selectedPresetNames}
               sessionActive={sessionActive}
               sessionList={sessionList}
@@ -3922,6 +4210,25 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         title="Delete Strategy Preset?"
         message={`Are you sure you want to permanently remove "${presetToDelete}"? This will delete the configuration from the database and cannot be undone.`}
         confirmText="Delete Preset"
+        variant="danger"
+        loading={isDeleting}
+      />
+
+      <ConfirmationModal
+        isOpen={!!bulkDeleteConfirmState}
+        onClose={() => setBulkDeleteConfirmState(null)}
+        onConfirm={confirmDeleteSelectedPresets}
+        title={`Delete ${bulkDeleteConfirmState?.names?.length || 0} Strategy Preset${(bulkDeleteConfirmState?.names?.length || 0) === 1 ? '' : 's'}?`}
+        message={
+          bulkDeleteConfirmState
+            ? `Permanently delete ${bulkDeleteConfirmState.names.length} preset${bulkDeleteConfirmState.names.length === 1 ? '' : 's'} from the database?${
+                bulkDeleteConfirmState.skipped?.length > 0
+                  ? ` ${bulkDeleteConfirmState.skipped.length} running or protected preset${bulkDeleteConfirmState.skipped.length === 1 ? '' : 's'} (${bulkDeleteConfirmState.skipped.map(s => s.name).slice(0, 3).join(', ')}${bulkDeleteConfirmState.skipped.length > 3 ? '…' : ''}) will be kept safe.`
+                  : ' This cannot be undone.'
+              }`
+            : ''
+        }
+        confirmText={`Delete ${bulkDeleteConfirmState?.names?.length || 0}`}
         variant="danger"
         loading={isDeleting}
       />

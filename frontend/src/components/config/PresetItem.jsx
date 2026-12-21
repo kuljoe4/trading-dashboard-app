@@ -1,13 +1,13 @@
 import React, { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Check, CheckCircle2, Copy, Trash2, MoreVertical, Edit3, Layers, GitCompareArrows, ArrowRight, Zap, Activity, ShieldCheck, Target, Lock, Sparkles, Clock, ChevronDown, X, Save } from 'lucide-react'
+import { Check, Copy, Trash2, Edit3, Layers, GitCompareArrows, Lock, ChevronDown, X, Save } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../ui/primitives'
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { shouldIgnoreTapClick } from '../../utils/tapGuard.js'
 import { formatRelativePresetAge } from '../../utils/presetFiltering.js'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../../utils/strategySummary.js'
+import { resolveChartIntervalForStrategy } from '../../utils/candlestickIndicators.js'
 import { getWatchlistScopeDescriptor } from '../../utils/smartStrategyNaming.js'
-import { SIGNALS, getBaseSignalType, computePresetDiff } from './configConstants'
+import { computePresetDiff } from './configConstants'
 
 export const PresetItem = React.memo(React.forwardRef(({
   preset,
@@ -33,6 +33,7 @@ export const PresetItem = React.memo(React.forwardRef(({
   onCompare,
   lastEditedLabel = 'Active',
   usageMeta = null,
+  runtimeStatus = null,
 }, ref) => {
   const [manualExpanded, setManualExpanded] = useState(false);
   const pMode = preset.config.trading_mode || (preset.config.paper_mode ? 'paper' : 'live');
@@ -46,8 +47,21 @@ export const PresetItem = React.memo(React.forwardRef(({
   const scopeDesc = getWatchlistScopeDescriptor(preset.config);
   const slDesc = formatStopLossDescriptor(preset.config);
   const tpDesc = formatTakeProfitDescriptor(preset.config);
+  const execTf = resolveChartIntervalForStrategy(preset.config, preset.config.scan_interval || '1m');
+  const scanTf = preset.config.scan_interval || '1m';
+  const tfTooltip = execTf !== scanTf
+    ? `${scopeDesc.badge} · Execution TF ${execTf} (Scan ${scanTf})`
+    : `${scopeDesc.badge} · ${execTf}`;
   const diffs = (isExpanded && isLoaded && isDirty && currentCfg) ? computePresetDiff(currentCfg, preset.config) : [];
   const ageLabel = usageMeta?.lastUsedTs ? formatRelativePresetAge(usageMeta.lastUsedTs) : null;
+
+  const rtState = runtimeStatus?.runtimeState || 'idle';
+  const openTradesCount = Number(runtimeStatus?.openTradesCount || 0);
+  const removeLocked = Boolean(isVariant && runtimeStatus && !runtimeStatus.canRemoveVariant);
+  const deleteLocked = runtimeStatus ? !runtimeStatus.canDelete : Boolean(sessionActive);
+  const isRunningBase = Boolean(runtimeStatus?.isRunningBase);
+  const isProtected = Boolean(runtimeStatus?.isProtected);
+  const lockTooltip = runtimeStatus?.lockReason || (deleteLocked ? 'Protected while running' : '');
 
   let roleLabel = 'Library';
   let roleTextClass = 'text-dim';
@@ -73,6 +87,7 @@ export const PresetItem = React.memo(React.forwardRef(({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.97 }}
       transition={{ duration: 0.14, ease: "easeInOut" }}
+      data-preset-runtime={rtState}
       className={cn(
         "flex flex-col rounded-xl border transition-colors relative overflow-hidden group/preset",
         isExpanded && "md:col-span-2",
@@ -100,24 +115,101 @@ export const PresetItem = React.memo(React.forwardRef(({
             onToggleSelect(preset.name);
           } else if (isVariant && onEditVariant) {
             onEditVariant(preset, variantIndex);
+          } else if (isLoaded) {
+            setManualExpanded(prev => !prev);
           } else {
             onLoad(preset);
           }
         }}
       >
-        {/* Top Row: Preset Title + Unboxed Kicker + Compact 36px Hitbox Controls */}
+        {/* Top Row: Preset Title + Unboxed Kicker + Runtime Status + Compact 36px Hitbox Controls */}
         <div className="flex items-start justify-between gap-1.5">
           <div className="flex-1 min-w-0 flex flex-col gap-0.5">
             <div className="flex items-center gap-1.5 text-[10.5px] leading-none flex-wrap">
               {isVariant && (
                 <span
                   className="w-1.5 h-1.5 rounded-full bg-violet-400 shadow-[0_0_8px_rgba(167,139,250,0.8)] shrink-0"
-                  title={`Running as Variant #${(variantIndex ?? 0) + 1}`}
+                  title={`Configured as Variant #${(variantIndex ?? 0) + 1}`}
                 />
               )}
               <span className={roleTextClass}>{roleLabel}</span>
               <span aria-hidden="true" className="text-dim/45">·</span>
               <span className={cn("font-medium", modeTextClass)}>{modeLabel}</span>
+
+              {/* Live Runtime Status Indicator */}
+              {rtState === 'running' && (
+                <>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <span
+                    data-testid={`preset-status-${preset.name}`}
+                    className="inline-flex items-center gap-1 font-semibold text-green"
+                    title={runtimeStatus?.statusLabel || 'Running'}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-green animate-pulse shrink-0" />
+                    <span>{runtimeStatus?.shortStatusLabel || 'Running'}</span>
+                  </span>
+                </>
+              )}
+              {(rtState === 'paused' || rtState === 'session_paused') && (
+                <>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <span
+                    data-testid={`preset-status-${preset.name}`}
+                    className="inline-flex items-center gap-1 font-semibold text-amber"
+                    title={runtimeStatus?.statusLabel || 'Paused'}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
+                    <span>{runtimeStatus?.shortStatusLabel || 'Paused'}</span>
+                  </span>
+                </>
+              )}
+              {rtState === 'in_trade' && (
+                <>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <span
+                    data-testid={`preset-status-${preset.name}`}
+                    className="inline-flex items-center gap-1 font-semibold text-cyan-400"
+                    title={runtimeStatus?.statusLabel}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                    <span>{runtimeStatus?.shortStatusLabel}</span>
+                  </span>
+                </>
+              )}
+              {rtState !== 'in_trade' && openTradesCount > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <span className="font-mono tabular-nums font-semibold text-cyan-400">
+                    {openTradesCount} open
+                  </span>
+                </>
+              )}
+              {sessionActive && rtState === 'idle' && (
+                <>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <span
+                    data-testid={`preset-status-${preset.name}`}
+                    className="text-dim/75"
+                    title="Not running in current session — safe to remove or delete"
+                  >
+                    Idle
+                  </span>
+                </>
+              )}
+              {isProtected && (
+                <>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <Tooltip content={lockTooltip}>
+                    <span
+                      data-testid={`preset-lock-badge-${preset.name}`}
+                      className="inline-flex items-center gap-0.5 font-medium text-amber/90 cursor-help"
+                    >
+                      <Lock size={9.5} className="shrink-0" />
+                      <span>Locked</span>
+                    </span>
+                  </Tooltip>
+                </>
+              )}
               {isEditingVariant && (
                 <>
                   <span aria-hidden="true" className="text-dim/45">·</span>
@@ -172,12 +264,12 @@ export const PresetItem = React.memo(React.forwardRef(({
           </div>
         </div>
 
-        {/* 4-Column Tabular Strategy Parameters (Type-aware SL & Profit/Exit) */}
+        {/* 4-Column Tabular Strategy Parameters (Type-aware SL & Profit/Exit + Execution TF) */}
         <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-border/30">
           <div className="flex flex-col gap-0 min-w-0">
             <span className="text-[9.5px] text-dim leading-none truncate">Scope · TF</span>
-            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={`${scopeDesc.badge} · ${preset.config.scan_interval || '1m'}`}>
-              {scopeDesc.shortTag} · {preset.config.scan_interval || '1m'}
+            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={tfTooltip}>
+              {scopeDesc.shortTag} · {execTf}
             </span>
           </div>
           <div className="flex flex-col gap-0 min-w-0">
@@ -216,16 +308,31 @@ export const PresetItem = React.memo(React.forwardRef(({
                 <Edit3 size={11} className="text-violet-400 shrink-0" />
                 <span>Edit Variant</span>
               </button>
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); onToggleVariant(e, preset); }}
-                aria-label={`Remove variant ${preset.name}`}
-                className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-dim hover:text-red hover:border-red/40 hover:bg-red/5 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                title="Remove from active variants"
-              >
-                <X size={12} />
-                <span>Remove</span>
-              </button>
+              {removeLocked ? (
+                <Tooltip content={runtimeStatus?.removeLockReason || 'Pause running variant first to remove'}>
+                  <button
+                    type="button"
+                    disabled
+                    aria-label={`Variant ${preset.name} locked while running`}
+                    className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-amber/30 bg-amber/[0.06] text-[11px] font-semibold text-amber/80 flex items-center justify-center gap-1 cursor-not-allowed whitespace-nowrap shrink-0"
+                    title={runtimeStatus?.removeLockReason || 'Pause running variant first to remove'}
+                  >
+                    <Lock size={11} className="shrink-0" />
+                    <span>Locked</span>
+                  </button>
+                </Tooltip>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onToggleVariant(e, preset); }}
+                  aria-label={`Remove variant ${preset.name}`}
+                  className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-dim hover:text-red hover:border-red/40 hover:bg-red/5 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  title={rtState === 'paused' || rtState === 'session_paused' ? 'Paused variant — safe to remove from active variants' : 'Remove from active variants'}
+                >
+                  <X size={12} />
+                  <span>Remove</span>
+                </button>
+              )}
             </>
           ) : isLoaded ? (
             <>
@@ -249,16 +356,28 @@ export const PresetItem = React.memo(React.forwardRef(({
                   <Save size={11} />
                   <span>Update</span>
                 </button>
-              ) : (
+              ) : isRunningBase ? (
+                <Tooltip content={runtimeStatus?.deleteLockReason || 'Running Base strategy cannot be removed while session is active'}>
+                  <span
+                    className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-amber/30 bg-amber/[0.06] text-[11px] font-semibold text-amber/85 flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-help"
+                    title={runtimeStatus?.deleteLockReason || 'Running Base strategy cannot be removed while session is active'}
+                  >
+                    <Lock size={11} className="shrink-0" />
+                    <span>Protected</span>
+                  </span>
+                </Tooltip>
+              ) : onCompare ? (
                 <button
                   type="button"
-                  onClick={(e) => { e.stopPropagation(); onToggleVariant(e, preset); }}
-                  className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-dim hover:text-text hover:border-border-hover transition-colors flex items-center justify-center cursor-pointer whitespace-nowrap shrink-0"
-                  title="Add as secondary trading variant"
+                  onClick={(e) => { e.stopPropagation(); onCompare(preset); }}
+                  aria-label={`Compare ${preset.name} with active draft`}
+                  title={`Compare "${preset.name}" against active draft`}
+                  className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-dim hover:text-accent hover:border-accent/45 hover:bg-accent/10 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  + Variant
+                  <GitCompareArrows size={12} />
+                  <span>Compare</span>
                 </button>
-              )}
+              ) : null}
             </>
           ) : (
             <>
@@ -304,6 +423,13 @@ export const PresetItem = React.memo(React.forwardRef(({
             exit={{ opacity: 0, height: 0 }}
             className="px-3.5 sm:px-4 pb-3.5 flex flex-col gap-2.5 overflow-hidden bg-background/30 border-t border-border/35 pt-3"
           >
+            {isProtected && lockTooltip && (
+              <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber/[0.06] border border-amber/25 text-[11px] text-amber/90 leading-snug">
+                <Lock size={12} className="shrink-0 mt-0.5" />
+                <span>{lockTooltip}</span>
+              </div>
+            )}
+
             {isLoaded && isDirty && diffs.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                 {diffs.map((d, i) => (
@@ -394,16 +520,18 @@ export const PresetItem = React.memo(React.forwardRef(({
 
               <Btn
                 variant="ghost"
-                disabled={sessionActive}
+                disabled={deleteLocked}
                 onClick={(e) => onDelete(e, preset.name)}
+                title={deleteLocked ? (runtimeStatus?.deleteLockReason || 'Protected while active') : `Permanently delete "${preset.name}"`}
                 className={cn(
-                  "min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs font-semibold border",
-                  sessionActive
-                    ? "border-border/30 text-dim/30 cursor-not-allowed"
+                  "min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs font-semibold border inline-flex items-center justify-center gap-1",
+                  deleteLocked
+                    ? "border-border/30 text-dim/40 cursor-not-allowed"
                     : "border-red/25 text-red hover:bg-red/10"
                 )}
               >
-                Delete
+                {deleteLocked ? <Lock size={11} /> : <Trash2 size={11} />}
+                <span>{deleteLocked ? 'Locked' : 'Delete'}</span>
               </Btn>
             </div>
           </motion.div>

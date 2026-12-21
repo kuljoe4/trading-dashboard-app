@@ -631,9 +631,17 @@ export const presetsAPI = {
     if (typeof options?.targetStrategyLabel === 'string' && options.targetStrategyLabel.trim()) {
       body.target_strategy_label = options.targetStrategyLabel.trim();
     }
+    if (String(name || '').includes('/')) {
+      return api.patch('/presets', body, { params: { name } });
+    }
     return api.patch(`/presets/${encodeURIComponent(name)}`, body);
   },
-  delete: (name) => api.delete(`/presets/${encodeURIComponent(name)}`),
+  delete: (name) => {
+    if (String(name || '').includes('/')) {
+      return api.delete('/presets', { params: { name } });
+    }
+    return api.delete(`/presets/${encodeURIComponent(name)}`);
+  },
 }
 
 const postNdjsonStream = async ({

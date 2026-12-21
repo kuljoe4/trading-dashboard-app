@@ -1,7 +1,7 @@
 import React from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Check, ChevronDown, ClipboardPaste, Copy, Download, Edit3, Filter, GitCompareArrows, GitMerge, Layers, Plus, SlidersHorizontal, Upload } from 'lucide-react'
-import { cn, Btn } from '../../ui/primitives'
+import { Check, ChevronDown, ClipboardPaste, Copy, Download, Edit3, Filter, GitCompareArrows, GitMerge, Layers, Lock, Plus, SlidersHorizontal, Upload } from 'lucide-react'
+import { cn, Btn, Tooltip } from '../../ui/primitives'
 import { SmoothCollapse } from '../../ui/SmoothMotion'
 import { lazyWithRetry } from '../../../lib/lazy'
 import { InlineSearchBar, InlineSearchTrigger } from '../../InlineExpandableSearch'
@@ -16,6 +16,7 @@ export function PresetsTab({
   activeGroupExpanded,
   activeVariants,
   addAlert,
+  allVisibleSelected = false,
   baseConfigBackup,
   canonicalModalConfig,
   cfg,
@@ -61,8 +62,11 @@ export function PresetsTab({
   promotionPanelMode,
   recentExpanded,
   recordRecentlyUsed,
+  runtimeStatusByName = null,
+  runtimeSummary = null,
   savePreset,
   searchGroupOverrides,
+  selectedDeletionStats = null,
   selectedPresetNames,
   sessionActive,
   sessionList,
@@ -98,7 +102,7 @@ export function PresetsTab({
                   value={presetSearch}
                   onChange={setPresetSearch}
                   onClose={() => setPresetSearchOpen(false)}
-                  placeholder="Search presets..."
+                  placeholder="Search name, mode, or status (running, paused, idle)..."
                   ariaLabel="Search presets by name or mode"
                   testId="presets-search-expanded-bar"
                   doneTestId="presets-search-done-btn"
@@ -202,14 +206,23 @@ export function PresetsTab({
               {(() => {
                 const activeMode = cfg.trading_mode || (cfg.paper_mode ? 'paper' : 'live');
                 const activeModeLabel = activeMode === 'live' ? 'Live' : activeMode === 'testnet' ? 'Testnet' : 'Paper';
-                const combinedVariantRisk = activeVariants.reduce((acc, v) => acc + (Number(v?.risk_pct_per_trade) || 0), 0);
-                const maxTotalRisk = Number(cfg.max_total_risk_pct || CONFIG_LIMITS.MAX_TOTAL_RISK_DEFAULT);
-                const riskFillPct = maxTotalRisk > 0 ? Math.min(100, (combinedVariantRisk / maxTotalRisk) * 100) : 0;
+                const baseRiskPct = Number((editingVariantIdx !== null && baseConfigBackup ? baseConfigBackup.risk_pct_per_trade : cfg.risk_pct_per_trade) || 0);
+                const variantRiskPct = activeVariants.reduce((acc, v) => acc + (Number(v?.risk_pct_per_trade) || 0), 0);
+                const combinedPortfolioRisk = baseRiskPct + variantRiskPct;
+                const maxTotalRisk = Number((editingVariantIdx !== null && baseConfigBackup ? baseConfigBackup.max_total_risk_pct : cfg.max_total_risk_pct) || CONFIG_LIMITS.MAX_TOTAL_RISK_DEFAULT);
+                const riskFillPct = maxTotalRisk > 0 ? Math.min(100, (combinedPortfolioRisk / maxTotalRisk) * 100) : 0;
+
+                const runningCount = runtimeSummary?.runningCount || 0;
+                const pausedCount = runtimeSummary?.pausedCount || 0;
+                const isSessionPaused = Boolean(runtimeSummary?.sessionPaused);
+                const removableVariantsCount = runtimeSummary?.removableVariantsCount ?? activeVariants.length;
+                const protectedVariantsCount = runtimeSummary?.protectedVariantsCount ?? 0;
+                const allVariantsProtected = activeVariants.length > 0 && removableVariantsCount === 0;
 
                 return (
                   <div className="rounded-xl border border-border/60 bg-background/45 px-2.5 py-1.5 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex flex-col gap-0">
+                      <div className="min-w-0 flex flex-col gap-0.5">
                         <div className="flex items-center gap-1.5 text-[10px] text-dim leading-none flex-wrap">
                           <span>Active</span>
                           <span aria-hidden="true" className="text-dim/45">·</span>
@@ -219,6 +232,28 @@ export function PresetsTab({
                           )}>
                             {activeModeLabel}
                           </span>
+                          {sessionActive && (
+                            <>
+                              <span aria-hidden="true" className="text-dim/45">·</span>
+                              <span
+                                data-testid="presets-session-runtime-summary"
+                                className={cn(
+                                  "inline-flex items-center gap-1 font-semibold",
+                                  isSessionPaused ? "text-amber" : "text-green"
+                                )}
+                              >
+                                <span className={cn(
+                                  "w-1.5 h-1.5 rounded-full shrink-0",
+                                  isSessionPaused ? "bg-amber" : "bg-green animate-pulse"
+                                )} />
+                                <span>
+                                  {isSessionPaused
+                                    ? 'Session Paused'
+                                    : `${runningCount} Running${pausedCount > 0 ? ` · ${pausedCount} Paused` : ''}`}
+                                </span>
+                              </span>
+                            </>
+                          )}
                           {isDirty && (
                             <>
                               <span aria-hidden="true" className="text-dim/45">·</span>
@@ -227,7 +262,7 @@ export function PresetsTab({
                           )}
                         </div>
                         <div className="text-xs sm:text-sm font-bold text-text truncate tracking-tight leading-snug">
-                          {loadedPresetName || cfg.strategy_label || 'Custom Strategy'}
+                          {activeBasePresetName || loadedPresetName || cfg.strategy_label || 'Custom Strategy'}
                         </div>
                       </div>
 
@@ -263,13 +298,19 @@ export function PresetsTab({
                           Var <strong className="font-mono tabular-nums text-violet-300">{activeVariants.length}/{CONFIG_LIMITS.MAX_VARIANTS}</strong>
                         </span>
                         <span aria-hidden="true" className="text-dim/45">·</span>
-                        <span className="whitespace-nowrap">
-                          Risk <strong className="font-mono tabular-nums text-text">{combinedVariantRisk.toFixed(1)}%</strong>
+                        <span
+                          className="whitespace-nowrap"
+                          title={`Base (${baseRiskPct.toFixed(1)}%) + Variants (${variantRiskPct.toFixed(1)}%) vs ${maxTotalRisk}% cap`}
+                        >
+                          Risk <strong className={cn("font-mono tabular-nums", combinedPortfolioRisk > maxTotalRisk ? "text-amber" : "text-text")}>{combinedPortfolioRisk.toFixed(1)}%</strong>
                           <span className="font-mono tabular-nums text-dim/75">/{maxTotalRisk}%</span>
                         </span>
                         <div className="hidden xs:block w-12 h-1 rounded-full bg-surface-elevated overflow-hidden shrink-0">
                           <div
-                            className="h-full rounded-full bg-violet-400 transition-all duration-300"
+                            className={cn(
+                              "h-full rounded-full transition-all duration-300",
+                              combinedPortfolioRisk > maxTotalRisk ? "bg-amber" : "bg-violet-400"
+                            )}
                             style={{ width: `${riskFillPct}%` }}
                           />
                         </div>
@@ -277,15 +318,29 @@ export function PresetsTab({
 
                       <div className="flex items-center gap-2 shrink-0">
                         {activeVariants.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={clearAllVariants}
-                            className="text-[11px] font-semibold text-red hover:text-red-400 transition-colors cursor-pointer px-1.5 py-0.5 rounded hover:bg-red/10"
-                          >
-                            Clear variants
-                          </button>
+                          allVariantsProtected ? (
+                            <Tooltip content="All active variants are currently running or have open trades. Pause them first to remove.">
+                              <button
+                                type="button"
+                                disabled
+                                className="text-[11px] font-semibold text-amber/70 inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-not-allowed"
+                              >
+                                <Lock size={10} />
+                                <span>Variants locked</span>
+                              </button>
+                            </Tooltip>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={clearAllVariants}
+                              title={protectedVariantsCount > 0 ? `Remove ${removableVariantsCount} paused/draft variant(s); ${protectedVariantsCount} running/protected variant(s) will stay` : 'Remove all variants from active orchestration'}
+                              className="text-[11px] font-semibold text-red hover:text-red-400 transition-colors cursor-pointer px-1.5 py-0.5 rounded hover:bg-red/10"
+                            >
+                              {protectedVariantsCount > 0 ? `Clear removable (${removableVariantsCount})` : 'Clear variants'}
+                            </button>
+                          )
                         )}
-                        {Array.isArray(presets) && presets.length > 0 && (
+                        {Array.isArray(filteredPresets) && filteredPresets.length > 0 && (
                           <button
                             type="button"
                             onClick={handleSelectAllPresets}
@@ -298,11 +353,13 @@ export function PresetsTab({
                           >
                             <Check size={10} />
                             <span>
-                              {selectedPresetNames.size === presets.length && presets.length > 0
+                              {allVisibleSelected
                                 ? 'Deselect all'
                                 : selectedPresetNames.size > 0
-                                  ? `Select (${selectedPresetNames.size})`
-                                  : 'Select all'}
+                                  ? `Selected (${selectedPresetNames.size})`
+                                  : filteredPresets.length < (Array.isArray(presets) ? presets.length : 0)
+                                    ? `Select shown (${filteredPresets.length})`
+                                    : 'Select all'}
                             </span>
                           </button>
                         )}
@@ -513,7 +570,8 @@ export function PresetsTab({
                         onSave={(name) => savePreset(name)}
                         onSaveAsNew={() => handleOpenSaveAsNew(p)}
                         onRevert={() => {
-                          const original = (Array.isArray(presets) ? presets : []).find(x => x.name === loadedPresetName);
+                          const revertTargetName = activeBasePresetName || loadedPresetName || p.name;
+                          const original = (Array.isArray(presets) ? presets : []).find(x => x.name === revertTargetName);
                           if (original) loadPreset(original);
                         }}
                         onDuplicate={() => duplicatePreset(p)}
@@ -521,6 +579,7 @@ export function PresetsTab({
                         onCompare={(targetPreset) => openPresetCompare('__active__', targetPreset.name)}
                         lastEditedLabel={lastEditedLabel}
                         usageMeta={presetPartition.metaByName.get(p.name) || null}
+                        runtimeStatus={runtimeStatusByName?.get(p.name) || null}
                       />
                     );
                   };
@@ -627,12 +686,24 @@ export function PresetsTab({
               </div>
 
               {/* In-flow Variants & Batch Summary Bar — Docked in content, never overlaps sticky modal footer */}
-              {selectedPresetNames.size > 0 && (
+              {selectedPresetNames.size > 0 && (() => {
+                const deletableCount = selectedDeletionStats?.deletableCount ?? (sessionActive ? 0 : selectedPresetNames.size);
+                const blockedCount = selectedDeletionStats?.blockedCount ?? (sessionActive ? selectedPresetNames.size : 0);
+                const bulkDeleteLocked = deletableCount === 0;
+                return (
                 <div className="p-3 rounded-2xl bg-surface border border-accent/45 shadow-lg flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 animate-in fade-in slide-in-from-bottom-2 duration-200">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-text font-mono tabular-nums">
-                      {selectedPresetNames.size} preset{selectedPresetNames.size === 1 ? '' : 's'} selected
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-text font-mono tabular-nums">
+                        {selectedPresetNames.size} preset{selectedPresetNames.size === 1 ? '' : 's'} selected
+                      </span>
+                      {blockedCount > 0 && (
+                        <span className="text-[11px] font-medium text-amber inline-flex items-center gap-1">
+                          <Lock size={10} />
+                          <span>{blockedCount} locked</span>
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => setSelectedPresetNames(new Set())}
@@ -656,23 +727,35 @@ export function PresetsTab({
                           ? (baseConfigBackup.strategy_label || loadedPresetName)
                           : (loadedPresetName || cfg.strategy_label);
                         let addedCount = 0;
+                        let skippedCap = 0;
+                        let skippedDuplicateOrBase = 0;
                         updateVariantsList(existing => {
                           const newVariants = [...existing];
                           Array.from(selectedPresetNames).forEach(name => {
-                            if (name !== currentBaseLabel && !newVariants.some(v => v?.strategy_label === name)) {
-                              const p = (Array.isArray(presets) ? presets : []).find(x => x.name === name);
-                              if (p && newVariants.length < CONFIG_LIMITS.MAX_VARIANTS) {
-                                newVariants.push(coerceAndSanitizeConfig({ ...p.config, strategy_label: p.name }, true));
-                                recordRecentlyUsed(p.name);
-                                addedCount++;
-                              }
+                            if (name === currentBaseLabel || newVariants.some(v => v?.strategy_label === name)) {
+                              skippedDuplicateOrBase++;
+                              return;
                             }
+                            const p = (Array.isArray(presets) ? presets : []).find(x => x.name === name);
+                            if (!p) return;
+                            if (newVariants.length >= CONFIG_LIMITS.MAX_VARIANTS) {
+                              skippedCap++;
+                              return;
+                            }
+                            newVariants.push(coerceAndSanitizeConfig({ ...p.config, strategy_label: p.name }, true));
+                            recordRecentlyUsed(p.name);
+                            addedCount++;
                           });
                           return newVariants;
                         });
                         setSelectedPresetNames(new Set());
                         if (addedCount > 0) {
-                          addAlert({ level: 'success', title: 'Variants Updated', message: `Added ${addedCount} preset${addedCount === 1 ? '' : 's'} to active variants.` });
+                          const capNote = skippedCap > 0 ? ` (${skippedCap} skipped — max ${CONFIG_LIMITS.MAX_VARIANTS} variants reached)` : '';
+                          addAlert({ level: skippedCap > 0 ? 'warn' : 'success', title: 'Variants Updated', message: `Added ${addedCount} preset${addedCount === 1 ? '' : 's'} to active variants.${capNote}` });
+                        } else if (skippedCap > 0) {
+                          addAlert({ level: 'warn', title: 'Variant Limit Reached', message: `Maximum of ${CONFIG_LIMITS.MAX_VARIANTS} strategy variants already active.` });
+                        } else if (skippedDuplicateOrBase > 0) {
+                          addAlert({ level: 'info', title: 'No New Variants Added', message: 'Selected presets are already active as the Base or Variants.' });
                         }
                       }}
                       className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 sm:h-8 px-3 bg-accent hover:bg-accent/90 text-white text-xs font-semibold"
@@ -709,17 +792,26 @@ export function PresetsTab({
                     <Btn
                       variant="ghost"
                       onClick={handleDeleteSelectedPresets}
-                      disabled={sessionActive}
+                      disabled={bulkDeleteLocked}
+                      title={
+                        bulkDeleteLocked
+                          ? 'Selected presets are currently running or protected'
+                          : blockedCount > 0
+                            ? `Delete ${deletableCount} removable preset(s) (${blockedCount} running/protected preset(s) will be skipped)`
+                            : `Delete ${deletableCount} selected preset(s)`
+                      }
                       className={cn(
-                        "col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 sm:h-8 px-3 text-xs font-semibold border",
-                        sessionActive ? "border-border/30 text-red/40 cursor-not-allowed" : "border-red/25 text-red hover:bg-red/10"
+                        "col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 sm:h-8 px-3 text-xs font-semibold border inline-flex items-center justify-center gap-1",
+                        bulkDeleteLocked ? "border-border/30 text-red/40 cursor-not-allowed" : "border-red/25 text-red hover:bg-red/10"
                       )}
                     >
-                      {sessionActive ? "Delete (locked)" : "Delete"}
+                      {bulkDeleteLocked && <Lock size={11} />}
+                      <span>{bulkDeleteLocked ? "Delete (locked)" : `Delete (${deletableCount})`}</span>
                     </Btn>
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* Past 7 Days Winner Promotion (2x Risk) & Lifecycle Timeline */}
               <React.Suspense fallback={null}>

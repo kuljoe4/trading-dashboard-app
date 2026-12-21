@@ -296,7 +296,7 @@ export class PresetsController {
     // Guard: prevent deleting a preset that is actively attached to a running session
     if (this.sessionRepository) {
       const activeSessions = await this.sessionRepository.find({
-        where: { status: "active" },
+        where: { running: true },
       });
       const presetInnerLabel =
         typeof (preset.config as any)?.strategy_label === "string"
@@ -307,8 +307,10 @@ export class PresetsController {
       );
       for (const s of activeSessions) {
         const cfg = (s?.config || {}) as Record<string, any>;
-        const baseLabel = String(cfg.strategy_label || "").trim();
-        const variantLabels = Array.isArray(cfg.strategy_variants)
+        const baseLabel = String(
+          cfg.strategy_label || s?.strategyLabel || "",
+        ).trim();
+        const variantLabels: string[] = Array.isArray(cfg.strategy_variants)
           ? cfg.strategy_variants
               .map((v: any) => String(v?.strategy_label || "").trim())
               .filter(Boolean)

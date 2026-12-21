@@ -10,6 +10,7 @@ import { KlineStoreService, Candle } from './kline_store.service';
 import { BinanceClientFactory } from '../lib/binanceClientFactory';
 import { roundTo } from '../lib/math';
 import { AdaptiveRiskTracker, AdaptiveRiskDecision, RiskScalingMode, RegimeState } from './adaptive-risk.util';
+import { computeAtrSwingStop } from './regime-pullback.util';
 import { IsOptional, IsObject, ValidateNested, IsArray, IsString, IsNumber, Min, Max, IsBoolean, ArrayMaxSize, MaxLength, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -1334,7 +1335,7 @@ export class BacktestService {
       }
     }
 
-    if (config.sl_type === 'lookback_low/high') {
+    if (config.sl_type === 'lookback_low/high' || config.sl_type === 'atr_swing') {
       addIfValid(config.sl_lookback_timeframe);
     }
 
@@ -1355,12 +1356,13 @@ export class BacktestService {
       warmup = this.signalEngine.getRequiredWarmup(config);
     }
 
-    if (config.sl_type === 'lookback_low/high') {
+    if (config.sl_type === 'lookback_low/high' || config.sl_type === 'atr_swing') {
       const slTf = (!config.sl_lookback_timeframe || config.sl_lookback_timeframe === 'default')
         ? (config.scan_interval || '5m')
         : config.sl_lookback_timeframe;
       if (slTf === targetInterval) {
-        warmup = Math.max(warmup, (config.sl_lookback_period ?? 5) + 2);
+        const atrReq = config.sl_type === 'atr_swing' ? (Number(config.sl_atr_period ?? 14) + 2) : 0;
+        warmup = Math.max(warmup, (config.sl_lookback_period ?? 5) + 2, atrReq);
       }
     }
 
@@ -1529,6 +1531,7 @@ export class BacktestService {
       || config.sl_type === 'engulfing_boundary'
       || config.sl_type === 'streak_extreme'
       || config.sl_type === 'supertrend';
+    const slOobAction = config.sl_out_of_bounds_action || 'clamp';
 
     // Calculate SL strictly according to selected sl_type
     if (config.sl_type === 'lookback_low/high') {
@@ -1537,19 +1540,32 @@ export class BacktestService {
         ? (scanInterval || config.scan_interval || '5m')
         : config.sl_lookback_timeframe;
 
-      const slCandles = (alignedTfMap && alignedTfMap.get(slTf)) || candles;
-      if (slCandles && slCandles.length > 0) {
-        const endIdx = (slCandles === candles && currentIndex !== undefined)
-          ? (config.sl_include_forming_candle ? currentIndex : Math.max(0, currentIndex - 1))
-          : (config.sl_include_forming_candle ? slCandles.length - 1 : Math.max(0, slCandles.length - 2));
+      const effectiveScanTf = scanInterval || config.scan_interval || '5m';
+      const slCandles = slTf === effectiveScanTf
+        ? candles
+        : (alignedTfMap && alignedTfMap.get(slTf));
+      const requiredBars = rawPeriod === 0 ? 1 : rawPeriod + 1;
+      const availableLen = slCandles
+        ? (slCandles === candles && currentIndex !== undefined ? currentIndex + 1 : slCandles.length)
+        : 0;
+
+      if (!slCandles || availableLen < requiredBars) {
+        if (slOobAction === 'reject') return false;
+      } else {
+        // Align exactly with KlineStoreService.getLookbackExtremes:
+        // completed candles are [endCompletedIdx - rawPeriod .. endCompletedIdx - 1]; forming candle at endCompletedIdx is included only when sl_include_forming_candle is true.
+        const endCompletedIdx = (slCandles === candles && currentIndex !== undefined)
+          ? currentIndex
+          : slCandles.length - 1;
 
         let extreme: number;
         if (rawPeriod === 0) {
-          extreme = direction === 'LONG' ? slCandles[endIdx].low : slCandles[endIdx].high;
+          extreme = direction === 'LONG' ? slCandles[endCompletedIdx].low : slCandles[endCompletedIdx].high;
         } else {
           extreme = direction === 'LONG' ? Infinity : -Infinity;
-          const startIdx = Math.max(0, endIdx - rawPeriod + 1);
-          for (let idx = startIdx; idx <= endIdx; idx++) {
+          const startIdx = Math.max(0, endCompletedIdx - rawPeriod);
+          const lastIdx = config.sl_include_forming_candle ? endCompletedIdx : Math.max(0, endCompletedIdx - 1);
+          for (let idx = startIdx; idx <= lastIdx; idx++) {
             if (direction === 'LONG') {
               if (slCandles[idx].low < extreme) extreme = slCandles[idx].low;
             } else {
@@ -1566,32 +1582,67 @@ export class BacktestService {
       const useBody = mode === 'body' || mode === 'close_body';
       let boundary: number | undefined;
       if (details) {
-        for (const sigKey of Object.keys(details)) {
+        const detailKeys = Object.keys(details);
+        const mpKey = detailKeys.find(k => k === 'momentum_pullback' || k.startsWith('momentum_pullback_'));
+        const engKey = detailKeys.find(k => k === 'engulfing' || k.startsWith('engulfing_'));
+        const pbcKey = detailKeys.find(k => k === 'macd_pbc' || k.startsWith('macd_pbc_'));
+        const ordered = [mpKey, engKey, pbcKey].filter(Boolean) as string[];
+        for (const sigKey of ordered) {
           const d = details[sigKey];
           if (!d) continue;
           if (direction === 'LONG') {
-            boundary = (useBody && d.body_low !== undefined) ? d.body_low : (d.pattern_low ?? d.body_low ?? d.slPrice);
+            boundary = (useBody && d.body_low !== undefined) ? d.body_low : (d.pattern_low ?? d.body_low);
           } else {
-            boundary = (useBody && d.body_high !== undefined) ? d.body_high : (d.pattern_high ?? d.body_high ?? d.slPrice);
+            boundary = (useBody && d.body_high !== undefined) ? d.body_high : (d.pattern_high ?? d.body_high);
           }
-          if (boundary !== undefined) break;
+          if (boundary !== undefined && boundary > 0) break;
         }
       }
       if (boundary && boundary > 0) {
         initialSl = boundary;
+      } else if (slOobAction === 'reject') {
+        return false;
       }
     } else if (config.sl_type === 'supertrend') {
       let supertrendSl: number | undefined;
       if (details) {
-        for (const sigKey of Object.keys(details)) {
-          if (details[sigKey]?.slPrice && typeof details[sigKey].slPrice === 'number') {
-            supertrendSl = details[sigKey].slPrice;
-            break;
-          }
+        const stKey = Object.keys(details).find(
+          k => k === 'supertrend' || k.startsWith('supertrend_') || k === 'exit_supertrend',
+        );
+        if (stKey && typeof details[stKey]?.slPrice === 'number' && details[stKey].slPrice > 0) {
+          supertrendSl = details[stKey].slPrice;
         }
       }
       if (supertrendSl && supertrendSl > 0) {
         initialSl = supertrendSl;
+      } else if (slOobAction === 'reject') {
+        return false;
+      }
+    } else if (config.sl_type === 'atr_swing') {
+      const slTf = (!config.sl_lookback_timeframe || config.sl_lookback_timeframe === 'default')
+        ? (scanInterval || config.scan_interval || '5m')
+        : config.sl_lookback_timeframe;
+      const effectiveScanTf = scanInterval || config.scan_interval || '5m';
+      const atrCandles = slTf === effectiveScanTf
+        ? (candles || [])
+        : ((alignedTfMap && alignedTfMap.get(slTf)) || []);
+      const atrStop = computeAtrSwingStop(entryPrice, direction, atrCandles, {
+        atrPeriod: Math.max(2, Number(config.sl_atr_period ?? 14) || 14),
+        swingLookback: Math.max(2, Number(config.sl_lookback_period ?? 8) || 8),
+        bufferAtr: Math.max(0, Number(config.sl_atr_buffer_mult ?? 0.2)),
+        minAtr: Math.max(0.1, Number(config.sl_min_atr ?? 1.2)),
+        maxAtr: Math.max(0.1, Number(config.sl_max_atr ?? 2.5)),
+        outOfBoundsAction: slOobAction === 'reject' ? 'reject' : 'clamp',
+        fallbackPct: slDistPct,
+        endIdx: atrCandles === candles ? currentIndex : undefined,
+      });
+      if (!atrStop.sufficientData) {
+        if (slOobAction === 'reject') return false;
+        initialSl = atrStop.slPrice;
+      } else if (atrStop.rejected) {
+        return false;
+      } else {
+        initialSl = atrStop.slPrice;
       }
     }
 

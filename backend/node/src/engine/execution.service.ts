@@ -913,22 +913,37 @@ export class ExecutionService {
         }
 
         // Extract structural pattern details if available (engulfing, macd_pbc, momentum_pullback, etc.)
-        const engulfingDetail = signalResult.details?.engulfing;
-        const macdPbcKey = Object.keys(signalResult.details || {}).find(k => k === 'macd_pbc' || k.startsWith('macd_pbc_'));
+        const detailKeys = Object.keys(signalResult.details || {});
+        const engulfingKey = detailKeys.find(k => k === 'engulfing' || k.startsWith('engulfing_'));
+        const engulfingDetail = engulfingKey ? signalResult.details?.[engulfingKey] : undefined;
+        const macdPbcKey = detailKeys.find(k => k === 'macd_pbc' || k.startsWith('macd_pbc_'));
         const macdPbcDetail = macdPbcKey ? signalResult.details?.[macdPbcKey] : undefined;
-        const mpKey = Object.keys(signalResult.details || {}).find(k => k === 'momentum_pullback' || k.startsWith('momentum_pullback_'));
+        const mpKey = detailKeys.find(k => k === 'momentum_pullback' || k.startsWith('momentum_pullback_'));
         const mpDetail = mpKey ? signalResult.details?.[mpKey] : undefined;
         const patternLow = mpDetail?.pattern_low ?? engulfingDetail?.pattern_low ?? macdPbcDetail?.pattern_low;
         const patternHigh = mpDetail?.pattern_high ?? engulfingDetail?.pattern_high ?? macdPbcDetail?.pattern_high;
         const bodyLow = engulfingDetail?.body_low ?? macdPbcDetail?.body_low;
         const bodyHigh = engulfingDetail?.body_high ?? macdPbcDetail?.body_high;
 
-        const supertrendDetail = signalResult.details?.supertrend || signalResult.details?.['exit_supertrend'];
+        const supertrendKey = detailKeys.find(k => k === 'supertrend' || k.startsWith('supertrend_') || k === 'exit_supertrend');
+        const supertrendDetail = supertrendKey ? signalResult.details?.[supertrendKey] : undefined;
         const supertrendSlPrice = supertrendDetail?.slPrice;
         const macdPbcSlPrice = macdPbcDetail?.slPrice;
-        const atrCandles = resolvedConfig.sl_type === 'atr_swing'
+        let atrCandles = resolvedConfig.sl_type === 'atr_swing'
           ? this.klineStore.getRawCandles(opp.symbol, slTimeframe)
           : undefined;
+        if (resolvedConfig.sl_type === 'atr_swing') {
+          const minAtrBars = Math.max(Number(resolvedConfig.sl_atr_period ?? 14) + 2, lookbackPeriod + 2, 20);
+          if (
+            (!atrCandles || atrCandles.length < minAtrBars) &&
+            !(this.sessionState.isBanned() || this.sessionState.isGeoBlocked()) &&
+            typeof (this.marketFeedService as any)?.ensureKlinesAvailable === 'function'
+          ) {
+            this.logger.debug(`[ATR Swing Auto-heal] Ensuring ${minAtrBars} klines available for ${opp.symbol} ${slTimeframe}`);
+            await this.marketFeedService.ensureKlinesAvailable(opp.symbol, slTimeframe, minAtrBars);
+            atrCandles = this.klineStore.getRawCandles(opp.symbol, slTimeframe);
+          }
+        }
 
         const slResult = this.riskEngine.computeSl(
           price,
@@ -1166,6 +1181,11 @@ export class ExecutionService {
                   sl_max_pct: resolvedConfig.sl_max_pct,
                   sl_lookback_period: resolvedConfig.sl_lookback_period,
                   sl_lookback_timeframe: resolvedConfig.sl_lookback_timeframe,
+                  sl_include_forming_candle: resolvedConfig.sl_include_forming_candle,
+                  sl_resolved_timeframe: slTimeframe,
+                  sl_lookback_min_low: lookback.minLow > 0 ? lookback.minLow : undefined,
+                  sl_lookback_max_high: lookback.maxHigh > 0 ? lookback.maxHigh : undefined,
+                  sl_fallback_used: slResult.fallbackUsed || false,
                   sl_out_of_bounds_action: resolvedConfig.sl_out_of_bounds_action,
                   reject_entry_if_sl_exceeds_max: resolvedConfig.reject_entry_if_sl_exceeds_max,
                   tp_mode: resolvedConfig.tp_mode,

@@ -548,7 +548,16 @@ export class RiskEngineService {
     }
 
     if (config.sl_type === 'supertrend') {
+      const minPct = config.sl_min_pct ?? 0.3;
+      const maxPct = config.sl_max_pct ?? 3.0;
+      const action = config.sl_out_of_bounds_action || 'clamp';
+
       if (supertrendSlPrice === undefined || supertrendSlPrice <= 0 || isNaN(supertrendSlPrice) || !isFinite(supertrendSlPrice)) {
+        if (action === 'reject') {
+          const reason = `Supertrend stop-loss price unavailable for ${symbol || 'Trade'} and sl_out_of_bounds_action is 'reject'. Rejecting entry.`;
+          this.logger.warn(`[RiskEngine] ${reason}`);
+          return { slPrice: 0, rejected: true, reason };
+        }
         const fallbackReason = `[SL Strategy Fallback] ${symbol || 'Trade'}: Supertrend stop-loss price unavailable or invalid (${supertrendSlPrice}). Falling back to Pct SL (${config.sl_distance_pct ?? 0.8}%).`;
         this.logger.warn(`[RiskEngine] ${fallbackReason}`);
         if (this.eventEmitter) {
@@ -558,17 +567,22 @@ export class RiskEngineService {
         return { ...res, fallbackUsed: true, fallbackReason };
       }
 
-      const minPct = config.sl_min_pct ?? 0.3;
-      const maxPct = config.sl_max_pct ?? 3.0;
-      const action = config.sl_out_of_bounds_action || 'clamp';
-
       let finalSl = supertrendSlPrice;
-      const distancePct = Math.abs(finalSl - entryPrice) / entryPrice * 100;
+      const signedDistance = direction === 'LONG' ? (entryPrice - finalSl) : (finalSl - entryPrice);
+      const distancePct = (signedDistance / entryPrice) * 100;
 
       let rejected = false;
       let reason: string | undefined = undefined;
 
-      if (distancePct < minPct) {
+      if (signedDistance <= 0) {
+        if (action === 'clamp') {
+          const minDistance = entryPrice * (minPct / 100);
+          finalSl = direction === 'LONG' ? entryPrice - minDistance : entryPrice + minDistance;
+        } else {
+          rejected = true;
+          reason = `Supertrend SL (${Number(supertrendSlPrice).toFixed(5)}) is on the wrong side of entry (${entryPrice}) for ${direction}`;
+        }
+      } else if (distancePct < minPct) {
         if (action === 'clamp') {
           const minDistance = entryPrice * (minPct / 100);
           finalSl = direction === 'LONG' ? entryPrice - minDistance : entryPrice + minDistance;
@@ -598,7 +612,7 @@ export class RiskEngineService {
       return { slPrice: sl, rejected: false };
     }
 
-    // SL based on lookback period extremes
+    // SL based strictly on configured lookback timeframe & period extremes
     if (config.sl_type === 'lookback_low/high') {
       const minPct = config.sl_min_pct ?? 0.3;
       const maxPct = config.sl_max_pct ?? 3.0;
@@ -606,21 +620,12 @@ export class RiskEngineService {
       const minDistance = entryPrice * (minPct / 100);
       const maxDistance = entryPrice * (maxPct / 100);
 
-      let structuralSl: number;
-      let rawDistance: number;
-      let usingMacdPbcSl = false;
-
       const extremesAvailable = direction === 'LONG'
-        ? !(minLow === undefined || minLow === 0 || minLow === Infinity || minLow === -Infinity)
-        : !(maxHigh === undefined || maxHigh === 0 || maxHigh === Infinity || maxHigh === -Infinity);
+        ? !(minLow === undefined || minLow <= 0 || !Number.isFinite(minLow))
+        : !(maxHigh === undefined || maxHigh <= 0 || !Number.isFinite(maxHigh));
 
       if (!extremesAvailable) {
-        if (macdPbcSlPrice && macdPbcSlPrice > 0) {
-          structuralSl = macdPbcSlPrice;
-          rawDistance = Math.abs(entryPrice - structuralSl);
-          usingMacdPbcSl = true;
-          this.logger.log(`[RiskEngine] ${symbol || 'Trade'} Lookback extremes unavailable. Using MACD PBC SL price: ${macdPbcSlPrice} as structural SL.`);
-        } else if (action === 'reject') {
+        if (action === 'reject') {
           const reason = `Lookback extremes unavailable for ${symbol || 'Trade'} and sl_out_of_bounds_action is 'reject'. Rejecting entry.`;
           const nowTs = Date.now();
           const logKey = `lookback_unavailable_reject:${symbol || 'global'}`;
@@ -633,70 +638,68 @@ export class RiskEngineService {
             this.loggedExtremesMap.set(logKey, nowTs);
           }
           return { slPrice: 0, rejected: true, reason };
-        } else {
-          // Fallback to percentage if lookback data not available and action is clamp
-          const fallbackReason = `[SL Strategy Fallback] ${symbol || 'Trade'}: Lookback extremes unavailable (minLow: ${minLow}, maxHigh: ${maxHigh}). Falling back to Pct SL (${config.sl_distance_pct ?? 0.8}%).`;
-          this.logger.warn(`[RiskEngine] ${fallbackReason}`);
-          if (this.eventEmitter) {
-            this.eventEmitter.emit(ENGINE_EVENTS.LOG_MESSAGE, { msg: fallbackReason, level: 'warn' });
-          }
-          const res = this.computeSl(entryPrice, direction, { ...config, sl_type: 'pct' } as SessionConfig, undefined, undefined, symbol, undefined, undefined, undefined, undefined, undefined, macdPbcSlPrice);
-          return { ...res, fallbackUsed: true, fallbackReason };
         }
-      } else {
-        if (direction === 'LONG') {
-          structuralSl = minLow!;
-          rawDistance = Math.abs(entryPrice - structuralSl);
-        } else {
-          structuralSl = maxHigh!;
-          rawDistance = Math.abs(structuralSl - entryPrice);
+        // Fallback to percentage if lookback data not available and action is clamp
+        const fallbackReason = `[SL Strategy Fallback] ${symbol || 'Trade'}: Lookback extremes unavailable (minLow: ${minLow}, maxHigh: ${maxHigh}). Falling back to Pct SL (${config.sl_distance_pct ?? 0.8}%).`;
+        this.logger.warn(`[RiskEngine] ${fallbackReason}`);
+        if (this.eventEmitter) {
+          this.eventEmitter.emit(ENGINE_EVENTS.LOG_MESSAGE, { msg: fallbackReason, level: 'warn' });
         }
+        const res = this.computeSl(entryPrice, direction, { ...config, sl_type: 'pct' } as SessionConfig, undefined, undefined, symbol);
+        return { ...res, fallbackUsed: true, fallbackReason };
       }
 
-      if (!usingMacdPbcSl && macdPbcSlPrice && macdPbcSlPrice > 0) {
-        const macdPbcDistance = Math.abs(entryPrice - macdPbcSlPrice);
-        if (rawDistance < macdPbcDistance) {
-          structuralSl = macdPbcSlPrice;
-          rawDistance = macdPbcDistance;
-          usingMacdPbcSl = true;
-          this.logger.log(`[RiskEngine] ${symbol || 'Trade'} Lookback SL distance is less than MACD PBC SL distance (${macdPbcDistance.toFixed(5)}). Using MACD PBC SL as structural SL.`);
-        }
-      }
+      const structuralSl = direction === 'LONG' ? minLow! : maxHigh!;
+      const signedDistance = direction === 'LONG'
+        ? (entryPrice - structuralSl)
+        : (structuralSl - entryPrice);
 
-      const rawDistPct = (rawDistance / entryPrice) * 100;
       let clampType: 'RAW' | 'MIN_CLAMP' | 'MAX_CLAMP' | 'REJECT' = 'RAW';
-      let finalDistance = rawDistance;
+      let finalDistance = Math.max(0, signedDistance);
       let rejected = false;
       let reason: string | undefined;
 
-      if (rawDistance < minDistance) {
+      if (signedDistance <= 0) {
         if (action === 'reject') {
-           clampType = 'REJECT';
-           rejected = true;
-           reason = `Lookback SL dist ${rawDistPct.toFixed(2)}% below min ${minPct}%`;
+          clampType = 'REJECT';
+          rejected = true;
+          reason = `Lookback SL (${structuralSl}) is on the wrong side of entry (${entryPrice}) for ${direction}`;
         } else {
-           finalDistance = minDistance;
-           clampType = 'MIN_CLAMP';
+          finalDistance = minDistance;
+          clampType = 'MIN_CLAMP';
         }
-      } else if (rawDistance > maxDistance) {
-        if (action === 'reject') {
-           clampType = 'REJECT';
-           rejected = true;
-           reason = usingMacdPbcSl
-             ? `Lookback SL dist ${rawDistPct.toFixed(2)}% (MACD PBC) above max ${maxPct}%`
-             : `Lookback SL dist ${rawDistPct.toFixed(2)}% above max ${maxPct}%`;
-        } else {
-           finalDistance = maxDistance;
-           clampType = 'MAX_CLAMP';
+      } else {
+        const rawDistPct = (signedDistance / entryPrice) * 100;
+        if (signedDistance < minDistance) {
+          if (action === 'reject') {
+            clampType = 'REJECT';
+            rejected = true;
+            reason = `Lookback SL dist ${rawDistPct.toFixed(2)}% below min ${minPct}%`;
+          } else {
+            finalDistance = minDistance;
+            clampType = 'MIN_CLAMP';
+          }
+        } else if (signedDistance > maxDistance) {
+          if (action === 'reject') {
+            clampType = 'REJECT';
+            rejected = true;
+            reason = `Lookback SL dist ${rawDistPct.toFixed(2)}% above max ${maxPct}%`;
+          } else {
+            finalDistance = maxDistance;
+            clampType = 'MAX_CLAMP';
+          }
         }
       }
 
-      const slPrice = direction === 'LONG' ? entryPrice - finalDistance : entryPrice + finalDistance;
+      const slPrice = rejected
+        ? 0
+        : (direction === 'LONG' ? entryPrice - finalDistance : entryPrice + finalDistance);
+      const loggedDistPct = entryPrice > 0 ? (signedDistance / entryPrice) * 100 : 0;
 
       this.logger.debug(`[RiskEngine] ${symbol || 'Trade'} Lookback SL Journey:
         Entry: ${entryPrice}
-        Extreme (${direction === 'LONG' ? 'Low' : 'High'}): ${structuralSl} ${usingMacdPbcSl ? '(MACD PBC)' : ''}
-        Raw Dist: ${Number(rawDistance || 0).toFixed(5)} (${rawDistPct.toFixed(2)}%)
+        Extreme (${direction === 'LONG' ? 'Low' : 'High'}): ${structuralSl}
+        Signed Dist: ${Number(signedDistance || 0).toFixed(5)} (${loggedDistPct.toFixed(2)}%)
         Min: ${minPct}% (${Number(minDistance || 0).toFixed(5)}), Max: ${maxPct}% (${Number(maxDistance || 0).toFixed(5)})
 
         Action: ${action.toUpperCase()}, Result: ${clampType} -> Dist: ${Number(finalDistance || 0).toFixed(5)}
@@ -706,14 +709,11 @@ export class RiskEngineService {
     }
 
     if (config.sl_type === 'engulfing_boundary' || config.sl_type === 'streak_extreme') {
-      // Use Body boundary for 'body' or 'close_body' modes, otherwise Range.
-      // NOTE: We still prefer the absolute 'outer' boundary (Range) for protection if it's a structural play,
-      // but if the user chose body mode, they might prefer the 'body' boundary.
-      // For now, we prioritize Range (patternLow/High) as it's the more conservative structural stop.
-      // However, we check if the specific mode-based data is available.
-
       const mode = config.engulfing_mode || 'range';
       const useBody = mode === 'body' || mode === 'close_body';
+      const minPct = config.sl_min_pct ?? 0.3;
+      const maxPct = config.sl_max_pct ?? 3.0;
+      const action = config.sl_out_of_bounds_action || 'clamp';
 
       let structuralSl = direction === 'LONG' ? patternLow : patternHigh;
 
@@ -722,46 +722,60 @@ export class RiskEngineService {
         structuralSl = direction === 'LONG' ? bodyLow : bodyHigh;
       }
 
-      if (structuralSl === undefined || structuralSl <= 0) {
+      if (structuralSl === undefined || structuralSl <= 0 || !Number.isFinite(structuralSl)) {
+        if (action === 'reject') {
+          const reason = `Engulfing boundary unavailable (${config.sl_type}) for ${symbol || 'Trade'} and sl_out_of_bounds_action is 'reject'. Rejecting entry.`;
+          this.logger.warn(`[RiskEngine] ${reason}`);
+          return { slPrice: 0, rejected: true, reason };
+        }
         const fallbackReason = `[SL Strategy Fallback] ${symbol || 'Trade'}: Engulfing boundary unavailable (${config.sl_type}). Falling back to Pct SL (${config.sl_distance_pct ?? 0.8}%).`;
         this.logger.warn(`[RiskEngine] ${fallbackReason}`);
         if (this.eventEmitter) {
           this.eventEmitter.emit(ENGINE_EVENTS.LOG_MESSAGE, { msg: fallbackReason, level: 'warn' });
         }
-        const res = this.computeSl(entryPrice, direction, { ...config, sl_type: 'pct' } as SessionConfig, undefined, undefined, symbol, undefined, undefined, undefined, undefined, undefined, macdPbcSlPrice);
+        const res = this.computeSl(entryPrice, direction, { ...config, sl_type: 'pct' } as SessionConfig, undefined, undefined, symbol);
         return { ...res, fallbackUsed: true, fallbackReason };
       }
 
-      const minPct = config.sl_min_pct ?? 0.3;
-      const maxPct = config.sl_max_pct ?? 3.0;
-      const action = config.sl_out_of_bounds_action || 'clamp';
       const minDistance = entryPrice * (minPct / 100);
       const maxDistance = entryPrice * (maxPct / 100);
+      const signedDistance = direction === 'LONG'
+        ? (entryPrice - structuralSl)
+        : (structuralSl - entryPrice);
 
-      const rawDistance = Math.abs(entryPrice - structuralSl);
-      const rawDistPct = (rawDistance / entryPrice) * 100;
-
-      let finalDistance = rawDistance;
+      let finalDistance = Math.max(0, signedDistance);
       let rejected = false;
       let reason: string | undefined;
 
-      if (rawDistance < minDistance) {
+      if (signedDistance <= 0) {
         if (action === 'reject') {
           rejected = true;
-          reason = `Engulfing SL dist ${rawDistPct.toFixed(2)}% below min ${minPct}%`;
+          reason = `Engulfing SL (${structuralSl}) is on the wrong side of entry (${entryPrice}) for ${direction}`;
         } else {
           finalDistance = minDistance;
         }
-      } else if (rawDistance > maxDistance) {
-        if (action === 'reject') {
-          rejected = true;
-          reason = `Engulfing SL dist ${rawDistPct.toFixed(2)}% above max ${maxPct}%`;
-        } else {
-          finalDistance = maxDistance;
+      } else {
+        const rawDistPct = (signedDistance / entryPrice) * 100;
+        if (signedDistance < minDistance) {
+          if (action === 'reject') {
+            rejected = true;
+            reason = `Engulfing SL dist ${rawDistPct.toFixed(2)}% below min ${minPct}%`;
+          } else {
+            finalDistance = minDistance;
+          }
+        } else if (signedDistance > maxDistance) {
+          if (action === 'reject') {
+            rejected = true;
+            reason = `Engulfing SL dist ${rawDistPct.toFixed(2)}% above max ${maxPct}%`;
+          } else {
+            finalDistance = maxDistance;
+          }
         }
       }
 
-      const slPrice = direction === 'LONG' ? entryPrice - finalDistance : entryPrice + finalDistance;
+      const slPrice = rejected
+        ? 0
+        : (direction === 'LONG' ? entryPrice - finalDistance : entryPrice + finalDistance);
       this.logger.debug(`[RiskEngine] ${symbol || 'Trade'} Engulfing SL: ${Number(slPrice || 0).toFixed(5)} (dist: ${((finalDistance/entryPrice)*100).toFixed(2)}%)`);
 
       return { slPrice, rejected, reason };
@@ -776,6 +790,7 @@ export class RiskEngineService {
       const swingLookback = Math.max(2, Number(config.sl_lookback_period ?? 8) || 8);
       const action = config.sl_out_of_bounds_action === 'reject' ? 'reject' : 'clamp';
 
+      // Strictly use atrCandles (on sl_lookback_timeframe) for swing extremes instead of foreign-timeframe pattern boundaries
       const atrStop = computeAtrSwingStop(entryPrice, direction, candles, {
         atrPeriod,
         swingLookback,
@@ -783,12 +798,15 @@ export class RiskEngineService {
         minAtr,
         maxAtr,
         outOfBoundsAction: action,
-        patternLow: patternLow ?? (minLow && minLow > 0 ? minLow : undefined),
-        patternHigh: patternHigh ?? (maxHigh && maxHigh > 0 ? maxHigh : undefined),
         fallbackPct: config.sl_distance_pct ?? 0.8,
       });
 
       if (!atrStop.sufficientData) {
+        if (action === 'reject') {
+          const reason = `ATR Swing SL data unavailable for ${symbol || 'Trade'} and sl_out_of_bounds_action is 'reject'. Rejecting entry.`;
+          this.logger.warn(`[RiskEngine] ${reason}`);
+          return { slPrice: 0, rejected: true, reason };
+        }
         const fallbackReason = `[SL Strategy Fallback] ${symbol || 'Trade'}: ATR Swing SL data unavailable. Falling back to Pct SL (${config.sl_distance_pct ?? 0.8}%).`;
         this.logger.warn(`[RiskEngine] ${fallbackReason}`);
         if (this.eventEmitter) {

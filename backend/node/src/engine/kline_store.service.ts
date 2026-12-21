@@ -515,7 +515,7 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
       return { minLow: currentCandle.low, maxHigh: currentCandle.high };
     }
 
-    if (candles.length <= 1) {
+    if (candles.length < period + 1) {
       return { minLow: 0, maxHigh: 0, reason: 'too_few_candles' };
     }
 

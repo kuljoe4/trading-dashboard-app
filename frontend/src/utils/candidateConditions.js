@@ -239,11 +239,17 @@ export function evaluateSlCheck({
     ? (Number.isFinite(refLowNum) && refLowNum > 0 ? refLowNum : NaN)
     : (Number.isFinite(refHighNum) && refHighNum > 0 ? refHighNum : NaN);
 
+  const isLookbackWarming = slType === 'lookback_low/high' && opp?.sl_lookback_ready === false;
   let slDistPct = 0.8;
   let slPrice = hasPrice ? (wantUpper ? priceNum * 0.992 : priceNum * 1.008) : NaN;
   let slSource = 'default';
 
-  if (Number.isFinite(rawOppSlDistPct) && rawOppSlDistPct > 0) {
+  const signedDistPctFromPrice = (candidateSl) => {
+    const signed = wantUpper ? (priceNum - candidateSl) : (candidateSl - priceNum);
+    return signed > 0 ? (signed / priceNum) * 100 : 0;
+  };
+
+  if (!isLookbackWarming && Number.isFinite(rawOppSlDistPct) && rawOppSlDistPct > 0) {
     slDistPct = Number.isFinite(rawOppUnboundedSlDistPct) && rawOppUnboundedSlDistPct > 0
       ? rawOppUnboundedSlDistPct
       : rawOppSlDistPct;
@@ -261,17 +267,17 @@ export function evaluateSlCheck({
           ? (wantUpper ? priceNum * (1 - slDistPct / 100) : priceNum * (1 + slDistPct / 100))
           : NaN);
     slSource = 'fixed_pct';
-  } else if (Number.isFinite(explicitOppSlPrice) && explicitOppSlPrice > 0 && hasPrice) {
+  } else if (!isLookbackWarming && Number.isFinite(explicitOppSlPrice) && explicitOppSlPrice > 0 && hasPrice) {
     slPrice = explicitOppSlPrice;
-    slDistPct = Math.max(0.05, (Math.abs(priceNum - slPrice) / priceNum) * 100);
+    slDistPct = signedDistPctFromPrice(slPrice);
     slSource = 'opp_price';
-  } else if (Number.isFinite(sigSlPrice) && sigSlPrice > 0 && hasPrice) {
+  } else if (slType !== 'lookback_low/high' && Number.isFinite(sigSlPrice) && sigSlPrice > 0 && hasPrice) {
     slPrice = sigSlPrice;
-    slDistPct = Math.max(0.05, (Math.abs(priceNum - slPrice) / priceNum) * 100);
+    slDistPct = signedDistPctFromPrice(slPrice);
     slSource = 'signal_price';
-  } else if (Number.isFinite(defaultLookbackExtreme) && defaultLookbackExtreme > 0 && hasPrice) {
+  } else if (!isLookbackWarming && Number.isFinite(defaultLookbackExtreme) && defaultLookbackExtreme > 0 && hasPrice) {
     slPrice = defaultLookbackExtreme;
-    slDistPct = Math.max(0.05, (Math.abs(priceNum - slPrice) / priceNum) * 100);
+    slDistPct = signedDistPctFromPrice(slPrice);
     slSource = 'ref_extreme';
   } else {
     slDistPct = configuredFixedSlPct > 0 ? configuredFixedSlPct : 0.8;
@@ -280,9 +286,9 @@ export function evaluateSlCheck({
       : NaN;
   }
 
-  slDistPct = Math.max(0.05, Number(slDistPct.toFixed(2)));
+  slDistPct = Number(Math.max(0, slDistPct).toFixed(2));
   const applyStructuralBounds = slType !== 'pct';
-  const hasStructuralData = slSource !== 'default';
+  const hasStructuralData = !isLookbackWarming && slSource !== 'default';
   if (applyStructuralBounds && !hasStructuralData) {
     slDistPct = Number(slMaxPct.toFixed(2));
   }

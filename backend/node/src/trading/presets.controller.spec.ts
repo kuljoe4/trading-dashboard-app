@@ -212,7 +212,8 @@ describe("PresetsController", () => {
         find: jest.fn().mockResolvedValue([
           {
             id: "sess-1",
-            status: "active",
+            running: true,
+            strategyLabel: "RunningBase",
             config: {
               strategy_label: "RunningBase",
               strategy_variants: [{ strategy_label: "RunningVar" }],
@@ -231,6 +232,9 @@ describe("PresetsController", () => {
       await expect(
         guardedController.deletePreset("RunningBase", req),
       ).rejects.toThrow(ConflictException);
+      expect(mockSessionRepo.find).toHaveBeenCalledWith({
+        where: { running: true },
+      });
 
       repo.findOne.mockResolvedValue({ name: "RunningVar", config: {} });
       await expect(

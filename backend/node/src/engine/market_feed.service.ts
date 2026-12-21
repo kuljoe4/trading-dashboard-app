@@ -981,8 +981,9 @@ export class MarketFeedService {
         const scanTf = this.resolveInterval(sc.scan_interval || '1m', sc);
         const scanReq = targetInterval === scanTf ? Math.max(Number(sc.scan_lookback || 1) + 1, 2) : 0;
         const slTf = sc.sl_lookback_timeframe ? this.resolveInterval(sc.sl_lookback_timeframe, sc) : null;
+        const slAtrReq = sc.sl_type === 'atr_swing' ? (Number(sc.sl_atr_period ?? 14) + 2) : 0;
         const slReq = (slTf === targetInterval || (!slTf && targetInterval === scanTf))
-          ? Math.max(Number(sc.sl_lookback_period ?? 20) + 1, 2)
+          ? Math.max(Number(sc.sl_lookback_period ?? 20) + 1, slAtrReq, 2)
           : 0;
         const combined = Math.max(tfWarmup || 0, scanReq, slReq);
         if (combined > 0) return combined;

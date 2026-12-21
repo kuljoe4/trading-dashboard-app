@@ -128,6 +128,13 @@ describe('Lookback SL Logic', () => {
       expect(single.minLow).toBe(98);
       expect(single.maxHigh).toBe(105);
     });
+    it('should return too_few_candles when buffer has fewer than period + 1 candles', async () => {
+      await klineStore.upsertCandle('SOLUSDT', '5m', [1000, 100, 105, 98, 102, 0, 0, 50]);
+      await klineStore.upsertCandle('SOLUSDT', '5m', [301000, 102, 106, 99, 104, 0, 0, 50]);
+      const partial = klineStore.getLookbackExtremes('SOLUSDT', '5m', 5);
+      expect(partial.reason).toBe('too_few_candles');
+      expect(partial.minLow).toBe(0);
+    });
   });
 
   describe('RiskEngineService.computeSl', () => {
@@ -165,17 +172,17 @@ describe('Lookback SL Logic', () => {
       expect(result.slPrice).toBe(98); // Clamped to 2% Max
     });
 
-    it('should clamp lookback SL distance to MACD PBC stop-loss distance when lookback SL is less than MACD PBC', () => {
+    it('should strictly honor configured lookback_low/high extreme even when a wider MACD PBC slPrice is present', () => {
       const config = new SessionConfig();
       config.sl_type = 'lookback_low/high';
-      config.sl_min_pct = 1.0;
+      config.sl_min_pct = 0.3;
       config.sl_max_pct = 3.0;
       config.sl_out_of_bounds_action = 'clamp';
 
       const entryPrice = 100;
       const direction = 'LONG';
-      const minLow = 99.5; // Lookback SL distance = 0.5% (less than min 1.0% and less than MACD PBC SL)
-      const macdPbcSlPrice = 98.5; // MACD PBC SL distance = 1.5%
+      const minLow = 99.0; // Configured 5m lookback SL = 1.0%
+      const macdPbcSlPrice = 97.2; // Wider 10-bar MACD PBC SL = 2.8% (must NOT override lookback!)
 
       const result = riskEngine.computeSl(
         entryPrice,
@@ -183,7 +190,7 @@ describe('Lookback SL Logic', () => {
         config,
         minLow,
         105,
-        'BTCUSDT',
+        'LIGHTUSDT',
         undefined,
         undefined,
         undefined,
@@ -193,41 +200,10 @@ describe('Lookback SL Logic', () => {
       );
 
       expect(result.rejected).toBe(false);
-      expect(result.slPrice).toBe(98.5); // Should be clamped to the MACD PBC SL price
+      expect(result.slPrice).toBe(99.0);
     });
 
-    it('should clamp lookback SL distance to maxDistance when MACD PBC stop-loss distance is higher than the max', () => {
-      const config = new SessionConfig();
-      config.sl_type = 'lookback_low/high';
-      config.sl_min_pct = 1.0;
-      config.sl_max_pct = 3.0;
-      config.sl_out_of_bounds_action = 'clamp';
-
-      const entryPrice = 100;
-      const direction = 'LONG';
-      const minLow = 99.5; // Lookback SL distance = 0.5%
-      const macdPbcSlPrice = 95.0; // MACD PBC SL distance = 5.0% (higher than max 3.0%)
-
-      const result = riskEngine.computeSl(
-        entryPrice,
-        direction,
-        config,
-        minLow,
-        105,
-        'BTCUSDT',
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        macdPbcSlPrice
-      );
-
-      expect(result.rejected).toBe(false);
-      expect(result.slPrice).toBe(97.0); // Clamped to maxDistance (3.0%)
-    });
-
-    it('should NOT reject when lookback SL is less than MACD PBC stop-loss and action is reject, IF MACD PBC is within bounds', () => {
+    it('should honor sl_min_pct reject/clamp based on lookback extreme instead of silently substituting MACD PBC SL', () => {
       const config = new SessionConfig();
       config.sl_type = 'lookback_low/high';
       config.sl_min_pct = 1.0;
@@ -235,13 +211,12 @@ describe('Lookback SL Logic', () => {
       config.sl_out_of_bounds_action = 'reject';
 
       const entryPrice = 100;
-      const direction = 'LONG';
-      const minLow = 99.5; // Lookback SL distance = 0.5% (below min 1%)
-      const macdPbcSlPrice = 98.5; // MACD PBC SL distance = 1.5% (within 1-3% bounds)
+      const minLow = 99.5; // 0.5% < min 1.0%
+      const macdPbcSlPrice = 98.5; // 1.5% (must NOT rescue or bypass lookback!)
 
-      const result = riskEngine.computeSl(
+      const rejected = riskEngine.computeSl(
         entryPrice,
-        direction,
+        'LONG',
         config,
         minLow,
         105,
@@ -253,58 +228,74 @@ describe('Lookback SL Logic', () => {
         undefined,
         macdPbcSlPrice
       );
+      expect(rejected.rejected).toBe(true);
+      expect(rejected.reason).toContain('below min 1%');
 
-      // It should adopt the MACD PBC SL and NOT reject because 1.5% is valid
-      expect(result.rejected).toBe(false);
-      expect(result.slPrice).toBe(98.5);
-    });
-
-    it('should reject when MACD PBC stop-loss is adopted but is out of bounds', () => {
-      const config = new SessionConfig();
-      config.sl_type = 'lookback_low/high';
-      config.sl_min_pct = 1.0;
-      config.sl_max_pct = 3.0;
-      config.sl_out_of_bounds_action = 'reject';
-
-      const entryPrice = 100;
-      const direction = 'LONG';
-      const minLow = 99.5; // Lookback SL distance = 0.5%
-      const macdPbcSlPrice = 95.0; // MACD PBC SL distance = 5.0% (above max 3%)
-
-      const result = riskEngine.computeSl(
-        entryPrice,
-        direction,
-        config,
-        minLow,
-        105,
-        'BTCUSDT',
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        macdPbcSlPrice
-      );
-
-      expect(result.rejected).toBe(true);
-      expect(result.reason).toContain('(MACD PBC) above max 3%');
-    });
-
-    it('should use MACD PBC stop-loss when lookback extremes are unavailable', () => {
-      const config = new SessionConfig();
-      config.sl_type = 'lookback_low/high';
-      config.sl_min_pct = 1.0;
-      config.sl_max_pct = 3.0;
       config.sl_out_of_bounds_action = 'clamp';
-
-      const entryPrice = 100;
-      const direction = 'LONG';
-      const macdPbcSlPrice = 98.5; // MACD PBC SL distance = 1.5%
-
-      // minLow is undefined (extremes unavailable)
-      const result = riskEngine.computeSl(
+      const clamped = riskEngine.computeSl(
         entryPrice,
-        direction,
+        'LONG',
+        config,
+        minLow,
+        105,
+        'BTCUSDT',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        macdPbcSlPrice
+      );
+      expect(clamped.rejected).toBe(false);
+      expect(clamped.slPrice).toBe(99.0);
+    });
+
+    it('should reject wrong-side lookback extremes when action is reject and clamp to protective minDistance when action is clamp', () => {
+      const config = new SessionConfig();
+      config.sl_type = 'lookback_low/high';
+      config.sl_min_pct = 0.5;
+      config.sl_max_pct = 3.0;
+      config.sl_out_of_bounds_action = 'reject';
+
+      // LONG where lookback minLow is ABOVE entry (price already broke below completed lookback low)
+      const rejectedLong = riskEngine.computeSl(100, 'LONG', config, 102, 105, 'BTCUSDT');
+      expect(rejectedLong.rejected).toBe(true);
+      expect(rejectedLong.reason).toContain('wrong side of entry');
+
+      // Clamp mode must clamp to protective minDistance (99.5), NEVER mirror 102 -> 98!
+      config.sl_out_of_bounds_action = 'clamp';
+      const clampedLong = riskEngine.computeSl(100, 'LONG', config, 102, 105, 'BTCUSDT');
+      expect(clampedLong.rejected).toBe(false);
+      expect(clampedLong.slPrice).toBe(99.5);
+    });
+
+    it('should reject wrong-side Supertrend SL when action is reject and clamp to protective side when action is clamp', () => {
+      const config = new SessionConfig();
+      config.sl_type = 'supertrend';
+      config.sl_min_pct = 0.5;
+      config.sl_max_pct = 3.0;
+      config.sl_out_of_bounds_action = 'reject';
+
+      const rejected = riskEngine.computeSl(100, 'LONG', config, undefined, undefined, 'BTCUSDT', undefined, undefined, undefined, undefined, 101.5);
+      expect(rejected.rejected).toBe(true);
+      expect(rejected.reason).toContain('wrong side of entry');
+
+      config.sl_out_of_bounds_action = 'clamp';
+      const clamped = riskEngine.computeSl(100, 'LONG', config, undefined, undefined, 'BTCUSDT', undefined, undefined, undefined, undefined, 101.5);
+      expect(clamped.rejected).toBe(false);
+      expect(clamped.slPrice).toBe(99.5);
+    });
+
+    it('should reject entry when lookback extremes are unavailable and sl_out_of_bounds_action is reject even if macdPbcSlPrice is passed', () => {
+      const config = new SessionConfig();
+      config.sl_type = 'lookback_low/high';
+      config.sl_min_pct = 1.0;
+      config.sl_max_pct = 3.0;
+      config.sl_out_of_bounds_action = 'reject';
+
+      const result = riskEngine.computeSl(
+        100,
+        'LONG',
         config,
         undefined,
         undefined,
@@ -314,31 +305,7 @@ describe('Lookback SL Logic', () => {
         undefined,
         undefined,
         undefined,
-        macdPbcSlPrice
-      );
-
-      expect(result.rejected).toBe(false);
-      expect(result.slPrice).toBe(98.5); // Should use MACD PBC SL instead of falling back to PCT SL
-    });
-
-    it('should reject entry when lookback extremes are unavailable and sl_out_of_bounds_action is reject', () => {
-      const config = new SessionConfig();
-      config.sl_type = 'lookback_low/high';
-      config.sl_min_pct = 1.0;
-      config.sl_max_pct = 3.0;
-      config.sl_out_of_bounds_action = 'reject';
-
-      const entryPrice = 100;
-      const direction = 'LONG';
-
-      // minLow and maxHigh are undefined (extremes unavailable) and no macdPbcSlPrice
-      const result = riskEngine.computeSl(
-        entryPrice,
-        direction,
-        config,
-        undefined,
-        undefined,
-        'BTCUSDT'
+        98.5
       );
 
       expect(result.rejected).toBe(true);

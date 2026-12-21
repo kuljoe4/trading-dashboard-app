@@ -980,14 +980,34 @@ export class MomentumScannerService {
       : 5;
     const includeForming = Boolean(config.sl_include_forming_candle);
     const requiredSlBars = slType === 'lookback_low/high'
-      ? (rawPeriod === 0 ? 1 : (includeForming ? Math.max(1, rawPeriod) : rawPeriod + 1))
+      ? (rawPeriod === 0 ? 1 : rawPeriod + 1)
       : 1;
     const slCandleCount = targetCandles.length;
     const lookbackReady = slCandleCount >= requiredSlBars;
     if (!lookbackReady && slTf !== scanInterval && typeof (this.marketFeed as any)?.queueBackfill === 'function') {
       (this.marketFeed as any).queueBackfill(symbol, slTf);
     }
-    const evalCandles = lookbackReady ? targetCandles : candles;
+
+    // Do NOT silently evaluate scan_interval (e.g. 1h) candles when a dedicated sl_lookback_timeframe (e.g. 5m) is still warming.
+    // Keep the candidate visible with lookbackReady=false while backfill completes so it isn't falsely rejected or mis-priced by 1h bars.
+    if (slType === 'lookback_low/high' && !lookbackReady) {
+      return {
+        slDistPct: slDistancePct,
+        rawSlDistPct: undefined,
+        slPrice: undefined,
+        rejected: false,
+        slMaxPct: maxPct,
+        slMinPct: minPct,
+        exceedsMax: false,
+        belowMin: false,
+        clamped: false,
+        lookbackReady: false,
+        slCandleCount,
+        slRequiredCandles: requiredSlBars,
+      };
+    }
+
+    const evalCandles = targetCandles;
 
     if (slType === 'lookback_low/high' && evalCandles.length > 0) {
       let extreme: number;
@@ -1012,7 +1032,8 @@ export class MomentumScannerService {
       }
 
       if (entryPrice > 0) {
-        calculatedDistPct = (Math.abs(entryPrice - extreme) / entryPrice) * 100;
+        const signedDist = direction === 'LONG' ? (entryPrice - extreme) : (extreme - entryPrice);
+        calculatedDistPct = signedDist > 0 ? (signedDist / entryPrice) * 100 : 0;
       }
     } else if (slType === 'engulfing_boundary' || slType === 'streak_extreme') {
       const lookback = Math.min(candles.length, config.engulfing_lookback || 1);
@@ -1025,7 +1046,8 @@ export class MomentumScannerService {
         }
       }
       if (entryPrice > 0) {
-        calculatedDistPct = (Math.abs(entryPrice - extreme) / entryPrice) * 100;
+        const signedDist = direction === 'LONG' ? (entryPrice - extreme) : (extreme - entryPrice);
+        calculatedDistPct = signedDist > 0 ? (signedDist / entryPrice) * 100 : 0;
       }
     }
 

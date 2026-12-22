@@ -487,7 +487,7 @@ export function PresetsTab({
                 {/* Progressive Disclosure: Mode Filter Tabs */}
                 <SmoothCollapse isOpen={presetFiltersExpanded}>
                   <div className="pt-0.5">
-                    <div className="grid grid-cols-3 xs:grid-cols-5 sm:flex sm:items-center gap-1 overflow-x-auto no-scrollbar">
+                    <div className="grid grid-cols-3 xs:grid-cols-5 sm:flex sm:flex-wrap sm:items-center gap-1">
                       {[
                         { id: 'all', label: 'All', count: Array.isArray(presets) ? presets.length : 0 },
                         { id: 'live', label: 'Live' },

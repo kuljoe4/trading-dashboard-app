@@ -77,6 +77,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 3000,
     hmr: false,
+    allowedHosts: true,
     proxy: disableProxy ? false : {
       '/paper-engine': { target, ws: true, changeOrigin: true },
       '/session': { target, ws: true, changeOrigin: true, bypass: htmlBypass },

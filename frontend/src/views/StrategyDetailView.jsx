@@ -3341,7 +3341,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   <div className="flex items-center gap-1.5 min-w-0 w-full">
                     <span data-micro="25" className="text-[10px] font-semibold text-dim whitespace-nowrap shrink-0">Live:</span>
                     {liveCandidateChips.length > 0 ? (
-                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap">
+                      <div className="flex flex-wrap items-center gap-1">
                         {liveCandidateChips.map(c => {
                           const isSelected = selectedFocusSymbol
                             ? selectedFocusSymbol === c.focusKey
@@ -3390,7 +3390,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   <div className="flex items-center gap-1.5 min-w-0 w-full">
                     <span data-micro="25" className="text-[10px] font-semibold text-accent whitespace-nowrap shrink-0">Snaps:</span>
                     {visibleSnapshotChips.length > 0 ? (
-                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap">
+                      <div className="flex flex-wrap items-center gap-1">
                         {visibleSnapshotChips.map(c => {
                           const isSelected = selectedFocusSymbol === c.focusKey;
                           return (
@@ -3436,7 +3436,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
             {/* Secondary Row: Recent Skip Summary (collapsed smoothly when empty) */}
             <SmoothCollapse isOpen={recentSkipItems.length > 0}>
               <div className="px-3 py-2 sm:px-3.5 bg-background/25 border-b border-border/30 flex items-center justify-between gap-2 text-[11px] font-mono">
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                   <span className="text-amber font-semibold whitespace-nowrap shrink-0 flex items-center gap-1">
                     <Ban size={11} className="shrink-0" />
                     Recent Skips:
@@ -3658,7 +3658,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
             </div>
 
             {/* Single-Row Rule Focus Filter Bar (All / Entry / Exit / Risk + Div/Conv + Chart) */}
-            <div className="px-2.5 py-1.5 sm:px-3 bg-surface/35 border-b border-border/30 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
+            <div className="px-2.5 py-1.5 sm:px-3 bg-surface/35 border-b border-border/30 flex flex-wrap items-center justify-between gap-1.5">
               <div
                 role="tablist"
                 aria-label="Filter rules section"
@@ -3904,18 +3904,16 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     data-testid="strategy-risk-limits-toggle"
                     className="w-full px-3 py-2.5 sm:px-3.5 min-h-[42px] flex items-center justify-between gap-2 text-left hover:bg-surface/40 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                   >
-                    <div className="flex items-center gap-2 text-xs font-mono min-w-0 flex-wrap">
+                    <div className="flex items-center gap-x-2.5 gap-y-0.5 text-xs font-mono min-w-0 flex-wrap">
                       <ShieldCheck data-micro="25" size={13} className={cn("shrink-0", rejectedCount > 0 ? "text-red" : warnCount > 0 ? "text-amber" : "text-accent")} />
-                      <span className="font-bold uppercase tracking-wider text-text font-sans">Risk<span data-micro="50">, SL &amp; Guard</span> Limits</span>
-                      <span data-micro="25" className="text-dim/40 hidden sm:inline" aria-hidden="true">·</span>
-                      <span data-micro="25" className="text-[11px] text-dim hidden sm:inline">{bestOpp.symbol !== '---' ? bestOpp.symbol : 'Portfolio'}</span>
-                      <span className="text-dim/40" aria-hidden="true">·</span>
+                      <span className="font-bold uppercase tracking-wider text-text font-sans whitespace-nowrap">Risk<span data-micro="50">, SL &amp; Guard</span> Limits</span>
+                      <span data-micro="25" className="text-[11px] text-dim hidden sm:inline whitespace-nowrap">{bestOpp.symbol !== '---' ? bestOpp.symbol : 'Portfolio'}</span>
                       {rejectedCount > 0 ? (
-                        <span className="text-[10.5px] font-semibold text-red tabular-nums">{rejectedCount} blocked</span>
+                        <span className="text-[10.5px] font-semibold text-red tabular-nums whitespace-nowrap">{rejectedCount} blocked</span>
                       ) : warnCount > 0 ? (
-                        <span className="text-[10.5px] font-semibold text-amber tabular-nums">{warnCount} caution</span>
+                        <span className="text-[10.5px] font-semibold text-amber tabular-nums whitespace-nowrap">{warnCount} caution</span>
                       ) : (
-                        <span className="text-[10.5px] text-green font-semibold"><span data-micro="50">All </span>OK</span>
+                        <span className="text-[10.5px] text-green font-semibold whitespace-nowrap"><span data-micro="50">All </span>OK</span>
                       )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -4178,43 +4176,32 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 {/* Quiet 1-Line Collapsed Facet Summary + Quick Copy */}
                 {!decisionFiltersExpanded && (
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dim pt-1.5 border-t border-border/25">
-                    <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
-                      <span>
+                    <div className="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap min-w-0">
+                      <span className="whitespace-nowrap">
                         View:{' '}
                         <strong className={cn("font-semibold", reasonsViewMode === 'story' ? "text-accent" : "text-text")}>
                           {reasonsViewMode === 'story' ? 'By Symbol' : 'Timeline'}
                         </strong>
                       </span>
-                      <span aria-hidden="true" className="opacity-40">·</span>
                       <button
                         type="button"
                         onClick={() => setHideRoutineMisses(!hideRoutineMisses)}
-                        className="hover:text-text underline decoration-dotted underline-offset-2 cursor-pointer transition-colors"
+                        className="hover:text-text underline decoration-dotted underline-offset-2 cursor-pointer transition-colors whitespace-nowrap"
                       >
                         {hideRoutineMisses
                           ? `Misses hidden (${reasonOutcomeCounts.routineHidden})`
                           : 'Showing misses'}
                       </button>
                       {reasonsStage !== 'all' && (
-                        <>
-                          <span aria-hidden="true" className="opacity-40">·</span>
-                          <span>Stage: <strong className="text-accent font-semibold">{reasonsStage}</strong></span>
-                        </>
+                        <span className="whitespace-nowrap">Stage: <strong className="text-accent font-semibold">{reasonsStage}</strong></span>
                       )}
                       {reasonsSymbol !== 'all' && (
-                        <>
-                          <span aria-hidden="true" className="opacity-40">·</span>
-                          <span>Pair: <strong className="text-accent font-semibold">{reasonsSymbol}</strong></span>
-                        </>
+                        <span className="whitespace-nowrap">Pair: <strong className="text-accent font-semibold">{reasonsSymbol}</strong></span>
                       )}
                       {reasonsSearch.trim() !== '' && (
-                        <>
-                          <span aria-hidden="true" className="opacity-40">·</span>
-                          <span className="truncate max-w-[140px]">Match: <strong className="text-accent font-semibold">&ldquo;{reasonsSearch.trim()}&rdquo;</strong></span>
-                        </>
+                        <span className="truncate max-w-[140px] whitespace-nowrap">Match: <strong className="text-accent font-semibold">&ldquo;{reasonsSearch.trim()}&rdquo;</strong></span>
                       )}
-                      <span className="hidden sm:inline opacity-40" aria-hidden="true">·</span>
-                      <span className="hidden sm:inline tabular-nums">{filteredReasons.length} shown</span>
+                      <span className="hidden sm:inline tabular-nums whitespace-nowrap">{filteredReasons.length} shown</span>
                     </div>
 
                     <button

@@ -119,8 +119,9 @@ app.use((req, res, next) => {
   };
 
   (res as any).write = function (chunk: any, encoding?: any, cb?: any) {
+    if (res.destroyed || res.writableEnded) return false;
     if (bypassed) return origWrite(chunk, encoding, cb);
-    if (res.headersSent || isDefinitelyNonCompressible()) {
+    if (res.headersSent || res.statusCode === 204 || res.statusCode === 304 || isDefinitelyNonCompressible()) {
       flushBypass();
       return origWrite(chunk, encoding, cb);
     }
@@ -141,6 +142,7 @@ app.use((req, res, next) => {
   };
 
   (res as any).end = function (chunk?: any, encoding?: any, cb?: any) {
+    if (res.destroyed || res.writableEnded) return res;
     if (bypassed) return origEnd(chunk, encoding, cb);
     if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
       const buf = Buffer.isBuffer(chunk)
@@ -154,26 +156,47 @@ app.use((req, res, next) => {
     chunks.length = 0;
     bufferedBytes = 0;
 
-    if (res.headersSent || body.length < 1024 || body.length > MAX_COMPRESS_BYTES || !isCompressible()) {
+    if (
+      res.headersSent ||
+      res.statusCode === 204 ||
+      res.statusCode === 304 ||
+      body.length < 1024 ||
+      body.length > MAX_COMPRESS_BYTES ||
+      !isCompressible()
+    ) {
       bypassed = true;
       return origEnd(body, callback);
     }
 
     zlib.gzip(body, { level: 6 }, (err, compressed) => {
       bypassed = true;
+      if (res.destroyed || res.writableEnded) return;
       if (err || res.headersSent) {
-        return origEnd(body, callback);
+        try {
+          origEnd(body, callback);
+        } catch {
+          // Ignore closed socket errors
+        }
+        return;
       }
-      res.removeHeader('Content-Length');
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Content-Length', String(compressed.length));
-      const existingVary = res.getHeader('Vary');
-      if (!existingVary) {
-        res.setHeader('Vary', 'Accept-Encoding');
-      } else if (!String(existingVary).toLowerCase().includes('accept-encoding')) {
-        res.setHeader('Vary', `${existingVary}, Accept-Encoding`);
+      try {
+        res.removeHeader('Content-Length');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Length', String(compressed.length));
+        const existingVary = res.getHeader('Vary');
+        if (!existingVary) {
+          res.setHeader('Vary', 'Accept-Encoding');
+        } else if (!String(existingVary).toLowerCase().includes('accept-encoding')) {
+          res.setHeader('Vary', `${existingVary}, Accept-Encoding`);
+        }
+        origEnd(compressed, callback);
+      } catch {
+        try {
+          if (!res.destroyed && !res.writableEnded) origEnd(body, callback);
+        } catch {
+          // Ignore closed socket errors
+        }
       }
-      return origEnd(compressed, callback);
     });
     return res;
   };
@@ -1205,7 +1228,11 @@ function broadcast(data: any) {
     ) {
       return;
     }
-    client.send(msg);
+    try {
+      client.send(msg);
+    } catch {
+      // Ignore send errors on closing sockets
+    }
   });
 }
 
@@ -1323,10 +1350,16 @@ function broadcastTick() {
   });
 
   for (const client of activeClients) {
-    if (tickMsg) {
-      client.send(tickMsg);
+    try {
+      if (tickMsg && client.readyState === WebSocket.OPEN) {
+        client.send(tickMsg);
+      }
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(scannerMsg);
+      }
+    } catch {
+      // Ignore send errors on closing sockets
     }
-    client.send(scannerMsg);
   }
 }
 
@@ -2937,6 +2970,7 @@ async function startServer() {
         middlewareMode: true,
         hmr: false,
         ws: false,
+        allowedHosts: true,
         proxy: {},
       },
       appType: 'spa',
@@ -2946,10 +2980,13 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'frontend/dist');
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.get('/{*splat}', (req, res) => {
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }
+
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
 
   server.on('error', (err: any) => {
     if (err.code === 'EADDRINUSE') {
@@ -2983,6 +3020,9 @@ const handleServerShutdown = () => {
 };
 process.on('SIGINT', handleServerShutdown);
 process.on('SIGTERM', handleServerShutdown);
+process.on('unhandledRejection', (reason) => {
+  console.error('[Unhandled Rejection]:', reason);
+});
 
 startServer().catch(err => {
   console.error('Failed to start server:', err);

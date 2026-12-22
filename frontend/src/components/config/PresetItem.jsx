@@ -470,15 +470,11 @@ export const PresetItem = React.memo(React.forwardRef(({
       >
             {isCompactPresetView && (
               <div className="flex flex-col gap-1.5" data-testid={`preset-disclosed-details-${preset.name}`}>
-                <div className="flex items-center gap-1.5 text-[10.5px] text-dim flex-wrap">
-                  <span className={roleTextClass}>{roleLabel}</span>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <span className={cn("font-medium", modeTextClass)}>{modeLabel}</span>
+                <div className="flex items-center gap-x-2.5 gap-y-0.5 text-[10.5px] text-dim flex-wrap">
+                  <span className={cn(roleTextClass, "whitespace-nowrap")}>{roleLabel}</span>
+                  <span className={cn("font-medium whitespace-nowrap", modeTextClass)}>{modeLabel}</span>
                   {ageLabel && usageMeta?.group === 'recent' && (
-                    <>
-                      <span aria-hidden="true" className="text-dim/45">·</span>
-                      <span>Last used {ageLabel}</span>
-                    </>
+                    <span className="whitespace-nowrap">Last used {ageLabel}</span>
                   )}
                 </div>
                 {parameterStrip}

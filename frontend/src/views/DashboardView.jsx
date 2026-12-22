@@ -275,34 +275,30 @@ const MonthlyRevenueChart = React.memo(({
             <BarChart3 size={16} />
           </div>
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-3 min-w-0 flex-1 pr-1 sm:pr-2">
-            <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <div className="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap min-w-0">
               <h3 className="text-xs sm:text-sm font-bold tracking-tight text-text truncate group-hover:text-accent transition-colors">
                 Periodic Performance
               </h3>
-              <span aria-hidden="true" className="text-dim/40 text-xs">·</span>
               <span className={cn(
-                "text-[11px] font-medium shrink-0",
+                "text-[11px] font-medium shrink-0 whitespace-nowrap",
                 activeScope === 'session' ? "text-accent" : "text-dim"
               )}>
                 {scopeText}
               </span>
-              <span aria-hidden="true" className="text-dim/40 text-xs">·</span>
-              <span className="text-[11px] text-dim font-medium shrink-0 tabular-nums">
+              <span className="text-[11px] text-dim font-medium shrink-0 tabular-nums whitespace-nowrap">
                 <strong className={cn("font-mono font-semibold", showLoadingMetrics ? "text-dim/60" : pnlClass(totalRevenue))}>{showLoadingMetrics ? '--' : fmtUSD(totalRevenue)}</strong>
               </span>
             </div>
 
             {/* Clean Midnight-Aligned Quick Period Totals */}
-            <div className="flex items-center gap-2.5 font-mono text-[10px] font-semibold shrink-0 tabular-nums flex-wrap">
-              <span className="text-dim">
+            <div className="flex items-center gap-x-3 gap-y-0.5 font-mono text-[10px] font-semibold shrink-0 tabular-nums flex-wrap">
+              <span className="text-dim whitespace-nowrap">
                 TODAY <span className={showLoadingMetrics ? "text-dim/60" : pnlClass(periodBadges.today)}>{showLoadingMetrics ? '--' : fmtUSD(periodBadges.today)}</span>
               </span>
-              <span aria-hidden="true" className="text-dim/30">·</span>
-              <span className="text-dim">
+              <span className="text-dim whitespace-nowrap">
                 7D <span className={showLoadingMetrics ? "text-dim/60" : pnlClass(periodBadges.d7)}>{showLoadingMetrics ? '--' : fmtUSD(periodBadges.d7)}</span>
               </span>
-              <span aria-hidden="true" className="text-dim/30 hidden sm:inline">·</span>
-              <span className="text-dim hidden sm:inline">
+              <span className="text-dim hidden sm:inline whitespace-nowrap">
                 30D <span className={showLoadingMetrics ? "text-dim/60" : pnlClass(periodBadges.d30)}>{showLoadingMetrics ? '--' : fmtUSD(periodBadges.d30)}</span>
               </span>
             </div>
@@ -479,16 +475,14 @@ const MonthlyRevenueChart = React.memo(({
                   {activeBucket.label} <span className="text-dim font-medium">({activeBucket.subLabel})</span>
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:gap-x-2.5 text-[11px] font-medium tabular-nums leading-tight">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-medium tabular-nums leading-tight">
                 <span className="whitespace-nowrap">
                   Net <strong className={cn("font-semibold", pnlClass(activeBucket.pnl))}>{activeBucket.pnl >= 0 ? '+' : ''}{fmtUSD(activeBucket.pnl)}</strong>{' '}
                   <span className={cn("text-[10px] opacity-85", pnlClass(activeBucket.pnl))}>({activePct >= 0 ? '+' : ''}{activePct.toFixed(2)}%)</span>
                 </span>
-                <span aria-hidden="true" className="text-dim/35">·</span>
                 <span className="text-dim whitespace-nowrap">
                   Trades <strong className="text-text font-semibold">{activeBucket.tradesCount}</strong>
                 </span>
-                <span aria-hidden="true" className="text-dim/35">·</span>
                 <span className="text-dim whitespace-nowrap">
                   Win <strong className="text-text font-semibold">{activeBucket.tradesCount > 0 ? Math.round((activeBucket.winCount / activeBucket.tradesCount) * 100) : 0}%</strong>
                 </span>
@@ -779,14 +773,12 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
             </div>
 
             {/* Mobile-only unboxed second line: timeframe · session return · slots */}
-            <div data-micro="50" className="flex sm:hidden items-center gap-1.5 text-[10.5px] font-mono tabular-nums text-dim min-w-0 flex-wrap">
-              <span className="text-accent/90 font-semibold">{config.scan_interval}</span>
-              <span aria-hidden="true" className="opacity-45">·</span>
-              <span className={cn("font-semibold", isPosReturn ? "text-green/90" : "text-red/90")}>
+            <div data-micro="50" className="flex sm:hidden items-center gap-x-2.5 gap-y-0.5 text-[10.5px] font-mono tabular-nums text-dim min-w-0 flex-wrap">
+              <span className="text-accent/90 font-semibold whitespace-nowrap">{config.scan_interval}</span>
+              <span className={cn("font-semibold whitespace-nowrap", isPosReturn ? "text-green/90" : "text-red/90")}>
                 Ret {fmtUSD(s.totalPnl)} ({sessionReturnPct >= 0 ? '+' : ''}{sessionReturnPct.toFixed(1)}%)
               </span>
-              <span aria-hidden="true" className="opacity-45">·</span>
-              <span className={activeCount > 0 ? "text-text/85 font-semibold" : "text-dim"}>
+              <span className={cn("whitespace-nowrap", activeCount > 0 ? "text-text/85 font-semibold" : "text-dim")}>
                 {activeCount}/{maxOpen} <span data-micro="25">slots</span>
               </span>
             </div>
@@ -889,13 +881,11 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
           </div>
 
           {/* Unboxed Strategy Metadata Line (no competing micro-pill soup) */}
-          <div data-micro="50" className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap text-[10.5px] sm:text-[10px] font-mono tabular-nums text-dim leading-tight">
-            <span className="text-text/85 font-semibold">{config.scan_interval}</span>
-            <span aria-hidden="true" className="opacity-40">·</span>
-            <span>{config.scan_pct_threshold}%</span>
+          <div data-micro="50" className="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap text-[10.5px] sm:text-[10px] font-mono tabular-nums text-dim leading-tight">
+            <span className="text-text/85 font-semibold whitespace-nowrap">{config.scan_interval}</span>
+            <span className="whitespace-nowrap">{config.scan_pct_threshold}%</span>
             {config.htf_ema_cross_boost_enabled !== false && (
-              <span data-micro="25" className="inline-flex items-center gap-1.5">
-                <span aria-hidden="true" className="opacity-40">·</span>
+              <span data-micro="25" className="inline-flex items-center whitespace-nowrap">
                 <Tooltip content={`HTF EMA Cross Ranking Active: ${config.htf_ema_cross_interval || '4h'} timeframe (${config.htf_ema_fast_period || 9}/${config.htf_ema_slow_period || 21} EMAs, Boost Weight: ${config.htf_ema_cross_rr_weight || 1.5}x)`}>
                   <span className="text-cyan-400 font-semibold cursor-help">
                     {(config.htf_ema_cross_interval || '4h').toUpperCase()} HTF
@@ -904,8 +894,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
               </span>
             )}
             {config.tp_mode === 'exp_rr_seq_switch' && s.peakRrSwitchHits >= (config.peak_rr_switch_count || 1) && (
-              <span data-micro="25" className="inline-flex items-center gap-1.5">
-                <span aria-hidden="true" className="opacity-40">·</span>
+              <span data-micro="25" className="inline-flex items-center whitespace-nowrap">
                 <Tooltip content={`Strategy has achieved peak RR threshold ${config.peak_rr_switch_threshold}R. Using alternate switched milestone guards.`}>
                   <span className="text-blue font-semibold inline-flex items-center gap-1 cursor-help">
                     <RefreshCw size={9} className="text-blue shrink-0" />
@@ -915,8 +904,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
               </span>
             )}
             {isZeroActiveRiskExpanded && (
-              <span data-micro="25" className="inline-flex items-center gap-1.5">
-                <span aria-hidden="true" className="opacity-40">·</span>
+              <span data-micro="25" className="inline-flex items-center whitespace-nowrap">
                 <Tooltip content={`Dynamic Capacity Expanded: All open trades risk-protected (0.00 USDT active risk). Max trades boosted to ${maxOpen} (Step +${config.auto_adjust_max_trades_step || 1}, Max ${config.auto_adjust_max_trades_max || 5}).`}>
                   <span className="text-green font-semibold cursor-help">
                     Boost {activeCount}/{maxOpen}
@@ -984,32 +972,28 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
 
         if (isCompact) {
           return (
-            <div data-micro="50" className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1">
+            <div data-micro="50" className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1">
               <span className="text-text font-semibold whitespace-nowrap">WR: {hitRate.toFixed(0)}%</span>
-              <span aria-hidden="true" className="opacity-40">·</span>
               <span className="text-accent font-semibold whitespace-nowrap">PF: {pfText}</span>
             </div>
           );
         }
 
         return (
-          <div data-micro="50" className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1">
+          <div data-micro="50" className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums text-dim bg-background/45 border border-border/30 rounded-lg px-2.5 py-1">
             <Tooltip content={`Win Rate: ${hitRate.toFixed(1)}% (${s.hitCount || 0} wins / ${s.entryCount || 0} trades)`}>
               <span className="text-text font-semibold cursor-help whitespace-nowrap">WR: {hitRate.toFixed(0)}%</span>
             </Tooltip>
-            <span aria-hidden="true" className="opacity-40">·</span>
             <Tooltip content="Profit Factor (Gross Wins / Gross Losses). Recommended: > 1.0 (Profitable), >= 2.0 (Strong)">
               <span className="text-accent font-semibold cursor-help whitespace-nowrap focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Profit Factor: ${pfText}. Recommended greater than 1.0`}>
                 PF: {pfText}
               </span>
             </Tooltip>
-            <span data-micro="25" aria-hidden="true" className="opacity-40 hidden sm:inline">·</span>
             <Tooltip content="Sharpe Ratio (Risk-Adjusted Return). Recommended: >= 1.0 (Acceptable), >= 1.5 (Good), >= 2.0 (Excellent)">
               <span data-micro="25" className="hidden sm:inline cursor-help whitespace-nowrap focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sharpe Ratio: ${sharpeText}. Recommended >= 1.0 Acceptable, >= 1.5 Good, >= 2.0 Excellent`}>
                 Sh: {sharpeText}
               </span>
             </Tooltip>
-            <span data-micro="25" aria-hidden="true" className="opacity-40 hidden sm:inline">·</span>
             <Tooltip content="Sortino Ratio (Downside Risk-Adjusted Return). Recommended: >= 1.0 (Acceptable), >= 2.0 (Good), >= 3.0 (Excellent)">
               <span data-micro="25" className="hidden sm:inline cursor-help whitespace-nowrap focus-visible:ring-1 focus-visible:ring-accent outline-none rounded-xs" tabIndex={0} aria-label={`Sortino Ratio: ${sortinoText}. Recommended >= 1.0 Acceptable, >= 2.0 Good, >= 3.0 Excellent`}>
                 So: {sortinoText}

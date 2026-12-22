@@ -201,7 +201,7 @@ export const ApiHealthWidget = ({ className, compact = false, defaultExpanded = 
         onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setExpanded(!expanded))}
         aria-expanded={expanded}
         aria-controls="api-health-widget-content"
-        className="flex items-center justify-between gap-2 cursor-pointer select-none touch-manipulation group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-xl"
+        className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none touch-manipulation group min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-xl"
       >
         {/* Left Side: Icon & Title */}
         <div className="flex items-center gap-2 min-w-0 shrink-0">
@@ -217,7 +217,7 @@ export const ApiHealthWidget = ({ className, compact = false, defaultExpanded = 
         </div>
 
         {/* Center: High Density Live Telemetry Chips (Mobile & Desktop) */}
-        <div className="flex items-center gap-1.5 sm:gap-2 font-mono text-[9px] sm:text-[10px] min-w-0 overflow-x-auto no-scrollbar">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 font-mono text-[9px] sm:text-[10px] min-w-0">
           {/* Latency Chip */}
           <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-surface-elevated/80 border border-border/50 shrink-0">
             <SignalBars latency={liveLatency} />

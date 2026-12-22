@@ -1383,9 +1383,9 @@ export const HistoryView = () => {
                   doneTestId="history-search-done-btn"
                 />
               ) : (
-                <div className="flex items-center justify-between gap-1.5 sm:gap-2.5 w-full min-h-[40px] sm:min-h-[36px] flex-wrap sm:flex-nowrap">
+                <div className="flex items-center justify-between gap-1.5 sm:gap-2.5 w-full min-h-[36px] flex-nowrap">
                   {/* Environment Switcher */}
-                  <div className="inline-flex items-center gap-0.5 sm:gap-1 bg-background/60 border border-border/40 p-1 rounded-xl shrink-0">
+                  <div className="inline-flex items-center gap-0.5 bg-background/60 border border-border/40 p-0.5 sm:p-1 rounded-xl shrink-0">
                     {['paper', 'testnet', 'live'].map(m => (
                       <button
                         key={m}
@@ -1399,7 +1399,7 @@ export const HistoryView = () => {
                         aria-pressed={lifetimeMode === m}
                         aria-label={`Switch history to ${m} mode`}
                         className={cn(
-                          "relative overflow-hidden min-h-[32px] px-2 sm:px-3 py-1 rounded-lg text-[10.5px] sm:text-[11px] font-bold uppercase tracking-wider transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
+                          "relative overflow-hidden min-h-[32px] px-1.5 sm:px-3 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold uppercase tracking-normal sm:tracking-wider transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
                           lifetimeMode === m ? "text-white" : "text-dim hover:text-text"
                         )}
                       >
@@ -1412,9 +1412,9 @@ export const HistoryView = () => {
                   </div>
 
                   {/* Inline Search, Reset & Filters Cluster */}
-                  <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                  <div className="flex items-center gap-1 sm:gap-1.5 ml-auto shrink-0">
                     <InlineSearchTrigger
-                      size="md"
+                      size="sm"
                       shortcutHint
                       value={search}
                       onOpen={() => setSearchOpen(true)}
@@ -1431,9 +1431,9 @@ export const HistoryView = () => {
                           type="button"
                           onClick={handleResetHistoryFilters}
                           aria-label="Reset history filters"
-                          className="w-[40px] h-[40px] sm:w-9 sm:h-9 rounded-xl text-red hover:bg-red/10 border border-red/25 transition-colors shrink-0 cursor-pointer flex items-center justify-center focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none"
+                          className="w-[36px] h-[36px] sm:w-8 sm:h-8 rounded-xl text-red hover:bg-red/10 border border-red/25 transition-colors shrink-0 cursor-pointer flex items-center justify-center focus-visible:ring-2 focus-visible:ring-red focus-visible:outline-none"
                         >
-                          <RotateCcw size={14} />
+                          <RotateCcw size={13} />
                         </button>
                       </Tooltip>
                     )}
@@ -1445,18 +1445,18 @@ export const HistoryView = () => {
                       aria-label={filtersExpanded ? "Collapse advanced history filters" : "Expand advanced history filters"}
                       title="Time range, sort & limits"
                       className={cn(
-                        "min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 border transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        "min-h-[36px] sm:min-h-[32px] px-2 sm:px-3 py-1 rounded-xl text-[11px] font-semibold flex items-center gap-1 sm:gap-1.5 border transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                         filtersExpanded || activeFilterCount > 0
                           ? "bg-accent/15 border-accent/40 text-accent"
                           : "bg-background/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
                       )}
                     >
-                      <SlidersHorizontal size={14} className={cn(filtersExpanded || activeFilterCount > 0 ? "text-accent" : "text-dim")} />
+                      <SlidersHorizontal size={13} className={cn(filtersExpanded || activeFilterCount > 0 ? "text-accent" : "text-dim")} />
                       <span className="hidden sm:inline">Filters</span>
                       {activeFilterCount > 0 && (
                         <span className="font-mono text-[10px] tabular-nums opacity-85">({activeFilterCount})</span>
                       )}
-                      <ChevronDown size={13} className={cn("transition-transform duration-200", filtersExpanded && "rotate-180")} />
+                      <ChevronDown size={12} className={cn("transition-transform duration-200", filtersExpanded && "rotate-180")} />
                     </button>
                   </div>
                 </div>
@@ -1466,52 +1466,47 @@ export const HistoryView = () => {
                 <SmoothSwap contentKey={filtersExpanded ? 'expanded' : 'collapsed'} duration={0.18} yOffset={4}>
                   {/* Unboxed Quiet Summary Strip when Collapsed */}
                   {!filtersExpanded ? (
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dim tabular-nums pt-2 border-t border-border/20 flex-wrap">
-                      <div className="flex items-center gap-x-2 gap-y-1 flex-wrap">
-                        <span>Range: <strong className="text-text font-semibold">{timeRange}</strong></span>
-                        <span aria-hidden="true" className="opacity-40">·</span>
-                        <span>
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-x-3 gap-y-1 text-[11px] font-mono text-dim tabular-nums pt-2 border-t border-border/20">
+                      <div className="flex items-center gap-x-3 gap-y-1 flex-wrap">
+                        <span className="whitespace-nowrap">Range: <strong className="text-text font-semibold">{timeRange}</strong></span>
+                        <span className="whitespace-nowrap">
                           Trades: <strong className="text-accent font-semibold">
                             {tradeLimit === 'AUTO'
                               ? `Auto (${resolvedTradeLimitInfo.isKnown ? resolvedTradeLimitInfo.actualCount : resolvedTradeLimitInfo.limit})`
                               : tradeLimit}
                           </strong>
                         </span>
-                        <span aria-hidden="true" className="opacity-40">·</span>
-                        <span>
+                        <span className="whitespace-nowrap">
                           Sessions: <strong className="text-accent font-semibold">
                             {sessionLimit === 'AUTO'
                               ? `Auto (${resolvedSessionLimitInfo.isKnown ? resolvedSessionLimitInfo.modeCount : sessionList.length})`
                               : sessionLimit}
                           </strong>
                         </span>
-                        <span aria-hidden="true" className="opacity-40">·</span>
-                        <span>Sort: <strong className="text-text font-semibold">{sortBy === 'time' ? 'Recent' : sortBy === 'pnl' ? 'Best P&L' : 'Win Rate'}</strong></span>
-                        {hiddenEmptyCount > 0 && (
-                          <>
-                            <span aria-hidden="true" className="opacity-40">·</span>
+                        <span className="whitespace-nowrap">Sort: <strong className="text-text font-semibold">{sortBy === 'time' ? 'Recent' : sortBy === 'pnl' ? 'Best P&L' : 'Win Rate'}</strong></span>
+                      </div>
+                      {(hiddenEmptyCount > 0 || !hideEmptySessions) && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          {hiddenEmptyCount > 0 && (
                             <button
                               type="button"
                               onClick={handleToggleHideEmptySessions}
-                              className="text-amber hover:text-text underline decoration-dotted underline-offset-2 cursor-pointer transition-colors"
+                              className="text-amber hover:text-text underline decoration-dotted underline-offset-2 cursor-pointer transition-colors whitespace-nowrap"
                             >
                               {hiddenEmptyCount} empty hidden (show)
                             </button>
-                          </>
-                        )}
-                        {!hideEmptySessions && (
-                          <>
-                            <span aria-hidden="true" className="opacity-40">·</span>
+                          )}
+                          {!hideEmptySessions && (
                             <button
                               type="button"
                               onClick={handleToggleHideEmptySessions}
-                              className="text-accent hover:text-text underline decoration-dotted underline-offset-2 cursor-pointer transition-colors"
+                              className="text-accent hover:text-text underline decoration-dotted underline-offset-2 cursor-pointer transition-colors whitespace-nowrap"
                             >
                               Showing empty (hide)
                             </button>
-                          </>
-                        )}
-                      </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="pt-2.5 border-t border-border/20 grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -1689,9 +1684,9 @@ export const HistoryView = () => {
         {/* 1. CURRENT SESSION (Always Pinned at Top for Immediate Access) */}
         {currentSession && !isEngineSwitching && (
           <div className="mb-4" data-testid="history-current-session-section">
-            <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <SectionLabel className="mb-0">Current Session</SectionLabel>
+            <div className="flex items-baseline justify-between gap-2 mb-2 px-0.5">
+              <div className="flex items-baseline gap-2 min-w-0">
+                <SectionLabel className="mb-0 shrink-0">Current Session</SectionLabel>
                 <span className="text-[11px] font-mono tabular-nums text-dim truncate">
                   {currentSession.trades?.length || 0} closed {currentSession.trades?.length === 1 ? 'trade' : 'trades'}
                 </span>

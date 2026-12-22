@@ -416,21 +416,15 @@ const TradesView = () => {
               )}
 
               {!filtersExpanded && hasActiveFilters && (
-                <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono text-dim pt-1.5 border-t border-border/20">
+                <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-[11px] font-mono text-dim pt-1.5 border-t border-border/20">
                   {strategyFilter !== 'ALL' && (
-                    <span>Strategy: <strong className="text-text">{strategyFilter}</strong></span>
-                  )}
-                  {strategyFilter !== 'ALL' && (directionFilter !== 'ALL' || riskFilter !== 'ALL') && (
-                    <span aria-hidden="true" className="opacity-40">·</span>
+                    <span className="whitespace-nowrap">Strategy: <strong className="text-text">{strategyFilter}</strong></span>
                   )}
                   {directionFilter !== 'ALL' && (
-                    <span>Side: <strong className="text-text">{directionFilter}</strong></span>
-                  )}
-                  {directionFilter !== 'ALL' && riskFilter !== 'ALL' && (
-                    <span aria-hidden="true" className="opacity-40">·</span>
+                    <span className="whitespace-nowrap">Side: <strong className="text-text">{directionFilter}</strong></span>
                   )}
                   {riskFilter !== 'ALL' && (
-                    <span>Risk: <strong className="text-text">{riskFilter === 'ACTIVE' ? 'Active Risk' : 'Protected'}</strong></span>
+                    <span className="whitespace-nowrap">Risk: <strong className="text-text">{riskFilter === 'ACTIVE' ? 'Active Risk' : 'Protected'}</strong></span>
                   )}
                 </div>
               )}

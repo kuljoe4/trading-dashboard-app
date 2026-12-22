@@ -84,14 +84,14 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
       )}
     >
       {/* Row 1: Symbol + Direction + Flags | Net P&L + Fees */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <span className="text-[13px] font-bold font-mono tracking-tight text-text shrink-0">
+      <div className="flex items-baseline justify-between gap-2 min-w-0">
+        <div className="flex items-baseline gap-1.5 min-w-0 flex-1">
+          <span className="text-[13px] font-bold font-mono tracking-tight text-text shrink-0 leading-tight">
             {trade.symbol && String(trade.symbol).endsWith('USDT')
               ? <>{String(trade.symbol).slice(0, -4)}<span data-micro="50">USDT</span></>
               : trade.symbol}
           </span>
-          <span className={cn("text-[10px] font-bold font-mono uppercase tracking-wider shrink-0", isLong ? "text-green" : "text-red")}>
+          <span className={cn("text-[10px] font-bold font-mono uppercase tracking-wider shrink-0 leading-tight", isLong ? "text-green" : "text-red")}>
             {String(trade.direction || '').toUpperCase() === 'LONG'
               ? <>L<span data-micro="50">ONG</span></>
               : String(trade.direction || '').toUpperCase() === 'SHORT'
@@ -99,21 +99,21 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
                 : trade.direction}
           </span>
           {trade.is_knife && (
-            <span className="text-[9.5px] text-amber font-mono font-bold uppercase shrink-0" title="Knife catch">
+            <span className="text-[9.5px] text-amber font-mono font-bold uppercase shrink-0 leading-tight" title="Knife catch">
               · Knife
             </span>
           )}
           {trade.is_martingale && (
-            <span className="text-[9.5px] text-purple font-mono font-bold uppercase shrink-0" title={`Martingale active: Step ${trade.martingale_step || 1}`}>
+            <span className="text-[9.5px] text-purple font-mono font-bold uppercase shrink-0 leading-tight" title={`Martingale active: Step ${trade.martingale_step || 1}`}>
               · {trade.martingale_multiplier}x
             </span>
           )}
           {trade.martingale_threshold_reset && (
-            <span className="text-[9.5px] text-red font-mono font-bold uppercase shrink-0" title="Martingale limit reached, sequence reset or capped">
+            <span className="text-[9.5px] text-red font-mono font-bold uppercase shrink-0 leading-tight" title="Martingale limit reached, sequence reset or capped">
               · Cap
             </span>
           )}
-          <span onClick={(e) => e.stopPropagation()} className="hidden sm:inline-flex">
+          <span onClick={(e) => e.stopPropagation()} className="hidden sm:inline-flex self-center">
             <CopyButton value={trade.symbol} tooltip="Copy Symbol" className="opacity-0 group-hover/trade:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 scale-75" />
           </span>
         </div>
@@ -133,50 +133,54 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
               </Tooltip>
             </span>
           )}
-          <span className={cn("text-sm sm:text-[15px] font-bold tracking-tight", pnlClass(pnl))}>
+          <span className={cn("text-sm sm:text-[15px] font-bold tracking-tight leading-tight", pnlClass(pnl))}>
             {pnl > 0 ? `+${fmtUSD(pnl)}` : fmtUSD(pnl)}
           </span>
         </div>
       </div>
 
-      {/* Row 2: Strategy · Entry Time · Duration | Exit Reason */}
+      {/* Row 2: Strategy (left, truncates) | Entry Time · Duration · Exit Reason (right, fixed alignment) */}
       <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums text-dim min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1 truncate">
-          {showStrategy && (
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          {showStrategy ? (
             <>
               <a
                 href={`#/history?session=${trade.sessionId || session?.id}`}
                 onClick={(e) => e.stopPropagation()}
-                className="font-sans font-medium text-dim hover:text-accent transition-colors truncate max-w-[130px] sm:max-w-[160px]"
+                className="font-sans font-medium text-dim hover:text-accent transition-colors truncate min-w-0"
               >
                 {stratName}
               </a>
               <span data-micro="25" className={cn("text-[9.5px] shrink-0", isBaseStrategy ? "text-dim/60" : "text-accent/80")}>
                 {isBaseStrategy ? 'Base' : 'Var'}
               </span>
-              <span aria-hidden="true" className="opacity-35 shrink-0">·</span>
             </>
+          ) : (
+            <span data-micro="50" className="shrink-0">{entryTimeLabel}</span>
           )}
-          <span data-micro="50" className="shrink-0">{entryTimeLabel}</span>
-          <span data-micro="50" aria-hidden="true" className="opacity-35 shrink-0">·</span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {showStrategy && (
+            <span data-micro="50" className="shrink-0">{entryTimeLabel}</span>
+          )}
           <Tooltip content={
             <div className="flex flex-col gap-1 text-[10px]">
               <div>Entry: {entryMs ? new Date(entryMs).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Unknown'}</div>
               <div>Exit: {exitMs ? new Date(exitMs).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Open'}</div>
             </div>
           }>
-            <span className="inline-flex items-center gap-0.5 cursor-help shrink-0">
+            <span className="inline-flex items-center justify-end gap-0.5 cursor-help shrink-0 min-w-[3.25rem] text-right text-dim/85">
               <Clock data-micro="25" size={9.5} className="shrink-0 opacity-75" />
               {durationStr}
             </span>
           </Tooltip>
+          <Tooltip content={trade.exit_signal_reason || 'No detailed reason provided'}>
+            <span className="text-[10px] font-sans font-semibold text-text/80 uppercase truncate max-w-[92px] sm:max-w-[120px] min-w-[68px] text-right shrink-0 cursor-help border-b border-dotted border-dim/25">
+              {exitReasonText}
+            </span>
+          </Tooltip>
         </div>
-
-        <Tooltip content={trade.exit_signal_reason || 'No detailed reason provided'}>
-          <span className="text-[10px] font-sans font-semibold text-text/80 uppercase truncate max-w-[100px] sm:max-w-[130px] shrink-0 cursor-help border-b border-dotted border-dim/25">
-            {exitReasonText}
-          </span>
-        </Tooltip>
       </div>
 
       {/* Row 3: Execution Entry -> Exit + Qty (compact single line) */}
@@ -552,8 +556,8 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
         className="p-2.5 sm:p-3.5 flex flex-col gap-2 cursor-pointer select-none group focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset focus-visible:outline-none"
       >
         {/* Top Row: Chevron + Strategy Info + Info Trigger + Net P&L */}
-        <div className="flex items-start sm:items-center justify-between gap-2">
-          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <div className={cn(
               "w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl flex items-center justify-center border shrink-0 transition-colors",
               expanded ? "bg-accent/10 border-accent/30" : "bg-background/50 border-border/60 group-hover:border-accent/30"
@@ -584,20 +588,15 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                   </button>
                 </Tooltip>
               </div>
-              <div className="text-[10.5px] sm:text-xs text-dim font-mono tabular-nums flex items-center gap-1.5 flex-wrap">
-                <span>{new Date(session.startTime).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>
-                <span data-micro="50" aria-hidden="true" className="opacity-40">·</span>
-                <span data-micro="50">{new Date(session.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                <span aria-hidden="true" className="opacity-40">·</span>
-                <span className="text-text/80 font-medium">{duration}</span>
-                <span aria-hidden="true" className="opacity-40">·</span>
-                <span className="inline-flex items-center gap-0.5 text-text/80"><Zap data-micro="25" size={9.5} className="text-accent shrink-0" />{session.config?.scan_interval || '5m'}</span>
-                <span data-micro="50" aria-hidden="true" className="opacity-40">·</span>
-                <span data-micro="50">{envLabel}</span>
+              <div className="text-[10.5px] sm:text-xs text-dim font-mono tabular-nums flex items-center gap-x-2.5 gap-y-0.5 flex-wrap">
+                <span className="whitespace-nowrap">{new Date(session.startTime).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>
+                <span data-micro="50" className="whitespace-nowrap">{new Date(session.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                <span className="text-text/80 font-medium whitespace-nowrap">{duration}</span>
+                <span className="inline-flex items-center gap-0.5 text-text/80 whitespace-nowrap"><Zap data-micro="25" size={9.5} className="text-accent shrink-0" />{session.config?.scan_interval || '5m'}</span>
+                <span data-micro="50" className="whitespace-nowrap">{envLabel}</span>
                 {variantsCount > 0 && (
-                  <span data-micro="25" className="inline-flex items-center gap-1.5">
-                    <span aria-hidden="true" className="opacity-40">·</span>
-                    <span className="text-accent">+{variantsCount} {variantsCount === 1 ? 'variant' : 'variants'}</span>
+                  <span data-micro="25" className="text-accent whitespace-nowrap">
+                    +{variantsCount} {variantsCount === 1 ? 'variant' : 'variants'}
                   </span>
                 )}
               </div>
@@ -697,14 +696,14 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                 const hasTrades = filteredTrades && filteredTrades.length > 0;
                 if (!hasFilterOptions && !hasExtremes && !hasEquity && !hasTrades) return null;
                 return (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0 sm:flex-wrap -mx-0.5 px-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     {hasFilterOptions && (
                       <button
                         type="button"
                         onClick={() => setShowSessionFilters(v => !v)}
                         aria-expanded={showSessionFilters}
                         className={cn(
-                          "h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
+                          "h-8 sm:h-7 px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
                           showSessionFilters || hasSessionFilter
                             ? "bg-accent/15 border-accent/40 text-accent"
                             : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
@@ -722,7 +721,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                         onClick={() => setShowSessionEquity(v => !v)}
                         aria-expanded={showSessionEquity}
                         className={cn(
-                          "h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
+                          "h-8 sm:h-7 px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
                           showSessionEquity
                             ? "bg-accent/15 border-accent/40 text-accent"
                             : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
@@ -739,7 +738,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                         onClick={() => setShowSessionExtremes(v => !v)}
                         aria-expanded={showSessionExtremes}
                         className={cn(
-                          "h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
+                          "h-8 sm:h-7 px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
                           showSessionExtremes
                             ? "bg-accent/15 border-accent/40 text-accent"
                             : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
@@ -757,7 +756,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                         onClick={() => setShowSessionRrCalc(v => !v)}
                         aria-expanded={showSessionRrCalc}
                         className={cn(
-                          "h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
+                          "h-8 sm:h-7 px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0",
                           showSessionRrCalc
                             ? "bg-accent/15 border-accent/40 text-accent"
                             : "bg-surface/60 border-border/50 text-dim hover:text-text hover:border-accent/30"
@@ -777,7 +776,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                         <button
                           type="button"
                           onClick={() => onInspectSlSensitivity(session.id, sessionStrategyFilter)}
-                          className="h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold text-dim hover:text-accent hover:border-accent/35 bg-surface/60 border border-border/50 transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 sm:ml-auto"
+                          className="h-8 sm:h-7 px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-semibold text-dim hover:text-accent hover:border-accent/35 bg-surface/60 border border-border/50 transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 sm:ml-auto"
                           aria-label="Inspect SL sensitivity and duration for this session"
                         >
                           <SlidersHorizontal size={11} className="shrink-0" />
@@ -935,11 +934,10 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
 
                     {hasSessionFilter && (
                       <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-accent/8 border border-accent/25 text-[11px] font-mono tabular-nums">
-                        <div className="flex items-center gap-1.5 flex-wrap min-w-0 text-text">
-                          <span className="text-dim">Active:</span>
-                          {sessionStrategyFilter !== 'ALL' && <span className="font-semibold text-accent">{sessionStrategyFilter}</span>}
-                          {sessionStrategyFilter !== 'ALL' && sessionSymbolFilter !== 'ALL' && <span className="text-dim" aria-hidden="true">·</span>}
-                          {sessionSymbolFilter !== 'ALL' && <span className="font-semibold text-text">{sessionSymbolFilter}</span>}
+                        <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0 text-text">
+                          <span className="text-dim whitespace-nowrap">Active:</span>
+                          {sessionStrategyFilter !== 'ALL' && <span className="font-semibold text-accent whitespace-nowrap">{sessionStrategyFilter}</span>}
+                          {sessionSymbolFilter !== 'ALL' && <span className="font-semibold text-text whitespace-nowrap">{sessionSymbolFilter}</span>}
                         </div>
                         <span className="text-dim shrink-0">
                           {filteredTrades.length} {filteredTrades.length === 1 ? 'trade' : 'trades'}

@@ -556,7 +556,7 @@ export function SettingsView() {
           <div
             role="tablist"
             aria-label="Settings categories"
-            className="flex items-center gap-1 p-1 bg-surface border border-border/70 rounded-xl overflow-x-auto no-scrollbar w-full sm:w-fit"
+            className="flex flex-wrap items-center gap-1 p-1 bg-surface border border-border/70 rounded-xl w-full sm:w-fit"
           >
             {SETTINGS_CATEGORIES.map(cat => {
               const selected = activeCategory === cat.id

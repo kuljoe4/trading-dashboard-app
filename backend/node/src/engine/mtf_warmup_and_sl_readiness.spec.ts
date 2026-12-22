@@ -71,7 +71,31 @@ describe('MTF warmup recovery, SL lookback readiness, and signal requiredCandles
     expect(slCheck.lookbackReady).toBe(false);
     expect(slCheck.slCandleCount).toBe(0);
     expect(slCheck.slRequiredCandles).toBe(4);
+    expect(slCheck.rawSlDistPct).toBeUndefined();
+    expect(slCheck.slPrice).toBeUndefined();
+    expect(slCheck.rejected).toBe(false);
     expect(queueBackfill).toHaveBeenCalledWith('DELLUSDT', '5m');
+
+    // Once the dedicated 5m buffer is populated, calculate from completed
+    // 5m candles rather than the 1h scan buffer or the forming candle.
+    const completedLows = [377, 376.5, 377.5, 360];
+    const candles5m = makeCandles(4, 380, 300_000).map((candle, index) => ({
+      ...candle,
+      low: completedLows[index],
+    }));
+    klineStore.getRawCandles.mockImplementation((_sym: string, tf: string) =>
+      tf === '5m' ? candles5m : candles1h,
+    );
+    queueBackfill.mockClear();
+
+    const ready = (scanner as any).checkSlBounds('DELLUSDT', 380, 'LONG', config as SessionConfig, candles1h);
+    expect(ready.lookbackReady).toBe(true);
+    expect(ready.slCandleCount).toBe(4);
+    expect(ready.slRequiredCandles).toBe(4);
+    expect(ready.rawSlDistPct).toBeCloseTo((380 - 376.5) / 380 * 100);
+    expect(ready.slPrice).toBeCloseTo(376.5);
+    expect(ready.rejected).toBe(false);
+    expect(queueBackfill).not.toHaveBeenCalled();
   });
 
   it('ExecutionService.queueCandidateWarmupBackfills queues non-1m warming timeframes via MarketFeedService.queueBackfill', () => {

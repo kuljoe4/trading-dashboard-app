@@ -922,7 +922,7 @@ export class MomentumScannerService {
     candles: Candle[],
   ): {
     slDistPct: number;
-    rawSlDistPct: number;
+    rawSlDistPct: number | undefined;
     slPrice?: number;
     rejected: boolean;
     reason?: string;

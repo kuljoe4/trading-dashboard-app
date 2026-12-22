@@ -37,7 +37,7 @@ import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import { lazyWithRetry } from '../lib/lazy'
 import { motion, AnimatePresence } from 'framer-motion'
 import { History as HistoryIcon, ArrowLeftRight, TrendingUp, TrendingDown, Clock, Shield, ShieldCheck, LayoutDashboard, Settings as SettingsIcon, ChevronRight, ChevronDown, ChevronUp, Zap, BarChart3, LineChart, Target, Trash2, Search, XCircle, Info, AlertTriangle, Layers, Eye, EyeOff, Copy, CheckCircle2, X, Loader2, SlidersHorizontal, RotateCcw, Activity, Calendar } from 'lucide-react'
-import { isSimplifiedMode, getViewReductionPct } from '../utils/viewMode.js'
+import { isSimplifiedMode, getViewReductionPct, getSimplifiedHistoryInitialLimit } from '../utils/viewMode.js'
 import { goBack } from '../utils/navigation.js'
 import { SimplifiedHistoryView } from '../components/simplified/SimplifiedHistoryView'
 
@@ -61,35 +61,45 @@ import { price, strategyLabel, buildCurve, parseTradeTsMs } from './history/hist
 import { SessionGroup, TradeItem } from './history/SessionGroup'
 
 const PAGE_SIZE = 10
+const EMPTY_HISTORY_ARR = Object.freeze([])
+const EMPTY_HISTORY_OBJ = Object.freeze({})
 
 export const HistoryView = () => {
   const selectedEngine = useSelectedEngine()
-  const { tradeHistory, tradeHistoryCounts, updateStats, sidebarCollapsed, sessionList, sessionListCounts, fetchSessions, analytics, lifetimeAnalytics, fetchLifetimeAnalytics, healthEnabled, historyLoading, sessionsLoading, analyticsLoading, isEngineSwitching, fetchTradeHistory, isThrottled, wsStatus, config, updateConfig, sessionActive, strategyId, addAlert, viewMode } = useTradingStore(state => ({
-    tradeHistory: state.tradeHistory,
-    tradeHistoryCounts: state.tradeHistoryCounts,
-    updateStats: state.updateStats,
-    sidebarCollapsed: state.sidebarCollapsed,
-    sessionList: state.sessionList,
-    sessionListCounts: state.sessionListCounts,
-    fetchSessions: state.fetchSessions,
-    analytics: state.analytics,
-    lifetimeAnalytics: state.lifetimeAnalytics,
-    fetchLifetimeAnalytics: state.fetchLifetimeAnalytics,
-    healthEnabled: state.healthEnabled,
-    historyLoading: state.historyLoading,
-    sessionsLoading: state.sessionsLoading,
-    analyticsLoading: state.analyticsLoading,
-    isEngineSwitching: state.isEngineSwitching,
-    fetchTradeHistory: state.fetchTradeHistory,
-    isThrottled: state.isThrottled,
-    wsStatus: state.wsStatus,
-    config: state.config,
-    updateConfig: state.updateConfig,
-    sessionActive: state.sessionActive,
-    strategyId: state.strategyId,
-    addAlert: state.addAlert,
-    viewMode: state.viewMode || 'full',
-  }), shallow)
+  const { tradeHistory, tradeHistoryCounts, historyHasMore, fetchMoreTradeHistory, updateStats, sidebarCollapsed, sessionList, sessionListCounts, fetchSessions, analytics, lifetimeAnalytics, fetchLifetimeAnalytics, healthEnabled, historyLoading, sessionsLoading, analyticsLoading, isEngineSwitching, fetchTradeHistory, isThrottled, wsStatus, config, updateConfig, sessionActive, strategyId, addAlert, viewMode } = useTradingStore(state => {
+    const vm = state.viewMode || 'full';
+    const isSimp = isSimplifiedMode(vm);
+    return {
+      tradeHistory: state.tradeHistory,
+      tradeHistoryCounts: isSimp ? null : state.tradeHistoryCounts,
+      historyHasMore: state.historyHasMore,
+      fetchMoreTradeHistory: state.fetchMoreTradeHistory,
+      updateStats: state.updateStats,
+      sidebarCollapsed: state.sidebarCollapsed,
+      sessionList: isSimp ? EMPTY_HISTORY_ARR : state.sessionList,
+      sessionListCounts: isSimp ? null : state.sessionListCounts,
+      fetchSessions: state.fetchSessions,
+      analytics: isSimp ? null : state.analytics,
+      lifetimeAnalytics: isSimp ? null : state.lifetimeAnalytics,
+      fetchLifetimeAnalytics: state.fetchLifetimeAnalytics,
+      healthEnabled: state.healthEnabled,
+      historyLoading: state.historyLoading,
+      sessionsLoading: isSimp ? false : state.sessionsLoading,
+      analyticsLoading: isSimp ? false : state.analyticsLoading,
+      isEngineSwitching: state.isEngineSwitching,
+      fetchTradeHistory: state.fetchTradeHistory,
+      isThrottled: state.isThrottled,
+      wsStatus: state.wsStatus,
+      config: state.config,
+      updateConfig: state.updateConfig,
+      sessionActive: state.sessionActive,
+      strategyId: state.strategyId,
+      addAlert: state.addAlert,
+      viewMode: vm,
+    };
+  }, shallow)
+
+  const isSimplifiedHistory = isSimplifiedMode(viewMode)
 
   const [activeViewTab, setActiveViewTab] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -126,7 +136,7 @@ export const HistoryView = () => {
     promotionEvents,
     promotionEventsLoading,
     recordPromotionEvent,
-  } = usePromotionEvents({ mode: lifetimeMode })
+  } = usePromotionEvents({ mode: lifetimeMode, enabled: !isSimplifiedHistory })
 
   const handleApplyBacktestConfig = React.useCallback(async (newConfig) => {
     try {
@@ -171,8 +181,11 @@ export const HistoryView = () => {
     }
   }, [config, sessionActive, strategyId, updateConfig, addAlert, lifetimeMode, recordPromotionEvent])
 
+  const presetsLoadedRef = React.useRef(false)
   useEffect(() => {
+    if (isSimplifiedHistory || presetsLoadedRef.current) return undefined
     let mounted = true
+    presetsLoadedRef.current = true
     presetsAPI.list()
       .then((res) => {
         if (!mounted) return
@@ -185,11 +198,13 @@ export const HistoryView = () => {
           setPromotionPresets(rawData.filter((p) => p && typeof p.name === 'string'))
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        presetsLoadedRef.current = false
+      })
     return () => {
       mounted = false
     }
-  }, [])
+  }, [isSimplifiedHistory])
 
   const handlePromotePastWeekStrategy = React.useCallback(async (item, options = {}) => {
     if (!item) return false
@@ -680,6 +695,7 @@ export const HistoryView = () => {
 
   // Loop-fused single pass calculation for Top 5 Biggest Wins & Top 5 Biggest Losses across modeTrades
   const { topWins, topLosses } = useMemo(() => {
+    if (isSimplifiedHistory) return { topWins: EMPTY_HISTORY_ARR, topLosses: EMPTY_HISTORY_ARR };
     const wins = [];
     const losses = [];
 
@@ -707,9 +723,10 @@ export const HistoryView = () => {
       topWins: wins.map(w => w.t),
       topLosses: losses.map(l => l.t)
     };
-  }, [modeTrades]);
+  }, [isSimplifiedHistory, modeTrades]);
 
   const allSessionsWithTrades = useMemo(() => {
+    if (isSimplifiedHistory) return EMPTY_HISTORY_ARR;
     // BOLT: Optimize O(N*M) join to O(N+M) using a lookup object
     // BOLT OPTIMIZATION: Fused tradesBySession initialization
     // Avoids transient array allocations from .filter(Boolean) and callback overhead from .reduce().
@@ -756,10 +773,21 @@ export const HistoryView = () => {
       return b.startTimeMs - a.startTimeMs;
     });
     return mapped;
-  }, [sessionList, tradeHistory]);
+  }, [isSimplifiedHistory, sessionList, tradeHistory]);
 
 
   const { currentSession, pastSessionsToRender, sessionsToRender, filteredSessionsCount, hiddenEmptyCount, modeMatchedSessionsCount, eligibleSessions } = useMemo(() => {
+    if (isSimplifiedHistory) {
+      return {
+        currentSession: null,
+        pastSessionsToRender: EMPTY_HISTORY_ARR,
+        sessionsToRender: EMPTY_HISTORY_ARR,
+        filteredSessionsCount: 0,
+        hiddenEmptyCount: 0,
+        modeMatchedSessionsCount: 0,
+        eligibleSessions: EMPTY_HISTORY_ARR,
+      };
+    }
     const { visibleSessions: filteredVisible, modeMatchedSessions: matchedForMode, hiddenEmptyCount: emptyCount } = filterHistorySessions({
       sessions: allSessionsWithTrades,
       lifetimeMode,
@@ -823,9 +851,10 @@ export const HistoryView = () => {
       modeMatchedSessionsCount: matchedForMode.length,
       eligibleSessions: pinnedCurrent ? [pinnedCurrent, ...filtered] : filtered,
     };
-  }, [allSessionsWithTrades, visibleSessions, sessionLimit, lifetimeMode, search, sortBy, hideEmptySessions, strategyId]);
+  }, [isSimplifiedHistory, allSessionsWithTrades, visibleSessions, sessionLimit, lifetimeMode, search, sortBy, hideEmptySessions, strategyId]);
 
   const strategyConfigsByLabel = useMemo(() => {
+    if (isSimplifiedHistory) return EMPTY_HISTORY_OBJ;
     const map = {};
     if (config && typeof config === 'object') {
       const baseLbl = String(config.strategy_label || 'Momentum Strategy').trim() || 'Momentum Strategy';
@@ -845,7 +874,7 @@ export const HistoryView = () => {
       }
     }
     return map;
-  }, [config]);
+  }, [isSimplifiedHistory, config]);
 
   const handleInspectSessionSlSensitivity = React.useCallback((sid, stratLabel = 'ALL') => {
     setSlSessionId(sid || 'ALL');
@@ -881,6 +910,7 @@ export const HistoryView = () => {
 
 
   const orphans = useMemo(() => {
+    if (isSimplifiedHistory) return EMPTY_HISTORY_ARR;
     // BOLT OPTIMIZATION: Loop-fused single-pass set population and filtering (no intermediate array allocations)
     const sessionIds = new Set();
     const listLen = sessionList?.length || 0;
@@ -905,7 +935,7 @@ export const HistoryView = () => {
       }
     }
     return result;
-  }, [sessionList, sessionListCounts, tradeHistory])
+  }, [isSimplifiedHistory, sessionList, sessionListCounts, tradeHistory])
 
   const [deletingOrphans, setDeletingOrphans] = useState(false)
   const [orphansExpanded, setOrphansExpanded] = usePersistedFilter('history_orphans_expanded', false)
@@ -1088,41 +1118,84 @@ export const HistoryView = () => {
 
   const lastHistoryFetchRef = React.useRef({ key: null, limit: 0 });
   const lastSessionFetchRef = React.useRef({ key: null, limit: 0 });
+  const hydratedFullHistoryRef = React.useRef(false);
 
-  // Parallel initial mount fetch (using current adaptive/resolved limits)
+  // Parallel initial mount fetch (lean cursor batch + no count scan in 70%–95% simplified modes)
   useEffect(() => {
     setLoading(true)
-    // Preload heavy Analytics module in background to ensure 0ms first-expansion latency
-    import('../components/Analytics').catch(() => {})
+    const simplifiedLimit = getSimplifiedHistoryInitialLimit(viewMode);
+    const initTradeLimit = isSimplifiedHistory && simplifiedLimit ? simplifiedLimit : resolvedTradeLimitInfo.limit;
+    lastHistoryFetchRef.current = {
+      key: isSimplifiedHistory ? `simplified:${viewMode}` : `${tradeLimit}:${timeRange}`,
+      limit: initTradeLimit,
+    };
 
-    const initTradeLimit = resolvedTradeLimitInfo.limit;
-    const initSessionLimit = resolvedSessionLimitInfo.limit;
-    lastHistoryFetchRef.current = { key: `${tradeLimit}:${timeRange}`, limit: initTradeLimit };
-    lastSessionFetchRef.current = { key: `${sessionLimit}:${lifetimeMode}`, limit: initSessionLimit };
+    const tasks = [
+      isSimplifiedHistory
+        ? fetchTradeHistory('all', initTradeLimit, { includeCounts: false })
+        : fetchTradeHistory('all', initTradeLimit),
+    ];
+    if (!isSimplifiedHistory) {
+      hydratedFullHistoryRef.current = true;
+      import('../components/Analytics').catch(() => {})
+      const initSessionLimit = resolvedSessionLimitInfo.limit;
+      lastSessionFetchRef.current = { key: `${sessionLimit}:${lifetimeMode}`, limit: initSessionLimit };
+      tasks.push(fetchLifetimeAnalytics(lifetimeMode), fetchSessions(initSessionLimit));
+    }
 
-    Promise.all([
-      fetchTradeHistory('all', initTradeLimit),
-      fetchLifetimeAnalytics(lifetimeMode),
-      fetchSessions(initSessionLimit)
-    ]).finally(() => {
+    Promise.all(tasks).finally(() => {
       setLoading(false)
       isFirstRender.current = false
     })
   }, [fetchTradeHistory, fetchSessions, fetchLifetimeAnalytics])
 
+  // Re-hydrate history cleanly when switching Paper <-> Live engines while on HistoryView
+  const prevEngineForHistoryRef = React.useRef(selectedEngine)
+  useEffect(() => {
+    if (!selectedEngine || prevEngineForHistoryRef.current === selectedEngine) return
+    prevEngineForHistoryRef.current = selectedEngine
+    if (isSimplifiedHistory) {
+      hydratedFullHistoryRef.current = false
+      const leanLimit = getSimplifiedHistoryInitialLimit(viewMode) || 60
+      lastHistoryFetchRef.current = { key: `simplified:${viewMode}:${selectedEngine}`, limit: leanLimit }
+      fetchTradeHistory('all', leanLimit, { includeCounts: false }).catch?.(() => {})
+    } else {
+      hydratedFullHistoryRef.current = true
+      const fullLimit = resolvedTradeLimitInfo.limit
+      lastHistoryFetchRef.current = { key: `${tradeLimit}:${timeRange}:${selectedEngine}`, limit: fullLimit }
+      fetchTradeHistory('all', fullLimit).catch?.(() => {})
+    }
+  }, [selectedEngine, isSimplifiedHistory, viewMode, fetchTradeHistory, resolvedTradeLimitInfo.limit, tradeLimit, timeRange])
+
+  // On-demand hydration when user switches out of simplified mode (70%/90%/95%) into Full/25%/50%
+  useEffect(() => {
+    if (isFirstRender.current || isSimplifiedHistory || hydratedFullHistoryRef.current) return;
+    hydratedFullHistoryRef.current = true;
+    import('../components/Analytics').catch(() => {})
+    const fullTradeLimit = resolvedTradeLimitInfo.limit;
+    lastHistoryFetchRef.current = { key: `${tradeLimit}:${timeRange}`, limit: fullTradeLimit };
+    const initSessionLimit = resolvedSessionLimitInfo.limit;
+    lastSessionFetchRef.current = { key: `${sessionLimit}:${lifetimeMode}`, limit: initSessionLimit };
+    Promise.all([
+      fetchTradeHistory('all', fullTradeLimit),
+      fetchLifetimeAnalytics(lifetimeMode),
+      fetchSessions(initSessionLimit),
+    ]).catch(() => {});
+  }, [isSimplifiedHistory, fetchTradeHistory, fetchLifetimeAnalytics, fetchSessions, lifetimeMode, sessionLimit, resolvedSessionLimitInfo.limit, resolvedTradeLimitInfo.limit, tradeLimit, timeRange]);
+
   // Adaptive re-fetch when server closedCounts / sessionCounts reveal higher limit or user changes horizon/limit
   useEffect(() => {
-    if (isFirstRender.current) return;
+    if (isFirstRender.current || isSimplifiedHistory) return;
     const nextTradeLimit = resolvedTradeLimitInfo.limit;
     const historyKey = `${tradeLimit}:${timeRange}`;
     if (lastHistoryFetchRef.current.key !== historyKey || nextTradeLimit > lastHistoryFetchRef.current.limit) {
       lastHistoryFetchRef.current = { key: historyKey, limit: nextTradeLimit };
       fetchTradeHistory('all', nextTradeLimit);
     }
-  }, [fetchTradeHistory, tradeLimit, timeRange, resolvedTradeLimitInfo.limit]);
+  }, [isSimplifiedHistory, fetchTradeHistory, tradeLimit, timeRange, resolvedTradeLimitInfo.limit]);
 
   useEffect(() => {
-    if (isFirstRender.current) return;
+    if (isFirstRender.current || isSimplifiedHistory) return;
     const nextSessionLimit = resolvedSessionLimitInfo.limit;
     const sessKey = `${sessionLimit}:${lifetimeMode}`;
     const needsMoreLoaded = nextSessionLimit > (sessionList?.length || 0);
@@ -1133,16 +1206,16 @@ export const HistoryView = () => {
       lastSessionFetchRef.current = { key: sessKey, limit: Math.max(lastSessionFetchRef.current.limit, nextSessionLimit) };
       fetchSessions(nextSessionLimit);
     }
-  }, [fetchSessions, sessionLimit, lifetimeMode, resolvedSessionLimitInfo.limit, sessionList?.length]);
+  }, [isSimplifiedHistory, fetchSessions, sessionLimit, lifetimeMode, resolvedSessionLimitInfo.limit, sessionList?.length]);
 
-  // Fetch only lightweight analytics on subsequent mode toggles
+  // Fetch only lightweight analytics on subsequent mode toggles (skipped in 70%–95% simplified modes)
   useEffect(() => {
-    if (isFirstRender.current) return
+    if (isFirstRender.current || isSimplifiedHistory) return
     setLoading(true)
     fetchLifetimeAnalytics(lifetimeMode).finally(() => {
       setLoading(false)
     })
-  }, [fetchLifetimeAnalytics, lifetimeMode])
+  }, [isSimplifiedHistory, fetchLifetimeAnalytics, lifetimeMode])
 
   const lastAutoExpandedUrlSessionRef = React.useRef(null);
 
@@ -1169,12 +1242,20 @@ export const HistoryView = () => {
   }, [loading, sessionsToRender.length, currentSession, setPastSessionsExpanded, persistExpandedSessionIds])
 
   if (isSimplifiedMode(viewMode)) {
+    const simplifiedBatchSize = getSimplifiedHistoryInitialLimit(viewMode) || 60;
     return (
       <>
         <SimplifiedHistoryView
           mode={viewMode}
           trades={modeTrades}
           loading={loading || historyLoading || isEngineSwitching}
+          hasMore={Boolean(historyHasMore)}
+          loadingMore={Boolean(historyLoading && modeTrades.length > 0)}
+          onLoadMore={
+            typeof fetchMoreTradeHistory === 'function'
+              ? () => fetchMoreTradeHistory('all', simplifiedBatchSize, { includeCounts: false })
+              : null
+          }
           lifetimeMode={lifetimeMode}
           onLifetimeModeChange={(m) => {
             setLifetimeMode(m);

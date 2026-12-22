@@ -17,6 +17,8 @@ export interface SessionAnalyticsContext {
   sessionRunning: boolean;
   currentSessionId: string | null;
   analyticsCache: { data: any; ts: number } | null;
+  lifetimeAnalyticsCache?: Map<string, { data: any; ts: number }>;
+  lifetimeAnalyticsInFlight?: Map<string, Promise<any>>;
   CACHE_TTL_MS: number;
   logRateLimits: Map<string, { count: number; resetAt: number }>;
   sessionLogCounts: Map<string, number>;
@@ -54,6 +56,7 @@ export async function getHistoryHelper(
   limit?: number,
   includeSnapshot = false,
   cursor?: string,
+  includeCounts = true,
 ) {
   const filterId =
     sessionId === "all" ? undefined : sessionId || ctx.currentSessionId;
@@ -160,7 +163,7 @@ export async function getHistoryHelper(
       );
     }
 
-    const countQb = !cursorTs
+    const countQb = !cursorTs && includeCounts !== false
       ? (ctx.tradeRepository as any)
           .createQueryBuilder("trade")
           .select("COUNT(*)", "total")
@@ -411,64 +414,88 @@ export async function getLifetimeAnalyticsHelper(
   ctx: SessionAnalyticsContext,
   mode: "paper" | "testnet" | "live" = "paper",
 ) {
-  const filteredTrades = await ctx.tradeRepository
-    .createQueryBuilder("trade")
-    .innerJoin("trade.session", "session")
-    .select([
-      "trade.id",
-      "trade.pnl",
-      "trade.exit_ts",
-      "trade.status",
-      "trade.max_rr_achieved",
-      "trade.min_rr_achieved",
-      "trade.time_to_mae_ms",
-      "trade.time_to_mfe_ms",
-      "trade.exit_rr",
-      "trade.is_reconciliation",
-      "trade.initial_risk_usdt",
-      "trade.risk_usdt",
-      "trade.entry_price",
-      "trade.current_sl",
-      "trade.initial_sl",
-      "trade.qty",
-      "trade.strategy_label",
-      "trade.is_knife",
-      "trade.is_martingale",
-      "trade.martingale_multiplier",
-      "trade.martingale_step",
-      "trade.martingale_threshold_reset",
-    ])
-    .where("trade.status IN (:...statuses)", { statuses: TERMINAL_STATUSES })
-    .andWhere("session.tradingMode = :mode", { mode })
-    .orderBy("trade.exit_ts", "ASC")
-    .getMany();
-
-  const firstHistory = await ctx.balanceHistoryRepository.findOne({
-    where: { tradingMode: mode as any },
-    order: { timestamp: "ASC" },
-  });
-
-  const startingBalance =
-    mode === "paper"
-      ? 10000
-      : firstHistory
-        ? Number(firstHistory.balance) - Number(firstHistory.pnl)
-        : 10000;
-  const analytics = ctx.analyticsService.calculateAnalytics(
-    filteredTrades as any,
-    startingBalance,
-  );
-
-  try {
-    analytics.rrOptimization =
-      ctx.rrOptimizationService.calculateRrOptimization(filteredTrades as any);
-  } catch (e) {
-    ctx.logger.warn(
-      `Failed to calculate lifetime RR optimization: ${e instanceof Error ? e.message : String(e)}`,
-    );
+  const now = Date.now();
+  const ttl = ctx.CACHE_TTL_MS || 60000;
+  const cached = ctx.lifetimeAnalyticsCache?.get(mode);
+  if (cached && now - cached.ts < ttl) {
+    return cached.data;
   }
 
-  return analytics;
+  const existingInFlight = ctx.lifetimeAnalyticsInFlight?.get(mode);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const computePromise = (async () => {
+    const filteredTrades = await ctx.tradeRepository
+      .createQueryBuilder("trade")
+      .innerJoin("trade.session", "session")
+      .select([
+        "trade.id",
+        "trade.pnl",
+        "trade.exit_ts",
+        "trade.status",
+        "trade.max_rr_achieved",
+        "trade.min_rr_achieved",
+        "trade.time_to_mae_ms",
+        "trade.time_to_mfe_ms",
+        "trade.exit_rr",
+        "trade.is_reconciliation",
+        "trade.initial_risk_usdt",
+        "trade.risk_usdt",
+        "trade.entry_price",
+        "trade.current_sl",
+        "trade.initial_sl",
+        "trade.qty",
+        "trade.strategy_label",
+        "trade.is_knife",
+        "trade.is_martingale",
+        "trade.martingale_multiplier",
+        "trade.martingale_step",
+        "trade.martingale_threshold_reset",
+      ])
+      .where("trade.status IN (:...statuses)", { statuses: TERMINAL_STATUSES })
+      .andWhere("session.tradingMode = :mode", { mode })
+      .orderBy("trade.exit_ts", "ASC")
+      .getMany();
+
+    const firstHistory = await ctx.balanceHistoryRepository.findOne({
+      where: { tradingMode: mode as any },
+      order: { timestamp: "ASC" },
+    });
+
+    const startingBalance =
+      mode === "paper"
+        ? 10000
+        : firstHistory
+          ? Number(firstHistory.balance) - Number(firstHistory.pnl)
+          : 10000;
+    const analytics = ctx.analyticsService.calculateAnalytics(
+      filteredTrades as any,
+      startingBalance,
+    );
+
+    try {
+      analytics.rrOptimization =
+        ctx.rrOptimizationService.calculateRrOptimization(filteredTrades as any);
+    } catch (e) {
+      ctx.logger.warn(
+        `Failed to calculate lifetime RR optimization: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+
+    ctx.lifetimeAnalyticsCache?.set(mode, { data: analytics, ts: Date.now() });
+    return analytics;
+  })();
+
+  ctx.lifetimeAnalyticsInFlight?.set(mode, computePromise);
+  try {
+    return await computePromise;
+  } finally {
+    if (ctx.lifetimeAnalyticsInFlight?.get(mode) === computePromise) {
+      ctx.lifetimeAnalyticsInFlight.delete(mode);
+    }
+  }
 }
 
 export async function cleanupOldDataHelper(ctx: SessionAnalyticsContext) {
@@ -499,6 +526,11 @@ export async function cleanupOldDataHelper(ctx: SessionAnalyticsContext) {
       .where("exit_ts < :cutoff", { cutoff: tradeCutoff })
       .andWhere("status IN (:...statuses)", { statuses: TERMINAL_STATUSES })
       .execute();
+
+    if ((deletedTrades.affected || 0) > 0) {
+      ctx.analyticsCache = null;
+      ctx.lifetimeAnalyticsCache?.clear();
+    }
 
     const balanceCutoff = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
     const deletedBalanceHistory = await ctx.balanceHistoryRepository

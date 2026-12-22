@@ -493,9 +493,11 @@ export const createSessionAPI = (apiInstance = api) => ({
     params: {
       ...(limit ? { limit } : {}),
       ...(withCounts ? { withCounts: '1' } : {}),
+      compact: '1',
       ...(requestConfig?.params || {}),
     }
   }),
+  getConfig: (id) => apiInstance.get(`/session/${id}/config`),
   update: (id, config) => apiInstance.patch(`/session/${id}`, { config: sanitizeSessionConfig(config) }),
   patch: (id, patchConfig, options = {}) => {
     const body = {

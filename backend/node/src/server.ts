@@ -575,9 +575,16 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
     const dashCount = clients.filter(
       (c: any) =>
         c.isActive !== false &&
+        (c.scannerEnabled !== false || !!c.focusScannerSymbol || !!c.focusStrategyLabel) &&
         (!c.focusMode || !!c.focusScannerSymbol || !!c.focusStrategyLabel),
     ).length;
     tradingSessionService.setDashboardCount(dashCount);
+    const monitoringCount = clients.filter(
+      (c: any) => c.isActive !== false && c.monitoringEnabled !== false,
+    ).length;
+    if (typeof (tradingSessionService as any).setMonitoringCount === "function") {
+      (tradingSessionService as any).setMonitoringCount(monitoringCount);
+    }
   };
 
   let wsBroadcastSeq = 0;
@@ -595,6 +602,8 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
     let basePayload: any;
     let cachedJson: string | null = null;
     let cachedDefaultScannerJson: string | null = null;
+    let cachedLowTickWithMonJson: string | null = null;
+    let cachedLowTickNoMonJson: string | null = null;
     const stamp = nextServerStamp();
 
     const getPayload = () => {
@@ -629,14 +638,35 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
       }
 
       if (payload.type === "tick") {
+        // Memoize low-fidelity tick serialization for unfocused clients to avoid redundant JSON.stringify per socket
+        if (!client.focusMode && !client.focusStrategyLabel && !client.focusTradeId) {
+          if (client.monitoringEnabled === false) {
+            if (!cachedLowTickNoMonJson) {
+              const tick = engineBroadcaster.getFidelityTick(payload, client);
+              cachedLowTickNoMonJson = JSON.stringify({ ...tick, _serverTs: payload._serverTs, _seq: payload._seq });
+            }
+            client.send(cachedLowTickNoMonJson);
+            return;
+          }
+          if (!cachedLowTickWithMonJson) {
+            const tick = engineBroadcaster.getFidelityTick(payload, client);
+            cachedLowTickWithMonJson = JSON.stringify({ ...tick, _serverTs: payload._serverTs, _seq: payload._seq });
+          }
+          client.send(cachedLowTickWithMonJson);
+          return;
+        }
         const tick = engineBroadcaster.getFidelityTick(payload, client);
         client.send(JSON.stringify({ ...tick, _serverTs: payload._serverTs, _seq: payload._seq }));
         return;
       }
 
       if (payload.type === "scanner") {
-        // Optimization: Suppress scanner payloads for pure trade-detail focused clients
-        if (client.focusMode && !client.focusScannerSymbol && !client.focusStrategyLabel) {
+        // Optimization: Suppress scanner payloads for simplified/low-density clients and pure trade-detail focused clients
+        if (
+          (client.scannerEnabled === false || client.focusMode) &&
+          !client.focusScannerSymbol &&
+          !client.focusStrategyLabel
+        ) {
           return;
         }
         // Memoize default (unfocused) pruned scanner payload once per broadcast instead of cloning & stringifying per client
@@ -695,8 +725,9 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
         client.send(JSON.stringify(pruned));
         return;
       }
-      if (payload.type === "log" && client.logFilters) {
-        if (client.logFilters[payload.level] === false) return;
+      if (payload.type === "log") {
+        if (client.logsEnabled === false) return;
+        if (client.logFilters && client.logFilters[payload.level] === false) return;
       }
 
       if (
@@ -733,6 +764,9 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
     });
 
     socket.monitoringEnabled = true;
+    socket.scannerEnabled = true;
+    socket.logsEnabled = true;
+    socket.viewMode = "full";
     socket.focusMode = false;
     socket.focusTradeId = null;
     socket.focusStrategyLabel = null;
@@ -778,6 +812,66 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
         if (data.type === "set_monitoring") {
           socket.monitoringEnabled = data.enabled === true;
           updateMonitoringSuppression();
+        }
+        if (data.type === "set_client_profile") {
+          const prevScannerEnabled = socket.scannerEnabled !== false;
+          const prevMonitoringEnabled = socket.monitoringEnabled !== false;
+          const ALLOWED_VIEW_MODES = new Set([
+            "full",
+            "streamlined",
+            "balanced",
+            "focused",
+            "clean",
+            "minimal",
+          ]);
+          if (typeof data.viewMode === "string" && ALLOWED_VIEW_MODES.has(data.viewMode)) {
+            socket.viewMode = data.viewMode;
+          }
+          if (typeof data.scannerEnabled === "boolean") {
+            socket.scannerEnabled = data.scannerEnabled;
+          }
+          if (typeof data.logsEnabled === "boolean") {
+            socket.logsEnabled = data.logsEnabled;
+          }
+          if (typeof data.monitoringEnabled === "boolean") {
+            socket.monitoringEnabled = data.monitoringEnabled;
+          }
+          if (
+            prevScannerEnabled !== socket.scannerEnabled ||
+            prevMonitoringEnabled !== socket.monitoringEnabled
+          ) {
+            updateMonitoringSuppression();
+          }
+          // When a client upgrades out of a scanner-suppressed mode (e.g. 95% -> Full),
+          // push an immediate status snapshot so scanner results populate without waiting for the next cycle.
+          if (
+            socket.isActive !== false &&
+            socket.scannerEnabled === true &&
+            (!prevScannerEnabled || data.hydrateScanner === true)
+          ) {
+            const status = await sessionService.getStatus(false);
+            socket.send(
+              JSON.stringify({
+                type: "status",
+                ...status,
+                ...nextServerStamp(),
+                _forced: true,
+              }),
+            );
+          }
+          if (
+            socket.isActive !== false &&
+            socket.monitoringEnabled === true &&
+            (!prevMonitoringEnabled || data.hydrateMonitoring === true)
+          ) {
+            socket.send(
+              JSON.stringify({
+                type: "monitoring_update",
+                monitoring: monitoringService.getMetrics(),
+                ...nextServerStamp(),
+              }),
+            );
+          }
         }
         if (data.type === "set_focus_mode") {
           const wasFocused = socket.focusMode;

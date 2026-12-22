@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AnimatePresence, motion } from 'framer-motion'
 import { fmtUSD, pnlClass, safeNum } from '../../lib/theme'
@@ -7,10 +7,39 @@ import { cn, Tooltip, CopyButton, Btn } from '../../components/ui/primitives'
 import { MOTION_EASE } from '../../components/ui/SmoothMotion'
 import { formatDuration } from '../../lib/formatters'
 import { computeStrategyConfigDiffs } from '../../utils/configDiff'
+import { sessionAPI } from '../../api/client'
 import { History as HistoryIcon, Clock, Shield, ShieldCheck, ChevronRight, ChevronDown, Zap, BarChart3, Target, Info, Layers, Copy, CheckCircle2, X, Activity, SlidersHorizontal, TrendingUp, TrendingDown } from 'lucide-react'
 import { strategyLabel, parseTradeTsMs } from './historyHelpers'
 
 export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
+  const [hydratedConfig, setHydratedConfig] = useState(null);
+  const [configLoading, setConfigLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || !session?.id || !session?._configTrimmed) {
+      setHydratedConfig(null);
+      setConfigLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setConfigLoading(true);
+    sessionAPI
+      .getConfig(session.id)
+      .then((res) => {
+        if (!cancelled && res?.data?.config) {
+          setHydratedConfig(res.data.config);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setConfigLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, session?.id, session?._configTrimmed]);
+
+  const effectiveConfig = hydratedConfig || session?.config || null;
   // BOLT OPTIMIZATION: Loop-fused single-pass useMemo aggregates variant PnLs, active strategy labels,
   // knife trade count, and knife trade accumulated PnL in a single O(N) traversal over trades,
   // eliminating multiple array allocations (.map(), .filter(), Array.from(new Set())) and GC pressure.
@@ -355,12 +384,14 @@ export const SessionDetailsModal = ({ isOpen, onClose, session, trades }) => {
                   </div>
 
                   {/* Raw Configuration block */}
-                  {session.config && (
+                  {effectiveConfig && (
                     <div className="flex flex-col gap-1.5">
-                      <span className="text-[11px] text-dim font-semibold">Technical Parameters JSON</span>
+                      <span className="text-[11px] text-dim font-semibold">
+                        Technical Parameters JSON{configLoading ? ' (Loading full config…)' : ''}
+                      </span>
                       <div className="bg-background/60 border border-border/45 rounded-xl p-3 max-h-[200px] overflow-y-auto scrollbar-thin scrollbar-thumb-border hover:scrollbar-thumb-accent/50">
                         <pre className="text-[11px] font-mono text-text/90 leading-relaxed whitespace-pre-wrap select-all">
-                          {JSON.stringify(session.config, null, 2)}
+                          {JSON.stringify(effectiveConfig, null, 2)}
                         </pre>
                       </div>
                     </div>

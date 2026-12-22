@@ -53,6 +53,11 @@ import { goBack, navigateTo } from '../utils/navigation.js'
 import { SimplifiedDashboard } from '../components/simplified/SimplifiedDashboard'
 import { SimplifiedStrategyDetail } from '../components/simplified/SimplifiedStrategyDetail'
 
+const EMPTY_DASHBOARD_ARR = Object.freeze([]);
+const EMPTY_DASHBOARD_OBJ = Object.freeze({});
+const EMPTY_DASHBOARD_MAP = new Map();
+const EMPTY_DASHBOARD_SET = new Set();
+
 const TemporalRiskGrid = React.memo(() => {
   const { config, gateState, gateReason, isAdaptiveTightened, configSyncing, patchConfig, tradesInPeriod, maxTradesPeriod, tradesIn24h, maxTrades24h, effectivePeriodMs, nextSlotTs } = useTradingStore(state => ({
     config: state.config,
@@ -1469,11 +1474,6 @@ export function DashboardView({ initialStrategy }) {
   const [periodicTimeframe, setPeriodicTimeframe] = useState('7D')
   const [nowTick, setNowTick] = useState(() => Date.now())
 
-  useEffect(() => {
-    const id = setInterval(() => setNowTick(Date.now()), 60000);
-    return () => clearInterval(id);
-  }, []);
-
   const selectedEngine = useSelectedEngine();
   const {
     sessionActive, sessionPaused, pausedStrategies, strategyGateStates, strategyId, balance, totalPnl, activePnl: storeActivePnl, realizedPnl: storeRealizedPnl, lastKnownPnl, totalRiskPct,
@@ -1485,65 +1485,88 @@ export function DashboardView({ initialStrategy }) {
     healthEnabled, isSyncing, setSyncing, historyLoading, configSyncing, isAdaptiveTightened, apiStatus, effectivePeriodMs, isSyncingOnResume,
     fetchTradeHistory, fetchAnalytics, tradeHistory, sessionTradeHistory, sessionTradeHistoryId, tradeHistoryCounts, sessionTradeHistoryCounts,
     initialStatusLoaded, lastAuthoritativeUpdateTs, isEngineSwitching, viewMode
-  } = useTradingStore(state => ({
-    sessionActive: state.sessionActive,
-    sessionPaused: state.sessionPaused,
-    pausedStrategies: state.pausedStrategies || [],
-    strategyGateStates: state.strategyGateStates || {},
-    strategyId: state.strategyId,
-    balance: state.balance,
-    totalPnl: state.totalPnl,
-    activePnl: state.activePnl,
-    realizedPnl: state.realizedPnl,
-    lastKnownPnl: state.lastKnownPnl,
-    totalRiskPct: state.totalRiskPct,
-    totalSlUsed: state.totalSlUsed,
-    totalEstPnlToRealize: state.totalEstPnlToRealize,
-    activeTrades: state.activeTrades,
-    config: state.config,
-    setSessionActive: state.setSessionActive,
-    updateConfig: state.updateConfig,
-    patchConfig: state.patchConfig,
-    scannerResults: state.scannerResults || [],
-    alerts: state.alerts,
-    updateStats: state.updateStats,
-    sessionList: state.sessionList,
-    sessionsLoading: state.sessionsLoading,
-    statusLastSession: state.statusLastSession,
-    fetchSessions: state.fetchSessions,
-    wsStatus: state.wsStatus,
-    variantScannerResults: state.variantScannerResults,
-    variantStats: state.variantStats,
-    isThrottled: state.isThrottled,
-    setThrottled: state.setThrottled,
-    isEcoMode: state.isEcoMode,
-    entryCount: state.entryCount,
-    hitCount: state.hitCount,
-    healthEnabled: state.healthEnabled,
-    isSyncing: state.isSyncing,
-    setSyncing: state.setSyncing,
-    historyLoading: state.historyLoading,
-    configSyncing: state.configSyncing,
-    isAdaptiveTightened: state.isAdaptiveTightened,
-    apiStatus: state.apiStatus,
-    analytics: state.analytics,
-    stats: state.stats,
-    lastUdsBalanceReason: state.lastUdsBalanceReason,
-    lastUdsBalanceTs: state.lastUdsBalanceTs,
-    effectivePeriodMs: state.effectivePeriodMs,
-    isSyncingOnResume: state.isSyncingOnResume,
-    fetchTradeHistory: state.fetchTradeHistory,
-    fetchAnalytics: state.fetchAnalytics,
-    tradeHistory: state.tradeHistory,
-    sessionTradeHistory: state.sessionTradeHistory,
-    sessionTradeHistoryId: state.sessionTradeHistoryId,
-    tradeHistoryCounts: state.tradeHistoryCounts,
-    sessionTradeHistoryCounts: state.sessionTradeHistoryCounts,
-    initialStatusLoaded: state.initialStatusLoaded,
-    lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs,
-    isEngineSwitching: state.isEngineSwitching,
-    viewMode: state.viewMode || 'full',
-  }), shallow)
+  } = useTradingStore(state => {
+    const vm = state.viewMode || 'full';
+    const redPct = getViewReductionPct(vm);
+    const needScanner = redPct < 25;
+    const needSessions = redPct < 50 || (!state.sessionActive && !state.statusLastSession);
+    const needAnalytics = redPct < 50;
+    const needTradeHist = redPct < 50 || vm === 'focused';
+    const needSessTradeHist = redPct < 50;
+    return {
+      sessionActive: state.sessionActive,
+      sessionPaused: state.sessionPaused,
+      pausedStrategies: state.pausedStrategies || EMPTY_DASHBOARD_ARR,
+      strategyGateStates: state.strategyGateStates || EMPTY_DASHBOARD_OBJ,
+      strategyId: state.strategyId,
+      balance: state.balance,
+      totalPnl: state.totalPnl,
+      activePnl: state.activePnl,
+      realizedPnl: state.realizedPnl,
+      lastKnownPnl: state.lastKnownPnl,
+      totalRiskPct: state.totalRiskPct,
+      totalSlUsed: state.totalSlUsed,
+      totalEstPnlToRealize: state.totalEstPnlToRealize,
+      activeTrades: state.activeTrades,
+      config: state.config,
+      setSessionActive: state.setSessionActive,
+      updateConfig: state.updateConfig,
+      patchConfig: state.patchConfig,
+      scannerResults: needScanner ? (state.scannerResults || EMPTY_DASHBOARD_ARR) : EMPTY_DASHBOARD_ARR,
+      alerts: state.alerts,
+      updateStats: state.updateStats,
+      sessionList: needSessions ? state.sessionList : EMPTY_DASHBOARD_ARR,
+      sessionsLoading: state.sessionsLoading,
+      statusLastSession: state.statusLastSession,
+      fetchSessions: state.fetchSessions,
+      wsStatus: state.wsStatus,
+      variantScannerResults: needScanner ? (state.variantScannerResults || EMPTY_DASHBOARD_OBJ) : EMPTY_DASHBOARD_OBJ,
+      variantStats: state.variantStats,
+      isThrottled: state.isThrottled,
+      setThrottled: state.setThrottled,
+      isEcoMode: state.isEcoMode,
+      entryCount: state.entryCount,
+      hitCount: state.hitCount,
+      healthEnabled: state.healthEnabled,
+      isSyncing: state.isSyncing,
+      setSyncing: state.setSyncing,
+      historyLoading: state.historyLoading,
+      configSyncing: state.configSyncing,
+      isAdaptiveTightened: state.isAdaptiveTightened,
+      apiStatus: state.apiStatus,
+      analytics: needAnalytics ? state.analytics : null,
+      stats: state.stats,
+      lastUdsBalanceReason: state.lastUdsBalanceReason,
+      lastUdsBalanceTs: state.lastUdsBalanceTs,
+      effectivePeriodMs: state.effectivePeriodMs,
+      isSyncingOnResume: state.isSyncingOnResume,
+      fetchTradeHistory: state.fetchTradeHistory,
+      fetchAnalytics: state.fetchAnalytics,
+      tradeHistory: needTradeHist ? state.tradeHistory : EMPTY_DASHBOARD_ARR,
+      sessionTradeHistory: needSessTradeHist ? state.sessionTradeHistory : EMPTY_DASHBOARD_ARR,
+      sessionTradeHistoryId: state.sessionTradeHistoryId,
+      tradeHistoryCounts: needTradeHist ? state.tradeHistoryCounts : null,
+      sessionTradeHistoryCounts: needSessTradeHist ? state.sessionTradeHistoryCounts : null,
+      initialStatusLoaded: state.initialStatusLoaded,
+      lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs,
+      isEngineSwitching: state.isEngineSwitching,
+      viewMode: vm,
+    };
+  }, shallow)
+
+  const simplified = isSimplifiedMode(viewMode);
+  const reductionPct = getViewReductionPct(viewMode);
+  const isBalancedOrCleaner = reductionPct >= 50;
+  const isStreamlinedOrCleaner = reductionPct >= 25;
+  const needsPeriodicHistory = !isBalancedOrCleaner || viewMode === 'focused';
+  const needsTodaysPnl = !isBalancedOrCleaner || viewMode === 'focused';
+
+  useEffect(() => {
+    if (!needsTodaysPnl) return undefined;
+    setNowTick(Date.now());
+    const id = setInterval(() => setNowTick(Date.now()), 60000);
+    return () => clearInterval(id);
+  }, [needsTodaysPnl]);
 
   useEffect(() => {
     if (showConfig) {
@@ -1574,9 +1597,10 @@ export function DashboardView({ initialStrategy }) {
   }), [sessionActive, sessionPaused, strategyId, effectiveTotalPnl, effectiveTotalRiskPct, totalSlUsed, effectiveEstPnlToRealize, activeTrades, entryCount, hitCount, config?.strategy_label])
 
   const validTradeHistory = useMemo(() => {
+    if (!needsPeriodicHistory) return EMPTY_DASHBOARD_ARR;
     const hist = tradeHistory || [];
     return hist.filter(t => isClosedValidTrade(t, activeTradingMode));
-  }, [tradeHistory, activeTradingMode]);
+  }, [needsPeriodicHistory, tradeHistory, activeTradingMode]);
 
   const { lastSession, lastTrade } = useMemo(() => {
     // BOLT OPTIMIZATION: Use O(N) single-pass lookup to find the most recent session instead of sorting,
@@ -1604,14 +1628,15 @@ export function DashboardView({ initialStrategy }) {
   const effectivePeriodicSessionId = strategyId || lastSession?.id || null;
 
   const sessionScopedHistory = useMemo(() => {
-    if (!strategyId) return [];
+    if (isBalancedOrCleaner || !strategyId) return EMPTY_DASHBOARD_ARR;
     if (sessionTradeHistoryId === strategyId) {
       return (sessionTradeHistory || []).filter(t => isClosedValidTrade(t, activeTradingMode));
     }
     return validTradeHistory.filter(t => (t.sessionId || t.session_id) === strategyId);
-  }, [strategyId, sessionTradeHistoryId, sessionTradeHistory, validTradeHistory, activeTradingMode]);
+  }, [isBalancedOrCleaner, strategyId, sessionTradeHistoryId, sessionTradeHistory, validTradeHistory, activeTradingMode]);
 
   const periodicTradeHistory = useMemo(() => {
+    if (isBalancedOrCleaner) return EMPTY_DASHBOARD_ARR;
     if (periodicScope === 'session' && effectivePeriodicSessionId) {
       if (sessionTradeHistoryId === effectivePeriodicSessionId) {
         return sessionTradeHistory || [];
@@ -1619,10 +1644,13 @@ export function DashboardView({ initialStrategy }) {
       return validTradeHistory.filter(t => (t.sessionId || t.session_id) === effectivePeriodicSessionId);
     }
     return validTradeHistory;
-  }, [periodicScope, effectivePeriodicSessionId, sessionTradeHistoryId, sessionTradeHistory, validTradeHistory]);
+  }, [isBalancedOrCleaner, periodicScope, effectivePeriodicSessionId, sessionTradeHistoryId, sessionTradeHistory, validTradeHistory]);
 
   // BOLT OPTIMIZATION: Loop-fused single-pass traversal (no intermediate array allocations)
   const { netFunding, netComm, lastFundingFee, lastRealizedFee } = useMemo(() => {
+    if (isBalancedOrCleaner) {
+      return { netFunding: 0, netComm: 0, lastFundingFee: null, lastRealizedFee: null };
+    }
     let feeSum = stats?.totalRealizedFee || 0;
     let fundingSum = stats?.totalFundingFee || 0;
     let lastFunding = null;
@@ -1649,9 +1677,10 @@ export function DashboardView({ initialStrategy }) {
     }
 
     return { netFunding: fundingSum, netComm: feeSum, lastFundingFee: lastFunding, lastRealizedFee: lastFee };
-  }, [stats?.totalFundingFee, stats?.totalRealizedFee, validTradeHistory, activeTrades]);
+  }, [isBalancedOrCleaner, stats?.totalFundingFee, stats?.totalRealizedFee, validTradeHistory, activeTrades]);
 
   const stratMetricsMap = useMemo(() => {
+    if (isBalancedOrCleaner && !selected) return EMPTY_DASHBOARD_MAP;
     const history = strategyId ? sessionScopedHistory : validTradeHistory;
     const grouped = new Map();
 
@@ -1682,7 +1711,7 @@ export function DashboardView({ initialStrategy }) {
     }
 
     return map;
-  }, [strategyId, sessionScopedHistory, validTradeHistory, activeTradingMode, config, balance, effectiveTotalPnl]);
+  }, [isBalancedOrCleaner, selected, strategyId, sessionScopedHistory, validTradeHistory, activeTradingMode, config, balance, effectiveTotalPnl]);
 
   const { activePnlMap, activeRiskMap, activeEstPnlToRealizeMap, activeTradeCountsMap, totalActivePnl, peakActivePnl, minActivePnl, oldestActiveEntryTs, latestActiveUpdateTs, maxRR } = useMemo(() => {
     const strategyLabel = currentStrategy.strategy_label;
@@ -1846,6 +1875,7 @@ export function DashboardView({ initialStrategy }) {
   }, [activeTrades, currentStrategy.strategy_label, config.strategy_variants, sessionActive, isResuming, storeActivePnl, lastKnownPnl, safeVariantStats, totalEstPnlToRealize, storeRealizedPnl]);
 
   const { todaysPnl, todaysPnlPct } = useMemo(() => {
+    if (!needsTodaysPnl) return { todaysPnl: 0, todaysPnlPct: 0 };
     const now = new Date(nowTick);
     const startOfDayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 
@@ -1865,9 +1895,10 @@ export function DashboardView({ initialStrategy }) {
     const pct = startOfDayBalance > 0 ? (netTodayPnl / startOfDayBalance) * 100 : 0;
 
     return { todaysPnl: netTodayPnl, todaysPnlPct: pct };
-  }, [validTradeHistory, totalActivePnl, balance, nowTick]);
+  }, [needsTodaysPnl, validTradeHistory, totalActivePnl, balance, nowTick]);
 
   const pendingScannerTriggers = useMemo(() => {
+    if (isStreamlinedOrCleaner) return 0;
     let count = 0;
     const variantKeys = Object.keys(variantScannerResults || {});
     const seenSymbols = new Set();
@@ -1884,15 +1915,16 @@ export function DashboardView({ initialStrategy }) {
     }
 
     return count;
-  }, [variantScannerResults, config.scan_pct_threshold]);
+  }, [isStreamlinedOrCleaner, variantScannerResults, config.scan_pct_threshold]);
 
   const monitoredSymbolsSet = useMemo(() => {
+    if (simplified) return EMPTY_DASHBOARD_SET;
     const set = new Set();
     (config.single_symbol_configs || []).forEach(sc => {
       if (sc.enabled) set.add(sc.symbol);
     });
     return set;
-  }, [config.single_symbol_configs]);
+  }, [simplified, config.single_symbol_configs]);
 
   useEffect(() => {
     let timer;
@@ -1909,23 +1941,39 @@ export function DashboardView({ initialStrategy }) {
        return () => useTradingStore.getState().unregisterInterest('scanner');
     }
   }, [showScanner]);
-  useEffect(() => {
-    // Avoid firing duplicate HTTP bursts while switchEngine() already owns the transition fetches
-    if (!useTradingStore.getState().isEngineSwitching) {
-      if (typeof fetchSessions === 'function') fetchSessions();
-      if (typeof fetchAnalytics === 'function') fetchAnalytics();
-    }
 
+  useEffect(() => {
     const toggleScanner = () => setShowScanner(prev => !prev);
     window.addEventListener('toggle-scanner', toggleScanner);
     return () => window.removeEventListener('toggle-scanner', toggleScanner);
-  }, [fetchSessions, fetchAnalytics, config?.paper_mode, activeTradingMode, strategyId]);
+  }, []);
+
+  useEffect(() => {
+    // Avoid firing duplicate HTTP bursts while switchEngine() already owns the transition fetches
+    // Skip unused session/analytics fetches in 50%–95% modes until the user needs them
+    if (!useTradingStore.getState().isEngineSwitching) {
+      if ((!isBalancedOrCleaner || (!sessionActive && !statusLastSession)) && typeof fetchSessions === 'function') {
+        fetchSessions();
+      }
+      if (!isBalancedOrCleaner && typeof fetchAnalytics === 'function') {
+        fetchAnalytics();
+      }
+    }
+  }, [fetchSessions, fetchAnalytics, config?.paper_mode, activeTradingMode, strategyId, isBalancedOrCleaner, sessionActive, statusLastSession]);
 
   const lastPeriodicFetchRef = React.useRef({ key: null, limit: 0 });
   const lastSessionSeedRef = React.useRef({ sid: null, limit: 0 });
 
   useEffect(() => {
-    if (typeof fetchTradeHistory !== 'function') return;
+    if (!needsPeriodicHistory || typeof fetchTradeHistory !== 'function') return;
+    if (isBalancedOrCleaner && viewMode === 'focused') {
+      const focusedKey = `${activeTradingMode}:focused-today`;
+      if (lastPeriodicFetchRef.current.key !== focusedKey) {
+        lastPeriodicFetchRef.current = { key: focusedKey, limit: 100 };
+        fetchTradeHistory('all', 100);
+      }
+      return;
+    }
     const isSessionScope = periodicScope === 'session' && effectivePeriodicSessionId;
     const targetSid = isSessionScope ? effectivePeriodicSessionId : 'all';
     const knownCounts = isSessionScope
@@ -1948,7 +1996,7 @@ export function DashboardView({ initialStrategy }) {
         fetchTradeHistory(effectivePeriodicSessionId, sessLimit);
       }
     }
-  }, [fetchTradeHistory, activeTradingMode, effectivePeriodicSessionId, periodicTimeframe, periodicScope, tradeHistoryCounts, sessionTradeHistoryCounts, sessionTradeHistoryId]);
+  }, [needsPeriodicHistory, isBalancedOrCleaner, viewMode, fetchTradeHistory, activeTradingMode, effectivePeriodicSessionId, periodicTimeframe, periodicScope, tradeHistoryCounts, sessionTradeHistoryCounts, sessionTradeHistoryId]);
 
   const handlePeriodicScopeChange = React.useCallback((nextScope) => {
     const normalizedScope = nextScope === 'session' && effectivePeriodicSessionId ? 'session' : 'all';
@@ -2260,10 +2308,6 @@ export function DashboardView({ initialStrategy }) {
   }, [selected, currentStrategy, safeVariantStats, lastKnownPnl, stratMetricsMap, config?.strategy_variants, activePnlMap, activeRiskMap, activeTradeCountsMap, activeEstPnlToRealizeMap, balance, totalRiskPct, sessionActive, isResuming]);
 
   const tradingMode = selectedEngine || config.trading_mode || (config.paper_mode ? 'paper' : 'live');
-  const simplified = isSimplifiedMode(viewMode);
-  const reductionPct = getViewReductionPct(viewMode);
-  const isBalancedOrCleaner = reductionPct >= 50;
-  const isStreamlinedOrCleaner = reductionPct >= 25;
 
   const handleStrategyBack = () => {
     setSelected(null);

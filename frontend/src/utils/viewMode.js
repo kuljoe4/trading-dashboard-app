@@ -165,3 +165,45 @@ export function isCuratedMode(mode) {
 export function isReducedMode(mode) {
   return getViewReductionPct(mode) > 0;
 }
+
+/**
+ * Maps UI view density to the backend WebSocket channel profile so unused
+ * streams (scanner, logs, system monitoring) are suppressed at the source.
+ */
+export function getClientStreamProfile(mode) {
+  const normalized = normalizeViewMode(mode, 'full');
+  if (isSimplifiedMode(normalized)) {
+    return {
+      viewMode: normalized,
+      scannerEnabled: false,
+      logsEnabled: false,
+      monitoringEnabled: false,
+    };
+  }
+  if (normalized === 'balanced') {
+    return {
+      viewMode: normalized,
+      scannerEnabled: true,
+      logsEnabled: false,
+      monitoringEnabled: false,
+    };
+  }
+  return {
+    viewMode: normalized,
+    scannerEnabled: true,
+    logsEnabled: true,
+    monitoringEnabled: true,
+  };
+}
+
+/**
+ * Initial Postgres fetch size for simplified paginated History views
+ * (3 UI pages up front; older pages load on demand via cursor pagination).
+ */
+export function getSimplifiedHistoryInitialLimit(mode) {
+  const normalized = normalizeViewMode(mode, 'full');
+  if (normalized === 'minimal') return 45;
+  if (normalized === 'clean') return 60;
+  if (normalized === 'focused') return 75;
+  return null;
+}

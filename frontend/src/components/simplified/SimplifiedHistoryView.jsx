@@ -26,6 +26,9 @@ export const SimplifiedHistoryView = ({
   mode = 'minimal',
   trades = [],
   loading = false,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore = null,
   lifetimeMode = null,
   onLifetimeModeChange = null,
   onSelectTrade,
@@ -228,8 +231,19 @@ export const SimplifiedHistoryView = ({
             ))}
           </div>
         ) : filteredTrades.length === 0 ? (
-          <div className="py-8 border-t border-b border-border/40 text-xs text-dim">
-            {sortedTrades.length === 0 ? (isMinimal ? 'None' : 'No trades') : 'No matches'}
+          <div className="py-8 border-t border-b border-border/40 text-xs text-dim flex items-center justify-between gap-3">
+            <span>{sortedTrades.length === 0 ? (isMinimal ? 'None' : 'No trades') : 'No matches'}</span>
+            {hasMore && typeof onLoadMore === 'function' && (
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={onLoadMore}
+                data-testid="simplified-history-load-more"
+                className="px-3 py-1.5 rounded-lg border border-border/60 bg-surface/50 hover:bg-surface text-text font-medium transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {loadingMore ? 'Loading…' : 'Load older'}
+              </button>
+            )}
           </div>
         ) : (
           <>
@@ -299,6 +313,19 @@ export const SimplifiedHistoryView = ({
               testIdPrefix="simplified-history-pagination"
               className="pt-4"
             />
+            {hasMore && typeof onLoadMore === 'function' && pagination.page >= pagination.totalPages && (
+              <div className="pt-3 flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={onLoadMore}
+                  data-testid="simplified-history-load-more"
+                  className="px-3.5 py-1.5 rounded-lg border border-border/60 bg-surface/40 hover:bg-surface text-xs font-medium text-dim hover:text-text transition-colors cursor-pointer disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                >
+                  {loadingMore ? 'Loading…' : (isMinimal ? 'More' : 'Load older')}
+                </button>
+              </div>
+            )}
           </>
         )}
       </section>

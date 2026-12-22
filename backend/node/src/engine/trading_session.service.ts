@@ -390,6 +390,9 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
   setDashboardCount(count: number) {
     this.sessionState.dashboardCount = count;
   }
+  setMonitoringCount(count: number) {
+    this.sessionState.monitoringCount = count;
+  }
   setListenerCount(count: number) {
     const prevCount = this.sessionState.listenerCount;
     this.sessionState.listenerCount = count;
@@ -2416,19 +2419,19 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
     this.sessionState.setActiveTrades(this.positionTracker.activeList());
     this.eventEmitter.emit(ENGINE_EVENTS.WATCHLIST_NEEDS_UPDATE, this.config!);
 
-    // CODE-002: Prefer pre-calculated analytics from the Broadcaster cache to avoid redundant recalculation
-    let analytics = this.engineBroadcaster.getLastAnalyticsResult();
+    // CODE-002: Compute/reuse validated analytics AFTER addClosedTrade so the newly closed trade is never missing
+    const analyticsMode =
+      this.config?.trading_mode ||
+      (this.config?.paper_mode ? "paper" : "live");
+    const analyticsStartingBalance =
+      analyticsMode === "paper"
+        ? this.config?.paper_starting_balance || 10000
+        : this.config?.live_starting_balance || 0;
+    let analytics = this.engineBroadcaster.getLastAnalyticsResult(analyticsStartingBalance);
     if (!analytics) {
-      const mode =
-        this.config?.trading_mode ||
-        (this.config?.paper_mode ? "paper" : "live");
-      const startingBalance =
-        mode === "paper"
-          ? this.config?.paper_starting_balance || 10000
-          : this.config?.live_starting_balance || 0;
       analytics = this.analyticsService.calculateAnalytics(
         this.sessionState.closedTrades as any,
-        startingBalance,
+        analyticsStartingBalance,
       );
     }
 

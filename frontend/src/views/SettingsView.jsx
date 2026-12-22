@@ -269,10 +269,21 @@ export function SettingsView() {
     }
   }
 
+  const loadedKeysRef = useRef(false)
+  const loadedChecklistRef = useRef(false)
+  const isSimplifiedSettings = isSimplifiedMode(viewMode)
+  const needsKeySummary = !isSimplifiedSettings || viewMode === 'focused'
+
   useEffect(() => {
-    loadKeys()
-    fetchStartupChecklist()
-  }, [])
+    if (needsKeySummary && !loadedKeysRef.current) {
+      loadedKeysRef.current = true
+      loadKeys()
+    }
+    if (!isSimplifiedSettings && !loadedChecklistRef.current) {
+      loadedChecklistRef.current = true
+      fetchStartupChecklist()
+    }
+  }, [needsKeySummary, isSimplifiedSettings])
 
   async function loadKeys() {
     setLoadingKeys(true)
@@ -281,6 +292,7 @@ export function SettingsView() {
       setMaskedKey(res.data.api_key)
       setMaskedTestnetKey(res.data.testnet_api_key)
     } catch (e) {
+      loadedKeysRef.current = false
       console.error('Failed to load keys', e)
     } finally {
       setLoadingKeys(false)

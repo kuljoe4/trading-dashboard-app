@@ -106,7 +106,14 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
   private readonly LOG_FLUSH_BATCH_SIZE = 50;
 
   private analyticsCache: { data: any; ts: number } | null = null;
+  private lifetimeAnalyticsCache = new Map<string, { data: any; ts: number }>();
+  private lifetimeAnalyticsInFlight = new Map<string, Promise<any>>();
   private readonly CACHE_TTL_MS = 60000; // 1 minute
+
+  private invalidateAnalyticsCaches() {
+    this.analyticsCache = null;
+    this.lifetimeAnalyticsCache.clear();
+  }
 
   // DATA-CONSISTENCY: Fields that cannot be modified while a session is active
   private static readonly IMMUTABLE_SESSION_FIELDS = [
@@ -625,6 +632,9 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       }
 
       await queryRunner.commitTransaction();
+      if (trade.status !== "OPEN") {
+        this.invalidateAnalyticsCaches();
+      }
       this.logger.verbose(
         `Transaction committed: Saved trade ${trade.symbol} (${trade.status}) and updated session ${sessionId}`,
       );
@@ -2137,6 +2147,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
 
     // Manually delete session, ensuring no cascade to trades (as there is no FK link in the current entity model)
     await this.sessionRepository.delete(id);
+    this.invalidateAnalyticsCaches();
     return { status: "deleted" };
   }
 
@@ -2163,32 +2174,183 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       details: { affected: result.affected },
     });
 
+    if ((result.affected || 0) > 0) {
+      this.invalidateAnalyticsCaches();
+    }
+
     return { status: "deleted", affected: result.affected };
   }
 
-  async listSessions(limit?: number, includeCounts = false) {
+  async getSessionConfig(id: string) {
+    const mode = this.engineMode;
+    const where = mode
+      ? [
+          { id, tradingMode: mode },
+          { id, tradingMode: IsNull(), paperMode: mode === "paper" },
+        ]
+      : { id };
+    const session = await this.sessionRepository.findOne({
+      where: where as any,
+      select: ["id", "tradingMode", "paperMode", "strategyLabel", "config"] as any,
+    });
+    if (!session) {
+      throw new NotFoundException("Session not found");
+    }
+    const fallbackMode = session.tradingMode || (session.paperMode === false ? "live" : "paper");
+    const fallbackPaper = fallbackMode === "paper";
+    return {
+      id: session.id,
+      config: {
+        ...(session.config || {}),
+        scan_interval: session.config?.scan_interval || "5m",
+        trading_mode: session.config?.trading_mode || fallbackMode,
+        strategy_label: session.config?.strategy_label || session.strategyLabel || "Momentum Strategy",
+        paper_mode: session.config?.paper_mode ?? fallbackPaper,
+      },
+    };
+  }
+
+  async listSessions(limit?: number, includeCounts = false, compact = false) {
     // WISP OPTIMIZATION: Sparse column selection prevents loading unused columns, while adaptive limits + SQL counts avoid truncating older sessions or over-fetching.
+    // When compact=true and limit > 3, only the 3 newest sessions pull full JSONB config (for active session, Resume Last Session, and recent promotion lookups);
+    // older sessions extract only lightweight summary keys in SQL to avoid Postgres TOAST reads and multi-MB JSONB transfers.
     const takeLimit = typeof limit === "number" && limit > 0 ? Math.min(limit, 500) : 20;
+    const FULL_CONFIG_HEAD = 3;
 
     const mode = this.engineMode;
     const where = mode ? [{ tradingMode: mode }, { tradingMode: IsNull(), paperMode: mode === "paper" }] : undefined;
-    const findPromise = this.sessionRepository.find({
-      ...(where ? { where } : {}),
-      select: [
-        "id",
-        "running",
-        "paperMode",
-        "tradingMode",
-        "balance",
-        "totalPnl",
-        "strategyLabel",
-        "startTime",
-        "endTime",
-        "config"
-      ] as any,
-      order: { startTime: "DESC" },
-      take: takeLimit,
-    });
+
+    let findPromise: Promise<any[]>;
+    if (
+      compact &&
+      takeLimit > FULL_CONFIG_HEAD &&
+      typeof (this.sessionRepository as any).createQueryBuilder === "function"
+    ) {
+      const headPromise = this.sessionRepository.find({
+        ...(where ? { where } : {}),
+        select: [
+          "id",
+          "running",
+          "paperMode",
+          "tradingMode",
+          "balance",
+          "totalPnl",
+          "strategyLabel",
+          "startTime",
+          "endTime",
+          "config",
+        ] as any,
+        order: { startTime: "DESC" },
+        take: FULL_CONFIG_HEAD,
+      });
+
+      const tailQb = this.sessionRepository
+        .createQueryBuilder("session")
+        .select("session.id", "id")
+        .addSelect("session.running", "running")
+        .addSelect("session.paperMode", "paperMode")
+        .addSelect("session.tradingMode", "tradingMode")
+        .addSelect("session.balance", "balance")
+        .addSelect("session.totalPnl", "totalPnl")
+        .addSelect("session.strategyLabel", "strategyLabel")
+        .addSelect("session.startTime", "startTime")
+        .addSelect("session.endTime", "endTime")
+        .addSelect("session.config->>'scan_interval'", "cfg_scan_interval")
+        .addSelect("session.config->>'trading_mode'", "cfg_trading_mode")
+        .addSelect("session.config->>'strategy_label'", "cfg_strategy_label")
+        .addSelect("session.config->>'paper_mode'", "cfg_paper_mode")
+        .addSelect(
+          "COALESCE((SELECT jsonb_agg(jsonb_build_object('strategy_label', v->>'strategy_label')) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(session.config->'strategy_variants') = 'array' THEN session.config->'strategy_variants' ELSE '[]'::jsonb END) AS v WHERE v ? 'strategy_label'), '[]'::jsonb)",
+          "cfg_variant_labels",
+        );
+      if (where) tailQb.where(where);
+      const tailPromise = tailQb
+        .orderBy("session.startTime", "DESC")
+        .offset(FULL_CONFIG_HEAD)
+        .limit(takeLimit - FULL_CONFIG_HEAD)
+        .getRawMany()
+        .then((rows: any[]) =>
+          (rows || []).map((r) => {
+            const rawVariants = Array.isArray(r.cfg_variant_labels)
+              ? r.cfg_variant_labels
+              : typeof r.cfg_variant_labels === "string"
+                ? (() => {
+                    try {
+                      const parsed = JSON.parse(r.cfg_variant_labels);
+                      return Array.isArray(parsed) ? parsed : [];
+                    } catch {
+                      return [];
+                    }
+                  })()
+                : [];
+            const cfgPaperMode =
+              r.cfg_paper_mode === "true" || r.cfg_paper_mode === true
+                ? true
+                : r.cfg_paper_mode === "false" || r.cfg_paper_mode === false
+                  ? false
+                  : undefined;
+            return {
+              id: r.id,
+              running: Boolean(r.running),
+              paperMode: Boolean(r.paperMode),
+              tradingMode: r.tradingMode ?? null,
+              balance: r.balance,
+              totalPnl: r.totalPnl,
+              strategyLabel: r.strategyLabel ?? null,
+              startTime: r.startTime,
+              endTime: r.endTime ?? null,
+              _configTrimmed: true,
+              config: {
+                ...(r.cfg_scan_interval ? { scan_interval: r.cfg_scan_interval } : {}),
+                ...(r.cfg_trading_mode ? { trading_mode: r.cfg_trading_mode } : {}),
+                ...(r.cfg_strategy_label ? { strategy_label: r.cfg_strategy_label } : {}),
+                ...(cfgPaperMode !== undefined ? { paper_mode: cfgPaperMode } : {}),
+                ...(rawVariants.length > 0 ? { strategy_variants: rawVariants } : {}),
+              },
+            };
+          }),
+        );
+
+      findPromise = Promise.all([headPromise, tailPromise])
+        .then(([head, tail]) => [...(head || []), ...(tail || [])])
+        .catch(() =>
+          this.sessionRepository.find({
+            ...(where ? { where } : {}),
+            select: [
+              "id",
+              "running",
+              "paperMode",
+              "tradingMode",
+              "balance",
+              "totalPnl",
+              "strategyLabel",
+              "startTime",
+              "endTime",
+              "config",
+            ] as any,
+            order: { startTime: "DESC" },
+            take: takeLimit,
+          }),
+        );
+    } else {
+      findPromise = this.sessionRepository.find({
+        ...(where ? { where } : {}),
+        select: [
+          "id",
+          "running",
+          "paperMode",
+          "tradingMode",
+          "balance",
+          "totalPnl",
+          "strategyLabel",
+          "startTime",
+          "endTime",
+          "config",
+        ] as any,
+        order: { startTime: "DESC" },
+        take: takeLimit,
+      });
+    }
 
     let countPromise: Promise<any> = Promise.resolve(null);
     if (includeCounts && typeof (this.sessionRepository as any).createQueryBuilder === "function") {
@@ -2475,6 +2637,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     limit?: number,
     includeSnapshot = false,
     cursor?: string,
+    includeCounts = true,
   ) {
     return getHistoryHelper(
       this as any,
@@ -2482,6 +2645,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       limit,
       includeSnapshot,
       cursor,
+      includeCounts,
     );
   }
 
@@ -2823,6 +2987,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    this.invalidateAnalyticsCaches();
     return { status: "reset", balance: defaultBalance };
   }
 

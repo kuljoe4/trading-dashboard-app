@@ -526,9 +526,19 @@ export class SessionController {
   async listSessions(
     @Query("limit", new LimitPipe(500)) limit?: number,
     @Query("withCounts") withCounts?: string,
+    @Query("compact") compact?: string,
   ) {
     const includeCounts = withCounts === "1" || withCounts === "true";
+    const isCompact = compact === "1" || compact === "true";
+    if (isCompact) {
+      return this.sessionService.listSessions(limit, includeCounts, true);
+    }
     return this.sessionService.listSessions(limit, includeCounts);
+  }
+
+  @Get(":id/config")
+  async getSessionConfig(@Param("id", ParseUUIDPipe) id: string) {
+    return this.sessionService.getSessionConfig(id);
   }
 
   @Post("stop")
@@ -808,10 +818,13 @@ export class SessionController {
     @Query("limit", new LimitPipe(1000)) limit?: number,
     @Query("includeSnapshot") includeSnapshot?: string,
     @Query("cursor") cursor?: string,
+    @Query("includeCounts") includeCounts?: string,
   ) {
     // Exclude heavy entry_signal_snapshot JSONB from list queries by default (loaded on-demand via GET /session/trade/:id)
     const includeEntrySnapshot =
       includeSnapshot === "true" || includeSnapshot === "1";
+    const shouldIncludeCounts =
+      includeCounts === "false" || includeCounts === "0" ? false : true;
     let sanitizedCursor: string | undefined;
     if (cursor !== undefined && cursor !== "") {
       if (
@@ -828,6 +841,7 @@ export class SessionController {
       limit,
       includeEntrySnapshot,
       sanitizedCursor,
+      shouldIncludeCounts,
     );
   }
 

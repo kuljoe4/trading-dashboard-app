@@ -106,6 +106,7 @@ export class SessionStateService {
 
   public listenerCount = 0;
   public dashboardCount = 0;
+  public monitoringCount = 0;
 
   // SRE: Entry Pipeline Lock to prevent concurrent entry evaluations and dispatches
   public entryInProgress = false;

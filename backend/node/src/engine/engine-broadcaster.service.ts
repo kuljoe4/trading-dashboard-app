@@ -102,7 +102,23 @@ export class EngineBroadcasterService {
 
   public getLastTickData(): any { return this.lastTickData; }
   public getLastRiskResult(): any { return this.lastRiskResult; }
-  public getLastAnalyticsResult(): any { return this.lastAnalyticsResult; }
+  public getLastAnalyticsResult(startingBalance?: number): any {
+    const closedTrades = this.sessionState?.closedTrades;
+    if (!Array.isArray(closedTrades)) return this.lastAnalyticsResult;
+    const effectiveStart = startingBalance !== undefined && startingBalance !== null
+      ? startingBalance
+      : (this.lastAnalyticsStartingBalance >= 0 ? this.lastAnalyticsStartingBalance : 10000);
+    const stale =
+      !this.lastAnalyticsResult ||
+      closedTrades.length !== this.lastAnalyticsTradeCount ||
+      effectiveStart !== this.lastAnalyticsStartingBalance;
+    if (stale && this.analyticsService && typeof this.analyticsService.calculateAnalytics === 'function') {
+      this.lastAnalyticsResult = this.analyticsService.calculateAnalytics(closedTrades as any, effectiveStart);
+      this.lastAnalyticsTradeCount = closedTrades.length;
+      this.lastAnalyticsStartingBalance = effectiveStart;
+    }
+    return this.lastAnalyticsResult;
+  }
 
   /**
    * DATA-07: Get the current trades list from the last broadcast tick.
@@ -632,7 +648,16 @@ export class EngineBroadcasterService {
         g.estPnlToRealize = roundEight(g.estPnlToRealize + (maxEstPnlForTrade || 0));
       }
 
-      const currentSigJson = (trade.exit_signals_status && Object.keys(trade.exit_signals_status).length > 0)
+      let hasExitSignals = false;
+      if (trade.exit_signals_status) {
+        for (const _k in trade.exit_signals_status) {
+          if (Object.prototype.hasOwnProperty.call(trade.exit_signals_status, _k)) {
+            hasExitSignals = true;
+            break;
+          }
+        }
+      }
+      const currentSigJson = hasExitSignals
         ? JSON.stringify(trade.exit_signals_status)
         : (trade._sig_json || '{}');
       trade._sig_json = currentSigJson;
@@ -683,19 +708,21 @@ export class EngineBroadcasterService {
     const realizedPnl = roundEight(this.sessionState.stats?.totalPnl ?? 0);
     const totalPnl = roundEight(realizedPnl + activePnl);
 
-    const analyticsCondition = !this.lastAnalyticsResult ||
-      this.sessionState.closedTrades.length !== this.lastAnalyticsTradeCount ||
-      (startingBalance !== undefined && startingBalance !== null && startingBalance !== this.lastAnalyticsStartingBalance);
-
-    if (analyticsCondition) {
-      this.lastAnalyticsResult = this.analyticsService.calculateAnalytics(this.sessionState.closedTrades as any, startingBalance);
-      this.lastAnalyticsTradeCount = this.sessionState.closedTrades.length;
-      this.lastAnalyticsStartingBalance = startingBalance ?? 0;
+    // BOLT OPTIMIZATION: Analytics is now computed lazily on demand in getLastAnalyticsResult()
+    // rather than eagerly inside the high-frequency broadcastTick hot loop.
+    if (startingBalance !== undefined && startingBalance !== null && startingBalance !== this.lastAnalyticsStartingBalance) {
+      this.lastAnalyticsResult = null;
+      this.lastAnalyticsStartingBalance = startingBalance;
     }
 
+    const hasMonitoringListeners =
+      typeof (this.sessionState as any).monitoringCount === 'number'
+        ? (this.sessionState as any).monitoringCount > 0
+        : true;
     const monitoringInterval = 15000;
     const lastMonitoringTime = this.lastTickData?._monitoring_ts || 0;
-    const shouldUpdateMonitoring = (now - lastMonitoringTime > monitoringInterval) || !this.lastTickData;
+    const shouldUpdateMonitoring =
+      hasMonitoringListeners && ((now - lastMonitoringTime > monitoringInterval) || !this.lastTickData);
     const monitoring = shouldUpdateMonitoring ? this.monitoringService.getMetrics() : null;
 
     let variantStats: Record<string, any> | undefined;

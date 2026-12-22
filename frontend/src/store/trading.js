@@ -32,6 +32,10 @@ import {
   saveViewMode,
   applyViewModeAttribute,
   getNextViewMode,
+  getClientStreamProfile,
+  isSimplifiedMode,
+  getViewReductionPct,
+  getSimplifiedHistoryInitialLimit,
 } from '../utils/viewMode.js'
 
 applyViewModeAttribute(loadViewMode());
@@ -1318,13 +1322,49 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   streamingEnabled: localStorage.getItem('streaming_enabled') !== 'false',
   uiEcoMode: localStorage.getItem('ui_eco_mode') === 'true',
   viewMode: loadViewMode(),
+  _syncClientProfileToBackend: (prevMode = null) => {
+    const st = get();
+    const profile = getClientStreamProfile(st.viewMode);
+    const prevProfile = prevMode ? getClientStreamProfile(prevMode) : null;
+    const hydrateScanner = Boolean(prevProfile && !prevProfile.scannerEnabled && profile.scannerEnabled);
+    const hydrateMonitoring = Boolean(prevProfile && !prevProfile.monitoringEnabled && profile.monitoringEnabled);
+    const ws = st.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({
+          type: 'set_client_profile',
+          ...profile,
+          ...(hydrateScanner ? { hydrateScanner: true } : {}),
+          ...(hydrateMonitoring ? { hydrateMonitoring: true } : {}),
+        }));
+      } catch (_) {}
+    }
+    return { profile, prevProfile };
+  },
   setViewMode: (mode) => {
+    const prevMode = get().viewMode;
     const next = saveViewMode(mode);
-    set({ viewMode: next });
+    const nextProfile = getClientStreamProfile(next);
+    const prevProfile = getClientStreamProfile(prevMode);
+    const subs = get()._subscriptions;
+    const hasScannerInterest = Boolean(subs && (subs.strategies?.size > 0 || subs.scannerSymbols?.size > 0));
+    const memTrim = {};
+    if (!nextProfile.scannerEnabled && !hasScannerInterest) {
+      memTrim.scannerResults = [];
+      memTrim.variantScannerResults = {};
+    }
+    if (!nextProfile.logsEnabled) {
+      memTrim.logs = [];
+    }
+    set({ viewMode: next, ...memTrim });
+    get()._syncClientProfileToBackend(prevMode);
+    if (!prevProfile.logsEnabled && nextProfile.logsEnabled && typeof get().fetchLogs === 'function') {
+      get().fetchLogs();
+    }
   },
   cycleViewMode: () => {
-    const next = saveViewMode(getNextViewMode(get().viewMode));
-    set({ viewMode: next });
+    const next = getNextViewMode(get().viewMode);
+    get().setViewMode(next);
   },
   isThrottled: false,
   theme: (typeof localStorage !== 'undefined' && localStorage.getItem('momentum_theme')) || 'default',
@@ -1461,11 +1501,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
 
     prewarmInFlight[mode] = (async () => {
       try {
+        const vm = get().viewMode;
+        const simplified = isSimplifiedMode(vm);
+        const balancedOrMore = getViewReductionPct(vm) >= 50;
         const [statusRes, listRes, histRes, analyticsRes] = await Promise.allSettled([
           sessionAPI.status(reqConfig),
-          sessionAPI.list(20, true, reqConfig),
-          sessionAPI.history('all', 250, reqConfig),
-          sessionAPI.analytics(reqConfig),
+          simplified ? Promise.resolve(null) : sessionAPI.list(20, true, reqConfig),
+          balancedOrMore ? Promise.resolve(null) : sessionAPI.history('all', 250, reqConfig),
+          balancedOrMore ? Promise.resolve(null) : sessionAPI.analytics(reqConfig),
         ]);
 
         // If the user switched into targetMode while prewarm was in-flight, let switchEngine's own live sync own state.
@@ -1656,6 +1699,12 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     const hasHistoryInSnap = Array.isArray(nextSnap.tradeHistory) && nextSnap.tradeHistory.length > 0;
     const hasSessionsInSnap = Array.isArray(nextSnap.sessionList) && nextSnap.sessionList.length > 0;
 
+    const currentViewMode = get().viewMode;
+    const isSimplifiedSwitch = isSimplifiedMode(currentViewMode);
+    const isBalancedOrMoreSwitch = getViewReductionPct(currentViewMode) >= 50;
+    const isOnHistoryRoute = typeof window !== 'undefined' && String(window.location.hash || '').startsWith('#/history');
+    const shouldFetchHistoryOnSwitch = needsFreshDetailFetch && (!isBalancedOrMoreSwitch || isOnHistoryRoute);
+
     set({
       ...nextSnap,
       ws: null,
@@ -1667,9 +1716,9 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       isSyncingOnResume: Boolean(nextSnap.sessionActive && needsFreshDetailFetch),
       ...(nextSnap.sessionActive && hasFreshCache && needsFreshDetailFetch ? { _lastFocusChangeTs: Date.now() } : { _lastFocusChangeTs: 0 }),
       configSyncing: false,
-      sessionsLoading: needsFreshDetailFetch && !hasSessionsInSnap,
-      historyLoading: needsFreshDetailFetch && !hasHistoryInSnap,
-      analyticsLoading: needsFreshDetailFetch && !nextSnap.analytics,
+      sessionsLoading: needsFreshDetailFetch && !hasSessionsInSnap && !isSimplifiedSwitch,
+      historyLoading: needsFreshDetailFetch && !hasHistoryInSnap && (!isBalancedOrMoreSwitch || isOnHistoryRoute),
+      analyticsLoading: needsFreshDetailFetch && !nextSnap.analytics && !isBalancedOrMoreSwitch,
     });
 
     // Notify URL & useSelectedEngine subscribers atomically after store swap
@@ -1686,9 +1735,16 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     }
     if (needsFreshDetailFetch) {
       get().sync(0, { forceDetails: true });
-      get().fetchSessions();
-      get().fetchAnalytics();
-      get().fetchTradeHistory('all');
+      if (!isSimplifiedSwitch) get().fetchSessions();
+      if (!isBalancedOrMoreSwitch) get().fetchAnalytics();
+      if (shouldFetchHistoryOnSwitch) {
+        if (isSimplifiedSwitch) {
+          const leanLimit = getSimplifiedHistoryInitialLimit(currentViewMode) || 60;
+          get().fetchTradeHistory('all', leanLimit, { includeCounts: false });
+        } else {
+          get().fetchTradeHistory('all');
+        }
+      }
     } else {
       // Even on ultra-fresh hover prewarm, verify lightweight status cleanly in background
       get().sync(0, { forceDetails: false });
@@ -2110,7 +2166,8 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       : (knownTotal ? Math.min(Math.max(Number(knownTotal), 1), MAX_PAGE_SIZE * MAX_CURSOR_PAGES) : (stSnapshot.historyLimit || 250));
     const initialCursor = typeof options?.cursor === 'string' && options.cursor ? options.cursor : null;
     const includeSnapshot = Boolean(options?.includeSnapshot);
-    const dedupKey = `history:${reqEngine}:${reqGen}:${isAll ? 'all' : sid}:${targetLimit}:${initialCursor || 'head'}:${includeSnapshot ? 'snap' : 'lite'}`;
+    const includeCounts = options?.includeCounts !== false;
+    const dedupKey = `history:${reqEngine}:${reqGen}:${isAll ? 'all' : sid}:${targetLimit}:${initialCursor || 'head'}:${includeSnapshot ? 'snap' : 'lite'}:${includeCounts ? 'counts' : 'nocount'}`;
     if (inFlightAuxRequests.has(dedupKey)) {
       return inFlightAuxRequests.get(dedupKey);
     }
@@ -2130,6 +2187,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           const reqParams = {};
           if (cursor) reqParams.cursor = cursor;
           if (includeSnapshot) reqParams.includeSnapshot = 'true';
+          if (!includeCounts) reqParams.includeCounts = 'false';
           const r = Object.keys(reqParams).length > 0
             ? await sessionAPI.history(sid, pageLimit, { params: reqParams })
             : await sessionAPI.history(sid, pageLimit);
@@ -2138,7 +2196,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           const pageTrades = Array.isArray(r.data?.trades) ? r.data.trades : [];
           for (let i = 0; i < pageTrades.length; i++) rawTrades.push(pageTrades[i]);
 
-          if (pagesFetched === 0) {
+          if (pagesFetched === 0 && includeCounts) {
             const rawCounts = r.data?.closedCounts;
             serverCounts = rawCounts && typeof rawCounts === 'object'
               ? { ...rawCounts }
@@ -2215,7 +2273,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
                 ? { sessionTradeHistory: nextSessionTradeHistory, sessionTradeHistoryId: activeSid }
                 : {}),
               ...(serverCounts ? { tradeHistoryCounts: serverCounts } : {}),
-              ...(hasExplicitLimit ? { historyLimit: targetLimit } : {}),
+              ...(hasExplicitLimit && includeCounts ? { historyLimit: targetLimit } : {}),
             };
           }
           return {
@@ -2224,7 +2282,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             sessionHistoryNextCursor: nextCursor,
             sessionHistoryHasMore: hasMore,
             ...(serverCounts ? { sessionTradeHistoryCounts: serverCounts } : {}),
-            ...(hasExplicitLimit ? { historyLimit: targetLimit } : {}),
+            ...(hasExplicitLimit && includeCounts ? { historyLimit: targetLimit } : {}),
           };
         });
       } catch (e) {} finally {
@@ -2239,12 +2297,12 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     inFlightAuxRequests.set(dedupKey, promise);
     return promise;
   },
-  fetchMoreTradeHistory: async (sid = 'all', pageSize = 500) => {
+  fetchMoreTradeHistory: async (sid = 'all', pageSize = 500, options = {}) => {
     const st = get();
     const isAll = !sid || sid === 'all';
     const cursor = isAll ? st.historyNextCursor : (st.sessionTradeHistoryId === sid ? st.sessionHistoryNextCursor : null);
     if (!cursor) return;
-    return get().fetchTradeHistory(sid, pageSize, { cursor });
+    return get().fetchTradeHistory(sid, pageSize, { ...options, cursor });
   },
   fetchLogs: async (limit = 50) => {
     const reqGen = engineGeneration;
@@ -3161,20 +3219,25 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       } else {
         ws.send(JSON.stringify({ type: 'set_active', active: true }));
       }
+      // Sync view-density stream profile so backend suppresses unused scanner/log/monitoring frames at source
+      const streamProfile = getClientStreamProfile(get().viewMode);
+      ws.send(JSON.stringify({ type: 'set_client_profile', ...streamProfile }));
+
       // Re-apply active view focus subscriptions after reconnect so focused views stay synced
       const subs = get()._subscriptions;
       if (!get().isThrottled && subs && (subs.trades.size > 0 || subs.strategies.size > 0 || subs.scannerSymbols.size > 0)) {
         get()._syncFocusToBackend();
       }
 
-      // SRE: Optimize resume overhead. Avoid heavy multi-endpoint REST bursts on every quick tab resume.
-      // Backend WS immediately broadcasts current active trades, balance, and stats on connect.
+      // SRE: Optimize resume overhead. Avoid heavy multi-endpoint REST bursts on every quick tab resume,
+      // and skip hidden history/analytics/log fetches in reduced density modes (50%–95%).
       const now = Date.now();
-      if (now - lastAuxFetchTs > 60000 || !get().tradeHistory?.length) {
+      const reductionPct = getViewReductionPct(get().viewMode);
+      if (reductionPct < 50 && (now - lastAuxFetchTs > 60000 || !get().tradeHistory?.length)) {
         lastAuxFetchTs = now;
         if (typeof get().fetchTradeHistory === 'function') get().fetchTradeHistory('all');
         if (typeof get().fetchAnalytics === 'function') get().fetchAnalytics();
-        if (typeof get().fetchLogs === 'function') get().fetchLogs();
+        if (streamProfile.logsEnabled && typeof get().fetchLogs === 'function') get().fetchLogs();
       }
     };
     ws.onerror = (e) => {
@@ -3742,6 +3805,10 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         });
       } else if (d.type === 'tick') {
         frameCoalescer.enqueueTick(d, nowTs);
+      } else if (d.type === 'monitoring_update') {
+        if (d.monitoring && getClientStreamProfile(get().viewMode).monitoringEnabled) {
+          set({ monitoring: d.monitoring });
+        }
       } else if (d.type === 'balance_update') {
         set(st => ({
           lastAuthoritativeUpdateTs: nowTs,
@@ -3750,6 +3817,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           lastUdsBalanceTs: d.ts ?? nowTs,
         }));
       } else if (d.type === 'log') {
+        if (!getClientStreamProfile(get().viewMode).logsEnabled) return;
         const n = normalizeLog(d);
         if (n) {
           logBuffer.push(n);
@@ -3825,6 +3893,12 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           }
         }
       } else if (d.type === 'scanner') {
+        const st = get();
+        const hasFocusedScanner = Boolean(
+          st._subscriptions &&
+          (st._subscriptions.strategies?.size > 0 || st._subscriptions.scannerSymbols?.size > 0)
+        );
+        if (!getClientStreamProfile(st.viewMode).scannerEnabled && !hasFocusedScanner) return;
         frameCoalescer.enqueueScanner(d, nowTs);
       } else if (d.type === 'trade_event') {
         frameCoalescer.clearPending();

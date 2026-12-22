@@ -478,10 +478,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   }, [])
 
   useEffect(() => {
+    if (isBalancedOrCleaner && activeTab !== 'decisions') return;
     if (typeof useTradingStore.getState().fetchLogs === 'function') {
       useTradingStore.getState().fetchLogs(200);
     }
-  }, [s?.strategy_label]);
+  }, [s?.strategy_label, isBalancedOrCleaner, activeTab]);
 
   useEffect(() => {
     if (activeTab !== 'decisions') return undefined;
@@ -1939,6 +1940,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
   // Memoize closed trades & log regex parsing separately from high-frequency scanner ticks
   const closedAndLogReasons = useMemo(() => {
+    if (isBalancedOrCleaner && activeTab !== 'decisions') return [];
     const list = [];
 
     // 4. Closed Trades exit resolutions
@@ -2081,14 +2083,16 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
     return list;
   }, [
+    isBalancedOrCleaner, activeTab,
     config?.strategy_label, config?.strategy_variants,
     stratName, strategyConfig.scan_interval, strategyTrades, logs,
     staticSymbols, stableFallbackTs
   ]);
 
   const strategyReasons = useMemo(() => {
+    if (isBalancedOrCleaner && activeTab !== 'decisions') return [];
     return [...liveStrategyReasons, ...closedAndLogReasons].sort((a, b) => b.timestamp - a.timestamp);
-  }, [liveStrategyReasons, closedAndLogReasons]);
+  }, [isBalancedOrCleaner, activeTab, liveStrategyReasons, closedAndLogReasons]);
 
   const recentSkipItems = useMemo(() => {
     const cutoff = (lastAuthoritativeUpdateTs || stableFallbackTs || Date.now()) - 15 * 60 * 1000;

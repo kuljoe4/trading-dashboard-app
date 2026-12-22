@@ -7,6 +7,8 @@ import { shallow } from 'zustand/shallow';
 import { getEngineGeneration, useTradingStore } from './store/trading';
 import api, { sessionAPI, setAdminApiKey, initializeAuth } from './api/client';
 import { getSelectedEngine } from './utils/engineMode.js';
+import { VIEW_MODE_STORAGE_KEY, normalizeViewMode, applyViewModeAttribute } from './utils/viewMode.js';
+import { getViewFromHash, installNavigationTracker, navigateTo, safeDecodeURIComponent } from './utils/navigation.js';
 import { syncSeoHead } from './utils/seoManager.js';
 import { installGlobalTapGuard } from './utils/tapGuard.js';
 import { useSelectedEngine } from './hooks/useSelectedEngine';
@@ -35,12 +37,7 @@ const TradesView = lazyWithRetry(() => import('./views/TradesView'));
 const TradeDetailView = lazyWithRetry(() => import('./views/TradeDetailView'));
 const GuideBookModal = lazyWithRetry(() => import('./components/GuideBookModal').then(m => ({ default: m.GuideBookModal })));
 
-const getViewFromHash = () => {
-  if (typeof window === 'undefined') return 'cockpit';
-  const fullHash = window.location.hash.replace('#/', '') || 'cockpit';
-  const [path] = fullHash.split('?');
-  return path === 'dashboard' ? 'cockpit' : path;
-};
+// Route parsing handled by getViewFromHash from ./utils/navigation.js
 
 const LoadingView = ({ view = 'cockpit' }) => {
   if (view === 'trades') return <TradesSkeleton />;
@@ -248,6 +245,7 @@ const App = () => {
 
   useEffect(() => {
     installGlobalTapGuard();
+    const uninstallNav = installNavigationTracker();
     const toggleShortcuts = () => setShowShortcuts(prev => !prev);
     const openGuideBook = (e) => {
       const nextSection = e?.detail?.sectionId || null;
@@ -255,13 +253,23 @@ const App = () => {
       setShowGuideBook(true);
     };
     const toggleGuideBook = () => setShowGuideBook(prev => !prev);
+    const handleStorageSync = (e) => {
+      if (e.key === VIEW_MODE_STORAGE_KEY) {
+        const nextMode = normalizeViewMode(e.newValue, 'full');
+        applyViewModeAttribute(nextMode);
+        useTradingStore.setState({ viewMode: nextMode });
+      }
+    };
     window.addEventListener('toggle-shortcuts', toggleShortcuts);
     window.addEventListener('open-guide-book', openGuideBook);
     window.addEventListener('toggle-guide-book', toggleGuideBook);
+    window.addEventListener('storage', handleStorageSync);
     return () => {
+      uninstallNav();
       window.removeEventListener('toggle-shortcuts', toggleShortcuts);
       window.removeEventListener('open-guide-book', openGuideBook);
       window.removeEventListener('toggle-guide-book', toggleGuideBook);
+      window.removeEventListener('storage', handleStorageSync);
     };
   }, []);
 
@@ -274,11 +282,15 @@ const App = () => {
 
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
 
-      if (e.key === '1' || e.key.toLowerCase() === 'c') window.location.hash = '#/';
-      if (e.key === '2' || e.key.toLowerCase() === 't') window.location.hash = '#/trades';
-      if (e.key === '3' || e.key.toLowerCase() === 'h') window.location.hash = '#/history';
-      if (e.key === '4') window.location.hash = '#/settings';
+      if (e.key === '1' || e.key.toLowerCase() === 'c') navigateTo('#/');
+      if (e.key === '2' || e.key.toLowerCase() === 't') navigateTo('#/trades');
+      if (e.key === '3' || e.key.toLowerCase() === 'h') navigateTo('#/history');
+      if (e.key === '4') navigateTo('#/settings');
       if (e.key.toLowerCase() === 's') window.dispatchEvent(new Event('toggle-scanner'));
+      if (e.key.toLowerCase() === 'v' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        useTradingStore.getState().cycleViewMode?.();
+      }
       if (e.key.toLowerCase() === 'g') {
         e.preventDefault();
         setShowGuideBook(prev => !prev);
@@ -310,6 +322,21 @@ const App = () => {
   }, []);
 
   const [view, setView] = useState(getViewFromHash);
+
+  useEffect(() => {
+    const handleRouteChange = () => {
+      setView(getViewFromHash());
+      setShowShortcuts(false);
+      setShowGuideBook(false);
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    };
+    window.addEventListener('hashchange', handleRouteChange);
+    window.addEventListener('popstate', handleRouteChange);
+    return () => {
+      window.removeEventListener('hashchange', handleRouteChange);
+      window.removeEventListener('popstate', handleRouteChange);
+    };
+  }, []);
 
   useEffect(() => {
     syncSeoHead(view);
@@ -396,18 +423,9 @@ const App = () => {
     }
     checkStatus();
 
-    const handleHashChange = () => {
-      setView(getViewFromHash());
-      setShowShortcuts(false);
-      setShowGuideBook(false);
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    };
-    window.addEventListener('hashchange', handleHashChange);
-
     return () => {
       controller.abort();
       if (retryTimer) clearTimeout(retryTimer);
-      window.removeEventListener('hashchange', handleHashChange);
     };
   }, [hydrated, setSessionActive, updateStats]);
 
@@ -415,11 +433,11 @@ const App = () => {
     if (!hydrated) return <LoadingView view={view} />;
 
     if (view.startsWith('trade/')) {
-      const id = view.replace('trade/', '');
+      const id = safeDecodeURIComponent(view.slice('trade/'.length));
       return <TradeDetailView tradeId={id} />;
     }
     if (view.startsWith('strategy/')) {
-      const label = decodeURIComponent(view.replace('strategy/', ''));
+      const label = safeDecodeURIComponent(view.slice('strategy/'.length));
       return <DashboardView initialStrategy={label} />;
     }
 
@@ -433,7 +451,7 @@ const App = () => {
   };
 
   const selectedStrategy = view.startsWith('strategy/')
-    ? decodeURIComponent(view.replace('strategy/', ''))
+    ? safeDecodeURIComponent(view.slice('strategy/'.length))
     : null;
 
   const selectedEngine = useSelectedEngine();

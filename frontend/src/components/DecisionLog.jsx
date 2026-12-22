@@ -229,7 +229,7 @@ const LogEntry = React.memo(({ log }) => {
               {formatMessage(logMessage)}
             </span>
             {shouldTruncate && (
-              <span className="text-accent hover:underline ml-1 cursor-pointer font-black text-[9px] uppercase tracking-wider whitespace-nowrap">
+              <span data-micro="50" className="text-accent hover:underline ml-1 cursor-pointer font-black text-[9px] uppercase tracking-wider whitespace-nowrap">
                 {isExpanded ? ' (show less)' : ' (show more)'}
               </span>
             )}
@@ -258,7 +258,7 @@ const LogEntry = React.memo(({ log }) => {
             </VisuallyHidden>
             <div className="flex justify-between items-center mb-4">
               <div className="flex items-center gap-2.5">
-                <div className={cn(
+                <div data-micro="25" className={cn(
                   "w-8 h-8 rounded-lg flex items-center justify-center border",
                   logLevel === 'error' ? "bg-red/10 border-red/20 text-red" :
                   logLevel === 'warn' ? "bg-amber/10 border-amber/20 text-amber" :

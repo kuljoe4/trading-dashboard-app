@@ -80,6 +80,146 @@ html[data-low-glare="true"] .animate-pulse {
   opacity: 0.75;
 }
 
+/* ============================================================================
+ * Progressive View-Density Micro-Clutter Reduction
+ * Driven by <html data-view-mode="full|streamlined|balanced|focused|clean|minimal">
+ * Strips words, helper descriptions, micro-icons, badges, and secondary lines
+ * inside remaining cards & controls — not just whole sections or tabs.
+ * ============================================================================ */
+
+/* 25% Less (streamlined) and all cleaner modes */
+html[data-view-mode="streamlined"] [data-micro="25"],
+html[data-view-mode="balanced"] [data-micro="25"],
+html[data-view-mode="focused"] [data-micro="25"],
+html[data-view-mode="clean"] [data-micro="25"],
+html[data-view-mode="minimal"] [data-micro="25"] {
+  display: none !important;
+}
+
+/* Calm pulsing dot halos and dashed tooltip underlines in any reduced mode */
+html[data-view-mode="streamlined"] .animate-ping,
+html[data-view-mode="balanced"] .animate-ping,
+html[data-view-mode="focused"] .animate-ping,
+html[data-view-mode="clean"] .animate-ping,
+html[data-view-mode="minimal"] .animate-ping {
+  display: none !important;
+}
+
+html[data-view-mode="streamlined"] .border-dashed.cursor-help,
+html[data-view-mode="balanced"] .border-dashed.cursor-help,
+html[data-view-mode="focused"] .border-dashed.cursor-help,
+html[data-view-mode="clean"] .border-dashed.cursor-help,
+html[data-view-mode="minimal"] .border-dashed.cursor-help {
+  border-bottom-color: transparent !important;
+}
+
+/* SettingsView helper paragraphs trimmed from 25%+ (alerts/warnings preserved) */
+html[data-view-mode="streamlined"] [data-settings-root] p.text-dim:not([data-keep-micro]),
+html[data-view-mode="balanced"] [data-settings-root] p.text-dim:not([data-keep-micro]),
+html[data-view-mode="focused"] [data-settings-root] p.text-dim:not([data-keep-micro]),
+html[data-view-mode="clean"] [data-settings-root] p.text-dim:not([data-keep-micro]),
+html[data-view-mode="minimal"] [data-settings-root] p.text-dim:not([data-keep-micro]) {
+  display: none !important;
+}
+
+/* 50% Less (balanced) and all cleaner modes */
+html[data-view-mode="balanced"] [data-micro="50"],
+html[data-view-mode="focused"] [data-micro="50"],
+html[data-view-mode="clean"] [data-micro="50"],
+html[data-view-mode="minimal"] [data-micro="50"] {
+  display: none !important;
+}
+
+/* Mini-density card & gauge sizing from 50% Balanced mode upward */
+html[data-view-mode="balanced"] [data-stat-card],
+html[data-view-mode="focused"] [data-stat-card],
+html[data-view-mode="clean"] [data-stat-card],
+html[data-view-mode="minimal"] [data-stat-card] {
+  min-height: 0 !important;
+  padding: 0.5rem 0.625rem !important;
+}
+
+html[data-view-mode="balanced"] [data-active-trade-card],
+html[data-view-mode="focused"] [data-active-trade-card],
+html[data-view-mode="clean"] [data-active-trade-card],
+html[data-view-mode="minimal"] [data-active-trade-card] {
+  min-height: 0 !important;
+  padding: 0.625rem 0.75rem !important;
+  gap: 0.375rem !important;
+}
+
+html[data-view-mode="balanced"] [data-active-trade-runway],
+html[data-view-mode="focused"] [data-active-trade-runway],
+html[data-view-mode="clean"] [data-active-trade-runway],
+html[data-view-mode="minimal"] [data-active-trade-runway] {
+  min-height: 0 !important;
+}
+
+html[data-view-mode="balanced"] [data-condition-card],
+html[data-view-mode="focused"] [data-condition-card],
+html[data-view-mode="clean"] [data-condition-card],
+html[data-view-mode="minimal"] [data-condition-card] {
+  padding: 0.5rem 0.625rem !important;
+  gap: 0.25rem !important;
+}
+
+html[data-view-mode="balanced"] [data-condition-dial],
+html[data-view-mode="focused"] [data-condition-dial],
+html[data-view-mode="clean"] [data-condition-dial],
+html[data-view-mode="minimal"] [data-condition-dial] {
+  max-height: 74px !important;
+}
+
+html[data-view-mode="balanced"] [data-trade-item],
+html[data-view-mode="focused"] [data-trade-item],
+html[data-view-mode="clean"] [data-trade-item],
+html[data-view-mode="minimal"] [data-trade-item] {
+  padding: 0.5rem 0.625rem !important;
+  gap: 0.25rem !important;
+}
+
+html[data-view-mode="balanced"] [data-session-card],
+html[data-view-mode="focused"] [data-session-card],
+html[data-view-mode="clean"] [data-session-card],
+html[data-view-mode="minimal"] [data-session-card] {
+  margin-bottom: 0.5rem !important;
+}
+
+html[data-view-mode="balanced"] [data-session-header],
+html[data-view-mode="focused"] [data-session-header],
+html[data-view-mode="clean"] [data-session-header],
+html[data-view-mode="minimal"] [data-session-header] {
+  padding: 0.625rem 0.75rem !important;
+  gap: 0.375rem !important;
+}
+
+html[data-view-mode="balanced"] [data-settings-theme-card],
+html[data-view-mode="focused"] [data-settings-theme-card],
+html[data-view-mode="clean"] [data-settings-theme-card],
+html[data-view-mode="minimal"] [data-settings-theme-card] {
+  min-height: 0 !important;
+}
+
+/* 70%, 90%, 95% progressive micro-selectors */
+html[data-view-mode="focused"] [data-micro="70"],
+html[data-view-mode="clean"] [data-micro="70"],
+html[data-view-mode="minimal"] [data-micro="70"] {
+  display: none !important;
+}
+
+html[data-view-mode="clean"] [data-micro="90"],
+html[data-view-mode="minimal"] [data-micro="90"] {
+  display: none !important;
+}
+
+html[data-view-mode="minimal"] [data-micro="95"] {
+  display: none !important;
+}
+
+html[data-view-mode="minimal"] [data-bottom-nav-bar] {
+  height: 3rem !important;
+}
+
 @layer base {
   html {
     scrollbar-gutter: stable;

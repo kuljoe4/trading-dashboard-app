@@ -2071,9 +2071,12 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
   return (
     <div className="flex flex-col gap-2.5 sm:gap-3.5 w-full min-w-0 overflow-x-hidden">
       {/* Compact Top Diagnostic Control Bar */}
-      <div className="flex items-center justify-between gap-2 bg-surface/80 border border-border/60 rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 min-w-0">
+      <div
+        data-micro={diagnostics.issues.length === 0 ? '50' : undefined}
+        className="flex items-center justify-between gap-2 bg-surface/80 border border-border/60 rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 min-w-0"
+      >
         <SectionLabel className="mb-0 flex items-center gap-1.5 text-text min-w-0">
-          <Activity size={12} className="text-accent shrink-0" /> <span className="truncate">{trade.exit_ts ? 'Trade Diagnostics' : 'Active Trade Diagnostics'}</span>
+          <Activity data-micro="25" size={12} className="text-accent shrink-0" /> <span className="truncate">{trade.exit_ts ? 'Trade' : 'Active'}<span data-micro="25"> Trade</span> Diagnostics</span>
         </SectionLabel>
 
         <Tooltip content="Copy complete Markdown diagnostic trace snippet for this trade to clipboard">
@@ -2142,7 +2145,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
           : "bg-red/5 border-red/25"
       )}>
         <div className="flex items-baseline justify-between sm:justify-start gap-2.5 min-w-0">
-          <span className="text-[9.5px] font-bold text-dim uppercase tracking-wider shrink-0">
+          <span data-micro="50" className="text-[9.5px] font-bold text-dim uppercase tracking-wider shrink-0">
             {trade.exit_ts ? 'Realized P&L' : 'Live Return'}
           </span>
           <div className={cn("text-2xl sm:text-3xl font-black font-mono tracking-tight tabular-nums leading-none", pnlClass(trade.pnl))}>
@@ -2151,7 +2154,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
         </div>
         <div className="flex items-center gap-2 flex-wrap justify-between sm:justify-end text-[11px] font-mono font-semibold tabular-nums">
           <span className={cn(pnlClass(trade.pnl))}>
-            ROI {toSafeNum(pnlPct) >= 0 ? '+' : ''}{toSafeNum(pnlPct).toFixed(2)}% · {fmt(trade.rr || 0, 2)}R
+            <span data-micro="25">ROI </span>{toSafeNum(pnlPct) >= 0 ? '+' : ''}{toSafeNum(pnlPct).toFixed(2)}% · {fmt(trade.rr || 0, 2)}R
           </span>
           {trade.is_knife && (
             <>
@@ -2163,7 +2166,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
             <>
               <span className="text-dim/40">·</span>
               <span className="text-amber inline-flex items-center gap-1 uppercase tracking-wider text-[10px] font-bold">
-                <Activity size={11} /> Reconciled
+                <Activity data-micro="25" size={11} /> Reconciled
               </span>
             </>
           )}
@@ -2190,10 +2193,10 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                 ? (trade.pnl < 0 ? "text-red font-extrabold" : "text-purple-400 font-extrabold")
                 : "text-red"
             )}>
-              <ShieldAlert size={8} className={cn(trade.strategy_config?.trailing_stop_enabled && trade.pnl >= 0 && "animate-pulse")} />
+              <ShieldAlert data-micro="25" size={8} className={cn(trade.strategy_config?.trailing_stop_enabled && trade.pnl >= 0 && "animate-pulse")} />
               {trade.strategy_config?.trailing_stop_enabled ? 'Trailing SL' : 'SL'}
               {trade.strategy_config?.trailing_stop_enabled && (
-                <span className={cn(
+                <span data-micro="50" className={cn(
                   "text-[7.5px] font-mono font-semibold lowercase px-1 py-0.2 rounded border ml-0.5",
                   trade.pnl < 0
                     ? "text-red-400/90 bg-red-400/10 border-red-400/20"
@@ -2287,6 +2290,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
               >
                 <div
                   data-testid="trade-detail-time-stop-pill"
+                  data-micro={disarmed ? '25' : undefined}
                   className={cn(
                     'px-2 py-0.5 rounded border text-[8.5px] font-mono font-bold uppercase tracking-tight cursor-help whitespace-nowrap self-center',
                     disarmed
@@ -2305,7 +2309,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
           })()}
           <div className="flex flex-col items-end gap-0.5">
             <span className="text-[8px] md:text-[9px] font-black text-green uppercase tracking-widest flex items-center gap-1">
-              TP <Zap size={8} fill="currentColor" />
+              TP <Zap data-micro="25" size={8} fill="currentColor" />
             </span>
             <span className="font-mono text-[9px] md:text-[10px] font-bold text-dim leading-none">{tp ? price(tp) : 'TRAILED'}</span>
           </div>

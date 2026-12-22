@@ -15,6 +15,9 @@ import { sessionAPI } from '../api/client'
 import { lazyWithRetry } from '../lib/lazy'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { InlineSearchBar, InlineSearchTrigger } from '../components/InlineExpandableSearch'
+import { isSimplifiedMode, getViewReductionPct } from '../utils/viewMode.js'
+import { goBack } from '../utils/navigation.js'
+import { SimplifiedTradesView } from '../components/simplified/SimplifiedTradesView'
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
@@ -25,7 +28,7 @@ import { Filter, SlidersHorizontal, ChevronDown, RotateCcw } from 'lucide-react'
 
 const TradesView = () => {
   const verificationSession = useTradingStore(state => state.strategyId)
-  const { activeTrades, totalPnl, realizedPnl, activePnl: storeActivePnl, lastKnownPnl, totalRiskPct, totalSlUsed, config, healthEnabled, isThrottled, wsStatus, isSyncingOnResume, isEngineSwitching, initialStatusLoaded, lastAuthoritativeUpdateTs, sessionActive, totalEstPnlToRealize } = useTradingStore(state => ({
+  const { activeTrades, totalPnl, realizedPnl, activePnl: storeActivePnl, lastKnownPnl, totalRiskPct, totalSlUsed, config, healthEnabled, isThrottled, wsStatus, isSyncingOnResume, isEngineSwitching, initialStatusLoaded, lastAuthoritativeUpdateTs, sessionActive, totalEstPnlToRealize, viewMode } = useTradingStore(state => ({
     activeTrades: state.activeTrades,
     totalPnl: state.totalPnl,
     realizedPnl: state.realizedPnl,
@@ -43,6 +46,7 @@ const TradesView = () => {
     lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs,
     sessionActive: state.sessionActive,
     totalEstPnlToRealize: state.totalEstPnlToRealize,
+    viewMode: state.viewMode || 'full',
   }), shallow)
   const [selectedTradeId, setSelectedTradeId] = useState(null)
 
@@ -193,6 +197,41 @@ const TradesView = () => {
     }
   }
 
+  if (isSimplifiedMode(viewMode)) {
+    return (
+      <>
+        <SimplifiedTradesView
+          mode={viewMode}
+          activeTrades={activeTrades}
+          activePnl={activePnl}
+          sessionPnl={effectiveTotalPnl}
+          peakRr={peakRr}
+          totalRiskPct={effectiveTotalRiskPct}
+          maxOpenTrades={config?.max_open_trades || 5}
+          maxTotalRiskPct={config?.max_total_risk_pct || 5}
+          coldUnhydrated={coldUnhydrated}
+          closingMap={closingMap}
+          onCloseTrade={handleCloseTrade}
+          onSelectTrade={(t) => setSelectedTradeId(t.id || t.symbol)}
+        />
+        <Suspense fallback={selectedTrade ? <ModalDrawerSkeleton /> : null}>
+          {selectedTrade && (
+            <TradeDetailModal
+              isOpen={!!selectedTrade}
+              onClose={() => setSelectedTradeId(null)}
+              trade={selectedTrade}
+              onTradeClose={handleCloseTrade}
+            />
+          )}
+        </Suspense>
+      </>
+    )
+  }
+
+  const reductionPct = getViewReductionPct(viewMode)
+  const isBalancedOrCleaner = reductionPct >= 50
+  const isStreamlinedOrCleaner = reductionPct >= 25
+
   return (
     <div className={cn(
       "max-w-[1160px] w-full min-w-0 overflow-x-clip mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6 transition-[padding] duration-300 ease-[var(--ease-glide)]",
@@ -200,16 +239,19 @@ const TradesView = () => {
     )}>
         <ViewHeader
           icon={Briefcase}
-          title="Active Positions"
-          backAction={() => window.location.hash = '#/'}
+          title={isStreamlinedOrCleaner ? "Positions" : "Active Positions"}
+          backAction={() => goBack('#/')}
           hideMetricsNumbers
           mobileOneRow
         />
 
-      <div className="grid grid-cols-2 md:grid-cols-4 auto-rows-fr items-stretch gap-2.5 mb-3">
+      <div className={cn(
+        "grid auto-rows-fr items-stretch gap-2.5 mb-3",
+        isBalancedOrCleaner ? "grid-cols-2" : "grid-cols-2 md:grid-cols-4"
+      )}>
         <StatCard
           compact
-          label="Active P&L"
+          label={isStreamlinedOrCleaner ? "Open P&L" : "Active P&L"}
           value={fmtUSD(activePnl)}
           valueLoading={coldUnhydrated}
           color={pnlClass(activePnl)}
@@ -219,7 +261,7 @@ const TradesView = () => {
         />
         <StatCard
           compact
-          label="Active Risk"
+          label={isStreamlinedOrCleaner ? "Risk" : "Active Risk"}
           value={`${Number(effectiveTotalRiskPct || 0).toFixed(2)}%`}
           valueLoading={coldUnhydrated}
           color={effectiveTotalRiskPct > config.max_total_risk_pct * 0.8 ? "text-amber" : "text-text"}
@@ -227,31 +269,35 @@ const TradesView = () => {
           subValueLoading={coldUnhydrated}
           tooltipText="Combined stop-loss risk across all active trades relative to account balance."
         />
-        <StatCard
-          compact
-          label="Peak RR"
-          value={`+${Number(peakRr || 0).toFixed(2)}`}
-          valueLoading={coldUnhydrated}
-          color="text-accent"
-          subValue={formatTakeProfitDescriptor(config).compactText}
-          subValueLoading={coldUnhydrated}
-          tooltipText="Maximum Reward-to-Risk ratio achieved across currently open positions."
-        />
-        <StatCard
-          compact
-          label="Positions"
-          value={`${activeTrades.length}/${config.max_open_trades || 5}`}
-          valueLoading={coldUnhydrated}
-          color="text-accent"
-          subValue={activeTrades.length > 0
-            ? `${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'LONG').length}L · ${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'SHORT').length}S`
-            : 'All slots free'}
-          subValueLoading={coldUnhydrated}
-          tooltipText={`Currently open trade slots: ${activeTrades.length} / ${config.max_open_trades || 5}`}
-        />
+        {!isBalancedOrCleaner && (
+          <>
+            <StatCard
+              compact
+              label="Peak RR"
+              value={`+${Number(peakRr || 0).toFixed(2)}`}
+              valueLoading={coldUnhydrated}
+              color="text-accent"
+              subValue={formatTakeProfitDescriptor(config).compactText}
+              subValueLoading={coldUnhydrated}
+              tooltipText="Maximum Reward-to-Risk ratio achieved across currently open positions."
+            />
+            <StatCard
+              compact
+              label="Positions"
+              value={`${activeTrades.length}/${config.max_open_trades || 5}`}
+              valueLoading={coldUnhydrated}
+              color="text-accent"
+              subValue={activeTrades.length > 0
+                ? `${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'LONG').length}L · ${activeTrades.filter(t => String(t.direction || 'LONG').toUpperCase() === 'SHORT').length}S`
+                : 'All slots free'}
+              subValueLoading={coldUnhydrated}
+              tooltipText={`Currently open trade slots: ${activeTrades.length} / ${config.max_open_trades || 5}`}
+            />
+          </>
+        )}
       </div>
 
-      {sessionActive && getSelectedEngine() === 'live' && (
+      {!isStreamlinedOrCleaner && sessionActive && getSelectedEngine() === 'live' && (
         <LiveStopVerification key={verificationSession} />
       )}
 
@@ -310,7 +356,7 @@ const TradesView = () => {
               ) : (
                 <div className="flex items-center justify-between gap-2 w-full min-h-[36px] sm:min-h-[32px]">
                   <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-7 h-7 sm:w-6 sm:h-6 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center shrink-0">
+                    <div data-micro="25" className="w-7 h-7 sm:w-6 sm:h-6 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center shrink-0">
                       <Filter size={13} className="text-accent" />
                     </div>
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -494,20 +540,20 @@ const TradesView = () => {
             <ActiveTradesSkeleton count={2} />
           ) : (
           <div className="bg-surface/20 border border-border border-dashed rounded-3xl p-14 flex flex-col items-center justify-center text-center">
-            <div className="w-12 h-12 rounded-full bg-surface border border-border flex items-center justify-center mb-4 text-dim/30">
+            <div data-micro="25" className="w-12 h-12 rounded-full bg-surface border border-border flex items-center justify-center mb-4 text-dim/30">
               <Zap size={24} />
             </div>
-            <h3 className="text-base font-bold mb-1">No Active Trades</h3>
-            <p className="text-dim text-xs max-w-xs mx-auto mb-6">
+            <h3 className="text-base font-bold mb-1">{isStreamlinedOrCleaner ? "No Positions" : "No Active Trades"}</h3>
+            <p data-micro="25" className="text-dim text-xs max-w-xs mx-auto mb-6">
               Scanning for entries.
             </p>
             <Btn
               variant="primary"
               onClick={() => window.dispatchEvent(new Event('toggle-scanner'))}
-              icon={Zap}
-              className="px-6"
+              icon={isBalancedOrCleaner ? undefined : Zap}
+              className="px-6 mt-2"
             >
-              Open Scanner
+              {isStreamlinedOrCleaner ? "Scanner" : "Open Scanner"}
             </Btn>
           </div>
           )

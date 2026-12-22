@@ -322,7 +322,7 @@ export const DiscoveryModeDropdown = React.memo(({
                     <span className={cn("text-[10.5px] font-bold", isSelected ? "text-accent font-black" : "text-text")}>
                       {m.label}
                     </span>
-                    <span className="text-[8px] text-dim/70 font-mono">{m.desc}</span>
+                    <span data-micro="25" className="text-[8px] text-dim/70 font-mono">{m.desc}</span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {typeof matchCount === 'number' && (
@@ -1196,7 +1196,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
           <div className="relative flex items-center justify-center w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0">
             <PulseDot color={showResumingFeedback ? "bg-accent" : hibernating ? (hibernationMode === 'light' ? "bg-accent" : "bg-amber") : scannerPaused ? "bg-red" : "bg-green"} />
           </div>
-          <span className="text-[11px] font-black tracking-tight uppercase leading-none shrink-0 whitespace-nowrap hidden md:inline">
+          <span data-micro="50" className="text-[11px] font-black tracking-tight uppercase leading-none shrink-0 whitespace-nowrap hidden md:inline">
             {showResumingFeedback ? 'Resuming...' : 'Live Scanner'}
           </span>
 
@@ -1229,6 +1229,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
 
           <button
             type="button"
+            data-micro="50"
             onClick={() => setShowMacdRanks(v => !v)}
             aria-expanded={showMacdRanks}
             data-testid="scanner-macd-ranks-toggle"
@@ -1240,12 +1241,13 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
                 : "bg-surface/90 border-border/80 text-dim hover:text-text hover:border-purple-400/40"
             )}
           >
-            <GitCompareArrows size={11} className="shrink-0" />
+            <GitCompareArrows data-micro="25" size={11} className="shrink-0" />
             <span className="hidden xs:inline">Div/Conv</span>
           </button>
 
           <button
             type="button"
+            data-micro="50"
             onClick={() => setShowMtfMatrix(v => !v)}
             aria-expanded={showMtfMatrix}
             data-testid="scanner-mtf-matrix-toggle"
@@ -1257,7 +1259,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
                 : "bg-surface/90 border-border/80 text-dim hover:text-text hover:border-accent/40"
             )}
           >
-            <Grid3X3 size={11} className="shrink-0" />
+            <Grid3X3 data-micro="25" size={11} className="shrink-0" />
             <span className="hidden xs:inline">MTF Matrix</span>
           </button>
 
@@ -1303,7 +1305,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             isStrategyGated ? "hidden sm:flex" : "flex"
           )}>
             <span className="text-text font-black">{filteredResults.length}</span>
-            <span className="text-dim/60 ml-0.5">/{strategyScannerResults.length}</span>
+            <span data-micro="50" className="text-dim/60 ml-0.5">/{strategyScannerResults.length}</span>
           </div>
 
           <Tooltip content="Close Scanner">

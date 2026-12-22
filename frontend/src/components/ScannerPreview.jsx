@@ -40,9 +40,9 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
       <div className="px-3 py-1.5 border-b border-border flex justify-between items-center bg-surface/30 shrink-0 gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <SectionLabel className="mb-0 shrink-0">
-            <Zap size={13} className="text-accent" /> Live Scanner
+            <Zap data-micro="25" size={13} className="text-accent" /> <span data-micro="50">Live </span>Scanner
           </SectionLabel>
-          <span className="text-[9px] font-bold text-dim uppercase tracking-wider font-mono truncate">
+          <span data-micro="50" className="text-[9px] font-bold text-dim uppercase tracking-wider font-mono truncate">
             {regimeInfo.passingCount}/{regimeInfo.totalCount} &gt; {threshold}%
           </span>
         </div>
@@ -53,7 +53,7 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
           onClick={onOpen}
           onMouseEnter={preloadScannerOverlay}
         >
-          Open Full
+          Open<span data-micro="50"> Full</span>
         </button>
       </div>
 
@@ -124,10 +124,10 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
                       !passing && "opacity-60"
                     )}
                   >
-                    <span className="text-[9px] text-dim font-mono w-4 shrink-0 tabular-nums">#{i + 1}</span>
+                    <span data-micro="50" className="text-[9px] text-dim font-mono w-4 shrink-0 tabular-nums">#{i + 1}</span>
                     <strong className="text-[11px] font-mono w-12 sm:w-16 truncate shrink-0">{opp.symbol.replace('USDT', '')}</strong>
                     <CopyButton value={opp.symbol} className="hidden sm:inline-flex opacity-0 group-hover:opacity-100 focus-visible:opacity-100 -ml-1.5 shrink-0" />
-                    <div className="flex-1 flex justify-center h-5 min-w-[28px] overflow-hidden items-center">
+                    <div data-micro="50" className="flex-1 flex justify-center h-5 min-w-[28px] overflow-hidden items-center">
                       <Sparkline data={opp.history} color={isLong ? "green" : "red"} width={40} height={14} />
                     </div>
                     <div className="flex flex-col items-end w-14 sm:w-18 justify-center shrink-0">
@@ -137,7 +137,7 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
                       {isInPos ? (
                         <InPosBadge className="opacity-60 scale-90 origin-right mt-0.5" />
                       ) : rankMeta.hasRankData && rankMeta.compactLine ? (
-                        <span className={cn("text-[8px] font-mono tabular-nums leading-none mt-0.5 truncate max-w-full text-right", rankToneClass)}>
+                        <span data-micro="25" className={cn("text-[8px] font-mono tabular-nums leading-none mt-0.5 truncate max-w-full text-right", rankToneClass)}>
                           {rankMeta.compactLine}
                         </span>
                       ) : null}
@@ -152,7 +152,7 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
                       ) : (
                         <b className="text-[8px] sm:text-[9px] font-bold text-dim uppercase tracking-wider">WAITING</b>
                       )}
-                      <div className="w-10 sm:w-12 h-1 bg-background/80 rounded-full overflow-hidden border border-white/5">
+                      <div data-micro="50" className="w-10 sm:w-12 h-1 bg-background/80 rounded-full overflow-hidden border border-white/5">
                         <div
                           className={cn(
                             "h-full rounded-full transition-all duration-500",

@@ -20,6 +20,7 @@ import {
   sanitizeCustomSessionLimit,
 } from '../utils/periodicPerformance'
 import { SectionLabel, StatCard, cn, PaperBadge, Tooltip, CopyButton, ViewHeader, Btn } from '../components/ui/primitives'
+import { PaginationBar, paginateItems } from '../components/ui/PaginationBar'
 import { SmoothHeightContainer, SmoothSwap, SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion'
 import { ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawerSkeleton } from '../components/ui/Skeletons'
 import { ConfirmationModal } from '../components/ConfirmationModal'
@@ -36,6 +37,9 @@ import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import { lazyWithRetry } from '../lib/lazy'
 import { motion, AnimatePresence } from 'framer-motion'
 import { History as HistoryIcon, ArrowLeftRight, TrendingUp, TrendingDown, Clock, Shield, ShieldCheck, LayoutDashboard, Settings as SettingsIcon, ChevronRight, ChevronDown, ChevronUp, Zap, BarChart3, LineChart, Target, Trash2, Search, XCircle, Info, AlertTriangle, Layers, Eye, EyeOff, Copy, CheckCircle2, X, Loader2, SlidersHorizontal, RotateCcw, Activity, Calendar } from 'lucide-react'
+import { isSimplifiedMode, getViewReductionPct } from '../utils/viewMode.js'
+import { goBack } from '../utils/navigation.js'
+import { SimplifiedHistoryView } from '../components/simplified/SimplifiedHistoryView'
 
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const SlSensitivityPanel = lazyWithRetry(() => import('../components/SlSensitivityPanel').then(m => ({ default: m.SlSensitivityPanel })))
@@ -60,7 +64,7 @@ const PAGE_SIZE = 10
 
 export const HistoryView = () => {
   const selectedEngine = useSelectedEngine()
-  const { tradeHistory, tradeHistoryCounts, updateStats, sidebarCollapsed, sessionList, sessionListCounts, fetchSessions, analytics, lifetimeAnalytics, fetchLifetimeAnalytics, healthEnabled, historyLoading, sessionsLoading, analyticsLoading, isEngineSwitching, fetchTradeHistory, isThrottled, wsStatus, config, updateConfig, sessionActive, strategyId, addAlert } = useTradingStore(state => ({
+  const { tradeHistory, tradeHistoryCounts, updateStats, sidebarCollapsed, sessionList, sessionListCounts, fetchSessions, analytics, lifetimeAnalytics, fetchLifetimeAnalytics, healthEnabled, historyLoading, sessionsLoading, analyticsLoading, isEngineSwitching, fetchTradeHistory, isThrottled, wsStatus, config, updateConfig, sessionActive, strategyId, addAlert, viewMode } = useTradingStore(state => ({
     tradeHistory: state.tradeHistory,
     tradeHistoryCounts: state.tradeHistoryCounts,
     updateStats: state.updateStats,
@@ -84,6 +88,7 @@ export const HistoryView = () => {
     sessionActive: state.sessionActive,
     strategyId: state.strategyId,
     addAlert: state.addAlert,
+    viewMode: state.viewMode || 'full',
   }), shallow)
 
   const [activeViewTab, setActiveViewTab] = useState(() => {
@@ -421,6 +426,7 @@ export const HistoryView = () => {
   const [loading, setLoading] = useState(true)
   const isFirstRender = React.useRef(true)
   const [visibleSessions, setVisibleSessions] = useState(PAGE_SIZE)
+  const [orphansPage, setOrphansPage] = useState(1)
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
@@ -1162,58 +1168,95 @@ export const HistoryView = () => {
     }
   }, [loading, sessionsToRender.length, currentSession, setPastSessionsExpanded, persistExpandedSessionIds])
 
+  if (isSimplifiedMode(viewMode)) {
+    return (
+      <>
+        <SimplifiedHistoryView
+          mode={viewMode}
+          trades={modeTrades}
+          loading={loading || historyLoading || isEngineSwitching}
+          lifetimeMode={lifetimeMode}
+          onLifetimeModeChange={(m) => {
+            setLifetimeMode(m);
+            setSlSessionId('ALL');
+            setSlStrategyLabel('ALL');
+            try { localStorage.setItem('history_trade_mode', m); } catch {}
+          }}
+          onSelectTrade={handleInspectTrade}
+        />
+        <React.Suspense fallback={selectedTrade ? <ModalDrawerSkeleton /> : null}>
+          {selectedTrade && (
+            <TradeDetailModal
+              trade={selectedTrade}
+              isOpen={!!selectedTrade}
+              onClose={handleCloseInspectTrade}
+              readOnly={true}
+            />
+          )}
+        </React.Suspense>
+      </>
+    )
+  }
+
+  const reductionPct = getViewReductionPct(viewMode)
+  const isStreamlinedOrCleaner = reductionPct >= 25
+  const isBalancedOrCleaner = reductionPct >= 50
+  const effectiveViewTab = isBalancedOrCleaner ? 'history' : activeViewTab
+
   return (
     <div className={cn(
       "max-w-[1160px] w-full min-w-0 overflow-x-clip mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6 transition-[padding] duration-300 ease-[var(--ease-glide)]",
       healthEnabled ? "pb-48 sm:pb-48 md:pb-48 lg:pb-16" : "pb-36 sm:pb-36 md:pb-36 lg:pb-16"
     )}>
         <ViewHeader
-          icon={activeViewTab === 'backtest' ? BarChart3 : HistoryIcon}
-          title={activeViewTab === 'backtest' ? "Backtest" : "Trade History"}
-          backAction={() => window.location.hash = '#/'}
+          icon={effectiveViewTab === 'backtest' ? BarChart3 : HistoryIcon}
+          title={effectiveViewTab === 'backtest' ? "Backtest" : "Trade History"}
+          backAction={() => goBack('#/')}
           hideMetricsNumbers
           mobileOneRow
         >
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <div className="flex items-center gap-0.5 sm:gap-1 bg-surface border border-border/50 p-0.5 rounded-xl">
-              <button
-                type="button"
-                onClick={() => setActiveViewTab('history')}
-                className={cn(
-                  "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
-                  activeViewTab === 'history' ? "text-on-accent" : "text-dim hover:text-text"
-                )}
-              >
-                {activeViewTab === 'history' && (
-                  <MotionSegmentedPill layoutId="history-view-tab" className="rounded-lg bg-accent shadow-xs z-0" />
-                )}
-                <span className="relative z-10 flex items-center gap-1 sm:gap-1.5">
-                  <HistoryIcon size={13} className="hidden sm:inline shrink-0" />
-                  <span>Records</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveViewTab('backtest')}
-                className={cn(
-                  "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
-                  activeViewTab === 'backtest' ? "text-on-accent" : "text-dim hover:text-text"
-                )}
-              >
-                {activeViewTab === 'backtest' && (
-                  <MotionSegmentedPill layoutId="history-view-tab" className="rounded-lg bg-accent shadow-xs z-0" />
-                )}
-                <span className="relative z-10 flex items-center gap-1 sm:gap-1.5">
-                  <BarChart3 size={13} className="hidden sm:inline shrink-0" />
-                  <span>Backtest</span>
-                </span>
-              </button>
+          {!isBalancedOrCleaner && (
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="flex items-center gap-0.5 sm:gap-1 bg-surface border border-border/50 p-0.5 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setActiveViewTab('history')}
+                  className={cn(
+                    "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
+                    effectiveViewTab === 'history' ? "text-on-accent" : "text-dim hover:text-text"
+                  )}
+                >
+                  {effectiveViewTab === 'history' && (
+                    <MotionSegmentedPill layoutId="history-view-tab" className="rounded-lg bg-accent shadow-xs z-0" />
+                  )}
+                  <span className="relative z-10 flex items-center gap-1 sm:gap-1.5">
+                    <HistoryIcon size={13} className="hidden sm:inline shrink-0" />
+                    <span>Records</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveViewTab('backtest')}
+                  className={cn(
+                    "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
+                    effectiveViewTab === 'backtest' ? "text-on-accent" : "text-dim hover:text-text"
+                  )}
+                >
+                  {effectiveViewTab === 'backtest' && (
+                    <MotionSegmentedPill layoutId="history-view-tab" className="rounded-lg bg-accent shadow-xs z-0" />
+                  )}
+                  <span className="relative z-10 flex items-center gap-1 sm:gap-1.5">
+                    <BarChart3 size={13} className="hidden sm:inline shrink-0" />
+                    <span>Backtest</span>
+                  </span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </ViewHeader>
 
-        <SmoothSwap contentKey={activeViewTab} duration={0.2} yOffset={0}>
-        {activeViewTab === 'backtest' ? (
+        <SmoothSwap contentKey={effectiveViewTab} duration={0.2} yOffset={0}>
+        {effectiveViewTab === 'backtest' ? (
           <React.Suspense fallback={<ChartPanelSkeleton height={420} />}>
             <BacktestPanel onApplyConfig={handleApplyBacktestConfig} />
           </React.Suspense>
@@ -1619,15 +1662,15 @@ export const HistoryView = () => {
                       isPastSessionsOpen ? "rotate-0" : "-rotate-90"
                     )}
                   />
-                  <SectionLabel className="mb-0">{currentSession ? 'Past Sessions' : 'Session-Centric Records'}</SectionLabel>
-                  <span className="text-[11px] text-dim font-mono tabular-nums">
-                    {sessionsToRender.length} of {filteredSessionsCount} sessions
-                    {hiddenEmptyCount > 0 ? ` · ${hiddenEmptyCount} empty hidden` : ''}
+                  <SectionLabel className="mb-0">{currentSession ? 'Past Sessions' : (isStreamlinedOrCleaner ? 'Sessions' : 'Session-Centric Records')}</SectionLabel>
+                  <span data-micro="50" className="text-[11px] text-dim font-mono tabular-nums">
+                    {sessionsToRender.length}/{filteredSessionsCount}
+                    <span data-micro="25">{hiddenEmptyCount > 0 ? ` · ${hiddenEmptyCount} empty hidden` : ''}</span>
                     {' · '}
-                    {modeTrades.length} trades
+                    {modeTrades.length} <span data-micro="25">trades</span>
                   </span>
                 </div>
-                <span className="text-[10px] font-mono text-dim/75 group-hover:text-text transition-colors shrink-0">
+                <span data-micro="25" className="text-[10px] font-mono text-dim/75 group-hover:text-text transition-colors shrink-0">
                   {isPastSessionsOpen ? 'Hide' : 'Show'}
                 </span>
               </button>
@@ -1645,8 +1688,8 @@ export const HistoryView = () => {
                           : "border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim"
                       )}
                     >
-                      {hideEmptySessions ? <Eye size={13} /> : <EyeOff size={13} />}
-                      <span>{hideEmptySessions ? `Show Empty (${hiddenEmptyCount})` : 'Hide Empty'}</span>
+                      {hideEmptySessions ? <Eye data-micro="25" size={13} /> : <EyeOff data-micro="25" size={13} />}
+                      <span>{hideEmptySessions ? `Empty (${hiddenEmptyCount})` : 'Hide Empty'}</span>
                     </button>
                   )}
                   {hiddenEmptyCount > 0 && nextTradeStepInfo.canIncrease && (
@@ -1659,7 +1702,7 @@ export const HistoryView = () => {
                       <span>
                         {nextTradeStepInfo.isAll
                           ? `Load All${nextTradeStepInfo.remainingTrades ? ` (+${nextTradeStepInfo.remainingTrades})` : ''}`
-                          : `+${nextTradeStepInfo.nextLimit} Trades`}
+                          : `+${nextTradeStepInfo.nextLimit}`}
                       </span>
                     </button>
                   )}
@@ -1671,7 +1714,7 @@ export const HistoryView = () => {
                         aria-label="Expand all trading session groups"
                         className="min-h-[38px] sm:min-h-[30px] text-[11px] font-semibold px-2.5 py-1 rounded-xl border border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
                       >
-                        Expand All
+                        {isStreamlinedOrCleaner ? 'Expand' : 'Expand All'}
                       </button>
                       <button
                         type="button"
@@ -1679,7 +1722,7 @@ export const HistoryView = () => {
                         aria-label="Collapse all trading session groups"
                         className="min-h-[38px] sm:min-h-[30px] text-[11px] font-semibold px-2.5 py-1 rounded-xl border border-border/50 bg-surface/40 hover:bg-surface hover:text-text text-dim transition-all whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
                       >
-                        Collapse All
+                        {isStreamlinedOrCleaner ? 'Collapse' : 'Collapse All'}
                       </button>
                     </>
                   )}
@@ -1871,9 +1914,24 @@ export const HistoryView = () => {
                       className="border-t border-border/40"
                     >
                       <div className="p-3 sm:p-4 flex flex-col gap-2.5 bg-background/30">
-                        {orphans.map((trade) => (
-                          <TradeItem key={trade.id || `trade-${trade.entry_ts}-${trade.symbol || 'unknown'}`} trade={trade} onInspectTrade={handleInspectTrade} />
-                        ))}
+                        {(() => {
+                          const orphansPagination = paginateItems(orphans, orphansPage, 20);
+                          return (
+                            <>
+                              {orphansPagination.items.map((trade) => (
+                                <TradeItem key={trade.id || `trade-${trade.entry_ts}-${trade.symbol || 'unknown'}`} trade={trade} onInspectTrade={handleInspectTrade} />
+                              ))}
+                              <PaginationBar
+                                page={orphansPagination.page}
+                                pageSize={orphansPagination.pageSize}
+                                totalItems={orphansPagination.totalItems}
+                                onPageChange={setOrphansPage}
+                                testIdPrefix="standalone-trades-pagination"
+                                className="pt-2 border-t border-border/20"
+                              />
+                            </>
+                          );
+                        })()}
                       </div>
                     </SmoothCollapse>
                   </motion.div>
@@ -1963,7 +2021,7 @@ export const HistoryView = () => {
                       </div>
                     </>
                   )}
-                  <span className="text-accent bg-accent/5 hover:bg-accent/10 border border-accent/20 px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest transition-colors hidden md:flex items-center gap-1 shrink-0">
+                  <span data-micro="25" className="text-accent bg-accent/5 hover:bg-accent/10 border border-accent/20 px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest transition-colors hidden md:flex items-center gap-1 shrink-0">
                     Expand
                     <ChevronRight size={12} />
                   </span>

@@ -5,6 +5,9 @@ import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../store/trading'
 import { cn, Tooltip } from './ui/primitives'
 import { MotionSegmentedPill } from './ui/SmoothMotion'
+import { ViewModeSwitcher } from './ViewModeSwitcher'
+import { isSimplifiedMode, getViewReductionPct } from '../utils/viewMode.js'
+import { navigateTo } from '../utils/navigation.js'
 
 const preloadView = (path) => {
   if (path === '/') {
@@ -25,9 +28,13 @@ const useActiveHash = (activeRoute) => {
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const onHashChange = () => setHash(window.location.hash || '#/');
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    const onRouteChange = () => setHash(window.location.hash || '#/');
+    window.addEventListener('hashchange', onRouteChange);
+    window.addEventListener('popstate', onRouteChange);
+    return () => {
+      window.removeEventListener('hashchange', onRouteChange);
+      window.removeEventListener('popstate', onRouteChange);
+    };
   }, []);
 
   return (path) => {
@@ -37,7 +44,7 @@ const useActiveHash = (activeRoute) => {
       return activeRoute === path.slice(1) || activeRoute.startsWith(`${path.slice(1)}/`);
     }
     if (path === '/') {
-      return hash === '#/' || hash === '' || hash.startsWith('#/strategy/');
+      return hash === '#/' || hash === '' || hash === '#' || hash.startsWith('#/strategy/');
     }
     if (path === '/trades') {
       return hash.startsWith('#/trades') || hash.startsWith('#/trade/');
@@ -54,7 +61,7 @@ const NAV_ITEMS = [
 ]
 
 export const Sidebar = ({ selected, activeRoute }) => {
-  const { wsStatus, sidebarCollapsed: collapsed, toggleSidebar, monitoring, rateLimit, rateLimitLastSync, apiStatus, gateState, isEcoMode, isSyncing, activeTrades, config } = useTradingStore(
+  const { wsStatus, sidebarCollapsed: collapsed, toggleSidebar, monitoring, rateLimit, rateLimitLastSync, apiStatus, gateState, isEcoMode, isSyncing, activeTrades, config, viewMode } = useTradingStore(
     (state) => ({
       wsStatus: state.wsStatus,
       sidebarCollapsed: state.sidebarCollapsed,
@@ -68,12 +75,18 @@ export const Sidebar = ({ selected, activeRoute }) => {
       isSyncing: state.isSyncing,
       activeTrades: state.activeTrades,
       config: state.config,
+      viewMode: state.viewMode || 'full',
     }),
     shallow
   )
   const [isHovered, setIsHovered] = React.useState(false)
   const isExpanded = !collapsed || isHovered
   const isActive = useActiveHash(activeRoute)
+  const simplified = isSimplifiedMode(viewMode)
+  const reductionPct = getViewReductionPct(viewMode)
+  const hideScannerNav = reductionPct >= 70
+  const hideSecondaryNav = reductionPct >= 25
+  const hideSystemMetrics = reductionPct >= 50
 
   const triggerScanner = () => window.dispatchEvent(new Event('toggle-scanner'))
 
@@ -89,7 +102,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
       <div className="flex-1 flex flex-col p-4 overflow-y-auto overflow-x-hidden min-h-0">
         <button
           type="button"
-          onClick={() => { window.location.hash = '#/'; }}
+          onClick={() => navigateTo('#/')}
           onMouseEnter={() => preloadView('/')}
           onFocus={() => preloadView('/')}
           aria-label="Momentum Cockpit Home"
@@ -118,58 +131,60 @@ export const Sidebar = ({ selected, activeRoute }) => {
       <nav className="flex flex-col gap-1.5 shrink-0">
         {NAV_ITEMS.map(item => {
           const active = isActive(item.path)
+          const itemLabel = reductionPct >= 50 && item.path === '/' ? 'Home' : (simplified && item.path === '/' ? 'Overview' : item.label)
           return (
-            <Tooltip key={item.path} content={collapsed ? `${item.label} [${item.shortcut}]` : null} side="right">
-              <button
-                type="button"
-                onClick={() => window.location.hash = `#${item.path}`}
-                onMouseEnter={() => preloadView(item.path)}
-                onFocus={() => preloadView(item.path)}
-                onTouchStart={() => preloadView(item.path)}
-                aria-label={`${item.label}${item.path === '/trades' && activeTrades?.length > 0 ? ` (${activeTrades.length} active position${activeTrades.length === 1 ? '' : 's'})` : ''}${item.shortcut ? ` [${item.shortcut}]` : ''}`}
-                aria-current={isActive(item.path) ? 'page' : undefined}
+            <button
+              key={item.path}
+              type="button"
+              onClick={() => navigateTo(`#${item.path}`)}
+              onMouseEnter={() => preloadView(item.path)}
+              onFocus={() => preloadView(item.path)}
+              onTouchStart={() => preloadView(item.path)}
+              title={collapsed ? `${itemLabel} [${item.shortcut}]` : undefined}
+              aria-label={`${itemLabel}${item.path === '/trades' && activeTrades?.length > 0 ? ` (${activeTrades.length} active position${activeTrades.length === 1 ? '' : 's'})` : ''}${item.shortcut ? ` [${item.shortcut}]` : ''}`}
+              aria-current={isActive(item.path) ? 'page' : undefined}
+              className={cn(
+                "group w-full flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
+                active ? "text-on-accent" : "text-dim hover:bg-surface-elevated/60 hover:text-text"
+              )}
+            >
+              {active && (
+                <MotionSegmentedPill
+                  layoutId="sidebar-active-nav"
+                  className="rounded-xl bg-accent shadow-sm z-0"
+                />
+              )}
+              <div className="relative z-10 w-12 h-5 shrink-0 flex items-center justify-center">
+                <div className="relative">
+                  <item.icon size={18} className="shrink-0" />
+                  {item.path === '/trades' && activeTrades?.length > 0 && (
+                    <span className="absolute -top-1.5 -right-2 bg-accent text-on-accent text-[10px] font-bold leading-none min-w-4 h-4 px-1 rounded-full flex items-center justify-center border-2 border-surface shadow-xs tabular-nums">
+                      {activeTrades.length}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <span
                 className={cn(
-                  "group w-full flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer",
-                  active ? "text-on-accent" : "text-dim hover:bg-surface-elevated/60 hover:text-text"
+                  "relative z-10 flex-1 flex items-center justify-between pr-3 whitespace-nowrap min-w-0 transition-[opacity,transform] duration-200 ease-[var(--ease-out-expo)]",
+                  isExpanded ? "opacity-100 translate-x-0" : "opacity-0 -translate-x-1.5 pointer-events-none"
                 )}
               >
-                {active && (
-                  <MotionSegmentedPill
-                    layoutId="sidebar-active-nav"
-                    className="rounded-xl bg-accent shadow-sm z-0"
-                  />
-                )}
-                <div className="relative z-10 w-12 h-5 shrink-0 flex items-center justify-center">
-                  <div className="relative">
-                    <item.icon size={18} className="shrink-0" />
-                    {item.path === '/trades' && activeTrades?.length > 0 && (
-                      <span className="absolute -top-1.5 -right-2 bg-accent text-on-accent text-[10px] font-bold leading-none min-w-4 h-4 px-1 rounded-full flex items-center justify-center border-2 border-surface shadow-xs tabular-nums">
-                        {activeTrades.length}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <span
-                  className={cn(
-                    "relative z-10 flex-1 flex items-center justify-between pr-3 whitespace-nowrap min-w-0 transition-[opacity,transform] duration-200 ease-[var(--ease-out-expo)]",
-                    isExpanded ? "opacity-100 translate-x-0" : "opacity-0 -translate-x-1.5 pointer-events-none"
-                  )}
-                >
-                  <span>{item.label}</span>
-                  <span className={cn(
-                    "ml-auto text-[10.5px] font-mono opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150",
-                    active ? "text-on-accent/80" : "text-dim/75"
-                  )}>[{item.shortcut}]</span>
-                </span>
-              </button>
-            </Tooltip>
+                <span>{itemLabel}</span>
+                <span data-micro="25" className={cn(
+                  "ml-auto text-[10.5px] font-mono opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150",
+                  active ? "text-on-accent/80" : "text-dim/75"
+                )}>[{item.shortcut}]</span>
+              </span>
+            </button>
           )
         })}
 
-        <Tooltip content={collapsed ? "Market Scanner [S]" : null} side="right">
+        {!hideScannerNav && (
           <button
             type="button"
             onClick={triggerScanner}
+            title={collapsed ? "Market Scanner [S]" : undefined}
             aria-label="Market Scanner [S]"
             className="group w-full flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-accent hover:bg-accent/10 relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
           >
@@ -183,78 +198,101 @@ export const Sidebar = ({ selected, activeRoute }) => {
               )}
             >
               <span>Scanner</span>
-              <span className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[S]</span>
+              <span data-micro="25" className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[S]</span>
             </span>
           </button>
-        </Tooltip>
+        )}
 
-        <Tooltip content={!isExpanded ? "Keyboard Shortcuts [?]" : null} side="right">
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new Event('toggle-shortcuts'))}
-            aria-label="Keyboard Shortcuts [?]"
-            className="group w-full flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-surface-elevated/60 relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
-          >
-            <span className="w-12 h-5 shrink-0 flex items-center justify-center">
-              <Keyboard size={18} className="shrink-0" />
-            </span>
-            <span
-              className={cn(
-                "flex-1 flex items-center justify-between pr-3 whitespace-nowrap min-w-0 transition-[opacity,transform] duration-200 ease-[var(--ease-out-expo)]",
-                isExpanded ? "opacity-100 translate-x-0" : "opacity-0 -translate-x-1.5 pointer-events-none"
-              )}
-            >
-              <span>Shortcuts</span>
-              <span className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[?]</span>
-            </span>
-          </button>
-        </Tooltip>
-
-        <div className="flex items-center gap-1">
-          <Tooltip content={!isExpanded ? "Strategy Guide Book [G]" : null} side="right">
+        {!hideSecondaryNav && (
+          <>
             <button
               type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
-              aria-label="Strategy Guide Book [G]"
-              data-testid="sidebar-guide-book-btn"
-              className="group flex-1 flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-surface-elevated/60 relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+              onClick={() => window.dispatchEvent(new Event('toggle-shortcuts'))}
+              title={!isExpanded ? "Keyboard Shortcuts [?]" : undefined}
+              aria-label="Keyboard Shortcuts [?]"
+              className="group w-full flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-surface-elevated/60 relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
             >
               <span className="w-12 h-5 shrink-0 flex items-center justify-center">
-                <BookOpen size={18} className="shrink-0" />
+                <Keyboard size={18} className="shrink-0" />
               </span>
               <span
                 className={cn(
-                  "flex-1 flex items-center justify-between pr-2 whitespace-nowrap min-w-0 transition-[opacity,transform] duration-200 ease-[var(--ease-out-expo)]",
+                  "flex-1 flex items-center justify-between pr-3 whitespace-nowrap min-w-0 transition-[opacity,transform] duration-200 ease-[var(--ease-out-expo)]",
                   isExpanded ? "opacity-100 translate-x-0" : "opacity-0 -translate-x-1.5 pointer-events-none"
                 )}
               >
-                <span>Guide Book</span>
-                <span className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[G]</span>
+                <span>Shortcuts</span>
+                <span className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[?]</span>
               </span>
             </button>
-          </Tooltip>
 
-          {isExpanded && (
-            <Tooltip content="Download Guide Book (HTML / Print to PDF)" side="right">
-              <a
-                href="/momentum-trading-guide-book.html"
-                download="Momentum-Trading-Guide-Book.html"
-                aria-label="Download Guide Book (HTML / PDF)"
-                data-testid="sidebar-guide-download-link"
-                className="w-8 h-8 shrink-0 rounded-lg flex items-center justify-center text-dim hover:text-accent hover:bg-accent/10 transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
+                title={!isExpanded ? "Strategy Guide Book [G]" : undefined}
+                aria-label="Strategy Guide Book [G]"
+                data-testid="sidebar-guide-book-btn"
+                className="group flex-1 flex items-center py-2.5 rounded-xl font-semibold text-xs tracking-wide transition-colors duration-200 ease-[var(--ease-out-expo)] text-dim hover:text-text hover:bg-surface-elevated/60 relative overflow-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
               >
-                <Download size={15} />
-              </a>
-            </Tooltip>
-          )}
-        </div>
+                <span className="w-12 h-5 shrink-0 flex items-center justify-center">
+                  <BookOpen size={18} className="shrink-0" />
+                </span>
+                <span
+                  className={cn(
+                    "flex-1 flex items-center justify-between pr-2 whitespace-nowrap min-w-0 transition-[opacity,transform] duration-200 ease-[var(--ease-out-expo)]",
+                    isExpanded ? "opacity-100 translate-x-0" : "opacity-0 -translate-x-1.5 pointer-events-none"
+                  )}
+                >
+                  <span>Guide Book</span>
+                  <span className="ml-auto text-[10.5px] font-mono text-dim/75 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150">[G]</span>
+                </span>
+              </button>
+
+              {isExpanded && (
+                <Tooltip content="Download Guide Book (HTML / Print to PDF)" side="right">
+                  <a
+                    href="/momentum-trading-guide-book.html"
+                    download="Momentum-Trading-Guide-Book.html"
+                    aria-label="Download Guide Book (HTML / PDF)"
+                    data-testid="sidebar-guide-download-link"
+                    className="w-8 h-8 shrink-0 rounded-lg flex items-center justify-center text-dim hover:text-accent hover:bg-accent/10 transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                  >
+                    <Download size={15} />
+                  </a>
+                </Tooltip>
+              )}
+            </div>
+          </>
+        )}
       </nav>
 
         <div className={cn(
-          "mt-auto pt-6 border-t border-border/50 shrink-0 transition-[padding] duration-300 ease-[var(--ease-glide)]",
-          !isExpanded ? "px-0" : "px-2"
+          "mt-auto pt-4 border-t border-border/40 shrink-0 flex flex-col gap-3 transition-[padding] duration-300 ease-[var(--ease-glide)]",
+          !isExpanded ? "px-0 items-center" : "px-1"
         )}>
-          <SystemMetrics monitoring={monitoring} rateLimit={rateLimit} rateLimitLastSync={rateLimitLastSync} apiStatus={apiStatus} wsStatus={wsStatus} gateState={gateState} isEcoMode={isEcoMode} activeTrades={activeTrades} config={config} compact={!isExpanded} />
+          {isExpanded ? (
+            <div className="flex flex-col gap-1.5">
+              <span data-micro="50" className="text-[11px] font-medium text-dim px-1">View</span>
+              <ViewModeSwitcher
+                variant="segmented"
+                size="sm"
+                layoutId="sidebar-view-mode-pill"
+                className="w-full"
+              />
+            </div>
+          ) : (
+            <ViewModeSwitcher
+              variant="cycle"
+              size="sm"
+              showLabelsOnMobile
+              className="w-11 h-9 px-0 justify-center"
+            />
+          )}
+
+          {!hideSystemMetrics && (
+            <SystemMetrics monitoring={monitoring} rateLimit={rateLimit} rateLimitLastSync={rateLimitLastSync} apiStatus={apiStatus} wsStatus={wsStatus} gateState={gateState} isEcoMode={isEcoMode} activeTrades={activeTrades} config={config} compact={!isExpanded} />
+          )}
         </div>
       </div>
 
@@ -273,7 +311,7 @@ export const Sidebar = ({ selected, activeRoute }) => {
 }
 
 export const MobileHealthBar = () => {
-  const { healthEnabled, monitoring, rateLimit, rateLimitLastSync, apiStatus, wsStatus, gateState, isEcoMode, activeTrades, config } = useTradingStore(
+  const { healthEnabled, monitoring, rateLimit, rateLimitLastSync, apiStatus, wsStatus, gateState, isEcoMode, activeTrades, config, viewMode } = useTradingStore(
     (state) => ({
       healthEnabled: state.healthEnabled,
       monitoring: state.monitoring,
@@ -285,10 +323,14 @@ export const MobileHealthBar = () => {
       isEcoMode: state.isEcoMode,
       activeTrades: state.activeTrades,
       config: state.config,
+      viewMode: state.viewMode || 'full',
     }),
     shallow
   )
   if (!healthEnabled) return null
+
+  const reductionPct = getViewReductionPct(viewMode)
+  if (reductionPct >= 50 && !apiStatus?.isBanned && !apiStatus?.isGeoBlocked) return null
 
   const usedWeight = Number(rateLimit?.used_weight_1m ?? rateLimit?.used ?? 0)
   const maxWeight = Number(rateLimit?.limit ?? 2400) || 2400
@@ -321,14 +363,17 @@ export const MobileHealthBar = () => {
 }
 
 export const BottomNav = ({ selected, activeRoute }) => {
-  const { isSyncing, activeTradesCount } = useTradingStore(
+  const { isSyncing, activeTradesCount, viewMode } = useTradingStore(
     (state) => ({
       isSyncing: state.isSyncing,
       activeTradesCount: state.activeTrades?.length || 0,
+      viewMode: state.viewMode || 'full',
     }),
     shallow
   )
   const isActive = useActiveHash(activeRoute)
+  const simplified = isSimplifiedMode(viewMode)
+  const reductionPct = getViewReductionPct(viewMode)
 
   return (
     <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-surface/95 backdrop-blur-md border-t border-border z-[60] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
@@ -338,9 +383,9 @@ export const BottomNav = ({ selected, activeRoute }) => {
         </div>
       )}
       <MobileHealthBar />
-      <div className="flex justify-around items-center h-14 px-1.5">
+      <div data-bottom-nav-bar className="flex justify-around items-center h-14 px-1.5">
         {[
-          { path: '/', label: 'Cockpit', icon: LayoutDashboard },
+          { path: '/', label: reductionPct >= 50 ? 'Home' : (simplified ? 'Overview' : 'Cockpit'), icon: LayoutDashboard },
           { path: '/trades', label: 'Trades', icon: Briefcase },
           { path: '/history', label: 'History', icon: History },
           { path: '/settings', label: 'Settings', icon: SettingsIcon },
@@ -350,7 +395,7 @@ export const BottomNav = ({ selected, activeRoute }) => {
             <button
               key={item.path}
               type="button"
-              onClick={() => window.location.hash = `#${item.path}`}
+              onClick={() => navigateTo(`#${item.path}`)}
               onMouseEnter={() => preloadView(item.path)}
               onFocus={() => preloadView(item.path)}
               onTouchStart={() => preloadView(item.path)}
@@ -375,7 +420,7 @@ export const BottomNav = ({ selected, activeRoute }) => {
                   </span>
                 )}
               </div>
-              <span className="relative z-10 text-[10.5px] leading-tight font-semibold tracking-normal">{item.label}</span>
+              <span data-micro="95" className="relative z-10 text-[10.5px] leading-tight font-semibold tracking-normal">{item.label}</span>
             </button>
           )
         })}

@@ -27,6 +27,14 @@ import {
 } from '../utils/filterPersistence.js'
 import { createResumeBarrier, createFrameCoalescer } from '../utils/resumeSyncGuard.js'
 import { computeStrategyConfigDiffs } from '../utils/configDiff.js'
+import {
+  loadViewMode,
+  saveViewMode,
+  applyViewModeAttribute,
+  getNextViewMode,
+} from '../utils/viewMode.js'
+
+applyViewModeAttribute(loadViewMode());
 
 const toNumber = (v, f = 0) => { const p = Number(v); return Number.isFinite(p) ? p : f; }
 const MAX_LOG_LINES = 500;
@@ -1309,6 +1317,15 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   healthEnabled: localStorage.getItem('health_enabled') !== 'false',
   streamingEnabled: localStorage.getItem('streaming_enabled') !== 'false',
   uiEcoMode: localStorage.getItem('ui_eco_mode') === 'true',
+  viewMode: loadViewMode(),
+  setViewMode: (mode) => {
+    const next = saveViewMode(mode);
+    set({ viewMode: next });
+  },
+  cycleViewMode: () => {
+    const next = saveViewMode(getNextViewMode(get().viewMode));
+    set({ viewMode: next });
+  },
   isThrottled: false,
   theme: (typeof localStorage !== 'undefined' && localStorage.getItem('momentum_theme')) || 'default',
   appearance: loadAppearanceSettings(),
@@ -4086,6 +4103,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       );
       state.appearance = saveAppearanceSettings(hydratedAppearance);
       applyTheme(state.theme || 'default', state.appearance);
+
+      // Sync global persisted view mode (independent of Live/Paper engine store)
+      const persistedViewMode = loadViewMode();
+      state.viewMode = persistedViewMode;
+      applyViewModeAttribute(persistedViewMode);
 
       // Force collections to arrays to avoid TypeError: B is undefined
       state.activeTrades = Array.isArray(state.activeTrades) ? state.activeTrades : [];

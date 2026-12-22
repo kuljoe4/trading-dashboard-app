@@ -6,11 +6,14 @@ import { cn, PaperBadge, Tooltip, CopyButton, Btn } from '../../components/ui/pr
 import { SmoothCollapse, MotionSegmentedPill } from '../../components/ui/SmoothMotion'
 import { ChartPanelSkeleton } from '../../components/ui/Skeletons'
 import { InlineSearchBar, InlineSearchTrigger } from '../../components/InlineExpandableSearch'
+import { PaginationBar, paginateItems } from '../../components/ui/PaginationBar'
 import { formatDuration } from '../../lib/formatters'
 import { shouldIgnoreTapClick } from '../../utils/tapGuard.js'
 import { lazyWithRetry } from '../../lib/lazy'
 import { ArrowLeftRight, TrendingUp, TrendingDown, Clock, Shield, ShieldCheck, ChevronRight, ChevronDown, ChevronUp, Zap, BarChart3, Target, Trash2, Search, XCircle, Info, AlertTriangle, Layers, Eye, EyeOff, Copy, CheckCircle2, X, SlidersHorizontal, Activity, RotateCcw } from 'lucide-react'
 import { price, strategyLabel, buildCurve, parseTradeTsMs } from './historyHelpers'
+
+const SESSION_TRADES_PAGE_SIZE = 20;
 
 const SessionDetailsModal = lazyWithRetry(() => import('./SessionDetailsModal').then(m => ({ default: m.SessionDetailsModal })))
 const RrWinRateCalculator = lazyWithRetry(() => import('./RrWinRateCalculator').then(m => ({ default: m.RrWinRateCalculator })))
@@ -55,6 +58,7 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
 
   return (
     <div
+      data-trade-item
       role={onInspectTrade ? "button" : undefined}
       tabIndex={onInspectTrade ? 0 : undefined}
       aria-label={onInspectTrade ? `Inspect trade details for ${trade.symbol} ${trade.direction}` : undefined}
@@ -82,9 +86,17 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
       {/* Row 1: Symbol + Direction + Flags | Net P&L + Fees */}
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <span className="text-[13px] font-bold font-mono tracking-tight text-text shrink-0">{trade.symbol}</span>
+          <span className="text-[13px] font-bold font-mono tracking-tight text-text shrink-0">
+            {trade.symbol && String(trade.symbol).endsWith('USDT')
+              ? <>{String(trade.symbol).slice(0, -4)}<span data-micro="50">USDT</span></>
+              : trade.symbol}
+          </span>
           <span className={cn("text-[10px] font-bold font-mono uppercase tracking-wider shrink-0", isLong ? "text-green" : "text-red")}>
-            {trade.direction}
+            {String(trade.direction || '').toUpperCase() === 'LONG'
+              ? <>L<span data-micro="50">ONG</span></>
+              : String(trade.direction || '').toUpperCase() === 'SHORT'
+                ? <>S<span data-micro="50">HORT</span></>
+                : trade.direction}
           </span>
           {trade.is_knife && (
             <span className="text-[9.5px] text-amber font-mono font-bold uppercase shrink-0" title="Knife catch">
@@ -108,16 +120,18 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
 
         <div className="flex items-baseline gap-1.5 shrink-0 font-mono tabular-nums">
           {(trade.realized_fee > 0 || trade.funding_fee !== 0) && (
-            <Tooltip content={
-              <div className="flex flex-col gap-1 text-[10px]">
-                 <div className="flex justify-between gap-4"><span>Commission:</span> <span className="text-red/70">{fmtUSD(-(trade.realized_fee || 0))}</span></div>
-                 <div className="flex justify-between gap-4"><span>Funding:</span> <span className={trade.funding_fee > 0 ? 'text-red/70' : 'text-green/70'}>{fmtUSD(-(trade.funding_fee || 0))}</span></div>
-              </div>
-            }>
-              <span className="text-[9.5px] text-dim/70 cursor-help border-b border-dotted border-dim/25">
-                {fmtUSD(-totalFee)}
-              </span>
-            </Tooltip>
+            <span data-micro="25" className="inline-flex">
+              <Tooltip content={
+                <div className="flex flex-col gap-1 text-[10px]">
+                   <div className="flex justify-between gap-4"><span>Commission:</span> <span className="text-red/70">{fmtUSD(-(trade.realized_fee || 0))}</span></div>
+                   <div className="flex justify-between gap-4"><span>Funding:</span> <span className={trade.funding_fee > 0 ? 'text-red/70' : 'text-green/70'}>{fmtUSD(-(trade.funding_fee || 0))}</span></div>
+                </div>
+              }>
+                <span className="text-[9.5px] text-dim/70 cursor-help border-b border-dotted border-dim/25">
+                  {fmtUSD(-totalFee)}
+                </span>
+              </Tooltip>
+            </span>
           )}
           <span className={cn("text-sm sm:text-[15px] font-bold tracking-tight", pnlClass(pnl))}>
             {pnl > 0 ? `+${fmtUSD(pnl)}` : fmtUSD(pnl)}
@@ -137,14 +151,14 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
               >
                 {stratName}
               </a>
-              <span className={cn("text-[9.5px] shrink-0", isBaseStrategy ? "text-dim/60" : "text-accent/80")}>
+              <span data-micro="25" className={cn("text-[9.5px] shrink-0", isBaseStrategy ? "text-dim/60" : "text-accent/80")}>
                 {isBaseStrategy ? 'Base' : 'Var'}
               </span>
               <span aria-hidden="true" className="opacity-35 shrink-0">·</span>
             </>
           )}
-          <span className="shrink-0">{entryTimeLabel}</span>
-          <span aria-hidden="true" className="opacity-35 shrink-0">·</span>
+          <span data-micro="50" className="shrink-0">{entryTimeLabel}</span>
+          <span data-micro="50" aria-hidden="true" className="opacity-35 shrink-0">·</span>
           <Tooltip content={
             <div className="flex flex-col gap-1 text-[10px]">
               <div>Entry: {entryMs ? new Date(entryMs).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Unknown'}</div>
@@ -152,7 +166,7 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
             </div>
           }>
             <span className="inline-flex items-center gap-0.5 cursor-help shrink-0">
-              <Clock size={9.5} className="shrink-0 opacity-75" />
+              <Clock data-micro="25" size={9.5} className="shrink-0 opacity-75" />
               {durationStr}
             </span>
           </Tooltip>
@@ -166,17 +180,17 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
       </div>
 
       {/* Row 3: Execution Entry -> Exit + Qty (compact single line) */}
-      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/15 text-[11px] font-mono tabular-nums min-w-0">
+      <div data-micro="50" className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/15 text-[11px] font-mono tabular-nums min-w-0">
         <span className="font-semibold text-text/90 truncate min-w-0">
           {price(trade.entry_price)} <span className="text-dim/60">→</span> {price(trade.exit_price)}
         </span>
         <span className="text-[10px] text-dim shrink-0">
-          Qty <strong className="text-text/85 font-semibold">{qtyText}</strong>
+          <span data-micro="25">Qty </span><strong className="text-text/85 font-semibold">{qtyText}</strong>
         </span>
       </div>
 
       {/* Row 4: 4-Column Aligned R-Multiple & Context Strip */}
-      <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-border/10 font-mono tabular-nums">
+      <div data-micro="50" className="grid grid-cols-4 gap-1.5 pt-1 border-t border-border/10 font-mono tabular-nums">
         <div className="flex flex-col min-w-0">
           <span className="text-[8.5px] font-sans text-dim uppercase tracking-wider leading-tight">Exit RR</span>
           <span className={cn("text-[11px] font-semibold truncate", pnlClass(trade.exit_rr))}>
@@ -209,7 +223,8 @@ TradeItem.displayName = 'TradeItem'
 
 export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, onInspectTrade, onInspectSlSensitivity, isCurrent = false }) => {
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [showAllTrades, setShowAllTrades] = useState(false);
+  const [tradePage, setTradePage] = useState(1);
+  const tradeListRef = React.useRef(null);
   const [sessionStrategyFilter, setSessionStrategyFilter] = useState('ALL');
   const [sessionSymbolFilter, setSessionSymbolFilter] = useState('ALL');
   const [sessionFilterTab, setSessionFilterTab] = usePersistedFilter('history_session_filter_tab', 'strategy', ['strategy', 'symbol', 'combo']); // 'strategy' | 'symbol' | 'combo'
@@ -219,6 +234,10 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
   const [showSessionEquity, setShowSessionEquity] = useState(false);
   const [showSessionExtremes, setShowSessionExtremes] = useState(false);
   const [showSessionRrCalc, setShowSessionRrCalc] = useState(false);
+
+  useEffect(() => {
+    setTradePage(1);
+  }, [session?.id, sessionStrategyFilter, sessionSymbolFilter, sessionFilterQuery]);
 
   const handleToggleClick = React.useCallback((e) => {
     if (shouldIgnoreTapClick(e)) {
@@ -516,6 +535,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
   return (
     <div
       id={`session-${session.id}`}
+      data-session-card
       data-testid={isCurrent ? 'history-current-session-card' : undefined}
       className={cn(
         "bg-surface border rounded-2xl overflow-hidden mb-2.5 transition-colors hover:border-accent/35 scroll-mt-8",
@@ -523,6 +543,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
       )}
     >
       <div
+        data-session-header
         onClick={handleToggleClick}
         onKeyDown={handleKeyDown}
         role="button"
@@ -565,26 +586,26 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
               </div>
               <div className="text-[10.5px] sm:text-xs text-dim font-mono tabular-nums flex items-center gap-1.5 flex-wrap">
                 <span>{new Date(session.startTime).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>
-                <span aria-hidden="true" className="opacity-40">·</span>
-                <span>{new Date(session.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                <span data-micro="50" aria-hidden="true" className="opacity-40">·</span>
+                <span data-micro="50">{new Date(session.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                 <span aria-hidden="true" className="opacity-40">·</span>
                 <span className="text-text/80 font-medium">{duration}</span>
                 <span aria-hidden="true" className="opacity-40">·</span>
-                <span className="inline-flex items-center gap-0.5 text-text/80"><Zap size={9.5} className="text-accent shrink-0" />{session.config?.scan_interval || '5m'}</span>
-                <span aria-hidden="true" className="opacity-40">·</span>
-                <span>{envLabel}</span>
+                <span className="inline-flex items-center gap-0.5 text-text/80"><Zap data-micro="25" size={9.5} className="text-accent shrink-0" />{session.config?.scan_interval || '5m'}</span>
+                <span data-micro="50" aria-hidden="true" className="opacity-40">·</span>
+                <span data-micro="50">{envLabel}</span>
                 {variantsCount > 0 && (
-                  <>
+                  <span data-micro="25" className="inline-flex items-center gap-1.5">
                     <span aria-hidden="true" className="opacity-40">·</span>
                     <span className="text-accent">+{variantsCount} {variantsCount === 1 ? 'variant' : 'variants'}</span>
-                  </>
+                  </span>
                 )}
               </div>
             </div>
           </div>
 
           <div className="flex flex-col items-end shrink-0 text-right tabular-nums">
-            <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-none mb-0.5">Net P&L</span>
+            <span data-micro="50" className="text-[9px] text-dim font-medium uppercase tracking-wider leading-none mb-0.5">Net P&L</span>
             <span className={cn("text-sm sm:text-base font-bold font-mono tracking-tight leading-none", pnlClass(pnl))}>
               {pnl > 0 ? `+${fmtUSD(pnl)}` : fmtUSD(pnl)}
             </span>
@@ -605,25 +626,25 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
         {/* Compact 4-Column Metric Row (tight 2x2 mobile -> 4x1 desktop) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5 pt-1.5 border-t border-border/15 tabular-nums">
           <div className="flex flex-col min-w-0">
-            <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight">Win Rate</span>
+            <span data-micro="50" className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight">Win Rate</span>
             <span className="text-xs font-semibold font-mono text-text truncate">
-              {winRate}% <span className="text-[10px] text-dim font-normal">({wins}/{filteredTrades.length})</span>
+              {winRate}% <span data-micro="25" className="text-[10px] text-dim font-normal">({wins}/{filteredTrades.length})</span>
             </span>
           </div>
           <div className="flex flex-col items-end sm:items-start text-right sm:text-left min-w-0">
             <Tooltip content={rCount > 0 ? `Mean realized R across ${rCount} trades (Cumulative ${fmtR(totalR)} · Avg Win ${fmtR(avgWinR)} / Avg Loss -${avgLossR.toFixed(2)}R). Normalized to 1R initial risk for fair session comparison.` : 'No R-multiple data recorded for this session.'}>
-              <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight cursor-help">Avg R</span>
+              <span data-micro="50" className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight cursor-help">Avg R</span>
             </Tooltip>
             <span className={cn("text-xs font-semibold font-mono truncate", rCount === 0 ? "text-dim" : avgR > 0 ? "text-green" : avgR < 0 ? "text-red" : "text-text")}>
               {rCount > 0 ? fmtR(avgR) : '---'}
-              {rCount > 0 && <span className="text-[10px] text-dim font-normal ml-1">({fmtR(totalR, 1)})</span>}
+              {rCount > 0 && <span data-micro="25" className="text-[10px] text-dim font-normal ml-1">({fmtR(totalR, 1)})</span>}
             </span>
           </div>
-          <div className="flex flex-col min-w-0">
+          <div data-micro="50" className="flex flex-col min-w-0">
             <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight">W/L Ratio</span>
             <span className="text-xs font-semibold font-mono text-accent truncate">{winLossRatioStr}</span>
           </div>
-          <div className="flex flex-col items-end sm:items-start text-right sm:text-left min-w-0">
+          <div data-micro="50" className="flex flex-col items-end sm:items-start text-right sm:text-left min-w-0">
             <span className="text-[9px] text-dim font-medium uppercase tracking-wider leading-tight">Fees / Funding</span>
             <span className="text-[11px] font-semibold font-mono text-red/85 truncate">
               {fmtUSD(-totalSessionFees)} / {fmtUSD(-totalSessionFunding)}
@@ -652,7 +673,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
               <div className="border-t border-border/20 pt-1 mt-1 text-[8.5px] text-dim uppercase">Total Trades: {totalTradesCount}</div>
             </div>
           }>
-            <div className="h-1.5 w-full rounded-full overflow-hidden bg-border/20 flex cursor-help">
+            <div data-micro="50" className="h-1.5 w-full rounded-full overflow-hidden bg-border/20 flex cursor-help">
               {winPct > 0 && <div className="bg-green h-full transition-all" style={{ width: `${winPct}%` }} />}
               {scratchPct > 0 && <div className="bg-dim/35 h-full transition-all" style={{ width: `${scratchPct}%` }} />}
               {lossPct > 0 && <div className="bg-red h-full transition-all" style={{ width: `${lossPct}%` }} />}
@@ -1135,30 +1156,39 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                 </React.Suspense>
               )}
 
-              {/* Trades List Surfaces Immediately */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {(!filteredTrades || filteredTrades.length === 0) ? (
-                  <div className="col-span-full py-8 text-center text-[10.5px] text-dim font-semibold uppercase tracking-wider opacity-60">
-                    {isCurrent ? 'No closed trades in the current session yet' : 'No trades recorded for this selection'}
-                  </div>
-                ) : (
-                  (showAllTrades ? filteredTrades : filteredTrades.slice(0, 20)).map((trade) => (
-                    <TradeItem key={trade.id || `trade-${trade.entry_ts}-${trade.symbol || 'unknown'}`} trade={trade} session={session} showStrategy={true} onInspectTrade={onInspectTrade} />
-                  ))
-                )}
-              </div>
+              {/* Trades List Surfaces Immediately (Paginated) */}
+              {(() => {
+                const tradePagination = paginateItems(filteredTrades, tradePage, SESSION_TRADES_PAGE_SIZE);
+                return (
+                  <>
+                    <div ref={tradeListRef} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {tradePagination.totalItems === 0 ? (
+                        <div className="col-span-full py-8 text-center text-[10.5px] text-dim font-semibold uppercase tracking-wider opacity-60">
+                          {isCurrent ? 'No closed trades in the current session yet' : 'No trades recorded for this selection'}
+                        </div>
+                      ) : (
+                        tradePagination.items.map((trade) => (
+                          <TradeItem key={trade.id || `trade-${trade.entry_ts}-${trade.symbol || 'unknown'}`} trade={trade} session={session} showStrategy={true} onInspectTrade={onInspectTrade} />
+                        ))
+                      )}
+                    </div>
 
-              {filteredTrades && filteredTrades.length > 20 && !showAllTrades && (
-                <div className="flex justify-center pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowAllTrades(true)}
-                    className="w-full sm:w-auto min-h-[38px] sm:min-h-[34px] px-4 py-1.5 bg-surface/60 border border-border/40 hover:border-accent/30 text-accent text-[11px] font-bold uppercase tracking-wider rounded-xl transition-all hover:bg-accent/5 cursor-pointer"
-                  >
-                    Show All {filteredTrades.length} Trades (+{filteredTrades.length - 20} More)
-                  </button>
-                </div>
-              )}
+                    <PaginationBar
+                      page={tradePagination.page}
+                      pageSize={tradePagination.pageSize}
+                      totalItems={tradePagination.totalItems}
+                      onPageChange={(nextPage) => {
+                        setTradePage(nextPage);
+                        if (tradeListRef.current && typeof tradeListRef.current.scrollIntoView === 'function') {
+                          tradeListRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        }
+                      }}
+                      testIdPrefix={`session-trades-pagination-${session.id}`}
+                      className="pt-2 border-t border-border/20"
+                    />
+                  </>
+                );
+              })()}
             </div>
       </SmoothCollapse>
     </div>

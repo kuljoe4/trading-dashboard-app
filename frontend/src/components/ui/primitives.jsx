@@ -9,6 +9,8 @@ import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../../store/trading'
 import { useTooltipContext, Tooltip } from './tooltip'
 import { useDelayedActive } from '../../hooks/useDelayedActive'
+import { ViewModeSwitcher } from '../ViewModeSwitcher'
+import { getViewReductionPct } from '../../utils/viewMode.js'
 
 // --- Pulse dot ---
 export const PulseDot = React.memo(({ color = "bg-green" }) => (
@@ -170,7 +172,7 @@ export const InteractiveLimitCard = React.memo(({ label, value, unit = "", onInc
               {value}{unit}
             </div>
             {subValue && (
-              <div className="text-[10.5px] md:text-[11px] font-medium text-dim font-mono mt-0.5 truncate">{subValue}</div>
+              <div data-micro="50" className="text-[10.5px] md:text-[11px] font-medium text-dim font-mono mt-0.5 truncate">{subValue}</div>
             )}
           </div>
           <div className="flex items-center gap-1">
@@ -245,6 +247,7 @@ export const StatCard = React.memo(({
 
   const content = (
     <div
+      data-stat-card
       className={cn(
         "bg-surface border border-border rounded-xl hover:border-border-hover hover:bg-surface-elevated/40 transition-all group relative overflow-hidden flex flex-col items-start h-full w-full min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset focus-visible:outline-none",
         compact
@@ -265,7 +268,7 @@ export const StatCard = React.memo(({
               <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse shrink-0" />
             )}
           </div>
-          {tooltipText && <Info size={compact ? 11 : 12} className="text-dim/65 group-hover:text-accent group-focus-visible:text-accent transition-colors shrink-0 cursor-help" />}
+          {tooltipText && <Info data-micro="25" size={compact ? 11 : 12} className="text-dim/65 group-hover:text-accent group-focus-visible:text-accent transition-colors shrink-0 cursor-help" />}
         </div>
         <div className="flex flex-col items-start w-full min-w-0 mt-auto">
           {valueLoading ? (
@@ -286,10 +289,13 @@ export const StatCard = React.memo(({
             </div>
           )}
           {subValue !== undefined && subValue !== null && (
-            <div className={cn(
-              "text-dim font-mono tabular-nums font-medium flex items-start gap-1.5 min-w-0 w-full min-h-[16px] mt-1",
-              wrapSubValue ? "text-[11px] leading-relaxed" : "text-[10.5px] md:text-[11px] leading-tight"
-            )}>
+            <div
+              data-micro="50"
+              className={cn(
+                "text-dim font-mono tabular-nums font-medium flex items-start gap-1.5 min-w-0 w-full min-h-[16px] mt-1",
+                wrapSubValue ? "text-[11px] leading-relaxed" : "text-[10.5px] md:text-[11px] leading-tight"
+              )}
+            >
               {subValueLoading ? (
                 <span
                   aria-hidden="true"
@@ -357,12 +363,15 @@ export const StatusBadge = ({ status }) => {
   const active = status === true || status === 'live'
   
   return (
-    <span className={cn(
-      "inline-flex items-center gap-1.5 text-[11px] font-semibold font-mono transition-colors whitespace-nowrap shrink-0",
-      active ? "text-green" : "text-dim"
-    )}>
+    <span
+      aria-label={active ? "Active" : "Stopped"}
+      className={cn(
+        "inline-flex items-center gap-1.5 text-[11px] font-semibold font-mono transition-colors whitespace-nowrap shrink-0",
+        active ? "text-green" : "text-dim"
+      )}
+    >
       <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", active ? "bg-green" : "bg-dim/50")} />
-      {active ? "Active" : "Stopped"}
+      <span data-micro="50">{active ? "Active" : "Stopped"}</span>
     </span>
   )
 }
@@ -398,10 +407,13 @@ export const EcoBadge = () => {
   if (!showResumingFeedback && !isEco) return null;
 
   return (
-    <span className={cn(
-      "inline-flex items-center gap-1.5 h-4 leading-none text-[11px] font-semibold font-mono transition-colors whitespace-nowrap shrink-0",
-      showResumingFeedback ? "text-accent" : "text-green"
-    )}>
+    <span
+      data-micro={showResumingFeedback ? undefined : "25"}
+      className={cn(
+        "inline-flex items-center gap-1.5 h-4 leading-none text-[11px] font-semibold font-mono transition-colors whitespace-nowrap shrink-0",
+        showResumingFeedback ? "text-accent" : "text-green"
+      )}
+    >
       <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", showResumingFeedback ? "bg-accent animate-pulse" : "bg-green")} />
       {showResumingFeedback ? 'Resuming' : 'Eco'}
     </span>
@@ -430,7 +442,7 @@ export const BacktestBadge = () => (
 )
 
 export const MonitoredBadge = React.memo(({ className, label = "Monitored" }) => (
-  <span className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-accent font-mono", className)}>
+  <span data-micro="25" className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-accent font-mono", className)}>
     <ShieldCheck size={11} className="text-accent shrink-0" />
     <span>{label}</span>
   </span>
@@ -439,14 +451,14 @@ MonitoredBadge.displayName = 'MonitoredBadge'
 
 export const InPosBadge = React.memo(({ className, label = "In Pos" }) => (
   <span className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-green font-mono", className)}>
-     <Zap size={11} className="text-green shrink-0" />
+     <Zap size={11} className="text-green shrink-0" data-micro="25" />
      <span>{label}</span>
   </span>
 ))
 InPosBadge.displayName = 'InPosBadge'
 
 export const SmartCandidateBadge = React.memo(({ className, label = "Predictive" }) => (
-  <span className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-purple font-mono", className)}>
+  <span data-micro="25" className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-purple font-mono", className)}>
     <Activity size={11} className="text-purple shrink-0" />
     <span>{label}</span>
   </span>
@@ -784,8 +796,8 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
 });
 AlertLogBar.displayName = 'AlertLogBar';
 
-export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false }) => {
-  const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isSyncingOnResume, isEngineSwitching, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs } = useTradingStore(
+export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics: hideMetricsProp = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false }) => {
+  const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isSyncingOnResume, isEngineSwitching, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs, viewMode } = useTradingStore(
     (state) => ({
       balance: state.balance,
       totalPnl: state.totalPnl,
@@ -802,9 +814,11 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
       sessionActive: state.sessionActive,
       initialStatusLoaded: state.initialStatusLoaded,
       lastAuthoritativeUpdateTs: state.lastAuthoritativeUpdateTs,
+      viewMode: state.viewMode || 'full',
     }),
     shallow
   )
+  const hideMetrics = hideMetricsProp || getViewReductionPct(viewMode) >= 50
   const tradingMode = config.trading_mode || 'paper'
   const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs || isEngineSwitching
 
@@ -1024,7 +1038,7 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
             )}
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
               {Icon && (
-                <div className={cn(
+                <div data-micro="25" className={cn(
                   "w-6 h-6 sm:w-7 sm:h-7 rounded-xl bg-accent/10 border border-accent/25 items-center justify-center shrink-0 transition-all",
                   mobileOneRow && backAction ? "hidden sm:flex" : "flex"
                 )}>
@@ -1039,7 +1053,7 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
                   <h1 className="font-bold tracking-tight truncate text-text min-w-0 leading-tight text-sm md:text-base">
                     {title}
                   </h1>
-                  <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
+                  <div data-micro="50" className="flex items-center gap-1.5 shrink-0 flex-nowrap">
                     {tradingMode === 'paper' && <PaperBadge />}
                     {tradingMode === 'testnet' && <DemoBadge />}
                     {tradingMode === 'live' && <LiveBadge />}
@@ -1048,7 +1062,7 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
                   </div>
                 </div>
                 {subTitle && (
-                  <div className={cn(
+                  <div data-micro="50" className={cn(
                     "items-center gap-2 min-w-0 h-[14px] transition-opacity duration-200",
                     !backAction ? "flex" : "hidden sm:flex"
                   )}>
@@ -1078,15 +1092,14 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
             </div>
           </div>
 
-          {/* Right Side: Children Action Items */}
-          {children && (
-            <div className={cn(
-              "flex items-center gap-1.5 sm:gap-2 shrink-0 justify-end",
-              mobileOneRow ? "flex-nowrap" : "flex-wrap sm:flex-nowrap"
-            )}>
-              {children}
-            </div>
-          )}
+          {/* Right Side: View Mode Toggle + Children Action Items */}
+          <div className={cn(
+            "flex items-center gap-1.5 sm:gap-2 shrink-0 justify-end",
+            mobileOneRow ? "flex-nowrap" : "flex-wrap sm:flex-nowrap"
+          )}>
+            <ViewModeSwitcher variant="popover" size="sm" showLabelsOnMobile />
+            {children}
+          </div>
         </div>
 
         {/* ROW 2 (Non-sticky inline mode) */}
@@ -1305,6 +1318,7 @@ export const CopyButton = React.memo(({ value, getValue, className, tooltip = "C
     <Tooltip content={copied ? successTooltip : tooltip}>
       <button
         type="button"
+        data-micro="25"
         onClick={handleCopy}
         className={cn(
           "p-1.5 rounded-md transition-all active:scale-90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",

@@ -2,20 +2,22 @@ import React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X, Keyboard } from 'lucide-react'
 import { cn, Tooltip, VisuallyHidden } from './ui/primitives'
+import { navigateTo } from '../utils/navigation.js'
 
 const SHORTCUT_GROUPS = [
   {
     title: 'Navigation',
     shortcuts: [
-      { keys: ['1', 'C'], label: 'Go to Cockpit View', action: () => { window.location.hash = '#/'; } },
-      { keys: ['2', 'T'], label: 'Go to Active Positions', action: () => { window.location.hash = '#/trades'; } },
-      { keys: ['3', 'H'], label: 'Go to Trade History', action: () => { window.location.hash = '#/history'; } },
-      { keys: ['4'], label: 'Go to System Settings', action: () => { window.location.hash = '#/settings'; } },
+      { keys: ['1', 'C'], label: 'Go to Cockpit View', action: () => navigateTo('#/') },
+      { keys: ['2', 'T'], label: 'Go to Active Positions', action: () => navigateTo('#/trades') },
+      { keys: ['3', 'H'], label: 'Go to Trade History', action: () => navigateTo('#/history') },
+      { keys: ['4'], label: 'Go to System Settings', action: () => navigateTo('#/settings') },
     ]
   },
   {
     title: 'Global Actions',
     shortcuts: [
+      { keys: ['V'], label: 'Cycle View Density (Full / 25% / 50% / 70% / 90% / 95% Less)', action: () => { window.useTradingStore?.getState?.().cycleViewMode?.(); } },
       { keys: ['S'], label: 'Toggle Live Scanner', action: () => { window.dispatchEvent(new Event('toggle-scanner')); } },
       {
         keys: ['/'],

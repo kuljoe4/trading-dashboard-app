@@ -87,6 +87,7 @@ const ConditionFreshness = React.memo(function ConditionFreshness({ evaluatedAtM
 
   return (
     <span
+      data-micro="25"
       className={cn(
         'tabular-nums whitespace-nowrap shrink-0 inline-block min-w-[14ch] transition-colors duration-300',
         isFreshTick
@@ -363,6 +364,7 @@ export const ConditionDial = React.memo(function ConditionDial({
 
   return (
     <svg
+      data-condition-dial
       width={w}
       height={h}
       viewBox={`0 0 ${w} ${h}`}
@@ -436,6 +438,7 @@ export const ConditionDial = React.memo(function ConditionDial({
         strokeLinecap="round"
       />
       <text
+        data-micro="50"
         x={targetLabelX}
         y={targetLabelY}
         textAnchor={targetTextAnchor}
@@ -446,10 +449,10 @@ export const ConditionDial = React.memo(function ConditionDial({
       </text>
 
       {/* Real-Unit Scale Endpoints placed cleanly outside arc ends */}
-      <text x={leftOuterX} y={cy + 3} textAnchor="end" fontSize={isSm ? '7.8' : '8.2'} className="fill-dim/80 font-mono tabular-nums">
+      <text data-micro="50" x={leftOuterX} y={cy + 3} textAnchor="end" fontSize={isSm ? '7.8' : '8.2'} className="fill-dim/80 font-mono tabular-nums">
         {overflowSide === 'left' ? `‹${minLabel}` : minLabel}
       </text>
-      <text x={rightOuterX} y={cy + 3} textAnchor="start" fontSize={isSm ? '7.8' : '8.2'} className="fill-dim/80 font-mono tabular-nums">
+      <text data-micro="50" x={rightOuterX} y={cy + 3} textAnchor="start" fontSize={isSm ? '7.8' : '8.2'} className="fill-dim/80 font-mono tabular-nums">
         {overflowSide === 'right' ? `${maxLabel}›` : maxLabel}
       </text>
 
@@ -489,6 +492,7 @@ export const ConditionDial = React.memo(function ConditionDial({
         {displayOverText}
       </text>
       <text
+        data-micro="25"
         x={cx}
         y={cy + (isSm ? 31 : 34)}
         textAnchor="middle"
@@ -2411,11 +2415,12 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 isInPos ? 'text-green' : (effectiveOpp?.isEntrySnapshot || isClosedExitSnapshotView) ? 'text-accent' : 'text-dim'
               )}
             >
-              {showingExitView ? 'Exit Conditions' : 'Entry Conditions'}
+              {showingExitView ? 'Exit' : 'Entry'}<span data-micro="50"> Conditions</span>
             </span>
             {activeMode && (
               <span
                 data-testid="condition-widget-mode"
+                data-micro="25"
                 className={cn(
                   'text-[9.5px] font-bold uppercase tracking-wider font-mono whitespace-nowrap opacity-80',
                   modeTextClass
@@ -2426,7 +2431,8 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
             )}
             {hasCandidate && (
               <span className="text-xs font-black font-mono text-text tracking-tight">
-                {model.symbol}
+                {String(model.symbol || '').replace(/USDT$/i, '')}
+                {String(model.symbol || '').endsWith('USDT') && <span data-micro="50">USDT</span>}
               </span>
             )}
             {model.dir !== '---' && (
@@ -2446,11 +2452,11 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 {fmtPrice(model.markPrice)}
               </span>
             )}
-            <span className="text-[10px] font-mono text-dim">
+            <span data-micro="25" className="text-[10px] font-mono text-dim">
               · <span className="hidden sm:inline">{showingExitView ? 'Exit Gate' : 'Signal Gate'}: </span><strong className="text-text">{isExitPreviewMode ? 'ARMED' : isClosedExitSnapshotView ? 'CLOSED' : model.logicLabel}</strong>
             </span>
             {handoffCue && (
-              <span className="text-[10px] font-mono font-bold text-green animate-handoff-slide">
+              <span data-micro="25" className="text-[10px] font-mono font-bold text-green animate-handoff-slide">
                 · {handoffCue}
               </span>
             )}
@@ -2505,16 +2511,19 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold tabular-nums whitespace-nowrap shrink-0">
+              <div
+                data-micro={model.overallStatus !== 'ENTRY READY' ? '50' : undefined}
+                className="flex items-center gap-1.5 text-[10px] font-mono font-bold tabular-nums whitespace-nowrap shrink-0"
+              >
                 <span className={cn('w-1.5 h-1.5 rounded-full shrink-0 transition-colors duration-200', ZONE_DOT_CLASS[compositeDial.dialZone] || 'bg-dim')} />
-                <span className={cn('whitespace-nowrap transition-colors duration-200', ZONE_TEXT_CLASS[compositeDial.dialZone] || 'text-dim')}>
+                <span data-micro="50" className={cn('whitespace-nowrap transition-colors duration-200', ZONE_TEXT_CLASS[compositeDial.dialZone] || 'text-dim')}>
                   {model.overallStatus}
                 </span>
                 {!isInPos && model.overallStatus === 'ENTRY READY' && (
-                  <span className="text-green/90 font-semibold animate-handoff-slide whitespace-nowrap">→ Risk</span>
+                  <span data-micro="25" className="text-green/90 font-semibold animate-handoff-slide whitespace-nowrap">→ Risk</span>
                 )}
                 {hasCandidate && model.totalConditionsCount > 0 && (
-                  <span className="text-dim font-normal whitespace-nowrap">
+                  <span data-micro="25" className="text-dim font-normal whitespace-nowrap">
                     · {model.firedConditionsCount}/{model.totalConditionsCount} signals
                   </span>
                 )}
@@ -2583,31 +2592,33 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 <span className="text-dim">
                   SL <strong className={model.positionMeta?.isProtected ? 'text-green' : 'text-red'}>{fmtPrice(model.positionMeta?.slPrice)}</strong>
                   {Number(model.positionMeta?.slDistPct) > 0 && (
-                    <span className="text-[9px] text-red/85 ml-1">(-{Number(model.positionMeta.slDistPct).toFixed(2)}%)</span>
+                    <span data-micro="50" className="text-[9px] text-red/85 ml-1">(-{Number(model.positionMeta.slDistPct).toFixed(2)}%)</span>
                   )}
                   <span className="mx-1.5 text-border">·</span>
-                  Entry <strong className="text-text">{fmtPrice(model.positionMeta?.entryPrice)}</strong>
-                  <span className="mx-1.5 text-border">·</span>
-                  Live{' '}
-                  <strong
-                    className={cn(
-                      'transition-colors duration-300',
-                      runwayChange ? runwayChange.toneClass : 'text-accent'
+                  E<span data-micro="50">ntry</span> <strong className="text-text">{fmtPrice(model.positionMeta?.entryPrice)}</strong>
+                  <span data-micro="50">
+                    <span className="mx-1.5 text-border">·</span>
+                    Live{' '}
+                    <strong
+                      className={cn(
+                        'transition-colors duration-300',
+                        runwayChange ? runwayChange.toneClass : 'text-accent'
+                      )}
+                    >
+                      {fmtPrice(model.markPrice)}
+                    </strong>
+                    {Number.isFinite(Number(model.positionMeta?.livePnlPct)) && (
+                      <span className={cn('text-[9px] font-bold ml-1 transition-colors duration-200', Number(model.positionMeta.livePnlPct) >= 0 ? 'text-green' : 'text-red')}>
+                        ({Number(model.positionMeta.livePnlPct) >= 0 ? '+' : ''}{Number(model.positionMeta.livePnlPct).toFixed(2)}%)
+                      </span>
                     )}
-                  >
-                    {fmtPrice(model.markPrice)}
-                  </strong>
-                  {Number.isFinite(Number(model.positionMeta?.livePnlPct)) && (
-                    <span className={cn('text-[9px] font-bold ml-1 transition-colors duration-200', Number(model.positionMeta.livePnlPct) >= 0 ? 'text-green' : 'text-red')}>
-                      ({Number(model.positionMeta.livePnlPct) >= 0 ? '+' : ''}{Number(model.positionMeta.livePnlPct).toFixed(2)}%)
-                    </span>
-                  )}
+                  </span>
                   {model.positionMeta?.tpPrice > 0 && (
                     <>
                       <span className="mx-1.5 text-border">·</span>
                       TP <strong className="text-green">{fmtPrice(model.positionMeta?.tpPrice)}</strong>
                       {Number(model.positionMeta?.tpDistPct) > 0 && (
-                        <span className="text-[9px] text-green/85 ml-1">(+{Number(model.positionMeta.tpDistPct).toFixed(2)}%)</span>
+                        <span data-micro="50" className="text-[9px] text-green/85 ml-1">(+{Number(model.positionMeta.tpDistPct).toFixed(2)}%)</span>
                       )}
                     </>
                   )}
@@ -2619,8 +2630,8 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                   )}
                 >
                   {(Number(model.positionMeta?.currentR) || 0) >= 0 ? '+' : ''}{(Number(model.positionMeta?.currentR) || 0).toFixed(2)}R
-                  {Number(model.positionMeta?.targetR) > 0 ? ` / ${Number(model.positionMeta.targetR).toFixed(1)}R` : ''}
-                  {model.positionMeta?.trailingActive ? ' · Trailing' : model.positionMeta?.isProtected ? ' · Protected' : ''}
+                  <span data-micro="50">{Number(model.positionMeta?.targetR) > 0 ? ` / ${Number(model.positionMeta.targetR).toFixed(1)}R` : ''}</span>
+                  <span data-micro="25">{model.positionMeta?.trailingActive ? ' · Trailing' : model.positionMeta?.isProtected ? ' · Protected' : ''}</span>
                 </span>
               </div>
               {(() => {
@@ -3063,6 +3074,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                 return (
                   <div
                     key={c.key}
+                    data-condition-card
                     className={cn(
                       'relative overflow-hidden rounded-xl border border-border/55 bg-bg/55 flex flex-col transition-colors duration-200 hover:border-border/80',
                       hasTelemetryBox ? 'p-2 sm:p-2.5 gap-1' : 'p-2 gap-0.5',
@@ -3081,6 +3093,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
+                            data-micro="50"
                             className={cn(
                               'text-[8.5px] font-black font-mono uppercase tracking-wider',
                               (c.isScannerGate || c.isSlGate)
@@ -3098,7 +3111,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                           </span>
                         </div>
                         {( (c.paramsText && c.paramsText !== 'Standard') || c.evaluatedAtMs || changeInfo ) && (
-                          <div className="text-[9px] font-mono text-dim mt-0.5 leading-tight flex items-center gap-1.5 min-w-0 flex-nowrap overflow-hidden">
+                          <div data-micro="50" className="text-[9px] font-mono text-dim mt-0.5 leading-tight flex items-center gap-1.5 min-w-0 flex-nowrap overflow-hidden">
                             {c.paramsText && c.paramsText !== 'Standard' && (
                               <span className="truncate min-w-0" title={c.paramsText}>{c.paramsText}</span>
                             )}
@@ -3115,7 +3128,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                         )}
                       >
                         <span className={cn('w-1.5 h-1.5 rounded-full shrink-0 transition-colors duration-200', ZONE_DOT_CLASS[cZone] || 'bg-dim')} />
-                        {formatCleanCardStatus(cZone, c.stateLabel)}
+                        <span data-micro="50">{formatCleanCardStatus(cZone, c.stateLabel)}</span>
                       </span>
                     </div>
 
@@ -3139,6 +3152,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                         {/* Card Bottom: Clean Telemetry Strip (omits empty --- placeholders & redundant Fixed SL rows) */}
                         {hasTelemetryBox && (
                           <div
+                            data-micro={!c.alreadyCrossed && !showLiveTargetRow && !showTargetOnlyRow ? '50' : undefined}
                             className={cn(
                               'flex flex-col rounded-lg bg-surface/45 border border-border/35 font-mono text-[10.5px] tabular-nums',
                               isMinimalMetricCard ? 'gap-1 px-2 py-1' : 'gap-1.5 px-2.5 py-1.5'
@@ -3146,7 +3160,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                           >
                             {showLiveTargetRow && (
                               <div className="flex items-baseline justify-between gap-2 min-w-0">
-                                <span className="text-dim text-[9.5px] uppercase tracking-wider font-semibold shrink-0">Live / Target</span>
+                                <span className="text-dim text-[9.5px] uppercase tracking-wider font-semibold shrink-0"><span data-micro="50">Live / </span>Target</span>
                                 <div className="min-w-0 truncate flex items-center gap-1">
                                   <strong
                                     className={cn(
@@ -3170,7 +3184,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                             )}
 
                             {showDeltaRow && (
-                              <div className="flex items-center justify-between gap-2 text-[9.5px] border-t border-border/25 pt-1 min-w-0">
+                              <div data-micro="50" className="flex items-center justify-between gap-2 text-[9.5px] border-t border-border/25 pt-1 min-w-0">
                                 <span className="text-dim uppercase tracking-wider font-semibold text-[8.5px] shrink-0">
                                   {c.deltaLabel || ((Number(c.dialPct) || 0) >= 100 ? 'Past target' : 'To go')}
                                 </span>
@@ -3194,39 +3208,41 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                                 Already crossed on prior candle — doesn&apos;t pass until Fast &amp; Slow reset and re-cross.
                               </div>
                             )}
-                            {c.closeConfirm && (
-                              <CloseConfirmationStrip closeConfirm={c.closeConfirm} changeInfo={changeInfo} />
-                            )}
-                            {c.macdFilter && (
-                              <MacdFilterStrip macdFilter={c.macdFilter} changeInfo={changeInfo} />
-                            )}
-                            {c.macdDivConv && (
-                              <MacdDivConvStrip divConv={c.macdDivConv} />
-                            )}
-                            {c.engulfingPattern && (
-                              <EngulfingPatternStrip pattern={c.engulfingPattern} />
-                            )}
-                            {c.knifeCatch && (
-                              <KnifeCatchStrip knifeCatch={c.knifeCatch} />
-                            )}
-                            {c.supertrendMeta && (
-                              <SupertrendStatusStrip supertrendMeta={c.supertrendMeta} />
-                            )}
-                            {c.erMeta && (
-                              <EfficiencyRatioStrip erMeta={c.erMeta} />
-                            )}
-                            {c.noiseBandMeta && (
-                              <NoiseBandStrip noiseBandMeta={c.noiseBandMeta} />
-                            )}
-                            {c.momentumPullbackMeta && (
-                              <MomentumPullbackStrip pbMeta={c.momentumPullbackMeta} />
-                            )}
-                            {c.regimeMeta && (
-                              <RegimeIndicatorStrip regimeMeta={c.regimeMeta} />
-                            )}
-                            {c.triggerCandle && (
-                              <TriggerCandleStrip triggerCandle={c.triggerCandle} />
-                            )}
+                            <div data-micro="50" className="contents">
+                              {c.closeConfirm && (
+                                <CloseConfirmationStrip closeConfirm={c.closeConfirm} changeInfo={changeInfo} />
+                              )}
+                              {c.macdFilter && (
+                                <MacdFilterStrip macdFilter={c.macdFilter} changeInfo={changeInfo} />
+                              )}
+                              {c.macdDivConv && (
+                                <MacdDivConvStrip divConv={c.macdDivConv} />
+                              )}
+                              {c.engulfingPattern && (
+                                <EngulfingPatternStrip pattern={c.engulfingPattern} />
+                              )}
+                              {c.knifeCatch && (
+                                <KnifeCatchStrip knifeCatch={c.knifeCatch} />
+                              )}
+                              {c.supertrendMeta && (
+                                <SupertrendStatusStrip supertrendMeta={c.supertrendMeta} />
+                              )}
+                              {c.erMeta && (
+                                <EfficiencyRatioStrip erMeta={c.erMeta} />
+                              )}
+                              {c.noiseBandMeta && (
+                                <NoiseBandStrip noiseBandMeta={c.noiseBandMeta} />
+                              )}
+                              {c.momentumPullbackMeta && (
+                                <MomentumPullbackStrip pbMeta={c.momentumPullbackMeta} />
+                              )}
+                              {c.regimeMeta && (
+                                <RegimeIndicatorStrip regimeMeta={c.regimeMeta} />
+                              )}
+                              {c.triggerCandle && (
+                                <TriggerCandleStrip triggerCandle={c.triggerCandle} />
+                              )}
+                            </div>
                             {!c.triggerCandle && (c.exitAction === 'lock_sl' || c.remainingDelaySec > 0) && (
                               <div className="border-t border-border/25 pt-1 flex items-center justify-between gap-2 text-[8.5px] font-mono text-dim">
                                 <span>{c.exitAction === 'lock_sl' ? 'Action: Lock SL' : 'Exit delay'}</span>
@@ -3238,6 +3254,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                             {showNearestJump && (
                               <button
                                 type="button"
+                                data-micro="50"
                                 data-testid={`condition-nearest-jump-${c.key}`}
                                 onClick={() => onSelectCandidate?.(bestForSig.symbol, `Nearest to ${c.label} (${bestForSig.signalPct}%)`)}
                                 title={`Switch to ${bestForSig.symbol} (${bestForSig.dir}) — closest live candidate for ${c.label} at ${bestForSig.signalPct}%`}

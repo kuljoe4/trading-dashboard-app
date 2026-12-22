@@ -24,6 +24,7 @@ import { useDelayedActive } from '../hooks/useDelayedActive';
 import { cn } from './ui/primitives';
 import { MOTION_EASE, SmoothCollapse } from './ui/SmoothMotion';
 import { isGatingState, formatGateWaitDuration } from '../utils/gating';
+import { getViewReductionPct } from '../utils/viewMode.js';
 
 const TONE_STYLES = {
   red: {
@@ -114,6 +115,7 @@ export const PersistentAlertBanner = () => {
     config,
     isSyncingOnResume,
     initialStatusLoaded,
+    viewMode,
   } = useTradingStore(
     (s) => ({
       wsError: s.wsError,
@@ -137,6 +139,7 @@ export const PersistentAlertBanner = () => {
       config: s.config,
       isSyncingOnResume: s.isSyncingOnResume,
       initialStatusLoaded: s.initialStatusLoaded,
+      viewMode: s.viewMode || 'full',
     }),
     shallow
   );
@@ -156,9 +159,13 @@ export const PersistentAlertBanner = () => {
   const [routeHash, setRouteHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash || '' : ''));
 
   useEffect(() => {
-    const onHash = () => setRouteHash(window.location.hash || '');
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    const onRouteChange = () => setRouteHash(window.location.hash || '');
+    window.addEventListener('hashchange', onRouteChange);
+    window.addEventListener('popstate', onRouteChange);
+    return () => {
+      window.removeEventListener('hashchange', onRouteChange);
+      window.removeEventListener('popstate', onRouteChange);
+    };
   }, []);
 
   const viewedStrategyLabel = useMemo(() => {
@@ -671,35 +678,48 @@ export const PersistentAlertBanner = () => {
     initialStatusLoaded,
   ]);
 
+  const visibleNotices = useMemo(() => {
+    const reductionPct = getViewReductionPct(viewMode);
+    if (reductionPct >= 70) {
+      // In 70% / 90% / 95% less modes, suppress routine gating/sync banners and only show critical red capital-at-risk / ban alerts
+      return notices.filter((n) => n.tone === 'red');
+    }
+    if (reductionPct >= 25) {
+      // In 25% / 50% less modes, keep red & amber operational warnings while hiding ambient power-save/idle banners
+      return notices.filter((n) => n.tone === 'red' || n.tone === 'amber');
+    }
+    return notices;
+  }, [notices, viewMode]);
+
   // Keep selected notice valid and auto-collapse when everything clears
   useEffect(() => {
-    if (notices.length === 0) {
+    if (visibleNotices.length === 0) {
       setIsExpanded(false);
       setSelectedNoticeId(null);
       return;
     }
-    if (selectedNoticeId && !notices.some((n) => n.id === selectedNoticeId)) {
+    if (selectedNoticeId && !visibleNotices.some((n) => n.id === selectedNoticeId)) {
       setSelectedNoticeId(null);
     }
-  }, [notices, selectedNoticeId]);
+  }, [visibleNotices, selectedNoticeId]);
 
   const activeIndex = useMemo(() => {
-    if (notices.length === 0) return -1;
+    if (visibleNotices.length === 0) return -1;
     if (!selectedNoticeId) return 0;
-    const idx = notices.findIndex((n) => n.id === selectedNoticeId);
+    const idx = visibleNotices.findIndex((n) => n.id === selectedNoticeId);
     return idx >= 0 ? idx : 0;
-  }, [notices, selectedNoticeId]);
+  }, [visibleNotices, selectedNoticeId]);
 
-  const activeNotice = activeIndex >= 0 ? notices[activeIndex] : null;
+  const activeNotice = activeIndex >= 0 ? visibleNotices[activeIndex] : null;
 
   const handleCycleNotice = useCallback(
     (e) => {
       e.stopPropagation();
-      if (notices.length <= 1) return;
-      const nextIdx = (activeIndex + 1) % notices.length;
-      setSelectedNoticeId(notices[nextIdx].id);
+      if (visibleNotices.length <= 1) return;
+      const nextIdx = (activeIndex + 1) % visibleNotices.length;
+      setSelectedNoticeId(visibleNotices[nextIdx].id);
     },
-    [notices, activeIndex]
+    [visibleNotices, activeIndex]
   );
 
   const renderActionControl = (action, toneStyle, compact = false) => {
@@ -755,7 +775,7 @@ export const PersistentAlertBanner = () => {
   const activeTone = activeNotice ? TONE_STYLES[activeNotice.tone] || TONE_STYLES.amber : TONE_STYLES.amber;
   const ActiveIcon = activeNotice?.icon || AlertCircle;
   const hasSecondaryActions = Boolean(activeNotice?.secondaryActions?.length);
-  const canExpand = Boolean(activeNotice && (notices.length > 1 || hasSecondaryActions || activeNotice.detail));
+  const canExpand = Boolean(activeNotice && (visibleNotices.length > 1 || hasSecondaryActions || activeNotice.detail));
 
   return (
     <aside
@@ -883,18 +903,18 @@ export const PersistentAlertBanner = () => {
                   </button>
                 )}
 
-                {notices.length > 1 && (
+                {visibleNotices.length > 1 && (
                   <button
                     type="button"
                     onClick={handleCycleNotice}
-                    title={`Showing notice ${activeIndex + 1} of ${notices.length}. Tap to cycle.`}
-                    aria-label={`Cycle notifications (${activeIndex + 1} of ${notices.length})`}
+                    title={`Showing notice ${activeIndex + 1} of ${visibleNotices.length}. Tap to cycle.`}
+                    aria-label={`Cycle notifications (${activeIndex + 1} of ${visibleNotices.length})`}
                     className={cn(
                       'h-7 px-2 rounded-md border text-[10.5px] font-mono font-semibold tabular-nums whitespace-nowrap transition-colors cursor-pointer shrink-0',
                       activeTone.pillBtn
                     )}
                   >
-                    {activeIndex + 1}/{notices.length}
+                    {activeIndex + 1}/{visibleNotices.length}
                   </button>
                 )}
 
@@ -909,7 +929,7 @@ export const PersistentAlertBanner = () => {
                     aria-expanded={isExpanded}
                     className={cn(
                       'h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-surface-elevated text-dim hover:text-text transition-colors cursor-pointer shrink-0',
-                      notices.length === 1 && !hasSecondaryActions && 'sm:hidden'
+                      visibleNotices.length === 1 && !hasSecondaryActions && 'sm:hidden'
                     )}
                   >
                     <ChevronDown
@@ -964,9 +984,9 @@ export const PersistentAlertBanner = () => {
                     </div>
 
                     {/* Additional active notices when more than 1 notice is live */}
-                    {notices.length > 1 && (
+                    {visibleNotices.length > 1 && (
                       <div className="pt-2 border-t border-border/50 flex flex-col gap-1.5">
-                        {notices
+                        {visibleNotices
                           .filter((n) => n.id !== activeNotice.id)
                           .map((notice) => {
                             const rowTone = TONE_STYLES[notice.tone] || TONE_STYLES.amber;

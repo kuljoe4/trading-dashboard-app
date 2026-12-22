@@ -30,6 +30,10 @@ import { StartupChecklistSkeleton, SkeletonBlock } from '../components/ui/Skelet
 import { ConfirmationModal } from '../components/ConfirmationModal'
 import { CONFIG_LIMITS } from '../constants/configLimits'
 import { THEMES, APPEARANCE_PRESETS, DEFAULT_APPEARANCE } from '../lib/theme.js'
+import { isSimplifiedMode, getViewReductionPct } from '../utils/viewMode.js'
+import { goBack, navigateTo } from '../utils/navigation.js'
+import { SimplifiedSettingsView } from '../components/simplified/SimplifiedSettingsView'
+import { ViewModeSwitcher } from '../components/ViewModeSwitcher'
 
 const APPEARANCE_SLIDERS = [
   {
@@ -115,7 +119,8 @@ export function SettingsView() {
     connectWS,
     disconnectWS,
     config,
-    patchConfig
+    patchConfig,
+    viewMode,
   } = useTradingStore(
     (state) => ({
       theme: state.theme,
@@ -137,6 +142,7 @@ export function SettingsView() {
       disconnectWS: state.disconnectWS,
       config: state.config,
       patchConfig: state.patchConfig,
+      viewMode: state.viewMode || 'full',
     }),
     shallow
   )
@@ -400,44 +406,64 @@ export function SettingsView() {
   const themeName = THEMES[currentTheme]?.name || currentTheme
   const hasPendingCredentialDraft = Boolean(apiKey || apiSecret || testnetApiKey || testnetApiSecret)
 
+  if (isSimplifiedMode(viewMode)) {
+    return (
+      <SimplifiedSettingsView
+        mode={viewMode}
+        keySummaryLabel={loadingKeys ? null : keySummaryLabel}
+      />
+    )
+  }
+
+  const reductionPct = getViewReductionPct(viewMode)
+  const isStreamlinedOrCleaner = reductionPct >= 25
+  const isBalancedOrCleaner = reductionPct >= 50
+
   return (
-    <div className={cn(
-      "max-w-[1160px] w-full min-w-0 overflow-x-clip mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6 transition-[padding] duration-300 ease-[var(--ease-glide)]",
-      healthEnabled ? "pb-48 sm:pb-48 md:pb-48 lg:pb-16" : "pb-36 sm:pb-36 md:pb-36 lg:pb-16"
-    )}>
+    <div
+      data-settings-root
+      className={cn(
+        "max-w-[1160px] w-full min-w-0 overflow-x-clip mx-auto px-2.5 pt-2.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6 transition-[padding] duration-300 ease-[var(--ease-glide)]",
+        healthEnabled ? "pb-48 sm:pb-48 md:pb-48 lg:pb-16" : "pb-36 sm:pb-36 md:pb-36 lg:pb-16"
+      )}
+    >
         <ViewHeader
           icon={SettingsIcon}
-          title="System Settings"
-          backAction={() => { window.location.hash = '#/' }}
+          title={isStreamlinedOrCleaner ? "Settings" : "System Settings"}
+          backAction={() => goBack('#/')}
           sticky={false}
           hideMetrics
           mobileOneRow
         >
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            <Tooltip content="Open Strategy Guide Book [G]">
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
-                aria-label="Open Strategy Guide Book"
-                data-testid="settings-guide-book-btn"
-                className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-text inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-              >
-                <BookOpen size={14} className="text-accent shrink-0" />
-                <span className="hidden sm:inline">Guide</span>
-              </button>
-            </Tooltip>
-            <Tooltip content="Download Guide Book (HTML / Print to PDF)">
-              <a
-                href="/momentum-trading-guide-book.html"
-                download="Momentum-Trading-Guide-Book.html"
-                aria-label="Download Guide Book"
-                data-testid="settings-guide-download-link"
-                className="hidden sm:inline-flex h-8 w-8 md:w-auto md:px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-accent items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-              >
-                <Download size={14} className="shrink-0" />
-                <span className="hidden md:inline">Download</span>
-              </a>
-            </Tooltip>
+            {!isStreamlinedOrCleaner && (
+              <>
+                <Tooltip content="Open Strategy Guide Book [G]">
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new CustomEvent('open-guide-book'))}
+                    aria-label="Open Strategy Guide Book"
+                    data-testid="settings-guide-book-btn"
+                    className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-text inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                  >
+                    <BookOpen size={14} className="text-accent shrink-0" />
+                    <span className="hidden sm:inline">Guide</span>
+                  </button>
+                </Tooltip>
+                <Tooltip content="Download Guide Book (HTML / Print to PDF)">
+                  <a
+                    href="/momentum-trading-guide-book.html"
+                    download="Momentum-Trading-Guide-Book.html"
+                    aria-label="Download Guide Book"
+                    data-testid="settings-guide-download-link"
+                    className="hidden sm:inline-flex h-8 w-8 md:w-auto md:px-2.5 rounded-lg bg-surface border border-border/70 hover:border-accent/50 text-xs font-semibold text-dim hover:text-accent items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                  >
+                    <Download size={14} className="shrink-0" />
+                    <span className="hidden md:inline">Download</span>
+                  </a>
+                </Tooltip>
+              </>
+            )}
             <button
               type="button"
               onClick={handleToggleExpandAll}
@@ -449,67 +475,69 @@ export function SettingsView() {
           </div>
         </ViewHeader>
 
-        {/* System Overview KPI Strip (matches Dashboard & StrategyDetail grid grammar) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-2.5 mb-3 min-w-0">
-          <button
-            type="button"
-            onClick={() => jumpToSection('startup_checklist')}
-            className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
-          >
-            <StatCard
-              compact
-              label="Readiness"
-              value={startupChecklist?.ready
-                ? `Ready ${startupChecklist.summary?.passed}/${startupChecklist.summary?.total}`
-                : checkingStartup ? 'Checking...' : 'Pending'}
-              color={startupChecklist?.ready ? 'text-green' : 'text-amber'}
-              subValue="Inspect startup checks"
-            />
-          </button>
+        {/* System Overview KPI Strip — hidden in 25%/50% reduced modes */}
+        {!isStreamlinedOrCleaner && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-2.5 mb-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => jumpToSection('startup_checklist')}
+              className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            >
+              <StatCard
+                compact
+                label="Readiness"
+                value={startupChecklist?.ready
+                  ? `Ready ${startupChecklist.summary?.passed}/${startupChecklist.summary?.total}`
+                  : checkingStartup ? 'Checking...' : 'Pending'}
+                color={startupChecklist?.ready ? 'text-green' : 'text-amber'}
+                subValue="Inspect startup checks"
+              />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => jumpToSection('exchange_live')}
-            className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
-          >
-            <StatCard
-              compact
-              label="Exchange Keys"
-              value={loadingKeys ? <SkeletonBlock className="h-4 w-20 rounded" /> : keySummaryLabel}
-              ariaLabel={loadingKeys ? 'Exchange Keys: Loading' : `Exchange Keys: ${keySummaryLabel}`}
-              color={loadingKeys ? 'text-dim' : keySummaryColor}
-              subValue={adminApiKey ? 'Admin lock active' : 'Local open auth'}
-            />
-          </button>
+            <button
+              type="button"
+              onClick={() => jumpToSection('exchange_live')}
+              className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            >
+              <StatCard
+                compact
+                label="Exchange Keys"
+                value={loadingKeys ? <SkeletonBlock className="h-4 w-20 rounded" /> : keySummaryLabel}
+                ariaLabel={loadingKeys ? 'Exchange Keys: Loading' : `Exchange Keys: ${keySummaryLabel}`}
+                color={loadingKeys ? 'text-dim' : keySummaryColor}
+                subValue={adminApiKey ? 'Admin lock active' : 'Local open auth'}
+              />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => jumpToSection('performance')}
-            className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
-          >
-            <StatCard
-              compact
-              label="Engine Loop"
-              value={hibernationLabel}
-              color="text-accent"
-              subValue={`${((cfg.hot_loop_interval_ms || 5000) / 1000).toFixed(1)}s hot · ${((cfg.main_loop_interval_ms || 15000) / 1000).toFixed(0)}s main`}
-            />
-          </button>
+            <button
+              type="button"
+              onClick={() => jumpToSection('performance')}
+              className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            >
+              <StatCard
+                compact
+                label="Engine Loop"
+                value={hibernationLabel}
+                color="text-accent"
+                subValue={`${((cfg.hot_loop_interval_ms || 5000) / 1000).toFixed(1)}s hot · ${((cfg.main_loop_interval_ms || 15000) / 1000).toFixed(0)}s main`}
+              />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => jumpToSection('theme')}
-            className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
-          >
-            <StatCard
-              compact
-              label="Workspace UI"
-              value={themeName}
-              color="text-text"
-              subValue={`${isCustomDimmed ? `Dimmed ${appearance.screenBrightness}%` : (uiEcoMode ? 'Eco graphics' : 'Full graphics')} · ${streamingEnabled ? 'Live WS' : 'Paused WS'}`}
-            />
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => jumpToSection('theme')}
+              className="text-left h-full min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            >
+              <StatCard
+                compact
+                label="Workspace UI"
+                value={themeName}
+                color="text-text"
+                subValue={`${isCustomDimmed ? `Dimmed ${appearance.screenBrightness}%` : (uiEcoMode ? 'Eco graphics' : 'Full graphics')} · ${streamingEnabled ? 'Live WS' : 'Paused WS'}`}
+              />
+            </button>
+          </div>
+        )}
 
         {/* Category Filter Bar + Cockpit Cross-Link */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-4">
@@ -546,15 +574,20 @@ export function SettingsView() {
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => { window.location.hash = '#/' }}
-            className="hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-border/60 bg-surface/60 hover:bg-surface hover:border-border-hover text-[11px] font-semibold text-dim hover:text-text transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Layers size={13} className="text-accent" />
-            <span>Strategy rules</span>
-            <ArrowUpRight size={13} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <ViewModeSwitcher variant="segmented" size="sm" layoutId="settings-full-view-mode" />
+            {!isBalancedOrCleaner && (
+              <button
+                type="button"
+                onClick={() => navigateTo('#/')}
+                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-border/60 bg-surface/60 hover:bg-surface hover:border-border-hover text-[11px] font-semibold text-dim hover:text-text transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Layers size={13} className="text-accent" />
+                <span>Strategy rules</span>
+                <ArrowUpRight size={13} />
+              </button>
+            )}
+          </div>
         </div>
 
         {window.location.protocol !== 'https:' && window.location.hostname !== 'localhost' && (
@@ -568,7 +601,7 @@ export function SettingsView() {
             </div>
             <div>
               <h3 className="text-xs font-bold text-red uppercase tracking-tight">Insecure Connection</h3>
-              <p className="text-xs text-dim font-medium leading-relaxed mt-0.5">
+              <p data-keep-micro className="text-xs text-dim font-medium leading-relaxed mt-0.5">
                 Accessing over unencrypted <span className="text-red font-bold">HTTP</span>. Avoid entering API keys.
               </p>
             </div>
@@ -589,8 +622,8 @@ export function SettingsView() {
                 className="w-full p-4 sm:p-5 flex items-center justify-between text-left cursor-pointer hover:bg-surface-hover/50 transition-colors focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none min-h-[56px]"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <SectionLabel className="mb-0 truncate">Dashboard Visual Theme</SectionLabel>
-                  <span className="text-[10px] font-mono font-bold text-accent uppercase tracking-wider whitespace-nowrap shrink-0 tabular-nums">
+                  <SectionLabel className="mb-0 truncate">{isStreamlinedOrCleaner ? 'Theme' : 'Dashboard Visual Theme'}</SectionLabel>
+                  <span data-micro="50" className="text-[10px] font-mono font-bold text-accent uppercase tracking-wider whitespace-nowrap shrink-0 tabular-nums">
                     · {themeName}{isCustomDimmed ? ` · Dimmed ${appearance.screenBrightness}%` : ''}
                   </span>
                 </div>
@@ -606,6 +639,7 @@ export function SettingsView() {
                           <button
                             key={id}
                             type="button"
+                            data-settings-theme-card
                             onClick={() => setTheme(id)}
                             aria-label={`Select ${t.name} theme`}
                             aria-pressed={isActive}
@@ -622,7 +656,7 @@ export function SettingsView() {
                               <p className="text-[11px] text-dim leading-snug mb-3">{t.desc}</p>
                             </div>
 
-                            <div className="flex items-center gap-1.5 bg-surface/60 px-2 py-1 rounded-lg border border-border/40 w-fit">
+                            <div data-micro="50" className="flex items-center gap-1.5 bg-surface/60 px-2 py-1 rounded-lg border border-border/40 w-fit">
                               <span className="w-3 h-3 rounded-full border border-black/15 shrink-0" title="Background" style={{ backgroundColor: t.colors['--color-background-theme'] }} />
                               <span className="w-3 h-3 rounded-full border border-black/15 shrink-0" title="Surface" style={{ backgroundColor: t.colors['--color-surface-theme'] }} />
                               <span className="w-3 h-3 rounded-full border border-black/15 shrink-0" title="Accent" style={{ backgroundColor: t.colors['--color-accent-theme'] }} />

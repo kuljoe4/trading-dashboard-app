@@ -626,12 +626,16 @@ export const PromotionTimelinePanel = ({
   // Reset modal options when opening rollback dialog for a specific event
   useEffect(() => {
     if (!rollbackEvent) return;
-    setRollbackScope('revert_single');
+    if (rollbackEvent._preferredScope) {
+      setRollbackScope(rollbackEvent._preferredScope);
+    } else {
+      setRollbackScope('revert_single');
+    }
     setSelectedRollbackFields(null);
     setRollbackUpdateActive(true);
     setRollbackSavePreset(true);
     setEmergencyOverrideOpt(false);
-  }, [rollbackEvent?.id]);
+  }, [rollbackEvent?.id, rollbackEvent?._preferredScope]);
 
   // Compute live rollback plan ONLY while the rollback confirmation modal is open
   const activeRollbackPlan = useMemo(() => {
@@ -845,7 +849,11 @@ export const PromotionTimelinePanel = ({
                         Roll Back &ldquo;{rollbackEvent.strategyLabel}&rdquo;
                       </Dialog.Title>
                       <Dialog.Description className="text-[11px] text-dim mt-0.5 leading-snug">
-                        Restore parameters to before Step #{rollbackEvent.stepIndex} ({rollbackEvent.timestampParts.fullDateTimeLabel}). A rollback record will be logged on the timeline.
+                        {rollbackScope === 'restore_after_step' && activeRollbackPlan.laterEventsCount > 0
+                          ? `Restore parameters to the exact state AT Step #${rollbackEvent.stepIndex} (${rollbackEvent.timestampParts.fullDateTimeLabel}), undoing ${activeRollbackPlan.laterEventsCount} newer change${activeRollbackPlan.laterEventsCount === 1 ? '' : 's'}.`
+                          : rollbackScope === 'rollback_to_point' && activeRollbackPlan.laterEventsCount > 0
+                            ? `Restore parameters to BEFORE Step #${rollbackEvent.stepIndex} (${rollbackEvent.timestampParts.fullDateTimeLabel}), undoing ${activeRollbackPlan.laterEventsCount + 1} cumulative changes.`
+                            : `Revert Step #${rollbackEvent.stepIndex} (${rollbackEvent.timestampParts.fullDateTimeLabel}). A rollback record will be logged on the timeline.`}
                       </Dialog.Description>
                     </div>
                     <Dialog.Close asChild disabled={rollingBack}>
@@ -916,24 +924,24 @@ export const PromotionTimelinePanel = ({
                   {/* Rollback Scope Selector (when newer changes happened after this step) */}
                   {activeRollbackPlan.laterEventsCount > 0 && (
                     <div className="flex flex-col gap-1.5">
-                      <span className="text-[10.5px] font-semibold text-dim">Rollback Scope</span>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5" role="group" aria-label="Rollback scope">
+                      <span className="text-[10.5px] font-semibold text-dim">Choose Exact Timeline Target</span>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5" role="group" aria-label="Rollback scope">
                         <button
                           type="button"
-                          data-testid="rollback-scope-single"
+                          data-testid="rollback-scope-after-step"
                           onClick={() => {
-                            setRollbackScope('revert_single');
+                            setRollbackScope('restore_after_step');
                             setSelectedRollbackFields(null);
                           }}
                           className={cn(
-                            'min-h-[42px] sm:min-h-[36px] px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer',
-                            rollbackScope === 'revert_single'
-                              ? 'border-accent/50 bg-accent/12 text-text'
+                            'min-h-[42px] sm:min-h-[36px] px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer',
+                            rollbackScope === 'restore_after_step'
+                              ? 'border-green/55 bg-green/12 text-text'
                               : 'border-border/55 bg-background/50 text-dim hover:text-text'
                           )}
                         >
-                          <div className="text-xs font-semibold">Undo Step #{rollbackEvent.stepIndex} only</div>
-                          <div className="text-[10px] text-dim mt-0.5">Keep {activeRollbackPlan.laterEventsCount} newer change{activeRollbackPlan.laterEventsCount === 1 ? '' : 's'}</div>
+                          <div className="text-xs font-semibold">State AT Step #{rollbackEvent.stepIndex}</div>
+                          <div className="text-[10px] text-dim mt-0.5">Keep #{rollbackEvent.stepIndex}, undo {activeRollbackPlan.laterEventsCount} newer</div>
                         </button>
                         <button
                           type="button"
@@ -943,14 +951,31 @@ export const PromotionTimelinePanel = ({
                             setSelectedRollbackFields(null);
                           }}
                           className={cn(
-                            'min-h-[42px] sm:min-h-[36px] px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer',
+                            'min-h-[42px] sm:min-h-[36px] px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer',
                             rollbackScope === 'rollback_to_point'
                               ? 'border-amber/50 bg-amber/12 text-text'
                               : 'border-border/55 bg-background/50 text-dim hover:text-text'
                           )}
                         >
-                          <div className="text-xs font-semibold">Restore state before Step #{rollbackEvent.stepIndex}</div>
-                          <div className="text-[10px] text-dim mt-0.5">Reverts {activeRollbackPlan.laterEventsCount + 1} cumulative changes</div>
+                          <div className="text-xs font-semibold">State BEFORE Step #{rollbackEvent.stepIndex}</div>
+                          <div className="text-[10px] text-dim mt-0.5">Undo {activeRollbackPlan.laterEventsCount + 1} cumulative</div>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="rollback-scope-single"
+                          onClick={() => {
+                            setRollbackScope('revert_single');
+                            setSelectedRollbackFields(null);
+                          }}
+                          className={cn(
+                            'min-h-[42px] sm:min-h-[36px] px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer',
+                            rollbackScope === 'revert_single'
+                              ? 'border-accent/50 bg-accent/12 text-text'
+                              : 'border-border/55 bg-background/50 text-dim hover:text-text'
+                          )}
+                        >
+                          <div className="text-xs font-semibold">Undo Step #{rollbackEvent.stepIndex} only</div>
+                          <div className="text-[10px] text-dim mt-0.5">Keep {activeRollbackPlan.laterEventsCount} newer change{activeRollbackPlan.laterEventsCount === 1 ? '' : 's'}</div>
                         </button>
                       </div>
                     </div>
@@ -1275,7 +1300,7 @@ export const PromotionTimelinePanel = ({
                       : ''}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                   <span>{inspectedSegment.tradesCount}t</span>
                   {Number.isFinite(inspectedSegment.tradesPerDay) && (
                     <>
@@ -1291,6 +1316,30 @@ export const PromotionTimelinePanel = ({
                       </span>
                     </>
                   )}
+                  {typeof onRollbackEvent === 'function' && inspectedSegment.eventId && (() => {
+                    const segEvent = allModeEvents.find((e) => e.id === inspectedSegment.eventId);
+                    if (!segEvent) return null;
+                    const hasLater = allModeEvents.some(
+                      (e) =>
+                        String(e.strategyLabel || '').trim().toLowerCase() === String(segEvent.strategyLabel || '').trim().toLowerCase() &&
+                        (e.timestamp || 0) > (segEvent.timestamp || 0)
+                    );
+                    const canRev = (segEvent.action === 'config_change' && segEvent.changes?.length > 0) ||
+                      (segEvent.action !== 'config_change' && (segEvent.prevRiskPerTrade > 0 || segEvent.prevMaxTotalRisk > 0 || segEvent.pausedStrategy)) ||
+                      hasLater;
+                    if (!canRev) return null;
+                    return (
+                      <button
+                        type="button"
+                        data-testid="timeline-dwell-rollback-btn"
+                        onClick={() => setRollbackEvent({ ...segEvent, _preferredScope: hasLater ? 'restore_after_step' : 'revert_single' })}
+                        className="ml-1 px-2 py-0.5 rounded-md border border-amber/40 bg-amber/12 text-amber hover:bg-amber/22 font-sans text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCcw size={10} />
+                        <span>{hasLater ? 'Restore this point' : 'Roll back'}</span>
+                      </button>
+                    );
+                  })()}
                 </div>
               </>
             ) : (

@@ -25,9 +25,12 @@ export function PresetsTab({
   editingVariantIdx,
   filteredPresets,
   handleCopyActiveToClipboard,
+  handleCopyPresetItem,
   handleCopySelectedPresets,
   handleDeleteSelectedPresets,
+  handleExportPresetItem,
   handleExportSelectedPresets,
+  handleExportSessionBundle,
   handleExportToFile,
   handleFileImport,
   handleOpenSaveAsNew,
@@ -177,22 +180,49 @@ export function PresetsTab({
                     exit={{ opacity: 0, height: 0 }}
                     className="overflow-hidden"
                   >
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1 pb-0.5">
-                      <Btn variant="ghost" onClick={handleCopyActiveToClipboard} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
-                        <Copy size={12} className="mr-1.5" /> Copy active
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 pt-1 pb-0.5">
+                      <Btn
+                        variant="ghost"
+                        onClick={handleCopyActiveToClipboard}
+                        title={editingVariantIdx !== null ? 'Copy ONLY the active variant JSON (no Base or sibling variants)' : 'Copy ONLY the active Base strategy JSON (no variants bundled)'}
+                        className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold"
+                      >
+                        <Copy size={12} className="mr-1.5 shrink-0" />
+                        {editingVariantIdx !== null ? 'Copy variant' : 'Copy base'}
                       </Btn>
-                      <Btn variant="ghost" onClick={handlePasteActiveFromClipboard} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
-                        <ClipboardPaste size={12} className="mr-1.5" /> Paste active
+                      <Btn
+                        variant="ghost"
+                        onClick={handlePasteActiveFromClipboard}
+                        title="Safely paste JSON as a new Preset, Variant, Patch, or explicit Replace"
+                        className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold"
+                      >
+                        <ClipboardPaste size={12} className="mr-1.5 shrink-0" /> Paste JSON
                       </Btn>
                       <Btn variant="ghost" onClick={openPatchOverlay} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
-                        <GitMerge size={12} className="mr-1.5" /> Patch JSON
+                        <GitMerge size={12} className="mr-1.5 shrink-0" /> Patch JSON
                       </Btn>
-                      <Btn variant="ghost" onClick={handleExportToFile} className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold">
-                        <Download size={12} className="mr-1.5" /> Export JSON
+                      <Btn
+                        variant="ghost"
+                        onClick={handleExportToFile}
+                        title={editingVariantIdx !== null ? 'Export ONLY this variant to a clean JSON file' : 'Export ONLY the Base strategy to a clean JSON file'}
+                        className="min-h-[38px] sm:min-h-0 sm:h-8 border border-border hover:border-accent text-xs font-semibold"
+                      >
+                        <Download size={12} className="mr-1.5 shrink-0" />
+                        {editingVariantIdx !== null ? 'Export variant' : 'Export base'}
                       </Btn>
+                      {editingVariantIdx === null && activeVariants.length > 0 && handleExportSessionBundle && (
+                        <Btn
+                          variant="ghost"
+                          onClick={handleExportSessionBundle}
+                          title={`Export Base + ${activeVariants.length} staged variant(s) as a full session bundle`}
+                          className="min-h-[38px] sm:min-h-0 sm:h-8 border border-violet-500/35 text-violet-300 hover:border-violet-400 text-xs font-semibold"
+                        >
+                          <Layers size={12} className="mr-1.5 shrink-0" /> Export bundle
+                        </Btn>
+                      )}
                       <label className="relative flex items-center justify-center border border-border hover:border-accent rounded-lg text-xs font-semibold cursor-pointer text-text hover:text-accent transition-colors min-h-[38px] sm:min-h-0 sm:h-8">
                         <input type="file" accept=".json" onChange={handleFileImport} className="absolute inset-0 opacity-0 cursor-pointer" />
-                        <Upload size={12} className="mr-1.5" /> Import File
+                        <Upload size={12} className="mr-1.5 shrink-0" /> Import File
                       </label>
                     </div>
                   </motion.div>
@@ -549,10 +579,14 @@ export function PresetsTab({
                     const isVariant = variantIndex !== -1;
                     const isEditingVariant = editingVariantIdx === variantIndex && isVariant;
                     const isLoaded = (activeBasePresetName === p.name) && !isVariant;
+                    const liveVariantConfig = isVariant
+                      ? (isEditingVariant ? cfg : activeVariants[variantIndex])
+                      : null;
                     return (
                       <PresetItem
                         key={p.name}
                         preset={p}
+                        effectiveConfig={liveVariantConfig}
                         variantIndex={variantIndex}
                         isLoaded={isLoaded}
                         isDirty={isDirty}
@@ -568,7 +602,13 @@ export function PresetsTab({
                         onToggleSelect={toggleSelectPreset}
                         currentCfg={cfg}
                         onSave={(name) => savePreset(name)}
-                        onSaveAsNew={() => handleOpenSaveAsNew(p)}
+                        onSaveAsNew={() => handleOpenSaveAsNew(
+                          liveVariantConfig
+                            ? { ...p, config: coerceAndSanitizeConfig(liveVariantConfig, true) }
+                            : p
+                        )}
+                        onCopyPreset={handleCopyPresetItem ? () => handleCopyPresetItem(p, { isVariant, variantIndex, liveConfig: liveVariantConfig }) : undefined}
+                        onExportPreset={handleExportPresetItem ? () => handleExportPresetItem(p, { isVariant, variantIndex, liveConfig: liveVariantConfig }) : undefined}
                         onRevert={() => {
                           const revertTargetName = activeBasePresetName || loadedPresetName || p.name;
                           const original = (Array.isArray(presets) ? presets : []).find(x => x.name === revertTargetName);

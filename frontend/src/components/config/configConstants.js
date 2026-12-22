@@ -1,4 +1,4 @@
-import { CONFIG_LIMITS } from '../../constants/configLimits'
+import { CONFIG_LIMITS } from '../../constants/configLimits.js'
 import { isSignalLayer } from '../../utils/signalIdentity.js'
 import { trimExclusiveGroupToSingle } from '../../utils/entrySignalGroups.js'
 import { TAB_SECTION_DEFAULTS } from '../../utils/configSectionOrder.js'
@@ -693,9 +693,15 @@ export const flattenConfig = (config) => {
       __flattened: true,
       trading_mode: config.trading_mode || (config.paper_mode ? 'paper' : 'live'),
       discovery_mode: config.discovery_mode || 'volume',
-      scanner_weights_momentum: isAlreadyFlattened ? Number(config.scanner_weights_momentum) : (weights.momentum * 100),
-      scanner_weights_volatility: isAlreadyFlattened ? Number(config.scanner_weights_volatility) : (weights.volatility * 100),
-      scanner_weights_trend: isAlreadyFlattened ? Number(config.scanner_weights_trend) : (weights.trend * 100),
+      scanner_weights_momentum: isAlreadyFlattened
+        ? (Number.isFinite(Number(config.scanner_weights_momentum)) ? Number(config.scanner_weights_momentum) : 50)
+        : ((weights.momentum ?? 0.5) * 100),
+      scanner_weights_volatility: isAlreadyFlattened
+        ? (Number.isFinite(Number(config.scanner_weights_volatility)) ? Number(config.scanner_weights_volatility) : 30)
+        : ((weights.volatility ?? 0.3) * 100),
+      scanner_weights_trend: isAlreadyFlattened
+        ? (Number.isFinite(Number(config.scanner_weights_trend)) ? Number(config.scanner_weights_trend) : 20)
+        : ((weights.trend ?? 0.2) * 100),
       live_rr_sequence: Array.isArray(config.live_rr_sequence) ? config.live_rr_sequence : [1.0, 2.0, 4.0],
       exit_rr_sequence: Array.isArray(config.exit_rr_sequence) ? config.exit_rr_sequence : [0.0, 1.0, 2.0],
       trailing_guard_buffer_pct: config.trailing_guard_buffer_pct !== undefined ? config.trailing_guard_buffer_pct : CONFIG_LIMITS.TRAILING_GUARD_DEFAULT,
@@ -708,12 +714,12 @@ export const flattenConfig = (config) => {
       leverage: config.leverage !== undefined ? Number(config.leverage) : CONFIG_LIMITS.LEVERAGE_DEFAULT,
       slippage_abort_threshold: config.slippage_abort_threshold !== undefined ? Number(config.slippage_abort_threshold) : (CONFIG_LIMITS.SLIPPAGE_ABORT_DEFAULT || 0.05),
       hibernation_mode: config.hibernation_mode || 'adaptive',
-      hibernation_grace_period_sec: config.hibernation_grace_period_sec || 30,
+      hibernation_grace_period_sec: config.hibernation_grace_period_sec !== undefined && config.hibernation_grace_period_sec !== null && config.hibernation_grace_period_sec !== '' ? Number(config.hibernation_grace_period_sec) : 30,
       sl_out_of_bounds_action: config.sl_out_of_bounds_action !== undefined ? config.sl_out_of_bounds_action : 'clamp',
       trailing_stop_enabled: !!config.trailing_stop_enabled,
       trailing_stop_type: config.trailing_stop_type || 'pct',
       trailing_execution_mode: config.trailing_execution_mode || 'local',
-      trailing_stop_distance_pct: config.trailing_stop_distance_pct || 1.0,
+      trailing_stop_distance_pct: config.trailing_stop_distance_pct ?? 1.0,
       trailing_stop_rr: config.trailing_stop_rr !== undefined ? Number(config.trailing_stop_rr) : 1.0,
       trailing_activation_rr: config.trailing_activation_rr !== undefined ? Number(config.trailing_activation_rr) : 0.0,
       knife_trailing_enabled: config.knife_trailing_enabled !== false,
@@ -736,8 +742,8 @@ export const flattenConfig = (config) => {
       release_risk_est_pnl_min_usdt: config.release_risk_est_pnl_min_usdt !== undefined && config.release_risk_est_pnl_min_usdt !== null && config.release_risk_est_pnl_min_usdt !== '' ? Number(config.release_risk_est_pnl_min_usdt) : 0,
       release_risk_est_pnl_min_rr: config.release_risk_est_pnl_min_rr !== undefined && config.release_risk_est_pnl_min_rr !== null && config.release_risk_est_pnl_min_rr !== '' ? Number(config.release_risk_est_pnl_min_rr) : 0,
       smart_watchlist_enabled: !!config.smart_watchlist_enabled,
-      smart_watchlist_sensitivity: config.smart_watchlist_sensitivity || 0.7,
-      scanner_signal_depth: config.scanner_signal_depth || 10,
+      smart_watchlist_sensitivity: config.smart_watchlist_sensitivity ?? 0.7,
+      scanner_signal_depth: config.scanner_signal_depth ?? 10,
       auto_scale_min_notional: config.auto_scale_min_notional !== undefined ? config.auto_scale_min_notional : true,
       auto_scale_max_overshoot: config.auto_scale_max_overshoot !== undefined ? config.auto_scale_max_overshoot : 3.0,
       risk_hardening_enabled: !!config.risk_hardening_enabled,
@@ -745,14 +751,14 @@ export const flattenConfig = (config) => {
       engulfing_mode: config.engulfing_mode || 'range',
       engulfing_timing: config.engulfing_timing || 'is_opportunity',
       engulfing_volume_confirm: !!config.engulfing_volume_confirm,
-      engulfing_lookback: config.engulfing_lookback || 1,
-      engulfing_streak: config.engulfing_streak || 1,
+      engulfing_lookback: config.engulfing_lookback ?? 1,
+      engulfing_streak: config.engulfing_streak ?? 1,
       engulfing_sequential: config.engulfing_sequential !== false,
       engulfing_require_opposite: config.engulfing_require_opposite !== false,
-      engulfing_max_expansion_pct: config.engulfing_max_expansion_pct || 0,
-      macd_pbc_trend_ema: config.macd_pbc_trend_ema || 50,
-      macd_pbc_lookback: config.macd_pbc_lookback || 10,
-      macd_pbc_max_continuation: config.macd_pbc_max_continuation || 2,
+      engulfing_max_expansion_pct: config.engulfing_max_expansion_pct ?? 0,
+      macd_pbc_trend_ema: config.macd_pbc_trend_ema ?? 50,
+      macd_pbc_lookback: config.macd_pbc_lookback ?? 10,
+      macd_pbc_max_continuation: config.macd_pbc_max_continuation ?? 2,
       required_signals: Array.isArray(config.required_signals) ? config.required_signals : [],
       required_exit_signals: Array.isArray(config.required_exit_signals) ? config.required_exit_signals : [],
       exit_signals: Array.isArray(config.exit_signals) ? config.exit_signals : [],
@@ -760,7 +766,7 @@ export const flattenConfig = (config) => {
       symbols: Array.isArray(config.symbols) ? config.symbols : [],
       watchlist_max_symbols: config.watchlist_max_symbols !== undefined ? config.watchlist_max_symbols : 0,
       watchlist_auto_rotate: !!config.watchlist_auto_rotate,
-      watchlist_rotate_interval_min: config.watchlist_rotate_interval_min || 15,
+      watchlist_rotate_interval_min: config.watchlist_rotate_interval_min ?? 15,
       watchlist_locked: !!config.watchlist_locked,
       watchlist_min_score: config.watchlist_min_score !== undefined ? config.watchlist_min_score : 75,
       watchlist_rotate_mode: config.watchlist_rotate_mode || 'score',
@@ -773,9 +779,9 @@ export const flattenConfig = (config) => {
       reject_entry_if_sl_exceeds_max: config.reject_entry_if_sl_exceeds_max !== false,
       htf_ema_cross_boost_enabled: config.htf_ema_cross_boost_enabled !== false,
       htf_ema_cross_interval: config.htf_ema_cross_interval || '4h',
-      htf_ema_cross_count: config.htf_ema_cross_count || 4,
-      htf_ema_fast_period: config.htf_ema_fast_period || 9,
-      htf_ema_slow_period: config.htf_ema_slow_period || 21,
+      htf_ema_cross_count: config.htf_ema_cross_count ?? 4,
+      htf_ema_fast_period: config.htf_ema_fast_period ?? 9,
+      htf_ema_slow_period: config.htf_ema_slow_period ?? 21,
       htf_ema_cross_max_boost: config.htf_ema_cross_max_boost !== undefined ? config.htf_ema_cross_max_boost : 25.0,
       htf_ema_cross_rr_weight: config.htf_ema_cross_rr_weight !== undefined ? config.htf_ema_cross_rr_weight : 1.5,
       htf_ema_cross_prefer_fresh: config.htf_ema_cross_prefer_fresh !== false,
@@ -815,12 +821,24 @@ export const flattenConfig = (config) => {
       scan_min_listing_age_days: config.scan_min_listing_age_days !== undefined ? Number(config.scan_min_listing_age_days) : 0,
       signal_scoring_enabled: !!config.signal_scoring_enabled,
       signal_min_entry_score: config.signal_min_entry_score !== undefined ? Number(config.signal_min_entry_score) : 75,
-      signal_score_w_htf: config.signal_score_weights?.htf_trend !== undefined ? Number(config.signal_score_weights.htf_trend) : 25,
-      signal_score_w_regime: config.signal_score_weights?.regime_quality !== undefined ? Number(config.signal_score_weights.regime_quality) : 25,
-      signal_score_w_pullback: config.signal_score_weights?.pullback_quality !== undefined ? Number(config.signal_score_weights.pullback_quality) : 20,
-      signal_score_w_volume: config.signal_score_weights?.volume_confirm !== undefined ? Number(config.signal_score_weights.volume_confirm) : 15,
-      signal_score_w_momentum: config.signal_score_weights?.relative_momentum !== undefined ? Number(config.signal_score_weights.relative_momentum) : 10,
-      signal_score_w_liquidity: config.signal_score_weights?.liquidity_quality !== undefined ? Number(config.signal_score_weights.liquidity_quality) : 5,
+      signal_score_w_htf: isAlreadyFlattened && config.signal_score_w_htf !== undefined
+        ? Number(config.signal_score_w_htf)
+        : (config.signal_score_weights?.htf_trend !== undefined ? Number(config.signal_score_weights.htf_trend) : 25),
+      signal_score_w_regime: isAlreadyFlattened && config.signal_score_w_regime !== undefined
+        ? Number(config.signal_score_w_regime)
+        : (config.signal_score_weights?.regime_quality !== undefined ? Number(config.signal_score_weights.regime_quality) : 25),
+      signal_score_w_pullback: isAlreadyFlattened && config.signal_score_w_pullback !== undefined
+        ? Number(config.signal_score_w_pullback)
+        : (config.signal_score_weights?.pullback_quality !== undefined ? Number(config.signal_score_weights.pullback_quality) : 20),
+      signal_score_w_volume: isAlreadyFlattened && config.signal_score_w_volume !== undefined
+        ? Number(config.signal_score_w_volume)
+        : (config.signal_score_weights?.volume_confirm !== undefined ? Number(config.signal_score_weights.volume_confirm) : 15),
+      signal_score_w_momentum: isAlreadyFlattened && config.signal_score_w_momentum !== undefined
+        ? Number(config.signal_score_w_momentum)
+        : (config.signal_score_weights?.relative_momentum !== undefined ? Number(config.signal_score_weights.relative_momentum) : 10),
+      signal_score_w_liquidity: isAlreadyFlattened && config.signal_score_w_liquidity !== undefined
+        ? Number(config.signal_score_w_liquidity)
+        : (config.signal_score_weights?.liquidity_quality !== undefined ? Number(config.signal_score_weights.liquidity_quality) : 5),
       anti_whipsaw_sl_only: !!config.anti_whipsaw_sl_only,
     };
 
@@ -967,6 +985,7 @@ export const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'htf_ema_slow_period', 'htf_ema_cross_max_boost', 'htf_ema_cross_rr_weight', 'htf_ema_cross_max_bars',
       'watchlist_max_symbols', 'watchlist_rotate_interval_min', 'watchlist_min_score', 'watchlist_htf_min_score',
       'macd_watchlist_min_score', 'macd_watchlist_pivot_window',
+      'mtf_sync_min_score', 'mtf_corr_max_overlap',
       'switched_sl_distance_pct', 'peak_rr_switch_threshold', 'peak_rr_switch_count',
       'trailing_activation_rr', 'auto_scale_max_overshoot',
       'auto_adjust_max_trades_min', 'auto_adjust_max_trades_max', 'auto_adjust_max_trades_step',
@@ -978,7 +997,12 @@ export const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       'cold_throttle_step_factor', 'cold_throttle_min_multiplier', 'cold_throttle_recovery_wins',
       'regime_window_trades', 'regime_pf_boost_threshold', 'regime_pf_cut_threshold',
       'regime_wr_boost_pct', 'regime_boost_multiplier', 'regime_throttle_multiplier', 'regime_max_risk_pct',
-      'er_filter_period', 'er_filter_min_threshold',
+      'kelly_fraction', 'kelly_window_trades', 'kelly_min_risk_pct', 'kelly_max_risk_pct',
+      'er_filter_period', 'er_filter_min_threshold', 'er_hysteresis_disable_threshold',
+      'sl_atr_period', 'sl_atr_buffer_mult', 'sl_min_atr', 'sl_max_atr',
+      'time_stop_candles', 'time_stop_min_mfe_r',
+      'watchlist_removal_buffer_rank', 'scan_max_spread_pct', 'scan_min_listing_age_days',
+      'signal_min_entry_score',
       'rate_limit_warning_interval_min', 'log_retention_days', 'trade_retention_days',
     ];
 
@@ -994,10 +1018,25 @@ export const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
       }
     });
 
+    c.signal_score_weights = {
+      htf_trend: Math.max(0, Number(flat.signal_score_w_htf ?? 25)),
+      regime_quality: Math.max(0, Number(flat.signal_score_w_regime ?? 25)),
+      pullback_quality: Math.max(0, Number(flat.signal_score_w_pullback ?? 20)),
+      volume_confirm: Math.max(0, Number(flat.signal_score_w_volume ?? 15)),
+      relative_momentum: Math.max(0, Number(flat.signal_score_w_momentum ?? 10)),
+      liquidity_quality: Math.max(0, Number(flat.signal_score_w_liquidity ?? 5)),
+    };
+    delete c.signal_score_w_htf;
+    delete c.signal_score_w_regime;
+    delete c.signal_score_w_pullback;
+    delete c.signal_score_w_volume;
+    delete c.signal_score_w_momentum;
+    delete c.signal_score_w_liquidity;
+
     c.scanner_weights = {
-      momentum: Number(flat.scanner_weights_momentum || 0) / 100,
-      volatility: Number(flat.scanner_weights_volatility || 0) / 100,
-      trend: Number(flat.scanner_weights_trend || 0) / 100
+      momentum: Number(flat.scanner_weights_momentum ?? 0) / 100,
+      volatility: Number(flat.scanner_weights_volatility ?? 0) / 100,
+      trend: Number(flat.scanner_weights_trend ?? 0) / 100
     };
 
     // Remove flattened UI fields after bundling into scanner_weights object

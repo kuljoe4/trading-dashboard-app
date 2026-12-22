@@ -20,6 +20,7 @@ import { SmartStrategyNameControl, WatchlistScopeSelector } from './SmartNamingA
 import { getWatchlistScopeDescriptor } from '../../utils/smartStrategyNaming.js';
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../../utils/strategySummary.js';
 import { loadPersistedSectionOrders, savePersistedSectionOrders } from '../../utils/configSectionOrder.js';
+import { CONFIG_LIMITS } from '../../constants/configLimits.js';
 import { SignalParamsGrid } from './ConfigPrimitives';
 
 const TIMEFRAME_OPTIONS = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'];
@@ -243,10 +244,17 @@ export const ActiveSummaryPanel = React.memo(({
     [entrySignals, getBaseSignalType],
   );
 
-  const combinedVariantRisk = useMemo(
-    () => activeVariants.reduce((sum, v) => sum + (Number(v?.risk_pct_per_trade) || 0), 0),
-    [activeVariants],
-  );
+  const activeRiskMode = cfg.risk_scaling_mode || (cfg.martingale_enabled === true ? 'martingale' : 'fixed');
+
+  const combinedVariantRisk = useMemo(() => {
+    const baseRisk = Number(cfg.risk_pct_per_trade) || 0;
+    return activeVariants.reduce((sum, v) => {
+      const vRisk = v?.risk_pct_per_trade !== undefined && v?.risk_pct_per_trade !== null && v?.risk_pct_per_trade !== ''
+        ? Number(v.risk_pct_per_trade)
+        : baseRisk;
+      return sum + (Number.isFinite(vRisk) ? vRisk : 0);
+    }, 0);
+  }, [activeVariants, cfg.risk_pct_per_trade]);
 
   const signalTitleFor = React.useCallback((sigKey) => {
     const baseType = getBaseSignalType(sigKey);
@@ -305,20 +313,29 @@ export const ActiveSummaryPanel = React.memo(({
   const dormantModules = useMemo(() => {
     const items = [];
     if (!cfg.trailing_stop_enabled) items.push({ label: 'Dynamic Trailing', tab: 'risk', section: 'risk_tp' });
-    if (!cfg.martingale_enabled) items.push({ label: 'Martingale', tab: 'risk', section: 'risk_martingale' });
+    if (!cfg.time_stop_enabled) items.push({ label: 'MFE Time Stop', tab: 'risk', section: 'risk_tp' });
+    if (activeRiskMode === 'fixed') items.push({ label: 'Adaptive Risk Scaling', tab: 'risk', section: 'risk_martingale' });
     if (!cfg.smart_watchlist_enabled && scannerEnabled) items.push({ label: 'Smart Watchlist', tab: 'scan', section: 'scan_global' });
+    if (cfg.discovery_mode !== 'macd_div_conv' && !cfg.macd_watchlist_ranking_enabled) items.push({ label: 'MACD Ranking', tab: 'scan', section: 'scan_macd_ranking' });
+    if (!cfg.er_filter_enabled) items.push({ label: 'ER Chop Filter', tab: 'scan', section: 'scan_mtf_correlation' });
+    if (!cfg.signal_scoring_enabled) items.push({ label: 'Signal Scoring', tab: 'scan', section: 'scan_mtf_correlation' });
     if (!cfg.frequency_shaping_enabled) items.push({ label: 'Frequency Shaping', tab: 'risk', section: 'risk_temporal' });
     if (!cfg.risk_use_tod_stats) items.push({ label: 'Time-of-Day Guard', tab: 'risk', section: 'risk_temporal' });
     if (!cfg.auto_adjust_max_trades_enabled) items.push({ label: 'Zero-Risk Trade Step', tab: 'risk', section: 'risk_guards' });
     if (!cfg.release_risk_on_est_pnl_be) items.push({ label: 'Est. P&L Risk Release', tab: 'risk', section: 'risk_guards' });
     return items;
   }, [
+    activeRiskMode,
     cfg.auto_adjust_max_trades_enabled,
+    cfg.discovery_mode,
+    cfg.er_filter_enabled,
     cfg.frequency_shaping_enabled,
-    cfg.martingale_enabled,
+    cfg.macd_watchlist_ranking_enabled,
     cfg.release_risk_on_est_pnl_be,
     cfg.risk_use_tod_stats,
+    cfg.signal_scoring_enabled,
     cfg.smart_watchlist_enabled,
+    cfg.time_stop_enabled,
     cfg.trailing_stop_enabled,
     scannerEnabled,
   ]);
@@ -347,17 +364,55 @@ export const ActiveSummaryPanel = React.memo(({
     'slippage_warning_threshold',
     'max_fee_drag_pct',
     'risk_pct_per_trade',
+    'risk_scaling_mode',
+    'adaptive_scale_max_total_risk',
+    'max_total_risk_pct',
+    'max_single_trade_risk_pct',
     'max_open_trades',
     'sl_distance_pct',
+    'sl_min_pct',
+    'sl_max_pct',
+    'sl_atr_period',
+    'sl_atr_buffer_mult',
+    'sl_min_atr',
+    'sl_max_atr',
+    'time_stop_candles',
+    'time_stop_min_mfe_r',
+    'release_risk_est_pnl_min_usdt',
+    'release_risk_est_pnl_min_rr',
     'martingale_multiplier',
     'martingale_reset_threshold_pct',
     'martingale_max_steps',
     'martingale_post_reset_behavior',
+    'anti_martingale_multiplier',
+    'anti_martingale_max_steps',
+    'anti_martingale_max_risk_pct',
+    'cold_throttle_step_factor',
+    'cold_throttle_min_multiplier',
+    'cold_throttle_recovery_wins',
+    'regime_window_trades',
+    'regime_pf_boost_threshold',
+    'regime_pf_cut_threshold',
+    'regime_wr_boost_pct',
+    'regime_boost_multiplier',
+    'regime_throttle_multiplier',
+    'regime_max_risk_pct',
+    'kelly_fraction',
+    'kelly_window_trades',
+    'kelly_min_risk_pct',
+    'kelly_max_risk_pct',
   ]);
 
   const slDesc = formatStopLossDescriptor(cfg);
   const tpDesc = formatTakeProfitDescriptor(cfg);
-  const slSummary = `${slDesc.fullText} · Risk ${Number(cfg.risk_pct_per_trade ?? 1)}%`;
+  const riskModeShortLabel =
+    activeRiskMode === 'martingale' ? 'Martingale'
+    : activeRiskMode === 'anti_martingale' ? 'Anti-Mart'
+    : activeRiskMode === 'cold_throttle' ? 'Cold Cut'
+    : activeRiskMode === 'regime_scaler' ? 'Regime PF'
+    : activeRiskMode === 'fractional_kelly' ? 'Kelly'
+    : null;
+  const slSummary = `${slDesc.fullText} · Risk ${Number(cfg.risk_pct_per_trade ?? 1)}%/${Number(cfg.max_total_risk_pct ?? 5)}%${riskModeShortLabel ? ` · ${riskModeShortLabel}` : ''}`;
 
   const watchlistScope = useMemo(() => getWatchlistScopeDescriptor(cfg), [cfg]);
 
@@ -380,7 +435,7 @@ export const ActiveSummaryPanel = React.memo(({
         id="summary_env"
         icon={SlidersHorizontal}
         title="Active Configuration"
-        summary={`${cfg.strategy_label || 'Base'} · ${watchlistScope.shortTag} · ${modeDisplay} · ${Number(cfg.risk_pct_per_trade ?? 1)}% (${formatUSD(riskAmount)})`}
+        summary={`${cfg.strategy_label || 'Base'} · ${watchlistScope.shortTag} · ${modeDisplay}${activeMode === 'paper' && cfg.paper_starting_balance != null ? ` ${formatUSD(cfg.paper_starting_balance)}` : activeMode === 'testnet' && cfg.testnet_starting_balance != null ? ` ${formatUSD(cfg.testnet_starting_balance)}` : activeMode === 'live' && cfg.live_starting_balance != null ? ` ${formatUSD(cfg.live_starting_balance)}` : ''} · ${Number(cfg.risk_pct_per_trade ?? 1)}% (${formatUSD(riskAmount)})`}
         errorCount={envErrCount}
         isOpen={openSectionId === 'summary_env'}
         onToggle={() => toggleSection('summary_env')}
@@ -427,8 +482,8 @@ export const ActiveSummaryPanel = React.memo(({
             </div>
             <div className="px-2 sm:px-2.5 py-2 rounded-lg border border-border/50 bg-surface/40 flex flex-col justify-between min-h-[52px] min-w-0">
               <span className="text-[10px] font-semibold text-dim truncate">Risk / Cap</span>
-              <span className="text-xs font-mono font-bold tabular-nums text-text truncate">
-                {formatUSD(riskAmount)} <span className="text-dim font-normal">·</span> {Number(cfg.risk_pct_per_trade ?? 1)}%
+              <span className="text-xs font-mono font-bold tabular-nums text-text truncate" title={`${formatUSD(riskAmount)} per trade · ${Number(cfg.risk_pct_per_trade ?? 1)}% risk / ${Number(cfg.max_total_risk_pct ?? 5)}% max total risk`}>
+                {Number(cfg.risk_pct_per_trade ?? 1)}%<span className="text-dim font-normal">/</span>{Number(cfg.max_total_risk_pct ?? 5)}% <span className="text-dim font-normal">({formatUSD(riskAmount)})</span>
               </span>
             </div>
             <div className="px-2 sm:px-2.5 py-2 rounded-lg border border-border/50 bg-surface/40 flex flex-col justify-between min-h-[52px] min-w-0">
@@ -446,7 +501,8 @@ export const ActiveSummaryPanel = React.memo(({
               <Layers size={13} className="text-violet-400 shrink-0" />
               <span className="truncate">
                 Staged variants: <strong className="text-text font-mono tabular-nums">{activeVariants.length}</strong>
-                {' · '}Combined risk <strong className="text-text font-mono tabular-nums">{combinedVariantRisk.toFixed(1)}%</strong>
+                {' · '}Variants risk <strong className="text-text font-mono tabular-nums">{combinedVariantRisk.toFixed(1)}%</strong>
+                {' · '}Total w/ Base <strong className="text-text font-mono tabular-nums">{(combinedVariantRisk + (Number(cfg.risk_pct_per_trade) || 0)).toFixed(1)}%</strong>
               </span>
             </div>
             <SectionJumpButton label="Presets" onClick={() => onOpenFullSection('presets')} />
@@ -494,13 +550,14 @@ export const ActiveSummaryPanel = React.memo(({
                 { value: 'long', label: 'Long Only' },
                 { value: 'short', label: 'Short Only' },
               ], { wrapperClassName: 'col-span-2 sm:col-span-1' })}
-              {renderField('% Threshold', 'scan_pct_threshold', 'number', null, { min: 0.1, step: 0.1 })}
-              {renderField('Watchlist Size', 'watchlist_size', 'number', null, { min: 1, max: 100 })}
+              {renderField('% Threshold', 'scan_pct_threshold', 'number', null, { min: CONFIG_LIMITS.SCAN_PCT_THRESHOLD_MIN, step: 0.1 })}
+              {renderField('Watchlist Size', 'watchlist_size', 'number', null, { min: CONFIG_LIMITS.WATCHLIST_MIN, max: CONFIG_LIMITS.WATCHLIST_MAX })}
               {renderField('Discovery Mode', 'discovery_mode', 'text', [
                 { value: 'volume', label: 'Top 24h Volume' },
                 { value: 'change_pct', label: 'Top 24h Gainers' },
                 { value: 'loss_pct', label: 'Top 24h Losers' },
                 { value: 'abs_change_pct', label: 'Top Abs Movers' },
+                { value: 'macd_div_conv', label: 'MACD Div / Conv Patterns' },
               ], { wrapperClassName: 'col-span-2 sm:col-span-1' })}
               {renderField('Min Vol ($)', 'scan_min_volume_usdt', 'number', null, { min: 0, step: 100000 })}
               {renderField('Mom. Lookback', 'scan_lookback', 'number', null, { min: 1, max: 100 })}
@@ -528,6 +585,15 @@ export const ActiveSummaryPanel = React.memo(({
               <span>
                 Weights {cfg.scanner_weights_momentum ?? 50}/{cfg.scanner_weights_volatility ?? 30}/{cfg.scanner_weights_trend ?? 20}%
                 {cfg.htf_ema_cross_boost_enabled !== false && ` · HTF Boost ${cfg.htf_ema_cross_interval || '4h'}`}
+                {(cfg.discovery_mode === 'macd_div_conv' || cfg.macd_watchlist_ranking_enabled) && ` · MACD Rank ≥${cfg.macd_watchlist_min_score ?? 55}`}
+                {cfg.mtf_sync_candidate_filter_enabled && ` · MTF Sync ≥${cfg.mtf_sync_min_score ?? 60}`}
+                {cfg.mtf_sync_entry_guard_enabled && ' · MTF Guard'}
+                {cfg.mtf_corr_risk_guard_enabled && ` · Corr ≤${cfg.mtf_corr_max_overlap ?? 0.85}`}
+                {cfg.er_filter_enabled && ` · ER(${cfg.er_filter_period ?? 14}) ≥${cfg.er_filter_min_threshold ?? 0.3}`}
+                {cfg.signal_scoring_enabled && ` · Score ≥${cfg.signal_min_entry_score ?? 75}`}
+                {Number(cfg.scan_max_spread_pct) > 0 && ` · Spread ≤${cfg.scan_max_spread_pct}%`}
+                {Number(cfg.scan_min_listing_age_days) > 0 && ` · Age ≥${cfg.scan_min_listing_age_days}d`}
+                {Number(cfg.watchlist_removal_buffer_rank) > 0 && ` · Buf #${cfg.watchlist_removal_buffer_rank}`}
                 {staticSymbols.length > 0 && ` · +${staticSymbols.length} static`}
                 {excludedSymbols.length > 0 && ` · ${excludedSymbols.length} excluded`}
                 {manualMonitors.length > 0 && ` · ${manualMonitors.length} monitors`}
@@ -730,6 +796,22 @@ export const ActiveSummaryPanel = React.memo(({
 
           {tpMode === 'fixed' ? (
             renderField('Fixed Ratio (R)', 'tp_ratio', 'number', null, { min: 0.1, step: 0.1 })
+          ) : tpMode === 'none' ? (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-border/50 bg-surface/40 min-h-[36px]">
+              <div className="flex flex-col min-w-0">
+                <span className="text-[10px] font-semibold text-dim">Take Profit</span>
+                <span className="text-xs font-mono font-bold text-text truncate">
+                  {cfg.trailing_stop_enabled ? 'Trailing / Signal Exit' : 'Signal / Stop Exit Only'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenFullSection('risk', 'risk_tp')}
+                className="text-[11px] font-semibold text-accent hover:underline cursor-pointer shrink-0"
+              >
+                Edit →
+              </button>
+            </div>
           ) : (
             <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-border/50 bg-surface/40 min-h-[36px]">
               <div className="flex flex-col min-w-0">
@@ -786,6 +868,28 @@ export const ActiveSummaryPanel = React.memo(({
               {cfg.trailing_stop_type === 'rr'
                 ? renderField('Distance (R)', 'trailing_stop_rr', 'number', null, { min: 0.1, max: 10, step: 0.1 })
                 : renderField('Distance (%)', 'trailing_stop_distance_pct', 'number', null, { min: 0.1, max: 10, step: 0.1 })}
+            </div>
+          )}
+        </div>
+
+        {/* MFE-Conditional Time Stop (matches RiskTab) */}
+        <div className="pt-2 border-t border-border/40 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-bold text-text">MFE Time Stop</span>
+              {cfg.time_stop_enabled && (
+                <span className="text-[11px] font-mono tabular-nums text-dim truncate">
+                  {cfg.time_stop_candles ?? 12} candles · &lt;{cfg.time_stop_min_mfe_r ?? 0.5}R MFE
+                </span>
+              )}
+            </div>
+            <Toggle value={cfg.time_stop_enabled === true} onChange={(v) => setField('time_stop_enabled', v)} />
+          </div>
+
+          {cfg.time_stop_enabled && (
+            <div className="grid grid-cols-2 gap-3">
+              {renderField('Max Stagnant Candles', 'time_stop_candles', 'number', null, { min: 1, max: 200, step: 1 })}
+              {renderField('Min Peak MFE (R)', 'time_stop_min_mfe_r', 'number', null, { min: 0, max: 5, step: 0.1 })}
             </div>
           )}
         </div>
@@ -927,33 +1031,47 @@ export const ActiveSummaryPanel = React.memo(({
         headerActions={<SectionJumpButton label="Risk Full" onClick={() => onOpenFullSection('risk', 'risk_sl')} />}
       >
 
-        {/* SL Strategy Row (strictly conditional on sl_type) */}
+        {/* SL Strategy Row (strictly aligned with RiskTab.jsx across all 5 SL types) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {renderField('SL Type', 'sl_type', 'text', [
             { value: 'pct', label: 'Fixed %' },
             { value: 'lookback_low/high', label: 'High/Low Stop' },
+            { value: 'atr_swing', label: 'ATR Pullback Swing' },
             { value: 'streak_extreme', label: 'Streak Extreme' },
             { value: 'supertrend', label: 'Supertrend' },
           ])}
-          {renderField('Out of Bounds', 'sl_out_of_bounds_action', 'text', [
-            { value: 'clamp', label: 'Clamp Limits' },
-            { value: 'reject', label: 'Reject Entry' },
-          ])}
           {slType === 'pct' ? (
-            renderField('Distance %', 'sl_distance_pct', 'number', null, { min: 0.1, max: 50, step: 0.1 })
+            renderField('Distance %', 'sl_distance_pct', 'number', null, {
+              min: CONFIG_LIMITS.SL_DISTANCE_MIN,
+              max: CONFIG_LIMITS.SL_DISTANCE_MAX,
+              step: 0.1,
+            })
           ) : (
             <>
+              {renderField('Out of Bounds', 'sl_out_of_bounds_action', 'text', [
+                { value: 'clamp', label: 'Clamp Limits' },
+                { value: 'reject', label: 'Reject Entry' },
+              ])}
               {(slType === 'lookback_low/high' || slType === 'streak_extreme') &&
                 renderField('Lookback Period', 'sl_lookback_period', 'number', null, { min: 0 })}
-              {(slType === 'lookback_low/high' || slType === 'streak_extreme') &&
-                renderField('Lookback TF', 'sl_lookback_timeframe', 'text', TIMEFRAME_OPTIONS)}
+              {slType === 'atr_swing' &&
+                renderField('ATR Period', 'sl_atr_period', 'number', null, { min: 2, max: 100, step: 1 })}
+              {(slType === 'lookback_low/high' || slType === 'streak_extreme' || slType === 'supertrend' || slType === 'atr_swing') &&
+                renderField(slType === 'atr_swing' ? 'ATR TF' : 'Lookback TF', 'sl_lookback_timeframe', 'text', TIMEFRAME_OPTIONS)}
             </>
           )}
         </div>
 
-        {slType !== 'pct' && (
+        {slType === 'atr_swing' ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 items-end">
-            {renderField('Floor Min %', 'sl_min_pct', 'number', null, { min: 0.1, step: 0.1 })}
+            {renderField('ATR Buffer ×', 'sl_atr_buffer_mult', 'number', null, { min: 0, max: 3, step: 0.05 })}
+            {renderField('Fallback Swing Bars', 'sl_lookback_period', 'number', null, { min: 1, max: 100, step: 1 })}
+            {renderField('Min Stop (ATR)', 'sl_min_atr', 'number', null, { min: 0.1, max: 10, step: 0.1 })}
+            {renderField('Max Stop (ATR)', 'sl_max_atr', 'number', null, { min: 0.2, max: 20, step: 0.1 })}
+          </div>
+        ) : slType !== 'pct' ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 items-end">
+            {renderField('Floor Min %', 'sl_min_pct', 'number', null, { min: 0.05, step: 0.05 })}
             {renderField('Ceiling Max %', 'sl_max_pct', 'number', null, { min: 0.1, step: 0.1 })}
             <div className="col-span-2 sm:col-span-1 flex items-center justify-between gap-2 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[38px] sm:min-h-[36px]">
               <span className="text-[11px] font-semibold text-text sm:truncate">Forming Candle</span>
@@ -964,12 +1082,20 @@ export const ActiveSummaryPanel = React.memo(({
               <Toggle value={cfg.reject_entry_if_sl_exceeds_max !== false} onChange={(v) => setField('reject_entry_if_sl_exceeds_max', v)} />
             </div>
           </div>
-        )}
+        ) : null}
 
         {/* Capital & Portfolio Limits */}
         <div className="pt-2 border-t border-border/40 grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
-          {renderField('Risk % / Trade', 'risk_pct_per_trade', 'number', null, { min: 0.1, max: 100, step: 0.1 })}
-          {renderField('Max Total Risk %', 'max_total_risk_pct', 'number', null, { min: 0.1, max: 100, step: 0.1 })}
+          {renderField('Risk % / Trade', 'risk_pct_per_trade', 'number', null, {
+            min: CONFIG_LIMITS.RISK_PER_TRADE_MIN,
+            max: CONFIG_LIMITS.RISK_PER_TRADE_MAX,
+            step: 0.1,
+          })}
+          {renderField('Max Total Risk %', 'max_total_risk_pct', 'number', null, {
+            min: CONFIG_LIMITS.MAX_TOTAL_RISK_MIN,
+            max: CONFIG_LIMITS.MAX_TOTAL_RISK_MAX,
+            step: 0.5,
+          })}
           {renderField('Max Open Trades', 'max_open_trades', 'number', null, { min: 1 })}
           {renderField('Max Per Sym', 'max_open_trades_per_symbol', 'number', null, { min: 1 })}
         </div>
@@ -985,44 +1111,132 @@ export const ActiveSummaryPanel = React.memo(({
           {cfg.auto_scale_min_notional !== false ? (
             renderField('Max Overshoot ×', 'auto_scale_max_overshoot', 'number', null, { min: 1, max: 10, step: 0.1, wrapperClassName: 'col-span-2 sm:col-span-1' })
           ) : (
-            renderField('Max 1-Trade Risk %', 'max_single_trade_risk_pct', 'number', null, { min: 0.1, max: 100, step: 0.5, wrapperClassName: 'col-span-2 sm:col-span-1' })
+            <div className="col-span-2 sm:col-span-1 flex items-center justify-between gap-2 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[38px] sm:min-h-[36px]">
+              <span className="text-[11px] font-semibold text-text sm:truncate">Risk Hardening</span>
+              <Toggle value={cfg.risk_hardening_enabled === true} onChange={(v) => setField('risk_hardening_enabled', v)} color="bg-red" />
+            </div>
           )}
         </div>
 
-        {(errors?.slippage_warning_threshold || errors?.max_fee_drag_pct || cfg.release_risk_on_est_pnl_be || (slType !== 'pct' && errors?.sl_distance_pct)) && (
-          <div className="pt-2 border-t border-border/40 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        {cfg.auto_scale_min_notional === false && cfg.risk_hardening_enabled && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 items-end">
+            {renderField('Max 1-Trade Risk %', 'max_single_trade_risk_pct', 'number', null, { min: 0.1, max: 100, step: 0.5 })}
+          </div>
+        )}
+
+        {(cfg.anti_whipsaw_tf_delay_min > 0 || cfg.anti_whipsaw_sl_only || cfg.anti_whipsaw_allow_knife || cfg.allow_knife_when_gated) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-dim font-mono">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              {Number(cfg.anti_whipsaw_tf_delay_min) > 0 && <span>TF Delay: <strong className="text-text">{cfg.anti_whipsaw_tf_delay_min}m</strong></span>}
+              {cfg.anti_whipsaw_sl_only && <span>Cooldown: <strong className="text-text">SL Only</strong></span>}
+              {cfg.anti_whipsaw_allow_knife && <span className="text-amber font-semibold">Knife Re-entry Bypass</span>}
+              {cfg.allow_knife_when_gated && <span className="text-amber font-semibold">1 Knife When Gated</span>}
+            </div>
+            <SectionJumpButton label="Gating" onClick={() => onOpenFullSection('strategy', 'strategy_whipsaw')} />
+          </div>
+        )}
+
+        {(errors?.slippage_warning_threshold || errors?.max_fee_drag_pct || Number(cfg.total_sl_guard_usdt) > 0 || cfg.release_risk_on_est_pnl_be || (slType !== 'pct' && errors?.sl_distance_pct)) && (
+          <div className="pt-2 border-t border-border/40 grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 items-end">
+            {Number(cfg.total_sl_guard_usdt) > 0 &&
+              renderField('Total SL Guard ($)', 'total_sl_guard_usdt', 'number', null, { min: 0, step: 10 })}
             {errors?.slippage_warning_threshold &&
               renderField('Slippage warning (%)', 'slippage_warning_threshold', 'number', null, { min: 0, max: 100, step: 0.1 })}
             {errors?.max_fee_drag_pct &&
               renderField('Max Fee Drag (% of 1R)', 'max_fee_drag_pct', 'number', null, { min: 0, max: 50, step: 0.5 })}
             {slType !== 'pct' && errors?.sl_distance_pct &&
-              renderField('Distance %', 'sl_distance_pct', 'number', null, { min: 0.1, max: 50, step: 0.1 })}
+              renderField('Distance %', 'sl_distance_pct', 'number', null, {
+                min: CONFIG_LIMITS.SL_DISTANCE_MIN,
+                max: CONFIG_LIMITS.SL_DISTANCE_MAX,
+                step: 0.1,
+              })}
             {cfg.release_risk_on_est_pnl_be && (
               <>
                 <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[36px]">
-                  <span className="text-[11px] font-semibold text-text truncate">Est. P&amp;L Risk Release</span>
+                  <span className="text-[11px] font-semibold text-text truncate">Est. P&amp;L Release</span>
                   <Toggle value={true} onChange={(v) => setField('release_risk_on_est_pnl_be', v)} />
                 </div>
-                <span className="text-[10px] text-dim">
-                  {cfg.release_risk_est_pnl_mode === 'rr'
-                    ? `≥ ${Number(cfg.release_risk_est_pnl_min_rr ?? 0)}R`
-                    : `≥ ${Number(cfg.release_risk_est_pnl_min_usdt ?? 0)} USDT`}
-                </span>
+                {renderField('Release Mode', 'release_risk_est_pnl_mode', 'text', [
+                  { value: 'usdt', label: 'USDT' },
+                  { value: 'rr', label: 'R-Multiple' },
+                ])}
+                {cfg.release_risk_est_pnl_mode === 'rr'
+                  ? renderField('Min Est. PnL (R)', 'release_risk_est_pnl_min_rr', 'number', null, { min: -1000, max: 1000, step: 0.1, inputMode: 'text', placeholder: '0' })
+                  : renderField('Min Est. PnL ($)', 'release_risk_est_pnl_min_usdt', 'number', null, { min: -100000, max: 100000, step: 0.5, inputMode: 'text', placeholder: '0' })}
               </>
             )}
           </div>
         )}
 
-        {/* Conditional Active-Only Modifiers */}
-        {cfg.martingale_enabled && (
-          <div className="pt-2 border-t border-border/40 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
-            {renderField('Martingale ×', 'martingale_multiplier', 'number', null, { min: 1, max: 10, step: 0.1 })}
-            {renderField('Max Steps', 'martingale_max_steps', 'number', null, { min: 1, max: 20 })}
-            {renderField('Hard Reset %', 'martingale_reset_threshold_pct', 'number', null, { min: 0.1, max: 100, step: 0.1 })}
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[36px]">
-              <span className="text-[11px] font-semibold text-text">Martingale</span>
-              <Toggle value={true} onChange={(v) => setField('martingale_enabled', v)} />
+        {/* Adaptive Risk Scaling (100% parity with all 6 modes in RiskTab.jsx) */}
+        {activeRiskMode !== 'fixed' && (
+          <div className="pt-2 border-t border-border/40 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-bold text-text">Adaptive Risk: {riskModeShortLabel}</span>
+                <button
+                  type="button"
+                  onClick={() => onOpenFullSection('risk', 'risk_martingale')}
+                  className="text-[11px] font-semibold text-accent hover:underline cursor-pointer shrink-0"
+                >
+                  Change Mode →
+                </button>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[10px] font-semibold text-dim">Active</span>
+                <Toggle
+                  value={true}
+                  onChange={(v) => {
+                    if (!v) {
+                      setField('risk_scaling_mode', 'fixed');
+                      setField('martingale_enabled', false);
+                    }
+                  }}
+                />
+              </div>
             </div>
+
+            {activeRiskMode === 'martingale' && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                {renderField('Martingale ×', 'martingale_multiplier', 'number', null, { min: 1, max: 10, step: 0.1 })}
+                {renderField('Max Steps', 'martingale_max_steps', 'number', null, { min: 1, max: 20 })}
+                {renderField('Hard Reset %', 'martingale_reset_threshold_pct', 'number', null, { min: 0.1, max: 100, step: 0.1 })}
+              </div>
+            )}
+
+            {activeRiskMode === 'anti_martingale' && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                {renderField('Win Mult ×', 'anti_martingale_multiplier', 'number', null, { min: 1.05, max: 5, step: 0.05 })}
+                {renderField('Max Win Steps', 'anti_martingale_max_steps', 'number', null, { min: 1, max: 10 })}
+                {renderField('Max Risk Cap %', 'anti_martingale_max_risk_pct', 'number', null, { min: 0.2, max: 25, step: 0.25 })}
+              </div>
+            )}
+
+            {activeRiskMode === 'cold_throttle' && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                {renderField('Cut Factor ×', 'cold_throttle_step_factor', 'number', null, { min: 0.2, max: 0.95, step: 0.05 })}
+                {renderField('Min Floor ×', 'cold_throttle_min_multiplier', 'number', null, { min: 0.1, max: 1.0, step: 0.05 })}
+                {renderField('Recovery Wins', 'cold_throttle_recovery_wins', 'number', null, { min: 1, max: 10 })}
+              </div>
+            )}
+
+            {activeRiskMode === 'regime_scaler' && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                {renderField('Window Trades', 'regime_window_trades', 'number', null, { min: 5, max: 100 })}
+                {renderField('Boost PF ≥', 'regime_pf_boost_threshold', 'number', null, { min: 1.0, max: 5.0, step: 0.1 })}
+                {renderField('Boost Mult ×', 'regime_boost_multiplier', 'number', null, { min: 1.0, max: 3.0, step: 0.05 })}
+                {renderField('Cut Mult ×', 'regime_throttle_multiplier', 'number', null, { min: 0.1, max: 1.0, step: 0.05 })}
+              </div>
+            )}
+
+            {activeRiskMode === 'fractional_kelly' && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                {renderField('Kelly Fraction', 'kelly_fraction', 'number', null, { min: 0.05, max: 1.0, step: 0.05 })}
+                {renderField('Rolling Trades', 'kelly_window_trades', 'number', null, { min: 10, max: 200 })}
+                {renderField('Min Floor %', 'kelly_min_risk_pct', 'number', null, { min: 0.05, max: 20, step: 0.05 })}
+                {renderField('Max Cap %', 'kelly_max_risk_pct', 'number', null, { min: 0.1, max: 50, step: 0.1 })}
+              </div>
+            )}
           </div>
         )}
 

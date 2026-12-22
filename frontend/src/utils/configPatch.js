@@ -4,6 +4,7 @@ export const DEEP_MERGE_CONFIG_MAP_KEYS = new Set([
   'exit_signal_delays',
   'exit_signal_actions',
   'scanner_weights',
+  'signal_score_weights',
 ]);
 
 export const CORE_FULL_CONFIG_KEYS = [

@@ -49,6 +49,12 @@ const FIELD_NUMERIC_BOUNDS = {
   total_sl_guard_usdt: { min: 0, max: 1e7 },
   martingale_multiplier: { min: 1, max: 10 },
   anti_martingale_multiplier: { min: 1, max: 10 },
+  cold_throttle_step_factor: { min: 0.2, max: 0.95 },
+  cold_throttle_min_multiplier: { min: 0.1, max: 1.0 },
+  kelly_fraction: { min: 0.05, max: 1.0 },
+  kelly_window_trades: { min: 10, max: 200, integer: true },
+  kelly_min_risk_pct: { min: 0.05, max: 50 },
+  kelly_max_risk_pct: { min: 0.1, max: 100 },
   max_open_trades: { min: 1, max: 50, integer: true },
   max_open_trades_per_symbol: { min: 1, max: 10, integer: true },
   max_trades_24h: { min: 0, max: 500, integer: true },
@@ -67,6 +73,10 @@ const FIELD_NUMERIC_BOUNDS = {
   sl_min_pct: { min: 0.05, max: 50 },
   sl_max_pct: { min: 0.05, max: 50 },
   sl_pct_limit: { min: 0.05, max: 50 },
+  sl_atr_period: { min: 2, max: 100, integer: true },
+  sl_atr_buffer_mult: { min: 0, max: 3 },
+  sl_min_atr: { min: 0.1, max: 10 },
+  sl_max_atr: { min: 0.2, max: 20 },
   switched_sl_distance_pct: { min: 0.05, max: 50 },
   peak_rr_switch_threshold: { min: 0.1, max: 50 },
   peak_rr_switch_count: { min: 1, max: 50, integer: true },
@@ -80,6 +90,8 @@ const FIELD_NUMERIC_BOUNDS = {
   sl_lookback_period: { min: 0, max: 200, integer: true },
   sl_lookback_bars: { min: 0, max: 200, integer: true },
   sl_buffer_pct: { min: 0, max: 10 },
+  time_stop_candles: { min: 1, max: 200, integer: true },
+  time_stop_min_mfe_r: { min: 0, max: 5 },
   tp_ratio: { min: 0.25, max: 30 },
   rr_target: { min: 0.25, max: 30 },
   breakeven_rr: { min: 0.1, max: 20 },
@@ -440,9 +452,11 @@ export function buildTimelineRollbackPlan({
 
   const laterEvents = sameStrategyDesc.filter((e) => (e.timestamp || 0) > (event.timestamp || 0));
   const eventsToUndoDesc =
-    scope === 'rollback_to_point' && laterEvents.length > 0
-      ? [...laterEvents, event]
-      : [event];
+    scope === 'restore_after_step' && laterEvents.length > 0
+      ? [...laterEvents]
+      : scope === 'rollback_to_point' && laterEvents.length > 0
+        ? [...laterEvents, event]
+        : [event];
 
   // Walk newest -> oldest: the OLDEST event's `before` wins for any field touched multiple times
   const fieldMap = new Map();
@@ -563,7 +577,7 @@ export function buildTimelineRollbackPlan({
     delete nextPayload.paused;
     delete nextPayload.paused_strategies;
     delete nextPayload.__flattened;
-    if (!Array.isArray(nextPayload.strategy_variants)) {
+    if (!target.isBase || !Array.isArray(nextPayload.strategy_variants)) {
       nextPayload.strategy_variants = [];
     }
     presetResult = {
@@ -605,9 +619,12 @@ export function buildTimelineRollbackPlan({
     : prevMax;
 
   const stepTag = event.stepIndex ? `Step #${event.stepIndex}` : 'prior config';
-  const scopePrefix = scope === 'rollback_to_point' && laterEvents.length > 0
-    ? `Rollback ${eventsToUndoDesc.length} changes to before ${stepTag}`
-    : `Rollback ${stepTag}`;
+  const scopePrefix =
+    scope === 'restore_after_step' && laterEvents.length > 0
+      ? `Restore state AT ${stepTag} (undid ${eventsToUndoDesc.length} newer change${eventsToUndoDesc.length === 1 ? '' : 's'})`
+      : scope === 'rollback_to_point' && laterEvents.length > 0
+        ? `Rollback ${eventsToUndoDesc.length} changes to before ${stepTag}`
+        : `Rollback ${stepTag}`;
   const diffNote = auditChanges.length > 0 ? formatConfigDiffSummary(auditChanges, 2) : 'Restored prior state';
 
   const auditPayload = auditChanges.length > 0

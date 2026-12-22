@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Check, Copy, Trash2, Edit3, Layers, GitCompareArrows, Lock, ChevronDown, X, Save } from 'lucide-react'
+import { Check, Copy, Download, Trash2, Edit3, Layers, GitCompareArrows, Lock, ChevronDown, X, Save } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../ui/primitives'
 import { shouldIgnoreTapClick } from '../../utils/tapGuard.js'
 import { formatRelativePresetAge } from '../../utils/presetFiltering.js'
@@ -11,6 +11,7 @@ import { computePresetDiff } from './configConstants'
 
 export const PresetItem = React.memo(React.forwardRef(({
   preset,
+  effectiveConfig = null,
   isLoaded,
   isDirty,
   onLoad,
@@ -31,12 +32,17 @@ export const PresetItem = React.memo(React.forwardRef(({
   onPromoteVariant,
   onEditBase,
   onCompare,
+  onCopyPreset,
+  onExportPreset,
   lastEditedLabel = 'Active',
   usageMeta = null,
   runtimeStatus = null,
 }, ref) => {
   const [manualExpanded, setManualExpanded] = useState(false);
-  const pMode = preset.config.trading_mode || (preset.config.paper_mode ? 'paper' : 'live');
+  const displayConfig = (isVariant && effectiveConfig && typeof effectiveConfig === 'object')
+    ? effectiveConfig
+    : (preset?.config || {});
+  const pMode = displayConfig.trading_mode || (displayConfig.paper_mode ? 'paper' : 'live');
   const isExpanded = manualExpanded || isEditingVariant;
 
   let modeLabel = "Paper";
@@ -44,11 +50,13 @@ export const PresetItem = React.memo(React.forwardRef(({
   if (pMode === 'live') { modeLabel = "Live"; modeTextClass = "text-green"; }
   else if (pMode === 'testnet') { modeLabel = "Testnet"; modeTextClass = "text-cyan-400"; }
 
-  const scopeDesc = getWatchlistScopeDescriptor(preset.config);
-  const slDesc = formatStopLossDescriptor(preset.config);
-  const tpDesc = formatTakeProfitDescriptor(preset.config);
-  const execTf = resolveChartIntervalForStrategy(preset.config, preset.config.scan_interval || '1m');
-  const scanTf = preset.config.scan_interval || '1m';
+  const scopeDesc = getWatchlistScopeDescriptor(displayConfig);
+  const slDesc = formatStopLossDescriptor(displayConfig);
+  const tpDesc = formatTakeProfitDescriptor(displayConfig);
+  const execTf = (isVariant && effectiveConfig && typeof effectiveConfig === 'object')
+    ? resolveChartIntervalForStrategy(effectiveConfig, effectiveConfig.scan_interval || '1m')
+    : resolveChartIntervalForStrategy(preset.config, preset.config?.scan_interval || '1m');
+  const scanTf = displayConfig.scan_interval || '1m';
   const tfTooltip = execTf !== scanTf
     ? `${scopeDesc.badge} · Execution TF ${execTf} (Scan ${scanTf})`
     : `${scopeDesc.badge} · ${execTf}`;
@@ -486,6 +494,32 @@ export const PresetItem = React.memo(React.forwardRef(({
               >
                 <Copy size={12} /> Save as new
               </Btn>
+
+              {onCopyPreset && (
+                <Btn
+                  type="button"
+                  variant="ghost"
+                  data-testid={`preset-item-copy-json-${preset.name}`}
+                  onClick={() => onCopyPreset(preset)}
+                  title={isVariant ? `Copy ONLY "${preset.name}" variant JSON (excludes Base & other variants)` : `Copy ONLY "${preset.name}" preset JSON`}
+                  className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border text-dim hover:text-accent font-semibold flex items-center justify-center gap-1"
+                >
+                  <Copy size={12} /> Copy JSON
+                </Btn>
+              )}
+
+              {onExportPreset && (
+                <Btn
+                  type="button"
+                  variant="ghost"
+                  data-testid={`preset-item-export-json-${preset.name}`}
+                  onClick={() => onExportPreset(preset)}
+                  title={isVariant ? `Export ONLY "${preset.name}" variant JSON file` : `Export ONLY "${preset.name}" preset JSON file`}
+                  className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border text-dim hover:text-accent font-semibold flex items-center justify-center gap-1"
+                >
+                  <Download size={12} /> Export JSON
+                </Btn>
+              )}
 
               {onCompare && (
                 <Btn

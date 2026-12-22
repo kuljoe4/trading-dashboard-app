@@ -92,7 +92,7 @@ export function ScanTab({
                 </div>
 
                 <div className={cn("grid grid-cols-1 md:grid-cols-3 gap-6", cfg.htf_ema_cross_boost_enabled === false && "opacity-40 pointer-events-none")}>
-                  {renderField('HTF Interval', 'htf_ema_cross_interval', 'text', ['1m', '5m', '15m', '1h', '4h', '1d'])}
+                  {renderField('HTF Interval', 'htf_ema_cross_interval', 'text', ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'])}
                   {renderField('Cross Count', 'htf_ema_cross_count', 'number', null, { min: 1, max: 20 })}
                   {renderField('Fast EMA Period', 'htf_ema_fast_period', 'number', null, { min: 2, max: 200 })}
                   {renderField('Slow EMA Period', 'htf_ema_slow_period', 'number', null, { min: 2, max: 200 })}
@@ -444,7 +444,7 @@ export function ScanTab({
               </div>
 
               <div className={cn("grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-6", cfg.global_scanner_enabled === false && "opacity-40 pointer-events-none")}>
-                {renderField('Timeframe', 'scan_interval', 'text', ['1m', '5m', '15m', '1h', '4h', '1d'])}
+                {renderField('Timeframe', 'scan_interval', 'text', ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'])}
                 {renderField('Discovery Mode', 'discovery_mode', 'text', [
                   { value: 'volume', label: 'Top 24h Volume' },
                   { value: 'change_pct', label: 'Top 24h Gainers (%)' },

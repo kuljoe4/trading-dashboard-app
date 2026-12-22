@@ -518,8 +518,10 @@ export function StrategyTab({
                 return (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {allActiveSignals.map((signalKey) => {
-                      const sigInfo = SIGNALS.find(s => s[0] === signalKey);
-                      const label = sigInfo ? sigInfo[1] : signalKey;
+                      const baseType = getBaseSignalType(signalKey);
+                      const sigInfo = SIGNALS.find(s => s[0] === baseType);
+                      const isLayered = signalKey !== baseType;
+                      const label = `${sigInfo ? sigInfo[1] : baseType}${isLayered ? ` _${signalKey.split('_').pop()}` : ''}`;
 
                       const isEntry = activeEntrySignals.includes(signalKey);
                       const isExit = activeExitSignals.includes(signalKey);
@@ -554,7 +556,7 @@ export function StrategyTab({
                               }}
                               className="bg-background border border-border rounded-lg pl-2.5 pr-7 py-1 text-xs font-bold text-text focus:border-accent outline-none appearance-none cursor-pointer transition-all hover:border-border-hover min-h-[32px] h-8 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                             >
-                              <option value="default">Default ({cfg.scan_interval || 'Default'})</option>
+                              <option value="default">Default ({cfg.scan_interval || '1m'})</option>
                               <option value="1m">1m</option>
                               <option value="3m">3m</option>
                               <option value="5m">5m</option>

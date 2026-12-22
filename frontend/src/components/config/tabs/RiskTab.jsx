@@ -5,6 +5,7 @@ import { cn, Tooltip } from '../../ui/primitives'
 import { SmoothHeightContainer } from '../../ui/SmoothMotion'
 import { CONFIG_LIMITS } from '../../../constants/configLimits'
 import { fmtUSD } from '../configConstants'
+import { formatTakeProfitDescriptor } from '../../../utils/strategySummary.js'
 import {
   CollapsibleHelpTitle,
   CollapsibleInfoCard,
@@ -148,7 +149,15 @@ export function RiskTab({
                   </div>
                   <div className="flex flex-col text-right">
                     <span className="text-[9px] text-dim uppercase font-bold tracking-widest mb-1">Return Goal</span>
-                    <span className="text-sm font-bold font-mono text-accent">{cfg.tp_ratio || 2.0}R <span className="text-[10px] opacity-60 font-medium">REWARD</span></span>
+                    {(() => {
+                      const tpInfo = formatTakeProfitDescriptor(cfg);
+                      return (
+                        <span className="text-sm font-bold font-mono text-accent">
+                          {tpInfo.valueText}{' '}
+                          <span className="text-[10px] opacity-60 font-medium">{tpInfo.shortLabel.toUpperCase()}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 

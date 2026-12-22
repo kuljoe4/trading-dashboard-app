@@ -118,6 +118,11 @@ export function formatTakeProfitDescriptor(cfg = {}) {
         : ` +${fmtNum(cfg?.trailing_stop_distance_pct ?? 1)}% Tr`)
     : '';
   const shortTrail = trailingOn ? ' +Tr' : '';
+  const timeStopOn = cfg?.time_stop_enabled === true;
+  const tsSuffix = timeStopOn
+    ? ` · TS ${cfg?.time_stop_candles ?? 12}b/<${fmtNum(cfg?.time_stop_min_mfe_r ?? 0.5)}R`
+    : '';
+  const shortTs = timeStopOn ? ' +TS' : '';
 
   if (tpMode === 'none') {
     return {
@@ -125,9 +130,10 @@ export function formatTakeProfitDescriptor(cfg = {}) {
       shortLabel: trailingOn ? 'Trailing' : 'Signal Exit',
       fullLabel: trailingOn ? 'Trailing Stop Only' : 'Signal Exit Only',
       valueText: trailingOn ? (cfg?.trailing_stop_type === 'rr' ? `${fmtNum(cfg?.trailing_stop_rr ?? 1)}R Tr` : `${fmtNum(cfg?.trailing_stop_distance_pct ?? 1)}% Tr`) : 'Signals',
-      compactText: trailingOn ? `Trail${shortTrail}` : 'Signal Exit',
-      fullText: trailingOn ? `Trailing Stop${trailSuffix}` : 'Signal / SL Only',
+      compactText: trailingOn ? `Trail${shortTrail}${shortTs}` : `Signal Exit${shortTs}`,
+      fullText: `${trailingOn ? `Trailing Stop${trailSuffix}` : 'Signal / SL Only'}${tsSuffix}`,
       trailingOn,
+      timeStopOn,
     };
   }
 
@@ -141,9 +147,10 @@ export function formatTakeProfitDescriptor(cfg = {}) {
       shortLabel: trailingOn ? 'Ladder+Tr' : 'RR Ladder',
       fullLabel: 'Dynamic RR Milestone',
       valueText: `${triggers}R${shortTrail}`,
-      compactText: `Seq ${triggers}R${shortTrail}`,
-      fullText: `RR Ladder (${pairs})${trailSuffix}`,
+      compactText: `Seq ${triggers}R${shortTrail}${shortTs}`,
+      fullText: `RR Ladder (${pairs})${trailSuffix}${tsSuffix}`,
       trailingOn,
+      timeStopOn,
     };
   }
 
@@ -156,23 +163,22 @@ export function formatTakeProfitDescriptor(cfg = {}) {
       shortLabel: trailingOn ? 'Adapt+Tr' : 'Adaptive RR',
       fullLabel: 'Dynamic RR Switch',
       valueText: `${triggers}R⇄${shortTrail}`,
-      compactText: `Sw ${triggers}R${shortTrail}`,
-      fullText: `Adaptive RR (${triggers}R, sw @${threshold}R ×${count})${trailSuffix}`,
+      compactText: `Sw ${triggers}R${shortTrail}${shortTs}`,
+      fullText: `Adaptive RR (${triggers}R, sw @${threshold}R ×${count})${trailSuffix}${tsSuffix}`,
       trailingOn,
+      timeStopOn,
     };
   }
 
   const ratio = fmtNum(cfg?.tp_ratio ?? 2.0);
-  const tsSuffix = cfg?.time_stop_enabled
-    ? ` · TS ${cfg?.time_stop_candles ?? 12}b/<${fmtNum(cfg?.time_stop_min_mfe_r ?? 0.5)}R`
-    : '';
   return {
     mode: 'fixed',
     shortLabel: trailingOn ? 'TP+Trail' : 'Fixed TP',
     fullLabel: 'Fixed Ratio',
     valueText: `${ratio}R${shortTrail}`,
-    compactText: `Fixed ${ratio}R${shortTrail}${cfg?.time_stop_enabled ? ' +TS' : ''}`,
+    compactText: `Fixed ${ratio}R${shortTrail}${shortTs}`,
     fullText: `Fixed ${ratio}R${trailSuffix}${tsSuffix}`,
     trailingOn,
+    timeStopOn,
   };
 }

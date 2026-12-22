@@ -468,21 +468,11 @@ export const CollapsibleInfoCard = React.memo(({ icon: Icon = Info, title, child
           <ChevronDown size={14} className={cn("transition-transform duration-200", isOpen && "rotate-180")} />
         </div>
       </button>
-      <AnimatePresence>
-        {isOpen && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="overflow-hidden"
-          >
-            <div className="p-3.5 bg-background/60 border border-border/50 rounded-xl flex flex-col gap-3 text-left animate-in fade-in duration-200">
-              {children}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <SmoothCollapse isOpen={isOpen} duration={0.2}>
+        <div className="p-3.5 bg-background/60 border border-border/50 rounded-xl flex flex-col gap-3 text-left">
+          {children}
+        </div>
+      </SmoothCollapse>
     </div>
   );
 });

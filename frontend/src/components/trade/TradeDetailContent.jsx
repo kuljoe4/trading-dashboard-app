@@ -3169,7 +3169,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                       )}
 
                       <div className="flex flex-col gap-1.5 max-h-[240px] overflow-y-auto no-scrollbar pr-1">
-                        <AnimatePresence initial={false} mode="popLayout">
+                        <AnimatePresence initial={false}>
                           {formLadder.map((row, idx) => (
                             <motion.div
                               key={row.id || `row-${idx}`}

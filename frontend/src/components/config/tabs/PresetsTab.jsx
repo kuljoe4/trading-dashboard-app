@@ -1,5 +1,4 @@
 import React from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
 import { Check, ChevronDown, ClipboardPaste, Copy, Download, Edit3, Filter, GitCompareArrows, GitMerge, Layers, Lock, Plus, SlidersHorizontal, Upload } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../../ui/primitives'
 import { SmoothCollapse } from '../../ui/SmoothMotion'
@@ -7,6 +6,7 @@ import { lazyWithRetry } from '../../../lib/lazy'
 import { InlineSearchBar, InlineSearchTrigger } from '../../InlineExpandableSearch'
 import { CONFIG_LIMITS } from '../../../constants/configLimits'
 import { coerceAndSanitizeConfig } from '../configConstants'
+import { getViewReductionPct } from '../../../utils/viewMode.js'
 import { PresetItem } from '../PresetItem'
 
 const PastWeekPromotionPanel = lazyWithRetry(() => import('../../PastWeekPromotionPanel').then(m => ({ default: m.PastWeekPromotionPanel })))
@@ -89,7 +89,9 @@ export function PresetsTab({
   toggleVariant,
   tradeHistory,
   updateVariantsList,
+  viewMode = 'full',
 }) {
+  const isCompactPresetsView = getViewReductionPct(viewMode) >= 50;
   return (
           <div id="config-panel-presets"
             role="tabpanel"
@@ -172,15 +174,8 @@ export function PresetsTab({
               )}
 
               {/* Collapsible Import / Export / Clipboard Tools */}
-              <AnimatePresence>
-                {openSectionId === 'presets_tools' && (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: 'auto' }}
-                    exit={{ opacity: 0, height: 0 }}
-                    className="overflow-hidden"
-                  >
-                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 pt-1 pb-0.5">
+              <SmoothCollapse isOpen={openSectionId === 'presets_tools'} duration={0.2} innerClassName="pt-1 pb-0.5">
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5">
                       <Btn
                         variant="ghost"
                         onClick={handleCopyActiveToClipboard}
@@ -224,10 +219,8 @@ export function PresetsTab({
                         <input type="file" accept=".json" onChange={handleFileImport} className="absolute inset-0 opacity-0 cursor-pointer" />
                         <Upload size={12} className="mr-1.5 shrink-0" /> Import File
                       </label>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                </div>
+              </SmoothCollapse>
             </div>
 
             {/* Scrollable Mobile-First Presets Workspace */}
@@ -321,7 +314,9 @@ export function PresetsTab({
                       </div>
                     </div>
 
+                    {(!isCompactPresetsView || activeVariants.length > 0 || selectedPresetNames.size > 0) && (
                     <div className="pt-1 border-t border-border/30 flex items-center justify-between gap-2 text-[10.5px] flex-wrap sm:border-t-0 sm:pt-0">
+                      {!isCompactPresetsView ? (
                       <div className="flex items-center gap-1.5 text-dim min-w-0">
                         <Layers size={11} className="text-violet-400 shrink-0" />
                         <span className="whitespace-nowrap">
@@ -345,6 +340,7 @@ export function PresetsTab({
                           />
                         </div>
                       </div>
+                      ) : <div />}
 
                       <div className="flex items-center gap-2 shrink-0">
                         {activeVariants.length > 0 && (
@@ -395,6 +391,7 @@ export function PresetsTab({
                         )}
                       </div>
                     </div>
+                    )}
                   </div>
                 );
               })()}
@@ -620,6 +617,7 @@ export function PresetsTab({
                         lastEditedLabel={lastEditedLabel}
                         usageMeta={presetPartition.metaByName.get(p.name) || null}
                         runtimeStatus={runtimeStatusByName?.get(p.name) || null}
+                        viewMode={viewMode}
                       />
                     );
                   };
@@ -708,7 +706,9 @@ export function PresetsTab({
                             <span className="font-mono tabular-nums text-dim">{group.list.length}</span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="hidden sm:inline text-[11px] text-dim/80">{group.subtitle}</span>
+                            {!isCompactPresetsView && (
+                              <span className="hidden sm:inline text-[11px] text-dim/80">{group.subtitle}</span>
+                            )}
                             <span className="text-[10px] font-mono text-dim/75 group-hover:text-text transition-colors">
                               {isGroupOpen ? 'Hide' : 'Show'}
                             </span>

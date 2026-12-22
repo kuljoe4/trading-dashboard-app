@@ -87,7 +87,7 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
                 <span>🔥 Fast Market Expansion ({regimeInfo.passingCount}/{regimeInfo.totalCount} Candidates &gt; {threshold}%)</span>
               </div>
             )}
-            <AnimatePresence mode="popLayout">
+            <AnimatePresence initial={false}>
               {top.map((opp, i) => {
                 const passing = Math.abs(opp.pct) >= threshold
                 const isLong = opp.pct >= 0
@@ -114,7 +114,6 @@ export const ScannerPreview = React.memo(({ scannerResults, config, onOpen, embe
                 return (
                   <motion.div
                     key={opp.symbol}
-                    layout
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}

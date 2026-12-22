@@ -9,6 +9,7 @@ import { useDelayedActive } from '../hooks/useDelayedActive'
 import { getMarketRegimeInfo } from '../utils/marketRegime'
 import { X, Shield, ChevronDown, ChevronUp, Activity, Clock, RefreshCw, PauseCircle, Eye, Layers, Target, Filter, GitCompareArrows, Loader2, Grid3X3 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { SmoothCollapse } from './ui/SmoothMotion'
 import { shallow } from 'zustand/shallow'
 import { WatchlistManager } from './WatchlistManager'
 import { ScannerRowsSkeleton } from './ui/Skeletons'
@@ -1558,23 +1559,17 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             </button>
           </div>
 
-          <AnimatePresence initial={false}>
-            {!isWatchlistCollapsed && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                className="overflow-hidden border-t border-border/40 p-2.5 sm:p-3 bg-surface/40"
-              >
-                <WatchlistManager
-                  activeStrategyLabel={effectiveStrategyLabel}
-                  onSelectStrategy={setActiveStrategyTab}
-                  defaultPickerOpen={true}
-                />
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <SmoothCollapse
+            isOpen={!isWatchlistCollapsed}
+            duration={0.2}
+            innerClassName="border-t border-border/40 p-2.5 sm:p-3 bg-surface/40"
+          >
+            <WatchlistManager
+              activeStrategyLabel={effectiveStrategyLabel}
+              onSelectStrategy={setActiveStrategyTab}
+              defaultPickerOpen={true}
+            />
+          </SmoothCollapse>
         </div>
 
         <ActiveWindowsList />

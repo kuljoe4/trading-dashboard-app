@@ -121,7 +121,7 @@ const ConfigTabFallback = () => (
 
 export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, loading = false, initialEditingVariantIndex = null, baseConfig = null }) => {
   const selectedEngine = useSelectedEngine();
-  const { addAlert, isThrottled, wsStatus, isSyncingOnResume, sessionActive, sessionPaused, pausedStrategies, activeTrades, liveSessionConfig, lifetimeAnalytics, fetchLifetimeAnalytics, apiStatus, sessionList, tradeHistory, fetchTradeHistory, strategyId, updateConfig } = useTradingStore(state => ({
+  const { addAlert, isThrottled, wsStatus, isSyncingOnResume, sessionActive, sessionPaused, pausedStrategies, activeTrades, liveSessionConfig, lifetimeAnalytics, fetchLifetimeAnalytics, apiStatus, sessionList, tradeHistory, fetchTradeHistory, strategyId, updateConfig, viewMode } = useTradingStore(state => ({
     addAlert: state.addAlert,
     isThrottled: state.isThrottled,
     wsStatus: state.wsStatus,
@@ -139,6 +139,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     fetchTradeHistory: state.fetchTradeHistory,
     strategyId: state.strategyId,
     updateConfig: state.updateConfig,
+    viewMode: state.viewMode || 'full',
   }), shallow);
 
   const presetSearchInputRef = useRef(null);
@@ -4259,6 +4260,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               recordRecentlyUsed={recordRecentlyUsed}
               runtimeStatusByName={runtimeStatusByName}
               runtimeSummary={presetRuntimeSummary}
+              viewMode={viewMode}
               savePreset={savePreset}
               searchGroupOverrides={searchGroupOverrides}
               selectedDeletionStats={selectedDeletionStats}

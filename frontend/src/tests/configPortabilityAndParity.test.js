@@ -469,3 +469,50 @@ test('ActiveSummaryPanel aligns cleanly with Env, Scan, Strategy, and Risk tabs 
   assert.ok(strategySrc.includes("Default ({cfg.scan_interval || '1m'})"), 'StrategyTab default timeframe label must fall back to 1m');
 });
 
+test('PresetItem and PresetsTab apply progressive disclosure in lower view modes (50%-95%) keeping name, status, and actions', () => {
+  const presetItemSrc = readRepoFile('frontend/src/components/config/PresetItem.jsx');
+  const presetsTabSrc = readRepoFile('frontend/src/components/config/tabs/PresetsTab.jsx');
+  const configModalSrc = readRepoFile('frontend/src/components/ConfigModal.jsx');
+
+  assert.ok(configModalSrc.includes("viewMode: state.viewMode || 'full'"), 'ConfigModal must subscribe to store viewMode');
+  assert.ok(configModalSrc.includes('viewMode={viewMode}'), 'ConfigModal must forward viewMode to PresetsTab');
+  assert.ok(presetsTabSrc.includes('getViewReductionPct(viewMode) >= 50'), 'PresetsTab must detect compact view modes (>=50% reduction)');
+  assert.ok(presetsTabSrc.includes('viewMode={viewMode}'), 'PresetsTab must forward viewMode to PresetItem');
+  assert.ok(presetItemSrc.includes('getViewReductionPct(viewMode)'), 'PresetItem must read reduction pct from viewMode');
+  assert.ok(presetItemSrc.includes('data-compact-preset='), 'PresetItem must mark compact progressive-disclosure cards');
+  assert.ok(presetItemSrc.includes('!isCompactPresetView && parameterStrip'), 'PresetItem must hide parameter strip on collapsed face in lower view modes');
+  assert.ok(presetItemSrc.includes('preset-disclosed-details-'), 'PresetItem must progressively disclose role, mode, and parameter strip when expanded');
+});
+
+test('Expand/collapse surfaces avoid Framer Motion layout FLIP distortion, nested AnimatePresence, and popLayout warping', () => {
+  const presetItemSrc = readRepoFile('frontend/src/components/config/PresetItem.jsx');
+  const presetsTabSrc = readRepoFile('frontend/src/components/config/tabs/PresetsTab.jsx');
+  const apiHealthSrc = readRepoFile('frontend/src/components/ApiHealthWidget.jsx');
+  const scannerOverlaySrc = readRepoFile('frontend/src/components/ScannerOverlay.jsx');
+  const configPrimitivesSrc = readRepoFile('frontend/src/components/config/ConfigPrimitives.jsx');
+  const scannerPreviewSrc = readRepoFile('frontend/src/components/ScannerPreview.jsx');
+  const primitivesSrc = readRepoFile('frontend/src/components/ui/primitives.jsx');
+  const tradesViewSrc = readRepoFile('frontend/src/views/TradesView.jsx');
+  const tradeDetailSrc = readRepoFile('frontend/src/components/trade/TradeDetailContent.jsx');
+
+  // PresetItem must not apply FLIP layout scaling or nest AnimatePresence inside {isExpanded && (
+  assert.ok(!/^\s*layout\s*$/m.test(presetItemSrc), 'PresetItem must not use bare Framer Motion layout prop');
+  assert.ok(!presetItemSrc.includes('<AnimatePresence>'), 'PresetItem must use SmoothCollapse instead of nested AnimatePresence');
+  assert.ok(presetItemSrc.includes('<SmoothCollapse'), 'PresetItem must use SmoothCollapse for its drawer');
+
+  // Sibling collapsible drawers use SmoothCollapse (no padding directly on animated height:0 nodes)
+  assert.ok(presetsTabSrc.includes('<SmoothCollapse isOpen={openSectionId === \'presets_tools\'}'), 'PresetsTab tools bar must use SmoothCollapse');
+  assert.ok(apiHealthSrc.includes('<SmoothCollapse'), 'ApiHealthWidget must use SmoothCollapse');
+  assert.ok(scannerOverlaySrc.includes('<SmoothCollapse'), 'ScannerOverlay watchlist drawer must use SmoothCollapse');
+  assert.ok(configPrimitivesSrc.includes('<SmoothCollapse isOpen={isOpen}'), 'CollapsibleInfoCard must use SmoothCollapse');
+
+  // Dynamic lists & toasts avoid FLIP/popLayout warping
+  assert.ok(!/^\s*layout\s*$/m.test(scannerPreviewSrc), 'ScannerPreview rows must not use bare layout prop');
+  assert.ok(!scannerPreviewSrc.includes('mode="popLayout"'), 'ScannerPreview must not use mode="popLayout"');
+  assert.ok(!/^\s*layout\s*$/m.test(primitivesSrc), 'ToastItem must not use bare layout prop');
+  assert.ok(!tradesViewSrc.includes('mode="popLayout"'), 'TradesView must not use mode="popLayout"');
+  assert.ok(!tradeDetailSrc.includes('mode="popLayout"'), 'TradeDetailContent ladder must not use mode="popLayout"');
+});
+
+
+

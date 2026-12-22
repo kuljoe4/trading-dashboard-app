@@ -573,7 +573,7 @@ const TradesView = () => {
           </div>
         ) : (
           <div className="grid gap-4 grid-cols-1">
-            <AnimatePresence mode="popLayout" initial={false}>
+            <AnimatePresence initial={false}>
               {filteredTrades.map((trade, idx) => (
                 <motion.div
                   key={trade.id || trade.symbol}

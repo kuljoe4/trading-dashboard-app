@@ -1416,7 +1416,6 @@ export const ToastItem = React.memo(React.forwardRef(({ alert, onDismiss }, ref)
   return (
     <motion.div
       ref={ref}
-      layout
       initial={{ opacity: 0, y: -20, scale: 0.95, x: 20 }}
       animate={{ opacity: 1, y: 0, scale: 1, x: 0 }}
       exit={{ opacity: 0, scale: 0.9, x: 50, transition: { duration: 0.15 } }}

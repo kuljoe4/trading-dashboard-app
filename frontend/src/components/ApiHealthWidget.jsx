@@ -6,7 +6,7 @@ import { cn, PulseDot, Btn, Tooltip } from './ui/primitives';
 import { 
   Activity, Zap, ShieldAlert, AlertTriangle, ShieldCheck, RefreshCw, Clock, Globe, Cpu, Radio, ShieldX, ChevronDown
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { SmoothCollapse } from './ui/SmoothMotion';
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js';
 
 // Compact Signal Strength Bars for Latency
@@ -266,16 +266,12 @@ export const ApiHealthWidget = ({ className, compact = false, defaultExpanded = 
       </div>
 
       {/* Expanded Content View (Collapsible) */}
-      <AnimatePresence>
-        {expanded && (
-          <motion.div
-            id="api-health-widget-content"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.25, ease: [0.23, 1, 0.32, 1] }}
-            className="overflow-hidden flex flex-col gap-3 pt-2 border-t border-border/30"
-          >
+      <SmoothCollapse
+        isOpen={expanded}
+        duration={0.22}
+        id="api-health-widget-content"
+        innerClassName="flex flex-col gap-3 pt-2 border-t border-border/30"
+      >
             {/* BAN / COOLDOWN TIMER COUNTDOWN BANNER (if active or recently banned) */}
             {(isBanned || banUntilMs) && (
               <div className={cn(
@@ -443,9 +439,7 @@ export const ApiHealthWidget = ({ className, compact = false, defaultExpanded = 
                 </Tooltip>
               </div>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      </SmoothCollapse>
     </div>
   );
 };

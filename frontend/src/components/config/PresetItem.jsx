@@ -1,12 +1,14 @@
 import React, { useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { Check, Copy, Download, Trash2, Edit3, Layers, GitCompareArrows, Lock, ChevronDown, X, Save } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../ui/primitives'
+import { SmoothCollapse } from '../ui/SmoothMotion'
 import { shouldIgnoreTapClick } from '../../utils/tapGuard.js'
 import { formatRelativePresetAge } from '../../utils/presetFiltering.js'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../../utils/strategySummary.js'
 import { resolveChartIntervalForStrategy } from '../../utils/candlestickIndicators.js'
 import { getWatchlistScopeDescriptor } from '../../utils/smartStrategyNaming.js'
+import { getViewReductionPct } from '../../utils/viewMode.js'
 import { computePresetDiff } from './configConstants'
 
 export const PresetItem = React.memo(React.forwardRef(({
@@ -37,8 +39,12 @@ export const PresetItem = React.memo(React.forwardRef(({
   lastEditedLabel = 'Active',
   usageMeta = null,
   runtimeStatus = null,
+  viewMode = 'full',
 }, ref) => {
   const [manualExpanded, setManualExpanded] = useState(false);
+  const viewReductionPct = getViewReductionPct(viewMode);
+  const isCompactPresetView = viewReductionPct >= 50;
+  const isUltraCompactPresetView = viewReductionPct >= 70;
   const displayConfig = (isVariant && effectiveConfig && typeof effectiveConfig === 'object')
     ? effectiveConfig
     : (preset?.config || {});
@@ -87,15 +93,62 @@ export const PresetItem = React.memo(React.forwardRef(({
     roleTextClass = 'text-amber font-medium';
   }
 
+  const showRoleKicker = !isUltraCompactPresetView || isVariant || isLoaded || usageMeta?.role === 'active_session';
+  const showModeKicker = !isCompactPresetView;
+  const hasVisibleStatus =
+    showRoleKicker ||
+    showModeKicker ||
+    rtState === 'running' ||
+    rtState === 'paused' ||
+    rtState === 'session_paused' ||
+    rtState === 'in_trade' ||
+    openTradesCount > 0 ||
+    (sessionActive && rtState === 'idle') ||
+    isProtected ||
+    isEditingVariant ||
+    (isLoaded && isDirty && !isVariant);
+
+  const parameterStrip = (
+    <div className={
+      isCompactPresetView
+        ? "grid grid-cols-4 gap-1.5 px-2.5 py-2 rounded-xl bg-background/55 border border-border/40"
+        : "grid grid-cols-4 gap-1.5 pt-1 border-t border-border/30"
+    }>
+      <div className="flex flex-col gap-0 min-w-0">
+        <span className="text-[9.5px] text-dim leading-none truncate">Scope · TF</span>
+        <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={tfTooltip}>
+          {scopeDesc.shortTag} · {execTf}
+        </span>
+      </div>
+      <div className="flex flex-col gap-0 min-w-0">
+        <span className="text-[9.5px] text-dim leading-none truncate">Risk</span>
+        <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight">
+          {displayConfig.risk_pct_per_trade ?? preset.config.risk_pct_per_trade}%
+        </span>
+      </div>
+      <div className="flex flex-col gap-0 min-w-0">
+        <span className="text-[9.5px] text-dim leading-none truncate" title={slDesc.fullLabel}>{slDesc.shortLabel}</span>
+        <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={slDesc.fullText}>
+          {slDesc.valueText}
+        </span>
+      </div>
+      <div className="flex flex-col gap-0 min-w-0 text-right">
+        <span className="text-[9.5px] text-dim leading-none truncate" title={tpDesc.fullLabel}>{tpDesc.shortLabel}</span>
+        <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={tpDesc.fullText}>
+          {tpDesc.valueText}
+        </span>
+      </div>
+    </div>
+  );
+
   return (
     <motion.div
       ref={ref}
-      layout
       initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.97 }}
-      transition={{ duration: 0.14, ease: "easeInOut" }}
+      transition={{ duration: 0.14, ease: "easeOut" }}
       data-preset-runtime={rtState}
+      data-compact-preset={isCompactPresetView ? 'true' : undefined}
       className={cn(
         "flex flex-col rounded-xl border transition-colors relative overflow-hidden group/preset",
         isExpanded && "md:col-span-2",
@@ -130,107 +183,118 @@ export const PresetItem = React.memo(React.forwardRef(({
           }
         }}
       >
-        {/* Top Row: Preset Title + Unboxed Kicker + Runtime Status + Compact 36px Hitbox Controls */}
+        {/* Top Row: Preset Title + Status + Compact 36px Hitbox Controls */}
         <div className="flex items-start justify-between gap-1.5">
           <div className="flex-1 min-w-0 flex flex-col gap-0.5">
-            <div className="flex items-center gap-1.5 text-[10.5px] leading-none flex-wrap">
-              {isVariant && (
-                <span
-                  className="w-1.5 h-1.5 rounded-full bg-violet-400 shadow-[0_0_8px_rgba(167,139,250,0.8)] shrink-0"
-                  title={`Configured as Variant #${(variantIndex ?? 0) + 1}`}
-                />
-              )}
-              <span className={roleTextClass}>{roleLabel}</span>
-              <span aria-hidden="true" className="text-dim/45">·</span>
-              <span className={cn("font-medium", modeTextClass)}>{modeLabel}</span>
+            {hasVisibleStatus && (
+              <div className={cn(
+                "flex items-center text-[10.5px] leading-none flex-wrap",
+                isCompactPresetView ? "gap-x-2 gap-y-0.5" : "gap-1.5"
+              )}>
+                {isVariant && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-violet-400 shadow-[0_0_8px_rgba(167,139,250,0.8)] shrink-0"
+                    title={`Configured as Variant #${(variantIndex ?? 0) + 1}`}
+                  />
+                )}
+                {showRoleKicker && (
+                  <span className={roleTextClass}>{roleLabel}</span>
+                )}
+                {showModeKicker && (
+                  <>
+                    {showRoleKicker && <span aria-hidden="true" className="text-dim/45">·</span>}
+                    <span className={cn("font-medium", modeTextClass)}>{modeLabel}</span>
+                  </>
+                )}
 
-              {/* Live Runtime Status Indicator */}
-              {rtState === 'running' && (
-                <>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <span
-                    data-testid={`preset-status-${preset.name}`}
-                    className="inline-flex items-center gap-1 font-semibold text-green"
-                    title={runtimeStatus?.statusLabel || 'Running'}
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-green animate-pulse shrink-0" />
-                    <span>{runtimeStatus?.shortStatusLabel || 'Running'}</span>
-                  </span>
-                </>
-              )}
-              {(rtState === 'paused' || rtState === 'session_paused') && (
-                <>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <span
-                    data-testid={`preset-status-${preset.name}`}
-                    className="inline-flex items-center gap-1 font-semibold text-amber"
-                    title={runtimeStatus?.statusLabel || 'Paused'}
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
-                    <span>{runtimeStatus?.shortStatusLabel || 'Paused'}</span>
-                  </span>
-                </>
-              )}
-              {rtState === 'in_trade' && (
-                <>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <span
-                    data-testid={`preset-status-${preset.name}`}
-                    className="inline-flex items-center gap-1 font-semibold text-cyan-400"
-                    title={runtimeStatus?.statusLabel}
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
-                    <span>{runtimeStatus?.shortStatusLabel}</span>
-                  </span>
-                </>
-              )}
-              {rtState !== 'in_trade' && openTradesCount > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <span className="font-mono tabular-nums font-semibold text-cyan-400">
-                    {openTradesCount} open
-                  </span>
-                </>
-              )}
-              {sessionActive && rtState === 'idle' && (
-                <>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <span
-                    data-testid={`preset-status-${preset.name}`}
-                    className="text-dim/75"
-                    title="Not running in current session — safe to remove or delete"
-                  >
-                    Idle
-                  </span>
-                </>
-              )}
-              {isProtected && (
-                <>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <Tooltip content={lockTooltip}>
+                {/* Live Runtime Status Indicator */}
+                {rtState === 'running' && (
+                  <>
+                    {!isCompactPresetView && (showRoleKicker || showModeKicker) && <span aria-hidden="true" className="text-dim/45">·</span>}
                     <span
-                      data-testid={`preset-lock-badge-${preset.name}`}
-                      className="inline-flex items-center gap-0.5 font-medium text-amber/90 cursor-help"
+                      data-testid={`preset-status-${preset.name}`}
+                      className="inline-flex items-center gap-1 font-semibold text-green"
+                      title={runtimeStatus?.statusLabel || 'Running'}
                     >
-                      <Lock size={9.5} className="shrink-0" />
-                      <span>Locked</span>
+                      <span className="w-1.5 h-1.5 rounded-full bg-green animate-pulse shrink-0" />
+                      <span>{runtimeStatus?.shortStatusLabel || 'Running'}</span>
                     </span>
-                  </Tooltip>
-                </>
-              )}
-              {isEditingVariant && (
-                <>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <span className="font-semibold text-violet-200">Editing</span>
-                </>
-              )}
-              {isLoaded && isDirty && !isVariant && (
-                <>
-                  <span aria-hidden="true" className="text-dim/45">·</span>
-                  <span className="font-semibold text-amber">Modified</span>
-                </>
-              )}
-            </div>
+                  </>
+                )}
+                {(rtState === 'paused' || rtState === 'session_paused') && (
+                  <>
+                    {!isCompactPresetView && (showRoleKicker || showModeKicker) && <span aria-hidden="true" className="text-dim/45">·</span>}
+                    <span
+                      data-testid={`preset-status-${preset.name}`}
+                      className="inline-flex items-center gap-1 font-semibold text-amber"
+                      title={runtimeStatus?.statusLabel || 'Paused'}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber shrink-0" />
+                      <span>{runtimeStatus?.shortStatusLabel || 'Paused'}</span>
+                    </span>
+                  </>
+                )}
+                {rtState === 'in_trade' && (
+                  <>
+                    {!isCompactPresetView && (showRoleKicker || showModeKicker) && <span aria-hidden="true" className="text-dim/45">·</span>}
+                    <span
+                      data-testid={`preset-status-${preset.name}`}
+                      className="inline-flex items-center gap-1 font-semibold text-cyan-400"
+                      title={runtimeStatus?.statusLabel}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                      <span>{runtimeStatus?.shortStatusLabel}</span>
+                    </span>
+                  </>
+                )}
+                {rtState !== 'in_trade' && openTradesCount > 0 && (
+                  <>
+                    {!isCompactPresetView && <span aria-hidden="true" className="text-dim/45">·</span>}
+                    <span className="font-mono tabular-nums font-semibold text-cyan-400">
+                      {openTradesCount} open
+                    </span>
+                  </>
+                )}
+                {sessionActive && rtState === 'idle' && (
+                  <>
+                    {!isCompactPresetView && (showRoleKicker || showModeKicker) && <span aria-hidden="true" className="text-dim/45">·</span>}
+                    <span
+                      data-testid={`preset-status-${preset.name}`}
+                      className="text-dim/75"
+                      title="Not running in current session — safe to remove or delete"
+                    >
+                      Idle
+                    </span>
+                  </>
+                )}
+                {isProtected && (
+                  <>
+                    {!isCompactPresetView && <span aria-hidden="true" className="text-dim/45">·</span>}
+                    <Tooltip content={lockTooltip}>
+                      <span
+                        data-testid={`preset-lock-badge-${preset.name}`}
+                        className="inline-flex items-center gap-0.5 font-medium text-amber/90 cursor-help"
+                      >
+                        <Lock size={9.5} className="shrink-0" />
+                        <span>Locked</span>
+                      </span>
+                    </Tooltip>
+                  </>
+                )}
+                {isEditingVariant && (
+                  <>
+                    {!isCompactPresetView && <span aria-hidden="true" className="text-dim/45">·</span>}
+                    <span className="font-semibold text-violet-200">Editing</span>
+                  </>
+                )}
+                {isLoaded && isDirty && !isVariant && (
+                  <>
+                    {!isCompactPresetView && <span aria-hidden="true" className="text-dim/45">·</span>}
+                    <span className="font-semibold text-amber">Modified</span>
+                  </>
+                )}
+              </div>
+            )}
 
             <h4 className={cn(
               "text-sm font-bold truncate tracking-tight transition-colors leading-tight",
@@ -262,6 +326,7 @@ export const PresetItem = React.memo(React.forwardRef(({
               onClick={(e) => { e.stopPropagation(); setManualExpanded(prev => !prev); }}
               aria-label={isExpanded ? `Collapse ${preset.name} details` : `Expand ${preset.name} details`}
               aria-expanded={isExpanded}
+              title={isExpanded ? 'Hide details' : 'Show details, risk/TP & more actions'}
               className={cn(
                 "min-w-[36px] min-h-[36px] sm:min-w-[30px] sm:min-h-[30px] flex items-center justify-center rounded-lg text-dim hover:text-text hover:bg-white/5 transition-all cursor-pointer",
                 isExpanded && "bg-white/5 text-accent rotate-180"
@@ -272,33 +337,8 @@ export const PresetItem = React.memo(React.forwardRef(({
           </div>
         </div>
 
-        {/* 4-Column Tabular Strategy Parameters (Type-aware SL & Profit/Exit + Execution TF) */}
-        <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-border/30">
-          <div className="flex flex-col gap-0 min-w-0">
-            <span className="text-[9.5px] text-dim leading-none truncate">Scope · TF</span>
-            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={tfTooltip}>
-              {scopeDesc.shortTag} · {execTf}
-            </span>
-          </div>
-          <div className="flex flex-col gap-0 min-w-0">
-            <span className="text-[9.5px] text-dim leading-none truncate">Risk</span>
-            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight">
-              {preset.config.risk_pct_per_trade}%
-            </span>
-          </div>
-          <div className="flex flex-col gap-0 min-w-0">
-            <span className="text-[9.5px] text-dim leading-none truncate" title={slDesc.fullLabel}>{slDesc.shortLabel}</span>
-            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={slDesc.fullText}>
-              {slDesc.valueText}
-            </span>
-          </div>
-          <div className="flex flex-col gap-0 min-w-0 text-right">
-            <span className="text-[9.5px] text-dim leading-none truncate" title={tpDesc.fullLabel}>{tpDesc.shortLabel}</span>
-            <span className="text-[11px] font-mono tabular-nums font-semibold text-text truncate leading-tight" title={tpDesc.fullText}>
-              {tpDesc.valueText}
-            </span>
-          </div>
-        </div>
+        {/* 4-Column Tabular Strategy Parameters — inline on Full/Streamlined, progressively disclosed in drawer on lower view modes */}
+        {!isCompactPresetView && parameterStrip}
 
         {/* Compact Thumb-Friendly Action Row */}
         <div className="flex items-center gap-1.5 pt-1 border-t border-border/30">
@@ -422,15 +462,29 @@ export const PresetItem = React.memo(React.forwardRef(({
         </div>
       </div>
 
-      {/* Inline Expansion Drawer */}
-      {isExpanded && (
-        <AnimatePresence>
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className="px-3.5 sm:px-4 pb-3.5 flex flex-col gap-2.5 overflow-hidden bg-background/30 border-t border-border/35 pt-3"
-          >
+      {/* Inline Expansion Drawer — SmoothCollapse avoids FLIP scale distortion & keeps padding off animated height */}
+      <SmoothCollapse
+        isOpen={isExpanded}
+        duration={0.2}
+        innerClassName="px-3.5 sm:px-4 pb-3.5 flex flex-col gap-2.5 bg-background/30 border-t border-border/35 pt-3"
+      >
+            {isCompactPresetView && (
+              <div className="flex flex-col gap-1.5" data-testid={`preset-disclosed-details-${preset.name}`}>
+                <div className="flex items-center gap-1.5 text-[10.5px] text-dim flex-wrap">
+                  <span className={roleTextClass}>{roleLabel}</span>
+                  <span aria-hidden="true" className="text-dim/45">·</span>
+                  <span className={cn("font-medium", modeTextClass)}>{modeLabel}</span>
+                  {ageLabel && usageMeta?.group === 'recent' && (
+                    <>
+                      <span aria-hidden="true" className="text-dim/45">·</span>
+                      <span>Last used {ageLabel}</span>
+                    </>
+                  )}
+                </div>
+                {parameterStrip}
+              </div>
+            )}
+
             {isProtected && lockTooltip && (
               <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber/[0.06] border border-amber/25 text-[11px] text-amber/90 leading-snug">
                 <Lock size={12} className="shrink-0 mt-0.5" />
@@ -568,9 +622,7 @@ export const PresetItem = React.memo(React.forwardRef(({
                 <span>{deleteLocked ? 'Locked' : 'Delete'}</span>
               </Btn>
             </div>
-          </motion.div>
-        </AnimatePresence>
-      )}
+      </SmoothCollapse>
     </motion.div>
   );
 }));

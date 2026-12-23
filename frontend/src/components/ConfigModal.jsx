@@ -13,6 +13,7 @@ import { ConfirmationModal } from './ConfirmationModal'
 import { lazyWithRetry } from '../lib/lazy'
 import PresetDiffCompareModal from './PresetDiffCompareModal'
 import { InlineSearchBar, InlineSearchTrigger } from './InlineExpandableSearch'
+import { SearchableJsonEditor } from './SearchableJsonEditor'
 import { CONFIG_LIMITS } from '../constants/configLimits'
 import { settingsAPI, presetsAPI, sessionAPI, smartOptimizerAPI, sessionConfigAllowedKeys, formatApiErrorMessage } from '../api/client'
 import { useTradingStore, getEngineSnapshotData } from '../store/trading'
@@ -570,6 +571,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     });
   }, []);
   const [showPasteOverlay, setShowPasteOverlay] = useState(false);
+  const pasteEditorRef = useRef(null);
   const [pasteValue, setPasteValue] = useState('');
   const [pasteError, setPasteError] = useState(null);
   const [pasteMode, setPasteMode] = useState('patch');
@@ -3143,6 +3145,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
 
     try {
       const parsed = JSON.parse(rawText);
+      if (!rawText.includes('\n') && rawText.trim().length > 80) {
+        setPasteValue(JSON.stringify(parsed, null, 2));
+      }
       const classified = classifyImportedPayload(parsed);
       if (classified.kind === 'invalid') {
         setPasteError(classified.error || 'Unsupported JSON format.');
@@ -3486,19 +3491,23 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           prepared.map(item => presetsAPI.save(item.name, item.config, { overwrite: false }))
         );
         const importedCount = results.filter(r => r.status === 'fulfilled').length;
+        const firstRejected = results.find(r => r.status === 'rejected');
         await fetchPresets();
         const renameNote = renamedCount > 0 ? ` (${renamedCount} renamed to avoid overwriting existing presets)` : '';
+        const failReason = firstRejected ? formatApiErrorMessage(firstRejected.reason, 'Could not import presets.') : 'Could not import presets.';
         addAlert({
           level: importedCount > 0 ? 'success' : 'error',
           title: importedCount > 0 ? 'Imported to Preset Library' : 'Import Failed',
           message: importedCount > 0
             ? `Saved ${importedCount} preset(s) safely without touching your active strategy${renameNote}.`
-            : 'Could not import presets.',
+            : failReason,
         });
         if (importedCount > 0) {
           setShowPasteOverlay(false);
           setPasteValue('');
           setPasteError(null);
+        } else {
+          setPasteError(failReason);
         }
       } finally {
         setIsImportingSafeAction(false);
@@ -4585,7 +4594,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               initial={{ scale: 0.95, y: 10 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.95, y: 10 }}
-              className="w-full max-w-xl bg-surface border border-border rounded-2xl shadow-2xl overflow-hidden p-5 flex flex-col gap-3.5 max-h-[92vh] overflow-y-auto"
+              className="w-full max-w-2xl bg-surface border border-border rounded-2xl shadow-2xl overflow-hidden p-5 flex flex-col gap-3.5 max-h-[92vh] overflow-y-auto"
             >
               <div className="flex flex-col gap-2">
                 <div className="flex justify-between items-center">
@@ -4732,48 +4741,43 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               )}
 
               <div className="flex flex-col gap-2 text-left">
-                <div className="relative">
-                  <textarea
-                    value={pasteValue}
-                    onChange={(e) => handlePasteAreaChange(e.target.value)}
-                    placeholder={
-                      pasteMode === 'patch'
-                        ? '{ "sl_distance_pct": 2.7, "signal_params": { "ema_fast_period": 9 } }'
-                        : '{ "strategy_label": "Scalp Momentum", ... } or [{ "name": "...", "config": { ... } }]'
-                    }
-                    className={cn(
-                      "w-full h-40 bg-background border rounded-xl p-2.5 text-xs font-mono focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-all resize-none",
-                      pasteError ? "border-red/40 focus:border-red focus-visible:ring-red" : pasteValue.trim() ? "border-green/40 focus:border-green focus-visible:ring-green" : "border-border focus:border-accent focus-visible:ring-accent"
-                    )}
-                    autoFocus
-                  />
-                </div>
-                <div className="flex items-center justify-between min-h-[20px]">
-                  {pasteError ? (
-                    <span className="text-[10px] text-red font-bold flex items-center gap-1">
-                      <AlertTriangle size={12} className="shrink-0" /> {pasteError}
-                    </span>
-                  ) : pastePreview?.analysis?.error && pasteMode === 'patch' ? (
-                    <span className="text-[10px] text-red font-bold flex items-center gap-1">
-                      <AlertTriangle size={12} className="shrink-0" /> {pastePreview.analysis.error}
-                    </span>
-                  ) : pasteValue.trim() && pastePreview ? (
-                    <span className="text-[10px] text-green font-bold flex items-center gap-1 uppercase">
-                      <CheckCircle2 size={12} />
-                      {pastePreview.classified.kind === 'preset_array'
-                        ? `Valid Preset Array (${pastePreview.classified.items.length} presets)`
-                        : pastePreview.classified.kind === 'partial_patch'
-                          ? 'Valid Partial JSON Patch'
-                          : pastePreview.classified.kind === 'session_bundle'
-                            ? `Valid Strategy Bundle (+${pastePreview.classified.variantCount} variants)`
-                            : 'Valid Single Strategy JSON'}
-                    </span>
-                  ) : (
-                    <span className="text-[9px] text-dim font-bold uppercase tracking-wider">
-                      Awaiting JSON input
-                    </span>
+                <SearchableJsonEditor
+                  ref={pasteEditorRef}
+                  value={pasteValue}
+                  onChange={handlePasteAreaChange}
+                  onFormat={(formatted) => setPasteValue(formatted)}
+                  placeholder={
+                    pasteMode === 'patch'
+                      ? '{ "sl_distance_pct": 2.7, "signal_params": { "ema_fast_period": 9 } }'
+                      : '{ "strategy_label": "Scalp Momentum", ... } or [{ "name": "...", "config": { ... } }]'
+                  }
+                  errorMessage={pasteError || (pasteMode === 'patch' ? pastePreview?.analysis?.error : null)}
+                  isValid={Boolean(
+                    pasteValue.trim() &&
+                    pastePreview &&
+                    !pasteError &&
+                    !(pasteMode === 'patch' && pastePreview?.analysis?.error)
                   )}
-                </div>
+                  autoFocus
+                  statusContent={
+                    pasteValue.trim() && pastePreview ? (
+                      <span className="text-[10px] text-green font-bold flex items-center gap-1 uppercase">
+                        <CheckCircle2 size={12} />
+                        {pastePreview.classified.kind === 'preset_array'
+                          ? `Valid Preset Array (${pastePreview.classified.items.length} presets)`
+                          : pastePreview.classified.kind === 'partial_patch'
+                            ? 'Valid Partial JSON Patch'
+                            : pastePreview.classified.kind === 'session_bundle'
+                              ? `Valid Strategy Bundle (+${pastePreview.classified.variantCount} variants)`
+                              : 'Valid Single Strategy JSON'}
+                      </span>
+                    ) : (
+                      <span className="text-[9px] text-dim font-bold uppercase tracking-wider">
+                        Awaiting JSON input
+                      </span>
+                    )
+                  }
+                />
 
                 {/* Live Destination Safety & Diff Summary */}
                 {pastePreview && (
@@ -4813,11 +4817,21 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                           </div>
                         )}
                         {pastePreview.analysis.unknownKeys.length > 0 && (
-                          <div className="text-[10px] text-amber-400 font-semibold flex items-center gap-1">
+                          <div className="text-[10px] text-amber-400 font-semibold flex flex-wrap items-center gap-1">
                             <AlertTriangle size={11} className="shrink-0" />
                             <span>
-                              Ignoring {pastePreview.analysis.unknownKeys.length} unknown key(s): {pastePreview.analysis.unknownKeys.slice(0, 4).join(', ')}
+                              Ignoring {pastePreview.analysis.unknownKeys.length} unknown key(s):
                             </span>
+                            {pastePreview.analysis.unknownKeys.slice(0, 4).map((uk) => (
+                              <button
+                                key={uk}
+                                type="button"
+                                onClick={() => pasteEditorRef.current?.jumpToKey(uk)}
+                                className="px-1.5 py-0.5 rounded bg-amber-400/15 border border-amber-400/35 font-mono text-[9.5px] text-amber-300 hover:bg-amber-400/25 cursor-pointer transition-colors"
+                              >
+                                {uk}
+                              </button>
+                            ))}
                           </div>
                         )}
                       </>

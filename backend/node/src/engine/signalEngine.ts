@@ -766,8 +766,8 @@ export class SignalEngineService implements SignalEngineContext {
     return knifeCatchSignalHelper(this, symbol, config, interval, side, purpose, candles, minimal, signalType);
   }
 
-  private supertrendSignal(symbol: string, config: any, interval: string, side?: 'LONG' | 'SHORT', purpose?: 'entry' | 'exit', passedCandles?: Candle[], minimal?: boolean) {
-    return supertrendSignalHelper(this, symbol, config, interval, side, purpose, passedCandles, minimal);
+  private supertrendSignal(symbol: string, config: any, interval: string, side?: 'LONG' | 'SHORT', purpose?: 'entry' | 'exit', passedCandles?: Candle[], minimal?: boolean, signalType?: string, trade?: any) {
+    return supertrendSignalHelper(this, symbol, config, interval, side, purpose, passedCandles, minimal, signalType, trade);
   }
 
   public htfBreakoutSignal(symbol: string, config: any, interval: string, side: 'LONG' | 'SHORT' = 'LONG', purpose: 'entry' | 'exit' = 'entry', passedCandles?: Candle[], minimal = false, signalType = 'htf_breakout') {

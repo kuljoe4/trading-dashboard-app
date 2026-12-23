@@ -1302,7 +1302,21 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
           : isSecondEngulfArmed
             ? 'ARMED'
             : 'WAITING';
-  const stripHeader = isEmaFilter ? 'MACD filter' : isImpulse ? 'MACD impulse' : isPbc ? 'MACD PBC' : isDiv ? 'MACD Div/Conv' : 'MACD histogram';
+  const isPullbackOnly = isEmaFilter
+    && macdFilter.macdFilterEnabled === false
+    && Number.isFinite(macdFilter.maxPullbacks)
+    && macdFilter.maxPullbacks > 0;
+  const stripHeader = isPullbackOnly
+    ? 'Pullback limit'
+    : isEmaFilter
+      ? 'MACD filter'
+      : isImpulse
+        ? 'MACD impulse'
+        : isPbc
+          ? 'MACD PBC'
+          : isDiv
+            ? 'MACD Div/Conv'
+            : 'MACD histogram';
   const subGates = Array.isArray(macdFilter.gates)
     ? macdFilter.gates.filter((g) => g && g.key !== 'pullback_limit' && g.key !== 'macd_hist' && g.key !== 'hist_color')
     : [];

@@ -947,6 +947,58 @@ describe('MACD and Supertrend Signal Engine Tests', () => {
       expect(crossoverResult.details?.supertrend?.description).toContain('Exit Supertrend crossed bullish');
     });
 
+    it('should suppress Supertrend trend-mode exit on pre-existing opposing trend until a post-entry reversal', () => {
+      const config = new SessionConfig();
+      config.exit_signals = ['supertrend'];
+      config.signal_params = {
+        supertrend_period: 10,
+        supertrend_multiplier: 1.5,
+        supertrend_mode: 'trend',
+      };
+
+      // Case 1: Completed bar 98 is already bearish before trade entry (during forming bar 99)
+      const bearishPrices = Array(100).fill(100);
+      for (let i = 0; i <= 70; i++) bearishPrices[i] = 100;
+      for (let i = 71; i <= 97; i++) bearishPrices[i] = 200;
+      bearishPrices[98] = 100; // completed bearish
+      bearishPrices[99] = 110; // forming
+      const bearishCandles = generateCandles(bearishPrices);
+      klineStore.getRawCandles.mockReturnValue(bearishCandles);
+
+      const midBarEntryTrade = { entry_ts: new Date(bearishCandles[99].time + 10_000) };
+      const preEntryRes = service.checkEntry('BTCUSDT', config, '1m', 'LONG', 'exit', false, undefined, midBarEntryTrade);
+      expect(preEntryRes.details?.supertrend?.fired).toBe(false);
+      expect(preEntryRes.details?.supertrend?.supertrend_meta?.awaiting_post_entry_flip).toBe(true);
+
+      // Case 2: Next candle closes still bearish without ever turning bullish since entry
+      const stayBearishPrices = [...bearishPrices, 100];
+      const stayBearishCandles = generateCandles(stayBearishPrices);
+      klineStore.getRawCandles.mockReturnValue(stayBearishCandles);
+      const stillPreExistingTrade = { entry_ts: new Date(stayBearishCandles[99].time + 10_000) };
+      const stillOpposingRes = service.checkEntry('BTCUSDT', config, '1m', 'LONG', 'exit', false, undefined, stillPreExistingTrade);
+      expect(stillOpposingRes.details?.supertrend?.fired).toBe(false);
+      expect(stillOpposingRes.details?.supertrend?.supertrend_meta?.awaiting_post_entry_flip).toBe(true);
+
+      // Case 3: Entered while already bearish (bar 98), turned bullish (bar 99), then flipped bearish (bar 100)
+      const reversalPrices = [...bearishPrices];
+      reversalPrices[99] = 220; // closes bullish after entry
+      reversalPrices.push(100); // bar 100 closes bearish -> true reversal
+      reversalPrices.push(100); // bar 101 forming
+      const reversalCandles = generateCandles(reversalPrices);
+      klineStore.getRawCandles.mockReturnValue(reversalCandles);
+      const reversalTrade = { entry_ts: new Date(reversalCandles[99].time - 5_000) };
+      const reversalRes = service.checkEntry('BTCUSDT', config, '1m', 'LONG', 'exit', false, undefined, reversalTrade);
+      expect(reversalRes.details?.supertrend?.fired).toBe(true);
+      expect(reversalRes.details?.supertrend?.description).toContain('Exit Supertrend is bearish');
+
+      // Case 4: Entered while bullish (bar 97), then bar 98 flips bearish -> exit fires immediately
+      const alignedEntryTrade = { entry_ts: new Date(bearishCandles[97].time + 10_000) };
+      klineStore.getRawCandles.mockReturnValue(bearishCandles);
+      const alignedExitRes = service.checkEntry('BTCUSDT', config, '1m', 'LONG', 'exit', false, undefined, alignedEntryTrade);
+      expect(alignedExitRes.details?.supertrend?.fired).toBe(true);
+      expect(alignedExitRes.details?.supertrend?.description).toContain('Exit Supertrend is bearish');
+    });
+
     it('should gracefully handle 0, empty, and default parameters without crashing (P3)', () => {
       const prices = Array(100).fill(100);
       prices[98] = 200;

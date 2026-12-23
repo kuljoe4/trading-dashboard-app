@@ -17,6 +17,7 @@ import {
   computeVwapFilter,
 } from './regime-pullback.util';
 import { SignalDetail, SignalEngineContext } from './signal-engine.types';
+import { parseIntervalToMs } from './macd_pullback_limit';
 
 export function knifeCatchSignal(
   ctx: SignalEngineContext,
@@ -91,6 +92,8 @@ export function supertrendSignal(
   purpose?: 'entry' | 'exit',
   passedCandles?: Candle[],
   minimal?: boolean,
+  _signalType?: string,
+  trade?: any,
 ): boolean | SignalDetail {
   try {
     const params = config.signal_params || {};
@@ -138,6 +141,7 @@ export function supertrendSignal(
 
     let fired = false;
     let description = '';
+    let awaitingPostEntryFlip = false;
 
     const isExit = purpose === 'exit';
 
@@ -179,6 +183,54 @@ export function supertrendSignal(
       }
     }
 
+    // In trend mode, do not immediately exit a newly opened trade purely because
+    // the completed candle Supertrend was already opposing the entry direction.
+    if (isExit && mode !== 'crossover' && fired && trade) {
+      const entryTs = trade.entry_ts instanceof Date
+        ? trade.entry_ts.getTime()
+        : (typeof trade.entry_ts === 'number'
+          ? trade.entry_ts
+          : (trade.entry_ts ? new Date(trade.entry_ts).getTime() : 0));
+      const completedCandleTime = Number(candles[completedCandleIdx]?.time);
+      if (Number.isFinite(entryTs) && entryTs > 0 && Number.isFinite(completedCandleTime) && completedCandleTime > 0) {
+        const tfMs = parseIntervalToMs(interval);
+        const adverseDir = side === 'LONG' ? 'down' : 'up';
+        const favorableDir = side === 'LONG' ? 'up' : 'down';
+        if (completedCandleTime + tfMs <= entryTs) {
+          fired = false;
+          awaitingPostEntryFlip = true;
+          description = side === 'LONG'
+            ? 'Supertrend was already bearish before entry — awaiting post-entry reversal'
+            : 'Supertrend was already bullish before entry — awaiting post-entry reversal';
+        } else {
+          let priorIdx = -1;
+          for (let i = completedCandleIdx; i >= 0; i--) {
+            const cTime = Number(candles[i]?.time);
+            if (Number.isFinite(cTime) && cTime + tfMs <= entryTs) {
+              priorIdx = i;
+              break;
+            }
+          }
+          if (priorIdx >= 0 && direction[priorIdx] === adverseDir) {
+            let sawFavorableSinceEntry = false;
+            for (let i = priorIdx + 1; i <= completedCandleIdx; i++) {
+              if (direction[i] === favorableDir) {
+                sawFavorableSinceEntry = true;
+                break;
+              }
+            }
+            if (!sawFavorableSinceEntry) {
+              fired = false;
+              awaitingPostEntryFlip = true;
+              description = side === 'LONG'
+                ? 'Supertrend was already bearish at entry — awaiting bullish alignment/reversal'
+                : 'Supertrend was already bullish at entry — awaiting bearish alignment/reversal';
+            }
+          }
+        }
+      }
+    }
+
     if (minimal) return fired;
 
     const liveClose = candles[candles.length - 1]?.close ?? currClose;
@@ -208,6 +260,7 @@ export function supertrendSignal(
         closed_aligned: closedAligned,
         live_aligned: wantUp ? liveClose > currST : liveClose < currST,
         stale_cross: staleCross,
+        ...(awaitingPostEntryFlip ? { awaiting_post_entry_flip: true } : {}),
       },
     };
   } catch (error) {

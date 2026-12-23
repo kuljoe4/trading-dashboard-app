@@ -691,6 +691,7 @@ export function emaDualSignal(
           macdFilterMeta = {
             enabled: true,
             mode: 'ema_filter',
+            macd_filter_enabled: macdFilterEnabled,
             fast: mFast,
             slow: mSlow,
             signal: mSig,
@@ -896,6 +897,7 @@ export function emaDualCrossSignal(
           macdFilterMeta = {
             enabled: true,
             mode: 'ema_filter',
+            macd_filter_enabled: macdFilterEnabled,
             fast: mFast,
             slow: mSlow,
             signal: mSig,
@@ -1127,6 +1129,7 @@ export function emaDualCloseSignal(
           macdFilterMeta = {
             enabled: true,
             mode: 'ema_filter',
+            macd_filter_enabled: macdFilterEnabled,
             fast: mFast,
             slow: mSlow,
             signal: mSig,

@@ -629,6 +629,50 @@ test('CandidateConditionsGauge helper suite', async (t) => {
     assert.strictEqual(fallbackEmaMacd.enabled, true);
     assert.strictEqual(fallbackEmaMacd.rejected, true);
     assert.strictEqual(fallbackEmaMacd.histogram, -0.015);
+    assert.strictEqual(fallbackEmaMacd.macdFilterEnabled, true);
+
+    // Pullback-only EMA Dual (ema_dual_macd_filter: false, max_pullbacks > 0)
+    const pullbackOnlyRaw = buildMacdFilterModel({
+      sigKey: 'ema_dual',
+      signalDetail: {
+        fired: true,
+        macd_filter: {
+          enabled: true,
+          mode: 'ema_filter',
+          macd_filter_enabled: false,
+          histogram: 0.000124,
+          aligned: true,
+          rejected: false,
+          pullback_count: 0,
+          max_pullbacks: 2,
+          pullback_mode: 'slope_pullback',
+          gates: [
+            { key: 'pullback_limit', label: 'Pullbacks ≤ 2 (EMA(14/50) 5m)', passed: true, rejected: false, value: '#0 / 2' },
+          ],
+        },
+      },
+      isLong: true,
+      isExit: false,
+    });
+    assert.strictEqual(pullbackOnlyRaw.macdFilterEnabled, false);
+    assert.strictEqual(pullbackOnlyRaw.maxPullbacks, 2);
+
+    const pullbackOnlyFallback = buildMacdFilterModel({
+      sigKey: 'ema_dual',
+      signalDetail: { fired: true, description: 'Fast (14): 1.01, Slow (50): 1.00' },
+      strategyConfig: {
+        signal_params: {
+          ema_dual_macd_filter: false,
+          ema_dual_max_pullbacks: 2,
+          ema_dual_pullback_mode: 'slope_pullback',
+        },
+      },
+      isLong: true,
+      isExit: false,
+    });
+    assert.strictEqual(pullbackOnlyFallback.macdFilterEnabled, false);
+    assert.strictEqual(pullbackOnlyFallback.maxPullbacks, 2);
+    assert.strictEqual(pullbackOnlyFallback.gates.length, 0);
   });
 
   await t.test('normalizes MACD impulse entry window and Engulfing candle sequence telemetry', () => {

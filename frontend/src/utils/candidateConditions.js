@@ -1276,6 +1276,7 @@ export function buildMacdFilterModel({
     return {
       enabled: true,
       mode: raw.mode || (baseType.startsWith('macd_') ? baseType : 'ema_filter'),
+      macdFilterEnabled: raw.macd_filter_enabled !== undefined ? Boolean(raw.macd_filter_enabled) : undefined,
       fast: Number(raw.fast) || 12,
       slow: Number(raw.slow) || 26,
       signal: Number(raw.signal) || 9,
@@ -1339,12 +1340,12 @@ export function buildMacdFilterModel({
   const fallbackPullbackMode = fallbackMaxPullbacks > 0
     ? String(resolveParam(`${baseType}_pullback_mode`, resolveParam('macd_pullback_count_mode', fallbackDefaultMode)))
     : null;
-  const emaMacdEnabled = isEmaDual && (
+  const emaMacdSignEnabled = isEmaDual && (
     resolveParam('ema_dual_macd_filter', false) === true ||
     resolveParam('ema_dual_macd_filter', false) === 'true' ||
-    fallbackMaxPullbacks > 0 ||
     /rejected by macd/i.test(desc)
   );
+  const emaMacdEnabled = emaMacdSignEnabled || (isEmaDual && fallbackMaxPullbacks > 0);
 
   if (emaMacdEnabled) {
     const fast = Number(resolveParam('macd_fast', 12)) || 12;
@@ -1364,6 +1365,7 @@ export function buildMacdFilterModel({
     return {
       enabled: true,
       mode: 'ema_filter',
+      macdFilterEnabled: emaMacdSignEnabled,
       fast,
       slow,
       signal: sig,
@@ -1382,15 +1384,17 @@ export function buildMacdFilterModel({
       searchingCross: false,
       exactCrossFound: null,
       historyBarsChecked: null,
-      gates: [
-        {
-          key: 'macd_hist',
-          label: `MACD(${fast}/${slow}/${sig}) ${expectPositive ? '> 0 (Green)' : '< 0 (Red)'}`,
-          passed: aligned,
-          rejected: rejectedByMacd,
-          value: Number.isFinite(parsedHist) ? formatHistNumber(parsedHist) : (isHistGreen ? 'Hist. Green' : 'Hist. Red'),
-        },
-      ],
+      gates: emaMacdSignEnabled
+        ? [
+            {
+              key: 'macd_hist',
+              label: `MACD(${fast}/${slow}/${sig}) ${expectPositive ? '> 0 (Green)' : '< 0 (Red)'}`,
+              passed: aligned,
+              rejected: rejectedByMacd,
+              value: Number.isFinite(parsedHist) ? formatHistNumber(parsedHist) : (isHistGreen ? 'Hist. Green' : 'Hist. Red'),
+            },
+          ]
+        : [],
     };
   }
 

@@ -2820,7 +2820,7 @@ export const CandidateConditionsGauge = React.memo(function CandidateConditionsG
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2 ml-auto">
+                <div className="flex items-center gap-2">
                   {/* Inline True Linear R-Axis Bar anchored at Entry (0R) */}
                   <div
                     className="flex items-center gap-1.5"

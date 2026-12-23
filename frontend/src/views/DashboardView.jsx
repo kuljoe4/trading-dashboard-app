@@ -2744,9 +2744,9 @@ export function DashboardView({ initialStrategy }) {
 
         {/* Primary Workspace: Active Strategy Cards Promoted to Top (Unboxed single-level elevation) */}
         <section className="flex flex-col mb-3" aria-label="Active Strategy">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-h-[34px] sm:min-h-[30px]">
-            <SectionLabel className="mb-0 flex items-center gap-1.5 shrink-0">
-              <Zap data-micro="25" size={13} className="text-accent" /> {isStreamlinedOrCleaner ? 'Strategies' : 'Active Strategy'}
+          <div className="flex flex-nowrap items-center justify-between gap-2 mb-2 min-h-[34px] sm:min-h-[30px] min-w-0">
+            <SectionLabel className="mb-0 flex items-center gap-1.5 shrink-0 truncate">
+              <Zap data-micro="25" size={13} className="text-accent shrink-0" /> <span className="sm:hidden">Strategies</span><span className="hidden sm:inline">{isStreamlinedOrCleaner ? 'Strategies' : 'Active Strategy'}</span>
             </SectionLabel>
             <div className="inline-flex items-center bg-surface border border-border/60 p-0.5 rounded-xl sm:rounded-lg shrink-0" role="tablist" aria-label="Strategy card view mode selection">
               {[
@@ -2764,7 +2764,7 @@ export function DashboardView({ initialStrategy }) {
                     aria-controls="active-strategy-cards-container"
                     onClick={() => handleCardViewModeChange(tab.id)}
                     className={cn(
-                      "relative overflow-hidden min-h-[34px] sm:min-h-[28px] px-3 sm:px-2.5 rounded-lg sm:rounded-md text-[11px] font-semibold inline-flex items-center justify-center whitespace-nowrap shrink-0 transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none",
+                      "relative overflow-hidden min-h-[32px] sm:min-h-[28px] px-2 sm:px-2.5 rounded-lg sm:rounded-md text-[10.5px] sm:text-[11px] font-semibold inline-flex items-center justify-center whitespace-nowrap shrink-0 transition-colors duration-200 ease-[var(--ease-out-expo)] cursor-pointer focus-visible:ring-2 focus-visible:ring-accent outline-none",
                       isSelectedTab ? "text-on-accent" : "text-dim hover:text-text"
                     )}
                     aria-label={tab.aria}

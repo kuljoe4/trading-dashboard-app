@@ -2111,6 +2111,8 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         const cleaned = String(r.reason || r.title || '')
           .replace(new RegExp(`^${r.symbol}\\s*(?:\\([^)]*\\))?:?\\s*`, 'i'), '')
           .replace(/^(Candidate removed|Entry skipped)\s*[-:]\s*/i, '')
+          .replace(/^Rejected:\s*/i, '')
+          .replace(/^(Green|Red)\s+bar\s+count\s+is\s+(\d+)\s*\(Entry Window:\s*([^)]+)\)/i, '$1 bar #$2 (win $3)')
           .trim();
         const shortReason = cleaned.length > 72 ? `${cleaned.slice(0, 69)}...` : (cleaned || r.title);
         const dedupKey = `${r.symbol}:${shortReason}`;
@@ -3198,9 +3200,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
             {/* Row 1: Unified Single-Row Live/Snapshots Scope + Buffers/Sync + Inline Candidate Strip */}
             <div className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-surface/50 border-b border-border/30 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-1.5 flex-wrap sm:flex-nowrap min-h-[28px]">
+              <div className="flex items-center justify-between gap-1 sm:gap-1.5 flex-nowrap min-h-[28px] min-w-0 overflow-x-auto no-scrollbar">
                 {/* Left: Segmented Live vs Snapshots Filter */}
-                <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink-0">
                   <div
                     role="tablist"
                     aria-label="Inspect filter scope"
@@ -3212,7 +3214,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       aria-selected={inspectScope === 'live'}
                       onClick={() => handleSelectInspectScope('live')}
                       className={cn(
-                        "relative h-6 px-2 rounded-md text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        "relative h-6 px-1.5 sm:px-2 rounded-md text-[10px] sm:text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-0.5 sm:gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                         inspectScope === 'live'
                           ? "text-text"
                           : "text-dim hover:text-text"
@@ -3235,7 +3237,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       aria-label={`Trade snapshots (${allSnapshotChips.length})`}
                       onClick={() => handleSelectInspectScope('snapshots')}
                       className={cn(
-                        "relative h-6 px-2 rounded-md text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        "relative h-6 px-1.5 sm:px-2 rounded-md text-[10px] sm:text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-0.5 sm:gap-1 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                         inspectScope === 'snapshots'
                           ? "text-accent"
                           : "text-dim hover:text-text"
@@ -3298,7 +3300,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 </div>
 
                 {/* Right: Compact Buffer Status & Sync on Same Row */}
-                <div className="flex items-center gap-2 text-[10.5px] font-mono text-dim shrink-0 ml-auto">
+                <div className="flex items-center gap-2 text-[10.5px] font-mono text-dim shrink-0">
                   <button
                     type="button"
                     data-micro={!anyWarming ? '50' : undefined}
@@ -3435,12 +3437,26 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
             {/* Secondary Row: Recent Skip Summary (collapsed smoothly when empty) */}
             <SmoothCollapse isOpen={recentSkipItems.length > 0}>
-              <div className="px-3 py-2 sm:px-3.5 bg-background/25 border-b border-border/30 flex items-center justify-between gap-2 text-[11px] font-mono">
-                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <div className="px-3 py-2 sm:px-3.5 bg-background/25 border-b border-border/30 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 text-[11px] font-mono">
+                <div className="flex items-center justify-between gap-2 sm:contents">
                   <span className="text-amber font-semibold whitespace-nowrap shrink-0 flex items-center gap-1">
                     <Ban size={11} className="shrink-0" />
                     Recent Skips:
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('decisions');
+                      setReasonsOutcome('rejected');
+                      setReasonsSymbol('all');
+                      setVisibleReasonsLimit(25);
+                    }}
+                    className="sm:hidden text-[10px] text-accent hover:underline cursor-pointer whitespace-nowrap shrink-0 px-1"
+                  >
+                    All skips →
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0 sm:flex-1">
                   {recentSkipItems.map(item => (
                     <button
                       key={item.id}
@@ -3452,10 +3468,10 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                         setVisibleReasonsLimit(25);
                       }}
                       title={`${item.symbol}: ${item.shortReason} (click to open Decision Log)`}
-                      className="min-h-[30px] sm:min-h-0 px-2 py-0.5 rounded-md border border-amber/30 bg-amber/5 text-amber/90 hover:bg-amber/15 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 shrink-0"
+                      className="min-h-[30px] sm:min-h-0 px-2 py-0.5 rounded-md border border-amber/30 bg-amber/5 text-amber/90 hover:bg-amber/15 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 shrink-0 max-w-full"
                     >
-                      <span className="font-semibold">{item.symbol.replace('USDT', '')}</span>
-                      <span className="text-[10px] text-dim max-w-[140px] truncate">{item.shortReason}</span>
+                      <span className="font-semibold shrink-0">{item.symbol.replace('USDT', '')}</span>
+                      <span className="text-[10px] text-dim max-w-[220px] sm:max-w-[200px] truncate">{item.shortReason}</span>
                     </button>
                   ))}
                   <button
@@ -3466,7 +3482,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                       setReasonsSymbol('all');
                       setVisibleReasonsLimit(25);
                     }}
-                    className="text-[10px] text-accent hover:underline cursor-pointer whitespace-nowrap shrink-0 px-1"
+                    className="hidden sm:inline-block text-[10px] text-accent hover:underline cursor-pointer whitespace-nowrap shrink-0 px-1"
                   >
                     All skips →
                   </button>
@@ -3658,7 +3674,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
             </div>
 
             {/* Single-Row Rule Focus Filter Bar (All / Entry / Exit / Risk + Div/Conv + Chart) */}
-            <div className="px-2.5 py-1.5 sm:px-3 bg-surface/35 border-b border-border/30 flex flex-wrap items-center justify-between gap-1.5">
+            <div className="px-2 py-1.5 sm:px-3 bg-surface/35 border-b border-border/30 flex flex-nowrap items-center justify-between gap-1 sm:gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
               <div
                 role="tablist"
                 aria-label="Filter rules section"
@@ -3677,7 +3693,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     aria-selected={rulesMobileSection === sec.id}
                     onClick={() => setRulesMobileSection(sec.id)}
                     className={cn(
-                      "relative h-6 px-2 rounded-md text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                      "relative h-6 px-1.5 sm:px-2 rounded-md text-[10px] sm:text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                       rulesMobileSection === sec.id
                         ? "text-text"
                         : "text-dim hover:text-text"
@@ -3692,7 +3708,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     )}
                     <span className="relative z-10 sm:hidden">
                       {sec.short}
-                      {sec.count !== null && <span data-micro="50"> ({sec.count})</span>}
+                      {sec.count !== null && <span data-micro="50" className="opacity-80">({sec.count})</span>}
                     </span>
                     <span className="relative z-10 hidden sm:inline">
                       {sec.label}
@@ -3701,7 +3717,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                 <button
                   type="button"
                   data-micro="50"
@@ -3710,14 +3726,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   data-testid="strategy-macd-ranks-toggle"
                   title="On-demand MACD Divergence & Convergence pattern ranks (click any ranked symbol to visualize on chart)"
                   className={cn(
-                    'inline-flex items-center gap-1 h-7 sm:h-6 px-2 rounded-md border text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                    'inline-flex items-center gap-1 h-6 px-1.5 sm:px-2 rounded-md border text-[10px] sm:text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                     showMacdRanks
                       ? 'bg-purple-500/15 border-purple-400/50 text-purple-300'
                       : 'bg-background/60 border-border/50 text-dim hover:text-text hover:border-border'
                   )}
                 >
                   <GitCompareArrows data-micro="25" size={11} className="shrink-0" />
-                  <span>{showMacdRanks ? 'Ranks' : 'Div/Conv'}</span>
+                  <span className="sm:hidden">{showMacdRanks ? 'Ranks' : 'Div'}</span>
+                  <span className="hidden sm:inline">{showMacdRanks ? 'Ranks' : 'Div/Conv'}</span>
                 </button>
                 {(selectedRankedPattern?.symbol || (bestOpp?.symbol && bestOpp.symbol !== '---')) && (
                   <button
@@ -3726,7 +3743,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     aria-expanded={showInspectChart}
                     title={showInspectChart ? 'Hide candlestick chart' : `Open ${selectedRankedPattern?.symbol || bestOpp?.symbol} candlestick chart with strategy indicators`}
                     className={cn(
-                      'inline-flex items-center gap-1 h-7 sm:h-6 px-2 rounded-md border text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                      'inline-flex items-center gap-1 h-6 px-1.5 sm:px-2 rounded-md border text-[10px] sm:text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                       showInspectChart
                         ? 'bg-[#f0b90b]/15 border-[#f0b90b]/45 text-[#f0b90b]'
                         : 'bg-background/60 border-border/50 text-dim hover:text-text hover:border-border'
@@ -4310,7 +4327,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                         </select>
                       </div>
 
-                      <div className="col-span-2 sm:col-span-2 flex items-center justify-between sm:justify-end gap-2 text-[11px] font-mono text-dim px-0.5">
+                      <div className="hidden sm:flex sm:col-span-2 items-center justify-end gap-2 text-[11px] font-mono text-dim px-0.5">
                         <span className="tabular-nums">{filteredReasons.length} shown</span>
                         {hasResettableFilters && (
                           <button
@@ -4318,10 +4335,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                             onClick={handleResetDecisionFilters}
                             aria-label="Reset all decision filters"
                             title="Reset filters"
-                            className="min-h-[32px] sm:min-h-[28px] px-2 py-1 rounded-lg border border-red/25 text-red hover:bg-red/10 font-semibold cursor-pointer transition-colors inline-flex items-center gap-1"
+                            className="min-h-[28px] px-2 py-1 rounded-lg border border-red/25 text-red hover:bg-red/10 font-semibold cursor-pointer transition-colors inline-flex items-center gap-1"
                           >
                             <RotateCcw size={12} />
-                            <span className="sm:hidden">Reset</span>
                           </button>
                         )}
                       </div>

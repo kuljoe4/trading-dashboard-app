@@ -61,7 +61,7 @@ export const PaginationBar = ({
         </span>
       )}
 
-      <div className={cn('inline-flex items-center gap-1.5', !compact && 'ml-auto')}>
+      <div className="inline-flex items-center gap-1.5">
         {!compact && totalPages > 2 && (
           <button
             type="button"

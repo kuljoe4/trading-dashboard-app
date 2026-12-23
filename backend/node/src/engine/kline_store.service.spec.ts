@@ -260,4 +260,49 @@ describe('KlineStoreService', () => {
       expect(service.getRawCandles('STALEUSDT', '1m').length).toBe(0);
     });
   });
+
+  describe('dynamic warmup capacity override', () => {
+    it('retains >200 candles when ensureCapacity is called for high-warmup strategies without inflating other keys', async () => {
+      const baseTime = Date.now() - 250 * 3_600_000;
+      const makeRaw = (count: number) =>
+        Array.from({ length: count }, (_, i) => [
+          baseTime + i * 3_600_000,
+          '100',
+          '102',
+          '99',
+          '101',
+          '1000',
+          baseTime + (i + 1) * 3_600_000 - 1,
+          '100000',
+        ]);
+
+      // Default key remains capped at MAX_CANDLES (200)
+      await service.seedFromRest('DEFAULTUSDT', '1h', makeRaw(230));
+      expect(service.getRawCandles('DEFAULTUSDT', '1h').length).toBe(200);
+
+      // Expanded warmup key retains 226 candles (resolves 200/216 deadlock)
+      expect(service.ensureCapacity('BASEDUSDT', '1h', 226)).toBe(226);
+      await service.seedFromRest('BASEDUSDT', '1h', makeRaw(226));
+      expect(service.getRawCandles('BASEDUSDT', '1h').length).toBe(226);
+
+      // Subsequent candle rollovers preserve 226 candles rather than truncating back to 200
+      await service.upsertCandle('BASEDUSDT', '1h', {
+        t: baseTime + 226 * 3_600_000,
+        o: '101',
+        h: '103',
+        l: '100',
+        c: '102',
+        q: '150000',
+      });
+      expect(service.getRawCandles('BASEDUSDT', '1h').length).toBe(226);
+
+      // Pruning cleans up the key override so future memory stays bounded
+      service.pruneExcept(new Set());
+      await service.seedFromRest('BASEDUSDT', '1h', makeRaw(230));
+      expect(service.getRawCandles('BASEDUSDT', '1h').length).toBe(200);
+
+      // Hard cap clamps absurd requests at 500
+      expect(service.ensureCapacity('CAPUSDT', '1h', 9999)).toBe(500);
+    });
+  });
 });

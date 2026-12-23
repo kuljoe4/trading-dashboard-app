@@ -19,6 +19,9 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
   // O(1) secondary index: symbol -> Set of `${symbol}_${interval}` keys in `this.klines`
   private readonly symbolKeys: Map<string, Set<string>> = new Map();
   private readonly MAX_CANDLES = this.readMaxCandles();
+  private static readonly HARD_MAX_CANDLES = 500;
+  // Per-key retention override when a strategy's required warmup exceeds KLINE_MAX_CANDLES
+  private readonly keyMaxCandles: Map<string, number> = new Map();
 
   // BOLT OPTIMIZATION: Stable caches for completed candles to allow O(1) lookbacks
   private readonly hlStableCache = new Map<string, { time: number; minLow: number; maxHigh: number; count: number; reason?: string }>();
@@ -100,6 +103,28 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
 
   getMaxCandles(): number {
     return this.MAX_CANDLES;
+  }
+
+  private getEffectiveMaxCandles(key: string): number {
+    return Math.max(this.MAX_CANDLES, this.keyMaxCandles.get(key) || 0);
+  }
+
+  /**
+   * Ensures a symbol/interval buffer retains at least `minCandles` (capped at HARD_MAX_CANDLES)
+   * without inflating memory for symbols/intervals whose strategies fit within MAX_CANDLES.
+   */
+  ensureCapacity(symbol: string, interval: string, minCandles: number): number {
+    const effectiveInterval = (!interval || interval === 'default') ? '1m' : interval;
+    const key = `${symbol}_${effectiveInterval}`;
+    const parsed = Number(minCandles);
+    if (!Number.isFinite(parsed) || parsed <= this.MAX_CANDLES) {
+      return this.getEffectiveMaxCandles(key);
+    }
+    const target = Math.min(KlineStoreService.HARD_MAX_CANDLES, Math.ceil(parsed));
+    const current = this.keyMaxCandles.get(key) || this.MAX_CANDLES;
+    const next = Math.max(current, target);
+    this.keyMaxCandles.set(key, next);
+    return next;
   }
 
   isSynthesizedOnly(symbol: string, interval: string): boolean {
@@ -194,7 +219,8 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
 
         // New candle arriving - allocate only once per interval
         existing.push({ time, open, high, low, close, volume });
-        if (existing.length > this.MAX_CANDLES) {
+        const maxForKey = this.getEffectiveMaxCandles(key);
+        if (existing.length > maxForKey) {
           existing.shift(); // O(1) removal from start (for small N like 500)
         }
         return;
@@ -216,7 +242,8 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
     } else {
       existing.push({ time, open, high, low, close, volume });
       existing.sort((a, b) => a.time - b.time);
-      if (existing.length > this.MAX_CANDLES) {
+      const maxForKey = this.getEffectiveMaxCandles(key);
+      if (existing.length > maxForKey) {
         existing.shift();
       }
     }
@@ -255,7 +282,8 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
               close: price,
               volume: 0,
             });
-            if (candles.length > this.MAX_CANDLES) {
+            const maxForKey = this.getEffectiveMaxCandles(key);
+            if (candles.length > maxForKey) {
               candles.shift();
             }
             this.lastUpdatedMap.set(key, now);
@@ -400,7 +428,7 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
             candles = synthesized;
             this.lastUpdatedMap.set(key, Date.now());
           } else if (is1mUpdated) {
-            this.updateHTFTailFrom1m(candles, interval, last1m);
+            this.updateHTFTailFrom1m(candles, key, interval, last1m);
             this.synthMeta.set(key, { last1mTime: last1m.time, last1mClose: last1m.close });
           }
         }
@@ -410,7 +438,7 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
     return candles || KlineStoreService.EMPTY_ARRAY;
   }
 
-  private updateHTFTailFrom1m(candles: Candle[], interval: string, last1m: Candle) {
+  private updateHTFTailFrom1m(candles: Candle[], key: string, interval: string, last1m: Candle) {
     if (!candles || candles.length === 0 || !last1m) return;
     const targetMs = this.parseIntervalToMs(interval);
     const bucketTime = Math.floor(last1m.time / targetMs) * targetMs;
@@ -430,7 +458,8 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
         close: last1m.close,
         volume: last1m.volume,
       });
-      if (candles.length > this.MAX_CANDLES) {
+      const maxForKey = this.getEffectiveMaxCandles(key);
+      if (candles.length > maxForKey) {
         candles.shift();
       }
     }
@@ -653,8 +682,9 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
       volume: parseFloat(k[7]),
     }));
 
-    // Keep only the last N candles
-    const trimmed = candles.slice(-this.MAX_CANDLES);
+    // Keep only the last N candles (respecting any dynamic warmup capacity override for this key)
+    const maxForKey = this.getEffectiveMaxCandles(key);
+    const trimmed = candles.slice(-maxForKey);
     this.setKlineBuffer(key, trimmed);
     this.synthesizedKeys.delete(key);
     this.lastUpdatedMap.set(key, Date.now());
@@ -916,6 +946,7 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
       this.synthesizedKeys.delete(key);
       this.synthMeta.delete(key);
       this.lastUpdatedMap.delete(key);
+      this.keyMaxCandles.delete(key);
       pruned++;
     }
     for (const key of Array.from(this.synthMeta.keys())) {
@@ -961,6 +992,7 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
         this.synthesizedKeys.delete(key);
         this.synthMeta.delete(key);
         this.lastUpdatedMap.delete(key);
+        this.keyMaxCandles.delete(key);
         evictedPairKeys.add(key);
         pruned++;
       }
@@ -993,6 +1025,7 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
     this.hlStableCache.clear();
     this.synthMeta.clear();
     this.lastUpdatedMap.clear();
+    this.keyMaxCandles.clear();
     if (this.persistFlushTimer) {
       clearTimeout(this.persistFlushTimer);
       this.persistFlushTimer = null;

@@ -2056,11 +2056,18 @@ export class MarketFeedService {
       throw new Error(`Candle sync on cooldown for ${symbol} ${resolvedInterval}. Please wait ${waitSec}s.`);
     }
 
-    const requiredWarmup = this.getRequiredWarmupForSymbol(this.sessionState.config, symbol);
-    const requestLimit = Math.min(
-      this.klineStore.getMaxCandles(),
-      requiredWarmup <= 89 ? 99 : Math.max(requiredWarmup + 10, 100),
-    );
+    const requiredWarmup = this.getRequiredWarmupForSymbol(this.sessionState.config, symbol, resolvedInterval);
+    const maxCandles = this.klineStore.getMaxCandles();
+    const requiredWithBuffer = requiredWarmup <= 89 ? 99 : Math.max(requiredWarmup + 10, 100);
+    const effectiveMaxCandles = requiredWarmup > maxCandles
+      ? Math.min(
+          requiredWarmup <= MarketFeedService.EXTENDED_HISTORY_PAGE_LIMIT
+            ? MarketFeedService.EXTENDED_HISTORY_PAGE_LIMIT
+            : 500,
+          Math.max(maxCandles, requiredWarmup + 10),
+        )
+      : maxCandles;
+    const requestLimit = Math.min(effectiveMaxCandles, requiredWithBuffer);
     const isActiveTrade = (this.sessionState.activeTrades || []).some(t => t.symbol === symbol);
 
     this.logger.log(`[Manual Sync] Force backfilling klines for ${symbol} ${resolvedInterval}...`);
@@ -2097,6 +2104,9 @@ export class MarketFeedService {
         this.shortHistoryMap.delete(cacheKey);
       }
       if (klines.length > 0) {
+        if (effectiveMaxCandles > maxCandles && typeof (this.klineStore as any).ensureCapacity === 'function') {
+          (this.klineStore as any).ensureCapacity(symbol, resolvedInterval, effectiveMaxCandles);
+        }
         await this.klineStore.seedFromRest(symbol, resolvedInterval, klines);
       }
     }
@@ -3075,10 +3085,16 @@ export class MarketFeedService {
       }
 
       const maxCandles = this.klineStore.getMaxCandles();
-      const baseLimit = Math.min(
-        maxCandles,
-        requiredWarmup <= 89 ? 99 : Math.max(requiredWarmup + 10, 100),
-      );
+      const requiredWithBuffer = requiredWarmup <= 89 ? 99 : Math.max(requiredWarmup + 10, 100);
+      const effectiveMaxCandles = requiredWarmup > maxCandles
+        ? Math.min(
+            requiredWarmup <= MarketFeedService.EXTENDED_HISTORY_PAGE_LIMIT
+              ? MarketFeedService.EXTENDED_HISTORY_PAGE_LIMIT
+              : 500,
+            Math.max(maxCandles, requiredWarmup + 10),
+          )
+        : maxCandles;
+      const baseLimit = Math.min(effectiveMaxCandles, requiredWithBuffer);
       const needsPullbackCrossHistory = this.strategyNeedsPullbackCrossHistory(this.sessionState.config);
       // Weight-2 Startup Piggyback: Binance charges weight=2 for any limit in [100, 499].
       // When pullback caps are active, request 499 bars at the same API weight and spill older bars into extendedHistoryCache.
@@ -3124,13 +3140,16 @@ export class MarketFeedService {
             this.shortHistoryMap.delete(cacheKey);
           }
           if (klines.length > 0) {
-            const hotKlines = klines.length > maxCandles
-              ? klines.slice(klines.length - maxCandles)
+            if (effectiveMaxCandles > maxCandles && typeof (this.klineStore as any).ensureCapacity === 'function') {
+              (this.klineStore as any).ensureCapacity(symbol, resolvedInterval, effectiveMaxCandles);
+            }
+            const hotKlines = klines.length > effectiveMaxCandles
+              ? klines.slice(klines.length - effectiveMaxCandles)
               : klines;
             await this.klineStore.seedFromRest(symbol, resolvedInterval, hotKlines);
 
-            if (klines.length > maxCandles) {
-              const olderRaw = klines.slice(0, klines.length - maxCandles);
+            if (klines.length > effectiveMaxCandles) {
+              const olderRaw = klines.slice(0, klines.length - effectiveMaxCandles);
               const olderNormalized: Candle[] = olderRaw
                 .map((k: any) => ({
                   time: Number(k[0]),

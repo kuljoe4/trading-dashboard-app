@@ -134,25 +134,49 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
       )}
     >
       {/* Crisp Header Bar */}
-      <div className="px-3 py-2 border-b border-[#1e2329] bg-[#161a1e] flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0">
-          <GitCompareArrows size={14} className="text-purple-400 shrink-0" />
-          <span className="font-mono font-bold text-xs text-[#eaecef] tracking-tight truncate">
-            MACD Div / Conv Ranks
-          </span>
-          {data && (
-            <span className="text-[10px] font-mono text-[#848e9c] tabular-nums hidden sm:inline">
-              {ranks.length} matched · {data.scannedCount ?? 0} scanned
+      <div className="px-2.5 py-2 sm:px-3 border-b border-[#1e2329] bg-[#161a1e] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <GitCompareArrows size={14} className="text-purple-400 shrink-0" />
+            <span className="font-mono font-bold text-xs text-[#eaecef] tracking-tight truncate">
+              MACD Div / Conv Ranks
             </span>
-          )}
+            {data && (
+              <span className="text-[10px] font-mono text-[#848e9c] tabular-nums hidden sm:inline whitespace-nowrap">
+                {ranks.length} matched · {data.scannedCount ?? 0} scanned
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0 lg:hidden">
+            <button
+              type="button"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              className="p-1 rounded-md border border-[#2b3139] bg-[#0b0e11] text-[#848e9c] hover:text-[#eaecef] cursor-pointer"
+              title="Re-score RAM kline buffers now"
+              aria-label="Refresh MACD ranks"
+            >
+              <RefreshCw size={11} className={cn(loading && 'animate-spin')} />
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1 rounded-md border border-[#2b3139] bg-[#0b0e11] text-[#848e9c] hover:text-[#eaecef] cursor-pointer"
+                title="Close ranker"
+                aria-label="Close MACD ranker"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar lg:overflow-visible min-w-0">
           {/* Pattern Mode Segmented Control */}
           <div
             role="group"
             aria-label="Pattern mode"
-            className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5"
+            className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0"
           >
             {MODE_OPTIONS.map((opt) => (
               <button
@@ -160,7 +184,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
                 type="button"
                 onClick={() => setMode(opt.id)}
                 className={cn(
-                  'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+                  'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap',
                   mode === opt.id
                     ? 'bg-[#2b3139] text-purple-300'
                     : 'text-[#848e9c] hover:text-[#eaecef]'
@@ -175,7 +199,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
           <div
             role="group"
             aria-label="Rank interval"
-            className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5"
+            className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0"
           >
             {INTERVAL_OPTIONS.map((tf) => (
               <button
@@ -183,7 +207,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
                 type="button"
                 onClick={() => setIntervalState(tf)}
                 className={cn(
-                  'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
+                  'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap',
                   interval === tf
                     ? 'bg-[#2b3139] text-[#f0b90b]'
                     : 'text-[#848e9c] hover:text-[#eaecef]'
@@ -198,7 +222,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
           <div
             role="group"
             aria-label="Minimum score"
-            className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5"
+            className="inline-flex items-center gap-0.5 bg-[#0b0e11] border border-[#2b3139] rounded-md p-0.5 shrink-0"
           >
             {SCORE_OPTIONS.map((sc) => (
               <button
@@ -206,7 +230,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
                 type="button"
                 onClick={() => setMinScore(sc)}
                 className={cn(
-                  'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tabular-nums transition-colors cursor-pointer',
+                  'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tabular-nums transition-colors cursor-pointer whitespace-nowrap',
                   minScore === sc
                     ? 'bg-[#2b3139] text-[#eaecef]'
                     : 'text-[#848e9c] hover:text-[#eaecef]'
@@ -220,7 +244,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
           <button
             type="button"
             onClick={() => setRefreshTick((t) => t + 1)}
-            className="p-1 rounded-md border border-[#2b3139] bg-[#0b0e11] text-[#848e9c] hover:text-[#eaecef] cursor-pointer"
+            className="hidden lg:inline-flex p-1 rounded-md border border-[#2b3139] bg-[#0b0e11] text-[#848e9c] hover:text-[#eaecef] cursor-pointer shrink-0"
             title="Re-score RAM kline buffers now"
             aria-label="Refresh MACD ranks"
           >
@@ -231,7 +255,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
             <button
               type="button"
               onClick={onClose}
-              className="p-1 rounded-md border border-[#2b3139] bg-[#0b0e11] text-[#848e9c] hover:text-[#eaecef] cursor-pointer"
+              className="hidden lg:inline-flex p-1 rounded-md border border-[#2b3139] bg-[#0b0e11] text-[#848e9c] hover:text-[#eaecef] cursor-pointer shrink-0"
               title="Close ranker"
               aria-label="Close MACD ranker"
             >

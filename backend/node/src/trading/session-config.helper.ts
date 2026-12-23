@@ -293,6 +293,35 @@ export function validateSessionConfig(config: Partial<SessionConfig>): void {
     }
   }
 
+  // Validate composite multi-parameter warmups against KlineStore's hard cap (500).
+  // Strategies requiring between KLINE_MAX_CANDLES and 500 candles are allowed and dynamically expanded in KlineStore.
+  const hardMaxCandles = 500;
+  const macdWarmupKeys = Object.keys(signalParams).filter((k) => /^macd_slow(?:_\d+)?$/i.test(k));
+  for (const slowKey of macdWarmupKeys) {
+    const suffix = slowKey.slice('macd_slow'.length);
+    const fast = parseInt(String(signalParams[`macd_fast${suffix}`] ?? signalParams.macd_fast ?? 12), 10) || 12;
+    const slow = parseInt(String(signalParams[slowKey] ?? 26), 10) || 26;
+    const sig = parseInt(String(signalParams[`macd_signal${suffix}`] ?? signalParams.macd_signal ?? 9), 10) || 9;
+    const macdReq = (Math.max(fast, slow) + sig) * 2;
+    if (macdReq > hardMaxCandles) {
+      throw new BadRequestException(
+        `MACD warmup (${macdReq} candles for ${fast}/${slow}/${sig}) exceeds the maximum supported buffer (${hardMaxCandles} candles). Reduce MACD Slow or Signal period.`,
+      );
+    }
+  }
+  const slopeWarmupKeys = Object.keys(signalParams).filter((k) => /^ema_slope_period(?:_\d+)?$/i.test(k));
+  for (const pKey of slopeWarmupKeys) {
+    const suffix = pKey.slice('ema_slope_period'.length);
+    const p = Math.max(2, parseInt(String(signalParams[pKey] ?? 50), 10) || 50);
+    const lb = Math.max(1, parseInt(String(signalParams[`ema_slope_lookback${suffix}`] ?? signalParams.ema_slope_lookback ?? 3), 10) || 3);
+    const slopeReq = p + lb + 2;
+    if (slopeReq > hardMaxCandles) {
+      throw new BadRequestException(
+        `EMA Slope warmup (${slopeReq} candles) exceeds the maximum supported buffer (${hardMaxCandles} candles). Reduce EMA Period or Lookback.`,
+      );
+    }
+  }
+
   if (
     config.slippage_warning_threshold != null &&
     (!Number.isFinite(config.slippage_warning_threshold) ||

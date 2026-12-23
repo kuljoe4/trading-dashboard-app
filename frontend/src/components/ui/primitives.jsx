@@ -1053,7 +1053,13 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
                   <h1 className="font-bold tracking-tight truncate text-text min-w-0 leading-tight text-sm md:text-base">
                     {title}
                   </h1>
-                  <div data-micro="50" className="flex items-center gap-1.5 shrink-0 flex-nowrap">
+                  <div
+                    data-micro="50"
+                    className={cn(
+                      "items-center gap-1.5 shrink-0 flex-nowrap",
+                      mobileOneRow && backAction ? "hidden sm:flex" : "flex"
+                    )}
+                  >
                     {tradingMode === 'paper' && <PaperBadge />}
                     {tradingMode === 'testnet' && <DemoBadge />}
                     {tradingMode === 'live' && <LiveBadge />}

@@ -735,76 +735,6 @@ export class ExecutionService {
            }
         }
 
-        // Optional MTF 15m/1h/4h Entry Sync Alignment Guard (RAM-only, 0 REST weight)
-        if (resolvedConfig.mtf_sync_entry_guard_enabled) {
-          const candlesByInterval: Record<string, any[]> = {};
-          let readyTfs = 0;
-          for (const tf of MTF_INTERVALS) {
-            const tfCandles = this.klineStore.getRawCandles(opp.symbol, tf);
-            candlesByInterval[tf] = tfCandles;
-            if (tfCandles.length >= 12) readyTfs++;
-          }
-          if (readyTfs >= 2) {
-            const mtfEval = evaluateSymbolMtfSync({
-              symbol: opp.symbol,
-              price: opp.price,
-              candlesByInterval,
-            });
-            const isLong = opp.direction.toUpperCase() === 'LONG';
-            const entryMode = resolvedConfig.mtf_sync_entry_mode === 'full_sync' ? 'full_sync' : 'partial_or_full';
-            const aligned = isLong
-              ? (entryMode === 'full_sync'
-                ? mtfEval.syncState === 'bull_sync'
-                : (mtfEval.syncState === 'bull_sync' || mtfEval.syncState === 'partial_bull'))
-              : (entryMode === 'full_sync'
-                ? mtfEval.syncState === 'bear_sync'
-                : (mtfEval.syncState === 'bear_sync' || mtfEval.syncState === 'partial_bear'));
-            if (!aligned) {
-              this.emitEntrySkipLog(
-                opp.symbol,
-                currentStrategyLabel,
-                'mtf_sync_guard',
-                `MTF ${mtfEval.syncLabel} (${mtfEval.syncScore}%) does not match ${opp.direction.toUpperCase()} (${entryMode === 'full_sync' ? '3/3 full sync required' : '2/3+ required'})`,
-              );
-              continue;
-            }
-          }
-        }
-
-        // Optional Open-Position Correlation Overlap Guard (RAM-only, 0 REST weight)
-        if (resolvedConfig.mtf_corr_risk_guard_enabled) {
-          const activeOpenTrades = this.positionTracker.activeList();
-          if (activeOpenTrades.length > 0) {
-            const maxOverlap = Math.min(0.98, Math.max(0.3, Number(resolvedConfig.mtf_corr_max_overlap ?? 0.75)));
-            const candByTf: Record<string, any[]> = {};
-            for (const tf of MTF_INTERVALS) {
-              candByTf[tf] = this.klineStore.getRawCandles(opp.symbol, tf);
-            }
-            let blockedBy: { symbol: string; r: number } | null = null;
-            for (const openTrade of activeOpenTrades) {
-              if (!openTrade?.symbol || openTrade.symbol === opp.symbol) continue;
-              const openByTf: Record<string, any[]> = {};
-              for (const tf of MTF_INTERVALS) {
-                openByTf[tf] = this.klineStore.getRawCandles(openTrade.symbol, tf);
-              }
-              const corrRes = computeBlendedPairCorrelation(candByTf, openByTf, 36);
-              if (corrRes.blended !== null && Math.abs(corrRes.blended) >= maxOverlap) {
-                blockedBy = { symbol: openTrade.symbol, r: corrRes.blended };
-                break;
-              }
-            }
-            if (blockedBy) {
-              this.emitEntrySkipLog(
-                opp.symbol,
-                currentStrategyLabel,
-                'mtf_corr_guard',
-                `Correlation overlap r=${blockedBy.r >= 0 ? '+' : ''}${blockedBy.r.toFixed(2)} with open ${blockedBy.symbol} (>= ${maxOverlap.toFixed(2)} cap)`,
-              );
-              continue;
-            }
-          }
-        }
-
         // BOLT OPTIMIZATION: Enable minimal mode (6th arg) to trigger early-return in signal engine.
         // This avoids expensive metadata/description construction during the high-frequency entry scan.
         const entryScanInterval = this.marketFeedService.resolveInterval(resolvedConfig.scan_interval || '1m', resolvedConfig) || '1m';
@@ -836,8 +766,84 @@ export class ExecutionService {
           continue;
         }
 
-        // If signal fired, re-check with minimal=false to get technical details (e.g. engulfing boundaries)
-        // required for structural Stop Loss calculations and full telemetry.
+        // Optional MTF 15m/1h/4h Entry Sync Alignment Guard (runs only after entry signals fire — RAM-only, 0 REST weight)
+        let evaluatedMtfSyncScore: number | null = null;
+        if (resolvedConfig.mtf_sync_entry_guard_enabled) {
+          const candlesByInterval: Record<string, any[]> = {};
+          let readyTfs = 0;
+          for (const tf of MTF_INTERVALS) {
+            const tfCandles = this.klineStore.getRawCandles(opp.symbol, tf);
+            candlesByInterval[tf] = tfCandles;
+            if (tfCandles.length >= 12) readyTfs++;
+          }
+          if (readyTfs >= 2) {
+            const mtfEval = evaluateSymbolMtfSync({
+              symbol: opp.symbol,
+              price: opp.price,
+              candlesByInterval,
+            });
+            evaluatedMtfSyncScore = Number(mtfEval.syncScore ?? 0);
+            const isLong = opp.direction.toUpperCase() === 'LONG';
+            const entryMode = resolvedConfig.mtf_sync_entry_mode === 'full_sync' ? 'full_sync' : 'partial_or_full';
+            const aligned = isLong
+              ? (entryMode === 'full_sync'
+                ? mtfEval.syncState === 'bull_sync'
+                : (mtfEval.syncState === 'bull_sync' || mtfEval.syncState === 'partial_bull'))
+              : (entryMode === 'full_sync'
+                ? mtfEval.syncState === 'bear_sync'
+                : (mtfEval.syncState === 'bear_sync' || mtfEval.syncState === 'partial_bear'));
+            if (!aligned) {
+              this.emitEntrySkipLog(
+                opp.symbol,
+                currentStrategyLabel,
+                'mtf_sync_guard',
+                `MTF ${mtfEval.syncLabel} (${mtfEval.syncScore}%) does not match ${opp.direction.toUpperCase()} (${entryMode === 'full_sync' ? '3/3 full sync required' : '2/3+ required'})`,
+                'info',
+                300000,
+              );
+              continue;
+            }
+          }
+        }
+
+        // Optional Open-Position Correlation Overlap Guard (runs only after entry signals fire — RAM-only, 0 REST weight)
+        if (resolvedConfig.mtf_corr_risk_guard_enabled) {
+          const activeOpenTrades = this.positionTracker.activeList();
+          if (activeOpenTrades.length > 0) {
+            const maxOverlap = Math.min(0.98, Math.max(0.3, Number(resolvedConfig.mtf_corr_max_overlap ?? 0.75)));
+            const candByTf: Record<string, any[]> = {};
+            for (const tf of MTF_INTERVALS) {
+              candByTf[tf] = this.klineStore.getRawCandles(opp.symbol, tf);
+            }
+            let blockedBy: { symbol: string; r: number } | null = null;
+            for (const openTrade of activeOpenTrades) {
+              if (!openTrade?.symbol || openTrade.symbol === opp.symbol) continue;
+              const openByTf: Record<string, any[]> = {};
+              for (const tf of MTF_INTERVALS) {
+                openByTf[tf] = this.klineStore.getRawCandles(openTrade.symbol, tf);
+              }
+              const corrRes = computeBlendedPairCorrelation(candByTf, openByTf, 36);
+              if (corrRes.blended !== null && Math.abs(corrRes.blended) >= maxOverlap) {
+                blockedBy = { symbol: openTrade.symbol, r: corrRes.blended };
+                break;
+              }
+            }
+            if (blockedBy) {
+              this.emitEntrySkipLog(
+                opp.symbol,
+                currentStrategyLabel,
+                'mtf_corr_guard',
+                `Correlation overlap r=${blockedBy.r >= 0 ? '+' : ''}${blockedBy.r.toFixed(2)} with open ${blockedBy.symbol} (>= ${maxOverlap.toFixed(2)} cap)`,
+                'info',
+                300000,
+              );
+              continue;
+            }
+          }
+        }
+
+        // If signal fired and passed MTF/Correlation guards, re-check with minimal=false to get technical details
+        // (e.g. engulfing boundaries) required for structural Stop Loss calculations and full telemetry.
         signalResult = this.signalEngine.checkEntry(opp.symbol, resolvedConfig, entryScanInterval, opp.direction.toUpperCase() as 'LONG' | 'SHORT', 'entry', false);
 
         // Optional Phase 3 Weighted 100-Point Signal Score Entry Gate (RAM-only O(1))
@@ -855,7 +861,7 @@ export class ExecutionService {
             spreadPct: Number.isFinite(Number(cachedTicker?.spread_pct)) ? Number(cachedTicker?.spread_pct) : undefined,
             maxSpreadPct: Number((resolvedConfig as any).scan_max_spread_pct ?? 0.05),
             entryReadinessPct: 100,
-            mtfSyncScore: Number((opp as any).mtf_sync?.syncScore ?? 0),
+            mtfSyncScore: evaluatedMtfSyncScore ?? Number((opp as any).mtf_sync?.syncScore ?? 0),
             minScore: Number((resolvedConfig as any).signal_min_entry_score ?? 75),
             weights: (resolvedConfig as any).signal_score_weights,
           });
@@ -865,6 +871,8 @@ export class ExecutionService {
               currentStrategyLabel,
               'weighted_score',
               `Weighted signal score ${ws.total}/100 below minimum ${ws.minScore}/100`,
+              'info',
+              300000,
             );
             continue;
           }

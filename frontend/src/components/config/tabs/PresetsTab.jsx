@@ -7,6 +7,9 @@ import { InlineSearchBar, InlineSearchTrigger } from '../../InlineExpandableSear
 import { CONFIG_LIMITS } from '../../../constants/configLimits'
 import { coerceAndSanitizeConfig } from '../configConstants'
 import { getViewReductionPct } from '../../../utils/viewMode.js'
+import { dualEngineEnabled } from '../../../utils/engineMode.js'
+import { getAvailableCopyTargetModes, normalizeTradingMode } from '../../../utils/presetModeCopy.js'
+import { CopyToModeControl } from '../CopyToModeControl'
 import { PresetItem } from '../PresetItem'
 
 const PastWeekPromotionPanel = lazyWithRetry(() => import('../../PastWeekPromotionPanel').then(m => ({ default: m.PastWeekPromotionPanel })))
@@ -25,8 +28,11 @@ export function PresetsTab({
   editingVariantIdx,
   filteredPresets,
   handleCopyActiveToClipboard,
+  handleCopyActiveToMode = null,
   handleCopyPresetItem,
+  handleCopyPresetToMode = null,
   handleCopySelectedPresets,
+  handleCopySelectedPresetsToMode = null,
   handleDeleteSelectedPresets,
   handleExportPresetItem,
   handleExportSelectedPresets,
@@ -40,6 +46,7 @@ export function PresetsTab({
   handleSectionChange,
   handleSelectAllPresets,
   handleTogglePresetFilters,
+  isCopyingToMode = false,
   isDirty,
   lastEditedLabel,
   lastEditedLocation,
@@ -70,6 +77,7 @@ export function PresetsTab({
   savePreset,
   searchGroupOverrides,
   selectedDeletionStats = null,
+  selectedEngine = null,
   selectedPresetNames,
   sessionActive,
   sessionList,
@@ -92,6 +100,23 @@ export function PresetsTab({
   viewMode = 'full',
 }) {
   const isCompactPresetsView = getViewReductionPct(viewMode) >= 50;
+  const activeCopyTargetModes = getAvailableCopyTargetModes({
+    currentMode: normalizeTradingMode(cfg),
+    isDualEngine: dualEngineEnabled,
+    activeEngine: selectedEngine,
+  });
+  const bulkCopyTargetModes = getAvailableCopyTargetModes({
+    currentMode: selectedPresetNames.size === 1
+      ? (() => {
+          const onlyName = Array.from(selectedPresetNames)[0];
+          const onlyPreset = (Array.isArray(presets) ? presets : []).find(x => x?.name === onlyName);
+          return onlyPreset ? normalizeTradingMode(onlyPreset.config) : null;
+        })()
+      : null,
+    isDualEngine: dualEngineEnabled,
+    activeEngine: selectedEngine,
+    includeCurrentForMixed: selectedPresetNames.size > 1 && !dualEngineEnabled,
+  });
   return (
           <div id="config-panel-presets"
             role="tabpanel"
@@ -219,6 +244,16 @@ export function PresetsTab({
                         <input type="file" accept=".json" onChange={handleFileImport} className="absolute inset-0 opacity-0 cursor-pointer" />
                         <Upload size={12} className="mr-1.5 shrink-0" /> Import File
                       </label>
+                      {handleCopyActiveToMode && activeCopyTargetModes.length > 0 && (
+                        <CopyToModeControl
+                          targetModes={activeCopyTargetModes}
+                          onCopyToMode={handleCopyActiveToMode}
+                          loading={isCopyingToMode}
+                          labelPrefix={editingVariantIdx !== null ? 'Variant →' : 'Copy to'}
+                          menuLabel={editingVariantIdx !== null ? 'Variant → mode' : 'Copy to mode'}
+                          testId="presets-tools-copy-to-mode"
+                        />
+                      )}
                 </div>
               </SmoothCollapse>
             </div>
@@ -606,6 +641,13 @@ export function PresetsTab({
                         )}
                         onCopyPreset={handleCopyPresetItem ? () => handleCopyPresetItem(p, { isVariant, variantIndex, liveConfig: liveVariantConfig }) : undefined}
                         onExportPreset={handleExportPresetItem ? () => handleExportPresetItem(p, { isVariant, variantIndex, liveConfig: liveVariantConfig }) : undefined}
+                        onCopyToMode={handleCopyPresetToMode ? (targetPreset, modeOption) => handleCopyPresetToMode(targetPreset, modeOption, { isVariant, variantIndex, liveConfig: liveVariantConfig }) : null}
+                        copyTargetModes={getAvailableCopyTargetModes({
+                          currentMode: normalizeTradingMode(liveVariantConfig || p.config),
+                          isDualEngine: dualEngineEnabled,
+                          activeEngine: selectedEngine,
+                        })}
+                        isCopyingMode={isCopyingToMode}
                         onRevert={() => {
                           const revertTargetName = activeBasePresetName || loadedPresetName || p.name;
                           const original = (Array.isArray(presets) ? presets : []).find(x => x.name === revertTargetName);
@@ -822,6 +864,15 @@ export function PresetsTab({
                     >
                       Copy
                     </Btn>
+                    {handleCopySelectedPresetsToMode && bulkCopyTargetModes.length > 0 && (
+                      <CopyToModeControl
+                        targetModes={bulkCopyTargetModes}
+                        onCopyToMode={handleCopySelectedPresetsToMode}
+                        loading={isCopyingToMode}
+                        testId="presets-bulk-copy-to-mode"
+                        className="min-h-[40px] sm:min-h-0 sm:h-8"
+                      />
+                    )}
                     <Btn
                       variant="ghost"
                       onClick={handleExportSelectedPresets}

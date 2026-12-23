@@ -45,6 +45,13 @@ import { sanitizeSlotAndTunePatch } from '../utils/strategyTuning.js'
 import { usePromotionEvents } from '../hooks/usePromotionEvents'
 import { ActiveSummaryPanel } from './config/ActiveSummaryPanel'
 import { DraggableSectionList } from './config/DraggableSectionList'
+import { CopyToModeControl } from './config/CopyToModeControl'
+import {
+  getAvailableCopyTargetModes,
+  buildModeConvertedPresetPayload,
+  normalizeTradingMode,
+  formatTradingModeLabel,
+} from '../utils/presetModeCopy.js'
 import {
   buildPresetRuntimeContext,
   filterAndGroupPresets,
@@ -582,6 +589,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   const [pasteSourceLabel, setPasteSourceLabel] = useState('Clipboard');
   const [isPatchingLive, setIsPatchingLive] = useState(false);
   const [isImportingSafeAction, setIsImportingSafeAction] = useState(false);
+  const [isCopyingToMode, setIsCopyingToMode] = useState(false);
   const [openSectionId, setOpenSectionId] = useState(() => {
     if (isEdit || initialEditingVariantIndex !== null) {
       return readStoredLastEditedLocation().sectionId;
@@ -2995,6 +3003,173 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
   }, [baseConfigBackup, cfg, triggerJsonDownload, addAlert]);
 
+  const fetchTargetModeExistingNames = React.useCallback(async (modeOption) => {
+    if (modeOption?.isCrossEngine && modeOption?.targetEngine) {
+      try {
+        const res = await presetsAPI.list({ engineMode: modeOption.targetEngine });
+        const list = Array.isArray(res?.data) ? res.data : [];
+        return list.map(x => x?.name).filter(Boolean);
+      } catch {
+        return [];
+      }
+    }
+    return (Array.isArray(presets) ? presets : []).map(x => x?.name).filter(Boolean);
+  }, [presets]);
+
+  const handleCopyPresetToMode = React.useCallback(async (preset, modeOption, { isVariant = false, liveConfig = null } = {}) => {
+    if (!preset || !modeOption?.id) return;
+    const modeLabel = formatTradingModeLabel(modeOption.id);
+    const engineOpt = modeOption.isCrossEngine ? modeOption.targetEngine : undefined;
+    setIsCopyingToMode(true);
+    try {
+      const existingTargetNames = await fetchTargetModeExistingNames(modeOption);
+      const fallbackBase = isVariant
+        ? coerceAndSanitizeConfig(baseConfigBackup || cfg, false)
+        : null;
+      const rawSource = liveConfig || preset.config;
+      const canonicalSource = rawSource?.__flattened
+        ? coerceAndSanitizeConfig(rawSource, isVariant)
+        : rawSource;
+      const converted = buildModeConvertedPresetPayload({
+        sourceConfig: canonicalSource,
+        fallbackBase,
+        sourceName: preset.name || canonicalSource?.strategy_label || 'Strategy',
+        targetMode: modeOption.id,
+        existingTargetNames,
+        isCrossEngine: Boolean(modeOption.isCrossEngine),
+      });
+      const res = await presetsAPI.save(converted.name, converted.config, {
+        overwrite: false,
+        engineMode: engineOpt,
+      });
+      if (!modeOption.isCrossEngine && res?.data) {
+        const savedPreset = res.data?.preset || res.data;
+        setPresets(prev => {
+          const safe = Array.isArray(prev) ? prev : [];
+          return [...safe.filter(x => x && x.name !== converted.name), savedPreset]
+            .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        });
+      }
+      const kindLabel = isVariant ? 'variant' : 'preset';
+      const destinationNote = modeOption.isCrossEngine
+        ? ` in ${modeLabel} engine library`
+        : ` in ${modeLabel} mode`;
+      addAlert({
+        level: 'success',
+        title: `Copied to ${modeLabel}`,
+        message: `Saved ${kindLabel} "${converted.name}"${destinationNote}.`,
+      });
+    } catch (err) {
+      addAlert({
+        level: 'error',
+        title: `Copy to ${modeLabel} Failed`,
+        message: formatApiErrorMessage(err, `Unable to copy "${preset.name}" to ${modeLabel} mode.`),
+      });
+    } finally {
+      setIsCopyingToMode(false);
+    }
+  }, [fetchTargetModeExistingNames, baseConfigBackup, cfg, addAlert]);
+
+  const handleCopyActiveToMode = React.useCallback(async (modeOption) => {
+    if (!modeOption?.id) return;
+    const isVar = editingVariantIdx !== null;
+    const label = isVar
+      ? (cfg.strategy_label || `Variant ${editingVariantIdx + 1}`)
+      : (activeBasePresetName || loadedPresetName || cfg.strategy_label || 'Strategy');
+    await handleCopyPresetToMode(
+      { name: label, config: cfg },
+      modeOption,
+      { isVariant: isVar, liveConfig: cfg }
+    );
+  }, [editingVariantIdx, cfg, activeBasePresetName, loadedPresetName, handleCopyPresetToMode]);
+
+  const handleCopySelectedPresetsToMode = React.useCallback(async (modeOption) => {
+    if (!modeOption?.id || selectedPresetNames.size === 0) return;
+    const modeLabel = formatTradingModeLabel(modeOption.id);
+    const engineOpt = modeOption.isCrossEngine ? modeOption.targetEngine : undefined;
+    const safePresets = Array.isArray(presets) ? presets : [];
+    const selectedItems = safePresets.filter(p => p && p.name && selectedPresetNames.has(p.name));
+    if (selectedItems.length === 0) return;
+
+    setIsCopyingToMode(true);
+    try {
+      const existingTargetNames = await fetchTargetModeExistingNames(modeOption);
+      const reservedNames = [...existingTargetNames];
+      const fallbackBase = coerceAndSanitizeConfig(baseConfigBackup || cfg, false);
+
+      const prepared = selectedItems.map((p) => {
+        const variantIdx = activeVariants.findIndex(v => v?.strategy_label === p.name);
+        const isVar = variantIdx !== -1;
+        const liveVarCfg = isVar
+          ? (editingVariantIdx === variantIdx ? cfg : activeVariants[variantIdx])
+          : null;
+        const rawSource = liveVarCfg || p.config;
+        const canonicalSource = rawSource?.__flattened
+          ? coerceAndSanitizeConfig(rawSource, isVar)
+          : rawSource;
+        const converted = buildModeConvertedPresetPayload({
+          sourceConfig: canonicalSource,
+          fallbackBase: isVar ? fallbackBase : null,
+          sourceName: p.name,
+          targetMode: modeOption.id,
+          existingTargetNames: reservedNames,
+          isCrossEngine: Boolean(modeOption.isCrossEngine),
+        });
+        reservedNames.push(converted.name);
+        return converted;
+      });
+
+      const results = await Promise.allSettled(
+        prepared.map((item) =>
+          presetsAPI.save(item.name, item.config, {
+            overwrite: false,
+            engineMode: engineOpt,
+          })
+        )
+      );
+
+      const savedItems = [];
+      let failedCount = 0;
+      let firstError = null;
+      results.forEach((r) => {
+        if (r.status === 'fulfilled' && r.value?.data) {
+          savedItems.push(r.value.data?.preset || r.value.data);
+        } else {
+          failedCount += 1;
+          if (!firstError) firstError = r.reason;
+        }
+      });
+
+      if (!modeOption.isCrossEngine && savedItems.length > 0) {
+        setPresets(prev => {
+          const safe = Array.isArray(prev) ? prev : [];
+          const savedNames = new Set(savedItems.map(x => x?.name).filter(Boolean));
+          return [...safe.filter(x => x && !savedNames.has(x.name)), ...savedItems]
+            .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        });
+      }
+
+      if (savedItems.length > 0) {
+        setSelectedPresetNames(new Set());
+        const destinationNote = modeOption.isCrossEngine ? `${modeLabel} engine library` : `${modeLabel} mode`;
+        const failNote = failedCount > 0 ? ` (${failedCount} failed)` : '';
+        addAlert({
+          level: failedCount > 0 ? 'warn' : 'success',
+          title: `Copied to ${modeLabel}`,
+          message: `Copied ${savedItems.length} preset${savedItems.length === 1 ? '' : 's'} to ${destinationNote}${failNote}.`,
+        });
+      } else {
+        addAlert({
+          level: 'error',
+          title: `Copy to ${modeLabel} Failed`,
+          message: formatApiErrorMessage(firstError, `Could not copy selected presets to ${modeLabel} mode.`),
+        });
+      }
+    } finally {
+      setIsCopyingToMode(false);
+    }
+  }, [selectedPresetNames, presets, fetchTargetModeExistingNames, baseConfigBackup, cfg, activeVariants, editingVariantIdx, addAlert]);
+
   const getCanonicalCurrentConfig = React.useCallback(() => {
     if (editingVariantIdx !== null) {
       return coerceAndSanitizeConfig(cfg, true);
@@ -3921,6 +4096,19 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 >
                   Save As
                 </button>
+                <CopyToModeControl
+                  size="xs"
+                  targetModes={getAvailableCopyTargetModes({
+                    currentMode: normalizeTradingMode(cfg),
+                    isDualEngine: dualEngineEnabled,
+                    activeEngine: selectedEngine,
+                  })}
+                  onCopyToMode={handleCopyActiveToMode}
+                  loading={isCopyingToMode}
+                  labelPrefix="Copy →"
+                  menuLabel="Copy → mode"
+                  testId="variant-ribbon-copy-to-mode"
+                />
                 <button
                   type="button"
                   onClick={promoteVariantToBase}
@@ -4227,8 +4415,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               editingVariantIdx={editingVariantIdx}
               filteredPresets={filteredPresets}
               handleCopyActiveToClipboard={handleCopyActiveToClipboard}
+              handleCopyActiveToMode={handleCopyActiveToMode}
               handleCopyPresetItem={handleCopyPresetItem}
+              handleCopyPresetToMode={handleCopyPresetToMode}
               handleCopySelectedPresets={handleCopySelectedPresets}
+              handleCopySelectedPresetsToMode={handleCopySelectedPresetsToMode}
               handleDeleteSelectedPresets={handleDeleteSelectedPresets}
               handleExportPresetItem={handleExportPresetItem}
               handleExportSelectedPresets={handleExportSelectedPresets}
@@ -4242,6 +4433,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               handleSectionChange={handleSectionChange}
               handleSelectAllPresets={handleSelectAllPresets}
               handleTogglePresetFilters={handleTogglePresetFilters}
+              isCopyingToMode={isCopyingToMode}
               isDirty={isDirty}
               lastEditedLabel={lastEditedLabel}
               lastEditedLocation={lastEditedLocation}
@@ -4273,6 +4465,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               savePreset={savePreset}
               searchGroupOverrides={searchGroupOverrides}
               selectedDeletionStats={selectedDeletionStats}
+              selectedEngine={selectedEngine}
               selectedPresetNames={selectedPresetNames}
               sessionActive={sessionActive}
               sessionList={sessionList}

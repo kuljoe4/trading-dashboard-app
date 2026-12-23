@@ -10,6 +10,7 @@ import { resolveChartIntervalForStrategy } from '../../utils/candlestickIndicato
 import { getWatchlistScopeDescriptor } from '../../utils/smartStrategyNaming.js'
 import { getViewReductionPct } from '../../utils/viewMode.js'
 import { computePresetDiff } from './configConstants'
+import { CopyToModeControl } from './CopyToModeControl'
 
 export const PresetItem = React.memo(React.forwardRef(({
   preset,
@@ -36,6 +37,9 @@ export const PresetItem = React.memo(React.forwardRef(({
   onCompare,
   onCopyPreset,
   onExportPreset,
+  onCopyToMode = null,
+  copyTargetModes = [],
+  isCopyingMode = false,
   lastEditedLabel = 'Active',
   usageMeta = null,
   runtimeStatus = null,
@@ -544,6 +548,15 @@ export const PresetItem = React.memo(React.forwardRef(({
               >
                 <Copy size={12} /> Save as new
               </Btn>
+
+              {onCopyToMode && copyTargetModes.length > 0 && (
+                <CopyToModeControl
+                  targetModes={copyTargetModes}
+                  onCopyToMode={(target) => onCopyToMode(preset, target)}
+                  loading={isCopyingMode}
+                  testId={`preset-item-copy-mode-${preset.name}`}
+                />
+              )}
 
               {onCopyPreset && (
                 <Btn

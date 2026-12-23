@@ -619,14 +619,26 @@ export const settingsAPI = {
   }),
 }
 
+const buildPresetEngineRequestConfig = (engineMode) => {
+  if (engineMode !== 'live' && engineMode !== 'paper') return undefined;
+  return {
+    baseURL: enginePath(engineMode),
+    headers: { 'X-Trading-Engine': engineMode },
+  };
+};
+
 export const presetsAPI = {
-  list: () => api.get('/presets'),
+  list: (options = {}) => {
+    const reqConfig = buildPresetEngineRequestConfig(options?.engineMode);
+    return reqConfig ? api.get('/presets', reqConfig) : api.get('/presets');
+  },
   save: (name, config, options = {}) => {
     const body = { name, config: sanitizeSessionConfig(config) };
     if (typeof options?.overwrite === 'boolean') {
       body.overwrite = options.overwrite;
     }
-    return api.post('/presets', body);
+    const reqConfig = buildPresetEngineRequestConfig(options?.engineMode);
+    return reqConfig ? api.post('/presets', body, reqConfig) : api.post('/presets', body);
   },
   patch: (name, patchConfig, options = {}) => {
     const body = { config: sanitizeSessionConfig(patchConfig) };

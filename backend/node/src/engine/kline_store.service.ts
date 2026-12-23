@@ -353,7 +353,7 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
     // Never clobber native REST/DB/WS candles with fewer synthesized buckets
     if (hasNative && existingNative && existingNative.length >= synthesized.length) {
       if (last1m) {
-        this.updateHTFTailFrom1m(existingNative, targetInterval, last1m);
+        this.updateHTFTailFrom1m(existingNative, targetKey, targetInterval, last1m);
         this.synthMeta.set(targetKey, {
           last1mTime: last1m.time,
           last1mClose: last1m.close,
@@ -415,7 +415,7 @@ export class KlineStoreService implements OnModuleDestroy, OnApplicationShutdown
         // If native candles exist, never overwrite them with 1m synthesis; only tail-update when 1m advances
         if (isNative && candles) {
           if (is1mUpdated) {
-            this.updateHTFTailFrom1m(candles, interval, last1m);
+            this.updateHTFTailFrom1m(candles, key, interval, last1m);
             this.synthMeta.set(key, { last1mTime: last1m.time, last1mClose: last1m.close });
           }
           return candles;

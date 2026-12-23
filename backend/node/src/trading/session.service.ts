@@ -1417,11 +1417,49 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
     // Load initial history for TOD and period-based risk context
     // DATA-07: Load history for the current mode across all sessions to ensure risk limits are enforced after restart
     // BOLT: History must be loaded AFTER reconciliation to include newly closed orphans.
+    const resumeSelectCols = [
+      'trade.id',
+      'trade.symbol',
+      'trade.direction',
+      'trade.status',
+      'trade.entry_price',
+      'trade.exit_price',
+      'trade.qty',
+      'trade.initial_sl',
+      'trade.current_sl',
+      'trade.tp',
+      'trade.pnl',
+      'trade.pnl_pct',
+      'trade.realized_fee',
+      'trade.funding_fee',
+      'trade.entry_ts',
+      'trade.exit_ts',
+      'trade.sessionId',
+      'trade.strategy_label',
+      'trade.initial_risk_usdt',
+      'trade.risk_usdt',
+      'trade.max_rr_achieved',
+      'trade.min_rr_achieved',
+      'trade.exit_rr',
+      'trade.exit_reason',
+      'trade.is_reconciliation',
+      'trade.is_knife',
+      'trade.is_martingale',
+      'trade.martingale_multiplier',
+      'trade.martingale_step',
+      'trade.martingale_threshold_reset',
+    ];
+    const resumeSelectFields = resumeSelectCols.map((c) => c.slice('trade.'.length));
+
     let initialHistory: TradeEntity[];
     if (typeof (this.tradeRepository as any).createQueryBuilder === 'function') {
-      initialHistory = await (this.tradeRepository as any)
+      const histQb = (this.tradeRepository as any)
         .createQueryBuilder('trade')
-        .leftJoin('trade.session', 'session')
+        .leftJoin('trade.session', 'session');
+      if (typeof histQb.select === 'function') {
+        histQb.select(resumeSelectCols);
+      }
+      initialHistory = await histQb
         .where('trade.status IN (:...statuses)', { statuses: TERMINAL_STATUSES })
         .andWhere(
           "(session.tradingMode = :mode OR (session.tradingMode IS NULL AND session.paperMode = :isPaper))",
@@ -1431,11 +1469,14 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         .take(500)
         .getMany();
 
-      // Guarantee resumed session's own closed trades are included even when >500 newer mode-wide trades exist
+      // Guarantee resumed session's own recent closed trades (capped at 500, lean columns) are included
+      // even when >500 newer mode-wide trades exist. Exact all-time totals are aggregated via SQL below.
       if (sessionId && this.currentSessionId && typeof this.tradeRepository.find === 'function') {
         const resumedTrades = await this.tradeRepository.find({
+          select: resumeSelectFields as any,
           where: { sessionId: this.currentSessionId, status: In(TERMINAL_STATUSES as any) },
           order: { exit_ts: 'DESC' },
+          take: 500,
         });
         if (Array.isArray(resumedTrades) && resumedTrades.length > 0) {
           const seenIds = new Set(initialHistory.map((t) => t.id));
@@ -1512,6 +1553,44 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // Compute exact all-time per-strategy closed-trade aggregates in SQL on session resume
+    // so sessions with >500 closed trades keep 100% accurate PnL/win-rate/counts without loading all rows into RAM.
+    let resumedSessionAggregates: any[] | undefined;
+    if (
+      sessionId &&
+      this.currentSessionId &&
+      typeof (this.tradeRepository as any).createQueryBuilder === "function"
+    ) {
+      try {
+        const aggQb = (this.tradeRepository as any)
+          .createQueryBuilder("trade")
+          .select("trade.strategy_label", "strategy_label")
+          .addSelect("COALESCE(SUM(trade.pnl), 0)", "total_pnl")
+          .addSelect("COALESCE(SUM(trade.realized_fee), 0)", "total_realized_fee")
+          .addSelect("COALESCE(SUM(trade.funding_fee), 0)", "total_funding_fee")
+          .addSelect(
+            "SUM(CASE WHEN COALESCE(trade.is_reconciliation, false) = false THEN 1 ELSE 0 END)",
+            "entry_count",
+          )
+          .addSelect(
+            "SUM(CASE WHEN COALESCE(trade.is_reconciliation, false) = false AND trade.pnl > 0 THEN 1 ELSE 0 END)",
+            "hit_count",
+          )
+          .where("trade.sessionId = :sessionId", { sessionId: this.currentSessionId })
+          .andWhere("trade.status IN (:...statuses)", { statuses: TERMINAL_STATUSES });
+        if (typeof aggQb.groupBy === "function" && typeof aggQb.getRawMany === "function") {
+          const rows = await aggQb.groupBy("trade.strategy_label").getRawMany();
+          if (Array.isArray(rows) && rows.length > 0) {
+            resumedSessionAggregates = rows;
+          }
+        }
+      } catch (aggErr: any) {
+        this.logger.debug(
+          `Resumed session SQL aggregate skipped (falling back to in-memory history): ${aggErr?.message || aggErr}`,
+        );
+      }
+    }
+
     const startBalanceInput = Number.isFinite(reconciledBalance) ? reconciledBalance : currentGlobalBalance;
 
     // Start the actual trading engine
@@ -1522,6 +1601,7 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       initialHistory as any,
       startBalanceInput,
       filteredOpenTrades as any,
+      resumedSessionAggregates,
     );
 
     if (mode !== "paper") {

@@ -677,14 +677,23 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
               const { ohlc_history, ...rest } = opp;
               return rest;
             };
-            const prunedDefault = {
+            const prunedVariants = (basePayload.variant_opportunities || []).map((v: any) => ({
+              ...v,
+              opportunities: (v.opportunities || []).map(stripOhlc),
+            }));
+            const canDeduplicateBase =
+              prunedVariants.length > 0 &&
+              Array.isArray(prunedVariants[0]?.opportunities);
+            const prunedDefault: any = {
               ...payload,
-              opportunities: (payload.opportunities || []).map(stripOhlc),
-              variant_opportunities: (basePayload.variant_opportunities || []).map((v: any) => ({
-                ...v,
-                opportunities: (v.opportunities || []).map(stripOhlc),
-              })),
+              variant_opportunities: prunedVariants,
             };
+            if (canDeduplicateBase) {
+              delete prunedDefault.opportunities;
+              prunedDefault._baseFromVariants = true;
+            } else {
+              prunedDefault.opportunities = (payload.opportunities || []).map(stripOhlc);
+            }
             cachedDefaultScannerJson = JSON.stringify(prunedDefault);
           }
           client.send(cachedDefaultScannerJson);
@@ -707,21 +716,31 @@ async function createEngine(engineMode: EngineMode | undefined, sharedMarket?: S
           ? focusedVariant?.opportunities || payload.opportunities || []
           : payload.opportunities || [];
 
-        const pruned = {
+        const prunedVariants = focusedStrategy
+          ? focusedVariant
+            ? [{
+                ...focusedVariant,
+                opportunities: (focusedVariant.opportunities || []).map(pruneOpp),
+              }]
+            : []
+          : (basePayload.variant_opportunities || []).map((v: any) => ({
+              ...v,
+              opportunities: (v.opportunities || []).map(pruneOpp),
+            }));
+        const canDeduplicateFocused =
+          prunedVariants.length > 0 &&
+          Array.isArray(prunedVariants[0]?.opportunities);
+
+        const pruned: any = {
           ...payload,
-          opportunities: focusedOpportunities.map(pruneOpp),
-          variant_opportunities: focusedStrategy
-            ? focusedVariant
-              ? [{
-                  ...focusedVariant,
-                  opportunities: (focusedVariant.opportunities || []).map(pruneOpp),
-                }]
-              : []
-            : (basePayload.variant_opportunities || []).map((v: any) => ({
-                ...v,
-                opportunities: (v.opportunities || []).map(pruneOpp),
-              })),
+          variant_opportunities: prunedVariants,
         };
+        if (canDeduplicateFocused) {
+          delete pruned.opportunities;
+          pruned._baseFromVariants = true;
+        } else {
+          pruned.opportunities = focusedOpportunities.map(pruneOpp);
+        }
         client.send(JSON.stringify(pruned));
         return;
       }

@@ -175,6 +175,7 @@ export async function getHistoryHelper(
           .where("trade.status IN (:...statuses)", {
             statuses: validClosedStatuses,
           })
+          .andWhere("COALESCE(trade.is_reconciliation, false) = false")
           .setParameters({
             d7: cutoff7d,
             d14: cutoff14d,
@@ -398,8 +399,9 @@ export async function getAnalyticsHelper(ctx: SessionAnalyticsContext) {
   );
 
   try {
+    const rrSample = trades.length > 2500 ? trades.slice(-2500) : trades;
     result.rrOptimization = ctx.rrOptimizationService.calculateRrOptimization(
-      trades as any,
+      rrSample as any,
     );
   } catch (e) {
     ctx.logger.warn(
@@ -476,8 +478,10 @@ export async function getLifetimeAnalyticsHelper(
     );
 
     try {
+      const rrSample =
+        filteredTrades.length > 2500 ? filteredTrades.slice(-2500) : filteredTrades;
       analytics.rrOptimization =
-        ctx.rrOptimizationService.calculateRrOptimization(filteredTrades as any);
+        ctx.rrOptimizationService.calculateRrOptimization(rrSample as any);
     } catch (e) {
       ctx.logger.warn(
         `Failed to calculate lifetime RR optimization: ${e instanceof Error ? e.message : String(e)}`,

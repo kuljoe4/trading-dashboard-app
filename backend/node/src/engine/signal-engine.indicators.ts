@@ -122,6 +122,7 @@ export function calculateEMAAt(
 
   if (isLiveUpdate && stable && stable.time === candles[index - 1].time && stable.count === index) {
     ema = stable.value + multiplier * (targetCandle.close - stable.value);
+    return { value: ema, insufficientData };
   } else if (isCompletedUpdate && stable && stable.time === targetCandle.time && stable.count === len) {
     ema = stable.value;
   } else {
@@ -148,9 +149,8 @@ export function calculateEMAAt(
   }
 
   const result = { value: ema, insufficientData };
-  if (cacheKey) {
-    ctx.caches.emaCache.set(cacheKey, result);
-    if (ctx.caches.emaCache.size > 1000) {
+  if (cacheKey && !isLiveUpdate) {
+    if (ctx.caches.emaCache.size > 1000 && !ctx.caches.emaCache.has(cacheKey)) {
       const iter = ctx.caches.emaCache.keys();
       for (let i = 0; i < 100; i++) {
         const next = iter.next();
@@ -206,6 +206,8 @@ export function calculateEMALastTwoAt(
   if (isLiveUpdate && stable && stable.time === candles[index - 1].time && stable.count === index) {
     prevEma = stable.value;
     ema = prevEma + multiplier * (targetCandle.close - prevEma);
+    if (Number.isNaN(prevEma)) return null;
+    return { values: [prevEma, ema], insufficientData };
   } else if (isCompletedUpdate && stable && stable.time === targetCandle.time && stable.count === len) {
     const stablePrev = calculateEMAAt(ctx, candles, index - 1, period, interval, symbol);
     prevEma = stablePrev.value;
@@ -236,9 +238,8 @@ export function calculateEMALastTwoAt(
 
   if (Number.isNaN(prevEma)) return null;
   const result: { values: [number, number]; insufficientData: boolean } = { values: [prevEma, ema], insufficientData };
-  if (cacheKey) {
-    ctx.caches.emaDualCache.set(cacheKey, result);
-    if (ctx.caches.emaDualCache.size > 1000) {
+  if (cacheKey && !isLiveUpdate) {
+    if (ctx.caches.emaDualCache.size > 1000 && !ctx.caches.emaDualCache.has(cacheKey)) {
       const iter = ctx.caches.emaDualCache.keys();
       for (let i = 0; i < 100; i++) {
         const next = iter.next();
@@ -261,6 +262,44 @@ export function calculateMACDLast(
   interval?: string,
   offsetFromEnd: number = 0,
 ): { macdLine: number; signalLine: number; histogram: number; insufficientData: boolean } {
+  const len = candles.length;
+  const minNeeded = Math.max(fastPeriod, slowPeriod) + signalPeriod;
+  // BOLT: Zero-copy O(1) live-tail fast path when stable prefix is cached (avoids 3x full array .slice() per tick)
+  if (
+    offsetFromEnd === 0 &&
+    slowPeriod >= fastPeriod &&
+    signalPeriod >= 1 &&
+    len >= minNeeded
+  ) {
+    const firstCandle = candles[0];
+    const midCandle = candles[Math.floor(len / 2)];
+    const prevCandle = candles[len - 2];
+    const lastCandle = candles[len - 1];
+    const stablePrefixKey = symbol && interval
+      ? `${symbol}:${interval}:${fastPeriod}:${slowPeriod}:${signalPeriod}:${len}:${firstCandle.time}:${midCandle.time}:${prevCandle.time}:${prevCandle.close}`
+      : `anon:${fastPeriod}:${slowPeriod}:${signalPeriod}:${len}:${firstCandle.time}:${midCandle.time}:${prevCandle.time}:${prevCandle.close}`;
+    const stable = ctx.caches.macdStableCache.get(stablePrefixKey);
+    if (stable) {
+      if (stable.insufficientData) {
+        return { macdLine: 0, signalLine: 0, histogram: 0, insufficientData: true };
+      }
+      const fastMult = 2 / (fastPeriod + 1);
+      const slowMult = 2 / (slowPeriod + 1);
+      const signalMult = 2 / (signalPeriod + 1);
+      const lastClose = lastCandle.close;
+      const fastEma = stable.prevFastEma + fastMult * (lastClose - stable.prevFastEma);
+      const slowEma = stable.prevSlowEma + slowMult * (lastClose - stable.prevSlowEma);
+      const macdVal = fastEma - slowEma;
+      const signalEma = stable.prevSignalEma + signalMult * (macdVal - stable.prevSignalEma);
+      return {
+        macdLine: macdVal,
+        signalLine: signalEma,
+        histogram: macdVal - signalEma,
+        insufficientData: false,
+      };
+    }
+  }
+
   const res = calculateMACD(ctx, candles, fastPeriod, slowPeriod, signalPeriod, symbol, interval);
   if (res.insufficientData || !res.histogram || res.histogram.length <= offsetFromEnd) {
     return { macdLine: 0, signalLine: 0, histogram: 0, insufficientData: true };

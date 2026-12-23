@@ -81,6 +81,10 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
   private hotLoopProcessing = false;
   private mainLoopProcessing = false;
   private uiPulseProcessing = false;
+  private lastUiScannerPulseTs = 0;
+  private static readonly UI_SCANNER_PULSE_INTERVAL_MS = 2500;
+  private static readonly UI_SCANNER_MIN_PRICE_MOVE_RATIO = 0.0002;
+  private static readonly SCANNER_FULL_BROADCAST_INTERVAL_MS = 60000;
   private activeWindows: Map<string, any> = new Map();
   private userDataWs: any = null;
   private listenKey: string | null = null;
@@ -451,10 +455,12 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
     hist: Trade[] = [],
     curBal?: number,
     open: Trade[] = [],
+    resumedSessionAggregates?: any[],
   ) {
     this.running = true;
     this.sessionId = sid || null;
     this.config = config;
+    this.lastUiScannerPulseTs = 0;
     this.appliedPnL.clear();
 
     // DATA-CONSISTENCY: Initialize appliedPnL for resumed trades to prevent double-counting fees
@@ -486,7 +492,7 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
       });
     }
 
-    await this.sessionLifecycle.start(config, bc, sid, hist, curBal, open);
+    await this.sessionLifecycle.start(config, bc, sid, hist, curBal, open, resumedSessionAggregates);
 
     // DATA-07: Recalculate total risk on start to ensure O(1) tracker is in sync with loaded state
     this.positionTracker.recalculateTotalRisk();
@@ -801,9 +807,14 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
         );
       }
 
-      // 2. Live 1s Top Candidate Entry Gauge & Breakout Ladder Pulse (in-memory only)
-      if (this.sessionState.dashboardCount > 0 && this.lastVariantScannerResults.length > 0) {
-        const pulseNow = Date.now();
+      // 2. Live Top Candidate Entry Gauge & Breakout Ladder Pulse (in-memory only, throttled to 2.5s)
+      const pulseNow = Date.now();
+      if (
+        this.sessionState.dashboardCount > 0 &&
+        this.lastVariantScannerResults.length > 0 &&
+        pulseNow - this.lastUiScannerPulseTs >= TradingSessionService.UI_SCANNER_PULSE_INTERVAL_MS
+      ) {
+        this.lastUiScannerPulseTs = pulseNow;
         let anyCandidateChanged = false;
         const configByLabel = new Map<string, SessionConfig>();
         for (let i = 0; i < strategyConfigs.length; i++) {
@@ -843,7 +854,13 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
 
             const prevUpdateBucket = scanTfMs > 0 && opp.last_update ? Math.floor(Number(opp.last_update) / scanTfMs) : -1;
             const bucketRolled = currentScanBucket !== prevUpdateBucket;
-            if (opp.price === livePx && !bucketRolled && opp.signalResult) {
+            const prevPx = Number(opp.price || 0);
+            const relMove = prevPx > 0 ? Math.abs(livePx - prevPx) / prevPx : 1;
+            if (
+              !bucketRolled &&
+              opp.signalResult &&
+              (prevPx === livePx || relMove < TradingSessionService.UI_SCANNER_MIN_PRICE_MOVE_RATIO)
+            ) {
               continue;
             }
 
@@ -1501,7 +1518,10 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
       this.sessionState.next_scan_ts = scanDoneNow + effectiveScanInterval;
 
       if (this.sessionState.dashboardCount > 0) {
-        const isFull = scanDoneNow - this.lastScannerFullBroadcast > 30000;
+        const isFull =
+          scanDoneNow - this.lastScannerFullBroadcast >
+          TradingSessionService.SCANNER_FULL_BROADCAST_INTERVAL_MS;
+        this.lastUiScannerPulseTs = scanDoneNow;
         const nextResultsJson = `${scannerResultsFingerprint(this.lastScannerResults)}|${scannerVariantsFingerprint(this.lastVariantScannerResults)}`;
         const resultsChanged = nextResultsJson !== this.lastScannerResultsJson;
         this.lastScannerResultsJson = nextResultsJson;

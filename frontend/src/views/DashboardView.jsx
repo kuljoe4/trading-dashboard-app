@@ -1975,12 +1975,18 @@ export function DashboardView({ initialStrategy }) {
     if (!isSessionScope && effectivePeriodicSessionId) {
       const sessCounts = sessionTradeHistoryId === effectivePeriodicSessionId ? sessionTradeHistoryCounts : null;
       const { limit: sessLimit } = resolveAdaptivePeriodicLimit(periodicTimeframe, sessCounts);
-      if (lastSessionSeedRef.current.sid !== effectivePeriodicSessionId || sessLimit > lastSessionSeedRef.current.limit) {
+      const alreadySyncedFromAll =
+        sessionTradeHistoryId === effectivePeriodicSessionId &&
+        (!sessCounts || (sessionTradeHistory?.length || 0) >= Math.min(sessLimit, Number(sessCounts.total || 0)));
+      if (
+        !alreadySyncedFromAll &&
+        (lastSessionSeedRef.current.sid !== effectivePeriodicSessionId || sessLimit > lastSessionSeedRef.current.limit)
+      ) {
         lastSessionSeedRef.current = { sid: effectivePeriodicSessionId, limit: sessLimit };
         fetchTradeHistory(effectivePeriodicSessionId, sessLimit);
       }
     }
-  }, [needsPeriodicHistory, isBalancedOrCleaner, viewMode, fetchTradeHistory, activeTradingMode, effectivePeriodicSessionId, periodicTimeframe, periodicScope, tradeHistoryCounts, sessionTradeHistoryCounts, sessionTradeHistoryId]);
+  }, [needsPeriodicHistory, isBalancedOrCleaner, viewMode, fetchTradeHistory, activeTradingMode, effectivePeriodicSessionId, periodicTimeframe, periodicScope, tradeHistoryCounts, sessionTradeHistoryCounts, sessionTradeHistoryId, sessionTradeHistory?.length]);
 
   const handlePeriodicScopeChange = React.useCallback((nextScope) => {
     const normalizedScope = nextScope === 'session' && effectivePeriodicSessionId ? 'session' : 'all';

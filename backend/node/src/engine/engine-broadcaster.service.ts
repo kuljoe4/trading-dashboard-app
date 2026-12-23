@@ -24,6 +24,8 @@ export class EngineBroadcasterService {
   private lastTickTime = 0;
   private lastAnalyticsResult: any = null;
   private lastRiskResult: any = null;
+  private lastRiskEvalTs = 0;
+  private lastRiskEvalKey = '';
   private lastAnalyticsTradeCount = -1;
   private lastAnalyticsStartingBalance = -1;
   /**
@@ -31,6 +33,7 @@ export class EngineBroadcasterService {
    * This ensures true delta updates even if tick data is cleared or partial.
    */
   private lastSentTrades = new Map<string, TickTradeDto>();
+  private lastSentSigDigest = new Map<string, string>();
 
   constructor(
     private readonly tickerCache: TickerCacheService,
@@ -89,12 +92,28 @@ export class EngineBroadcasterService {
     return Object.keys(res).length > 0 ? res : EMPTY_OBJECT;
   }
 
+  private computeExitSignalsDigest(status: Record<string, any> | null | undefined): string {
+    if (!status || typeof status !== 'object') return '';
+    let out = '';
+    for (const key in status) {
+      if (!Object.prototype.hasOwnProperty.call(status, key)) continue;
+      const s = status[key];
+      if (!s || typeof s !== 'object') continue;
+      // Exclude volatile evaluated_at_ms so unchanged exit signal evaluations don't trigger 1s tick storms
+      out += `${key}:${s.value ?? ''}:${s.threshold ?? ''}:${s.fired ? 1 : 0}:${s.active === false ? 0 : 1}:${s.rejected ? 1 : 0}:${s.remaining_delay ?? ''}:${s.status ?? ''}:${s.live_price ?? ''}:${s.closed_value ?? ''}:${s.ref_high ?? ''}:${s.ref_low ?? ''}:${s.description ?? ''}|`;
+    }
+    return out;
+  }
+
   /**
    * BOLT OPTIMIZATION: Clears broadcast caches to minimize RAM.
    */
   minimize() {
     this.lastTickData = null;
     this.lastSentTrades.clear();
+    this.lastSentSigDigest.clear();
+    this.lastRiskEvalTs = 0;
+    this.lastRiskEvalKey = '';
     this.lastAnalyticsResult = null;
     this.lastAnalyticsTradeCount = -1;
     this.logger.verbose('EngineBroadcasterService: Broadcast caches cleared');
@@ -551,10 +570,24 @@ export class EngineBroadcasterService {
     const variantGroups: Record<string, { pnl: number, risk: number, count: number, hits: number, estPnlToRealize: number }> = {};
     const priceCache = new Map<string, number | null>();
 
-    const riskResult = this.riskEngine.canEnter(this.positionTracker.activeList(), this.sessionState.closedTrades, this.sessionState.getBalance(config?.paper_mode ?? true), 'DUMMY', config, this.positionTracker.totalRisk());
-    this.lastRiskResult = riskResult;
+    const activeList = this.positionTracker.activeList();
+    const curBalForRisk = this.sessionState.getBalance(config?.paper_mode ?? true);
+    const riskEvalKey = `${activeList.length}:${this.sessionState.statsVersion}:${Math.round(curBalForRisk * 100)}:${this.sessionState.closedTrades?.length ?? 0}`;
+    if (!this.lastRiskResult || riskEvalKey !== this.lastRiskEvalKey || now - this.lastRiskEvalTs >= 2000) {
+      this.lastRiskResult = this.riskEngine.canEnter(
+        activeList,
+        this.sessionState.closedTrades,
+        curBalForRisk,
+        'DUMMY',
+        config,
+        this.positionTracker.totalRisk(),
+      );
+      this.lastRiskEvalTs = now;
+      this.lastRiskEvalKey = riskEvalKey;
+    }
 
     const currentTickSentTrades = new Map<string, TickTradeDto>();
+    const currentTickSigDigests = new Map<string, string>();
 
     for (let i = 0; i < len; i++) {
       const trade = activeTrades[i];
@@ -648,37 +681,28 @@ export class EngineBroadcasterService {
         g.estPnlToRealize = roundEight(g.estPnlToRealize + (maxEstPnlForTrade || 0));
       }
 
-      let hasExitSignals = false;
-      if (trade.exit_signals_status) {
-        for (const _k in trade.exit_signals_status) {
-          if (Object.prototype.hasOwnProperty.call(trade.exit_signals_status, _k)) {
-            hasExitSignals = true;
-            break;
-          }
-        }
-      }
-      const currentSigJson = hasExitSignals
-        ? JSON.stringify(trade.exit_signals_status)
-        : (trade._sig_json || '{}');
-      trade._sig_json = currentSigJson;
+      const sigDigest = this.computeExitSignalsDigest(trade.exit_signals_status);
+      const prevSigDigest = this.lastSentSigDigest.get(trade.id);
+      const sigChanged = prevSigDigest === undefined
+        ? Boolean(sigDigest)
+        : sigDigest !== prevSigDigest;
+      currentTickSigDigests.set(trade.id, sigDigest);
 
-      let tradeChanged = !prevTrade || isHeartbeat;
+      let tradeChanged = !prevTrade || isHeartbeat || sigChanged;
       if (!tradeChanged && prevTrade) {
         if (trade.current_sl !== prevTrade.sl_price || trade.max_rr_achieved !== prevTrade.max_rr || trade.direction !== prevTrade.direction) {
           tradeChanged = true;
         } else if ((trade.sl_adjustments?.length || 0) !== (prevTrade._sl_len || 0)) {
           tradeChanged = true;
-        } else if (currentSigJson !== prevTrade._sig_json) {
-          tradeChanged = true;
         } else {
           const pnlDelta = Math.abs(pnlValue - (prevTrade.pnl || 0));
-          // BOLT: Real-time 1s tick sensitivity while still deduplicating identical-price ticks.
+          // BOLT: Keep PnL accurate to $0.01 and RR to 0.001 while suppressing sub-0.01% micro-jitter ticks.
           if (pnlDelta >= 0.01) {
             tradeChanged = true;
             anyPriceChangedSignificant = true;
           } else {
             const priceMoveRatio = Math.abs(current - (prevTrade.current_price || 0)) / (prevTrade.current_price || 1);
-            if (priceMoveRatio >= 0.000001) {
+            if (priceMoveRatio >= 0.0001) {
               tradeChanged = true;
               anyPriceChangedSignificant = true;
             } else if (Math.abs(rrValue - (prevTrade.rr || 0)) >= 0.001) {
@@ -690,6 +714,10 @@ export class EngineBroadcasterService {
       }
 
       if (tradeChanged) {
+        const currentSigJson = sigDigest
+          ? (sigChanged || !prevTrade?._sig_json ? JSON.stringify(trade.exit_signals_status) : prevTrade._sig_json)
+          : (trade._sig_json || '{}');
+        trade._sig_json = currentSigJson;
         const thin = this.serializeTickTrade(trade, config, current, pnlValue, rrValue, currentSigJson);
         trades.push(thin);
         currentTickSentTrades.set(trade.id, thin);
@@ -823,6 +851,7 @@ export class EngineBroadcasterService {
       this.lastTickData = tickData;
       this.lastTickTime = now;
       this.lastSentTrades = currentTickSentTrades;
+      this.lastSentSigDigest = currentTickSigDigests;
     }
   }
 }

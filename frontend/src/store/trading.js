@@ -211,7 +211,11 @@ const triggerDetailRefresh = (get, fetchSessions = false, immediate = false) => 
     if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine) return;
     if (typeof get().fetchAnalytics === 'function') get().fetchAnalytics();
     if (typeof get().fetchTradeHistory === 'function') {
-      get().fetchTradeHistory('all');
+      const st = get();
+      const refreshLimit = Array.isArray(st.tradeHistory) && st.tradeHistory.length > 0
+        ? Math.min(Math.max(Number(st.historyLimit) || 250, 50), 250)
+        : (st.historyLimit || 250);
+      get().fetchTradeHistory('all', refreshLimit);
     }
     if (fetchSessions && typeof get().fetchSessions === 'function') get().fetchSessions();
   };
@@ -689,7 +693,7 @@ export const normalizeOpportunity = (o = {}, prev = null) => {
         const detail = sig.signals[key];
         const mf = detail.macd_filter;
         const mfDigest = mf ? `${mf.histogram ?? ''}:${mf.aligned ? 1 : 0}:${mf.rejected ? 1 : 0}` : '';
-        return `${key}:${detail.value}:${detail.threshold}:${detail.fired ? 1 : 0}:${detail.active ? 1 : 0}:${detail.rejected ? 1 : 0}:${detail.insufficientData ? 1 : 0}:${detail.status || ''}:${detail.description || ''}:${detail.live_price ?? ''}:${detail.closed_value ?? ''}:${detail.ref_high ?? ''}:${detail.ref_low ?? ''}:${detail.breakout_level ?? ''}:${detail.expansion_cap ?? ''}:${detail.candle_confirm_state || ''}:${detail.evaluated_at_ms ?? ''}:${mfDigest}`;
+        return `${key}:${detail.value}:${detail.threshold}:${detail.fired ? 1 : 0}:${detail.active ? 1 : 0}:${detail.rejected ? 1 : 0}:${detail.insufficientData ? 1 : 0}:${detail.status || ''}:${detail.description || ''}:${detail.live_price ?? ''}:${detail.closed_value ?? ''}:${detail.ref_high ?? ''}:${detail.ref_low ?? ''}:${detail.breakout_level ?? ''}:${detail.expansion_cap ?? ''}:${detail.candle_confirm_state || ''}:${mfDigest}`;
       }).join('|')
     : '';
   const sigDigest = sig ? `${sig.allFired ? 1 : 0}|${(sig.firedSignals || []).join(',')}|${sig.reason}|${sigDetailsDigest}` : '';
@@ -3453,9 +3457,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const currentScannerResults = Array.isArray(st.scannerResults) ? st.scannerResults : [];
         // BOLT OPTIMIZATION: Use Map for O(1) lookup during normalization to achieve O(N+M) complexity.
         const prevMap = new Map(currentScannerResults.map(r => [r.symbol, r]));
+        const rawBaseOpportunities = Array.isArray(d.opportunities)
+          ? d.opportunities
+          : (Array.isArray(d.variant_opportunities?.[0]?.opportunities)
+              ? d.variant_opportunities[0].opportunities
+              : []);
         return {
           lastAuthoritativeUpdateTs: nowTs,
-          scannerResults: (d.opportunities || []).map(o => {
+          scannerResults: rawBaseOpportunities.map(o => {
             const sym = String(o.symbol || '').replace(/[^A-Z0-9]/gi, '').substring(0, 20);
             const p = prevMap.get(sym);
             const n = normalizeOpportunity(o, p);
@@ -3952,7 +3961,8 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             setTimeout(() => {
               if (typeof get().fetchAnalytics === 'function') get().fetchAnalytics();
               if (typeof get().fetchTradeHistory === 'function') {
-                get().fetchTradeHistory('all');
+                // Incremental head refresh (merges with retained older trades without re-downloading full DB)
+                get().fetchTradeHistory('all', 25, { includeCounts: false });
               }
             }, 100);
             const nextActivePnl = nextActive.reduce((sum, x) => sum + toNumber(x?.pnl, 0), 0);

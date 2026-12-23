@@ -131,7 +131,21 @@ export class SessionStateService {
     }
   }
 
-  reset(config: SessionConfig, initialHistory: Trade[] = [], currentBalance?: number, sessionId?: string, initialOpen: Trade[] = []) {
+  reset(
+    config: SessionConfig,
+    initialHistory: Trade[] = [],
+    currentBalance?: number,
+    sessionId?: string,
+    initialOpen: Trade[] = [],
+    resumedSessionAggregates?: Array<{
+      strategy_label?: string | null;
+      total_pnl?: number | string | null;
+      total_realized_fee?: number | string | null;
+      total_funding_fee?: number | string | null;
+      entry_count?: number | string | null;
+      hit_count?: number | string | null;
+    }>,
+  ) {
     this.stopVerification = undefined;
     this.config = config;
     this.currentSessionId = sessionId || null;
@@ -178,9 +192,39 @@ export class SessionStateService {
     let totalPnlAcc = 0;
     let totalRealizedFeeAcc = 0;
     let totalFundingFeeAcc = 0;
+    let entryCountAcc = 0;
+    let hitCountAcc = 0;
     const processedTradeIds = new Set<string>();
+    const hasSqlClosedAggregates = Boolean(
+      sessionId && Array.isArray(resumedSessionAggregates) && resumedSessionAggregates.length > 0,
+    );
 
-    const processTrade = (trade: Trade) => {
+    if (hasSqlClosedAggregates) {
+      for (const row of resumedSessionAggregates!) {
+        const label = row.strategy_label || config.strategy_label || SessionStateService.DEFAULT_STRATEGY_LABEL;
+        const rowPnl = Number(row.total_pnl) || 0;
+        const rowRealizedFee = Number(row.total_realized_fee) || 0;
+        const rowFundingFee = Number(row.total_funding_fee) || 0;
+        const rowEntries = Number(row.entry_count) || 0;
+        const rowHits = Number(row.hit_count) || 0;
+
+        totalPnlAcc += rowPnl;
+        totalRealizedFeeAcc += rowRealizedFee;
+        totalFundingFeeAcc += rowFundingFee;
+        entryCountAcc += rowEntries;
+        hitCountAcc += rowHits;
+
+        if (!this.cachedClosedTradesStats[label]) {
+          this.cachedClosedTradesStats[label] = { pnl: 0, count: 0, hits: 0 };
+        }
+        const st = this.cachedClosedTradesStats[label];
+        st.pnl = roundEight(st.pnl + rowPnl);
+        st.count += rowEntries;
+        st.hits += rowHits;
+      }
+    }
+
+    const processTrade = (trade: Trade, accumulateTotals: boolean) => {
       if (processedTradeIds.has(trade.id)) return;
       processedTradeIds.add(trade.id);
 
@@ -192,19 +236,27 @@ export class SessionStateService {
       }
 
       const pnl = Number(trade.pnl) || 0;
-      totalPnlAcc += pnl;
-      totalRealizedFeeAcc += Number(trade.realized_fee) || 0;
-      totalFundingFeeAcc += Number(trade.funding_fee) || 0;
+      if (accumulateTotals) {
+        totalPnlAcc += pnl;
+        totalRealizedFeeAcc += Number(trade.realized_fee) || 0;
+        totalFundingFeeAcc += Number(trade.funding_fee) || 0;
+      }
 
       // Populate idempotency maps/sets to prevent double-counting
       if (!trade.is_reconciliation) {
         this.countedGlobalEntries.add(trade.id);
         this.countedStrategyEntries.add(trade.id);
+        if (accumulateTotals) {
+          entryCountAcc++;
+        }
 
         if (trade.status !== 'OPEN') {
           if (pnl > 0) {
             this.countedGlobalHits.add(trade.id);
             this.countedStrategyHits.add(trade.id);
+            if (accumulateTotals) {
+              hitCountAcc++;
+            }
           }
         }
       }
@@ -215,7 +267,7 @@ export class SessionStateService {
       this.appliedStatsPnL.set(trade.id, pnl);
 
       // Populate strategy-specific stats (only for closed trades to prevent double-counting upon session resume)
-      if (trade.status !== 'OPEN') {
+      if (accumulateTotals && trade.status !== 'OPEN') {
         const stats = this.cachedClosedTradesStats[label];
         stats.pnl = roundEight(stats.pnl + pnl);
 
@@ -232,12 +284,12 @@ export class SessionStateService {
     // Filter by sessionId during processing to preserve strict session isolation on start/resume
     for (let i = 0; i < initialHistory.length; i++) {
       if (!sessionId || initialHistory[i].sessionId === sessionId) {
-        processTrade(initialHistory[i]);
+        processTrade(initialHistory[i], !hasSqlClosedAggregates);
       }
     }
     for (let i = 0; i < initialOpen.length; i++) {
       if (!sessionId || initialOpen[i].sessionId === sessionId) {
-        processTrade(initialOpen[i]);
+        processTrade(initialOpen[i], true);
       }
     }
 
@@ -245,8 +297,8 @@ export class SessionStateService {
 
     // Finalize session stats
     this.stats = {
-        entryCount: this.countedGlobalEntries.size,
-        hitCount: this.countedGlobalHits.size,
+        entryCount: entryCountAcc,
+        hitCount: hitCountAcc,
         totalPnl: roundEight(totalPnlAcc),
         totalRealizedFee: roundEight(totalRealizedFeeAcc),
         totalFundingFee: roundEight(totalFundingFeeAcc)

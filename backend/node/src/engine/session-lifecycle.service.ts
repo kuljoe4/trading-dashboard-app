@@ -81,6 +81,7 @@ export class SessionLifecycleService {
     hist: Trade[] = [],
     curBal?: number,
     open: Trade[] = [],
+    resumedSessionAggregates?: any[],
   ) {
     this.running = true;
     await this.progress("Starting session initialization...");
@@ -95,7 +96,7 @@ export class SessionLifecycleService {
       }
     } catch (e) {}
 
-    this.sessionState.reset(config, hist, curBal, sid, open);
+    this.sessionState.reset(config, hist, curBal, sid, open, resumedSessionAggregates);
     const mode = config.trading_mode || (config.paper_mode ? "paper" : "live");
     await this.orderManager.setBinanceClient(bc, mode === "paper");
 

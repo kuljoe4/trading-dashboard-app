@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { SlidersHorizontal, Clock, Info, CheckCircle2, AlertTriangle, ShieldCheck, RotateCcw, X, Sparkles, GitCompare, ArrowRight } from 'lucide-react';
-import { cn, Tooltip } from './ui/primitives';
+import { cn, Tooltip, BrandedSelect } from './ui/primitives';
 import {
   analyzeSlSensitivityAndDuration,
   extractSlSampleVector,
@@ -888,9 +888,8 @@ export const SlSensitivityPanel = React.memo(({
   const renderFilterControls = () => (
     <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto">
       {showSessionControls && (
-        <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] text-dim w-full sm:w-auto min-w-0">
-          <span className="sr-only">Filter SL sensitivity and duration by session</span>
-          <select
+        <div className="flex sm:inline-flex items-center gap-1.5 text-[11px] text-dim w-full sm:w-auto min-w-0">
+          <BrandedSelect
             data-testid="sl-sensitivity-session-select"
             value={effectiveSessionId}
             onChange={(e) => {
@@ -898,7 +897,8 @@ export const SlSensitivityPanel = React.memo(({
               setSessionId(nextSid);
             }}
             aria-label="Filter SL sensitivity by session"
-            className="min-h-[40px] sm:min-h-[32px] w-full sm:w-auto sm:max-w-[230px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-xs sm:text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer"
+            size="sm"
+            className="min-h-[40px] sm:min-h-[32px] w-full sm:w-auto sm:max-w-[230px] bg-background/70 text-xs sm:text-[11px] font-medium"
           >
             <option value="ALL">
               {appliedSessionLimit !== null
@@ -910,19 +910,19 @@ export const SlSensitivityPanel = React.memo(({
                 {opt.label}
               </option>
             ))}
-          </select>
-        </label>
+          </BrandedSelect>
+        </div>
       )}
 
       {showStrategyControls && (
-        <label className="flex sm:inline-flex items-center gap-1.5 text-[11px] text-dim w-full sm:w-auto min-w-0">
-          <span className="sr-only">Filter SL analysis by strategy</span>
-          <select
+        <div className="flex sm:inline-flex items-center gap-1.5 text-[11px] text-dim w-full sm:w-auto min-w-0">
+          <BrandedSelect
             data-testid="sl-sensitivity-strategy-select"
             value={effectiveStrategyLabel}
             onChange={(e) => setStrategy(e.target.value)}
             aria-label="Filter SL sensitivity by strategy"
-            className="min-h-[40px] sm:min-h-[32px] w-full sm:w-auto sm:max-w-[190px] px-2.5 rounded-lg bg-background/70 border border-border/70 text-xs sm:text-[11px] font-medium text-text focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer"
+            size="sm"
+            className="min-h-[40px] sm:min-h-[32px] w-full sm:w-auto sm:max-w-[190px] bg-background/70 text-xs sm:text-[11px] font-medium"
           >
             <option value="ALL">
               {effectiveSessionId !== 'ALL'
@@ -934,8 +934,8 @@ export const SlSensitivityPanel = React.memo(({
                 {opt.label} ({opt.count})
               </option>
             ))}
-          </select>
-        </label>
+          </BrandedSelect>
+        </div>
       )}
 
       {(showSessionControls || hasActiveSliceFilter) && (

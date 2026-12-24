@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { settingsAPI, healthAPI, sessionAPI, setAdminApiKey, formatApiErrorMessage } from '../api/client'
-import { SectionLabel, Btn, StatCard, cn, ViewHeader, Tooltip } from '../components/ui/primitives'
+import { SectionLabel, Btn, StatCard, cn, ViewHeader, Tooltip, BrandedSelect } from '../components/ui/primitives'
 import { SmoothCollapse, SmoothSwap, MotionSegmentedPill } from '../components/ui/SmoothMotion'
 import {
   Settings as SettingsIcon,
@@ -1423,11 +1423,12 @@ export function SettingsView() {
                           <AlertCircle size={12} className="text-dim cursor-help" />
                         </Tooltip>
                       </div>
-                      <select
+                      <BrandedSelect
                         id="rate_limit_warning_interval_min"
                         value={cfg.rate_limit_warning_interval_min || 5}
                         onChange={(e) => patchConfig({ rate_limit_warning_interval_min: Number(e.target.value) })}
-                        className="w-full bg-background border border-border focus:border-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none rounded-lg px-3 py-1.5 min-h-[34px] text-xs font-mono text-text transition-all cursor-pointer"
+                        size="sm"
+                        className="min-h-[34px] bg-background font-mono font-medium"
                       >
                         <option value={5}>5 Minutes (Default)</option>
                         <option value={10}>10 Minutes</option>
@@ -1435,7 +1436,7 @@ export function SettingsView() {
                         <option value={20}>20 Minutes</option>
                         <option value={30}>30 Minutes</option>
                         <option value={60}>60 Minutes (1 Hour)</option>
-                      </select>
+                      </BrandedSelect>
                     </div>
                   </div>
 
@@ -1453,13 +1454,15 @@ export function SettingsView() {
                         aria-checked={cfg.track_binance_rate_limits !== false}
                         aria-label="Toggle Track Rate Limits"
                         className={cn(
-                          "w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
-                          (cfg.track_binance_rate_limits !== false) ? "bg-green" : "bg-border"
+                          "inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
+                          (cfg.track_binance_rate_limits !== false)
+                            ? "bg-green border-green/90 shadow-inner"
+                            : "bg-surface-elevated border-border-hover/75 hover:border-accent/50"
                         )}
                       >
-                        <div className={cn(
-                          "absolute top-1 w-4 h-4 bg-white rounded-full transition-transform",
-                          (cfg.track_binance_rate_limits !== false) ? "translate-x-7" : "translate-x-1"
+                        <span className={cn(
+                          "block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]",
+                          (cfg.track_binance_rate_limits !== false) ? "translate-x-[20px]" : "translate-x-[2px]"
                         )} />
                       </button>
                     </div>
@@ -1477,13 +1480,15 @@ export function SettingsView() {
                         aria-checked={cfg.debug_mode === true}
                         aria-label="Toggle Debug Mode"
                         className={cn(
-                          "w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
-                          (cfg.debug_mode === true) ? "bg-amber" : "bg-border"
+                          "inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
+                          (cfg.debug_mode === true)
+                            ? "bg-amber border-amber/90 shadow-inner"
+                            : "bg-surface-elevated border-border-hover/75 hover:border-accent/50"
                         )}
                       >
-                        <div className={cn(
-                          "absolute top-1 w-4 h-4 bg-white rounded-full transition-transform",
-                          (cfg.debug_mode === true) ? "translate-x-7" : "translate-x-1"
+                        <span className={cn(
+                          "block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]",
+                          (cfg.debug_mode === true) ? "translate-x-[20px]" : "translate-x-[2px]"
                         )} />
                       </button>
                     </div>
@@ -1638,13 +1643,15 @@ export function SettingsView() {
                       aria-checked={cfg.global_scanner_enabled !== false}
                       aria-label="Toggle Global Market Scanner"
                       className={cn(
-                        "w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
-                        (cfg.global_scanner_enabled !== false) ? "bg-green" : "bg-border"
+                        "inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
+                        (cfg.global_scanner_enabled !== false)
+                          ? "bg-green border-green/90 shadow-inner"
+                          : "bg-surface-elevated border-border-hover/75 hover:border-accent/50"
                       )}
                     >
-                      <div className={cn(
-                        "absolute top-1 w-4 h-4 bg-white rounded-full transition-transform",
-                        (cfg.global_scanner_enabled !== false) ? "translate-x-7" : "translate-x-1"
+                      <span className={cn(
+                        "block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]",
+                        (cfg.global_scanner_enabled !== false) ? "translate-x-[20px]" : "translate-x-[2px]"
                       )} />
                     </button>
                   </div>
@@ -1692,13 +1699,15 @@ export function SettingsView() {
                       aria-checked={uiEcoMode}
                       aria-label="Toggle Master UI Eco-Graphics & Battery Saver"
                       className={cn(
-                        "w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
-                        uiEcoMode ? "bg-amber" : "bg-border"
+                        "inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
+                        uiEcoMode
+                          ? "bg-amber border-amber/90 shadow-inner"
+                          : "bg-surface-elevated border-border-hover/75 hover:border-accent/50"
                       )}
                     >
-                      <div className={cn(
-                        "absolute top-1 w-4 h-4 bg-white rounded-full transition-transform",
-                        uiEcoMode ? "translate-x-7" : "translate-x-1"
+                      <span className={cn(
+                        "block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]",
+                        uiEcoMode ? "translate-x-[20px]" : "translate-x-[2px]"
                       )} />
                     </button>
                   </div>
@@ -1722,13 +1731,15 @@ export function SettingsView() {
                         aria-checked={healthEnabled}
                         aria-label="Toggle System Health Bar"
                         className={cn(
-                          "w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
-                          healthEnabled ? "bg-green" : "bg-border"
+                          "inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
+                          healthEnabled
+                            ? "bg-green border-green/90 shadow-inner"
+                            : "bg-surface-elevated border-border-hover/75 hover:border-accent/50"
                         )}
                       >
-                        <div className={cn(
-                          "absolute top-1 w-4 h-4 bg-white rounded-full transition-transform",
-                          healthEnabled ? "translate-x-7" : "translate-x-1"
+                        <span className={cn(
+                          "block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]",
+                          healthEnabled ? "translate-x-[20px]" : "translate-x-[2px]"
                         )} />
                       </button>
                     </div>
@@ -1751,13 +1762,15 @@ export function SettingsView() {
                         aria-checked={streamingEnabled}
                         aria-label="Toggle Real-time Streaming"
                         className={cn(
-                          "w-12 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
-                          streamingEnabled ? "bg-green" : "bg-border"
+                          "inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none",
+                          streamingEnabled
+                            ? "bg-green border-green/90 shadow-inner"
+                            : "bg-surface-elevated border-border-hover/75 hover:border-accent/50"
                         )}
                       >
-                        <div className={cn(
-                          "absolute top-1 w-4 h-4 bg-white rounded-full transition-transform",
-                          streamingEnabled ? "translate-x-7" : "translate-x-1"
+                        <span className={cn(
+                          "block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]",
+                          streamingEnabled ? "translate-x-[20px]" : "translate-x-[2px]"
                         )} />
                       </button>
                     </div>

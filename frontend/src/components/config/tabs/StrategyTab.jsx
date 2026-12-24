@@ -1,6 +1,6 @@
 import React from 'react'
 import { Activity, ChevronDown, Clock, ShieldCheck, XCircle, Zap } from 'lucide-react'
-import { cn } from '../../ui/primitives'
+import { cn, BrandedSelect } from '../../ui/primitives'
 import { isSignalLayer } from '../../../utils/signalIdentity.js'
 import { EntrySignalCard, ExitSignalCard } from '../SignalCards'
 import {
@@ -539,8 +539,9 @@ export function StrategyTab({
                             <span className="text-xs font-bold text-text">{label}</span>
                             <span className="text-[9px] text-accent font-black tracking-wider uppercase mt-0.5">{usage}</span>
                           </div>
-                          <div className="relative flex items-center">
-                            <select
+                          <div className="w-full sm:w-auto sm:min-w-[136px]">
+                            <BrandedSelect
+                              size="sm"
                               value={value || 'default'}
                               aria-label={`Timeframe override for ${label}`}
                               onChange={(e) => {
@@ -554,7 +555,7 @@ export function StrategyTab({
                                 }
                                 setField('signal_timeframes', updated);
                               }}
-                              className="bg-background border border-border rounded-lg pl-2.5 pr-7 py-1 text-xs font-bold text-text focus:border-accent outline-none appearance-none cursor-pointer transition-all hover:border-border-hover min-h-[32px] h-8 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                              className="font-bold"
                             >
                               <option value="default">Default ({cfg.scan_interval || '1m'})</option>
                               <option value="1m">1m</option>
@@ -565,10 +566,7 @@ export function StrategyTab({
                               <option value="1h">1h</option>
                               <option value="4h">4h</option>
                               <option value="1d">1d</option>
-                            </select>
-                            <div className="absolute right-2.5 pointer-events-none text-dim">
-                              <ChevronDown size={12} />
-                            </div>
+                            </BrandedSelect>
                           </div>
                         </div>
                       );

@@ -66,6 +66,7 @@ export const saveBacktestRun = ({
   days,
   scanInterval,
   startingBalance,
+  useGlobalScanner,
   config,
   result,
 }) => {
@@ -81,6 +82,7 @@ export const saveBacktestRun = ({
     days: Number(days) || 14,
     scanInterval: String(scanInterval || '5m'),
     startingBalance: Number(startingBalance) || 10000,
+    ...(typeof useGlobalScanner === 'boolean' ? { useGlobalScanner } : {}),
     config: config && typeof config === 'object' ? config : null,
     summary: {
       totalPnl: Number(compactResult.totalPnl) || 0,

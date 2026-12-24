@@ -20,7 +20,7 @@ import {
   Zap,
   Lock,
 } from 'lucide-react';
-import { cn, Btn, Tooltip } from './ui/primitives';
+import { cn, Btn, Tooltip, BrandedSelect } from './ui/primitives';
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion';
 import { fmtUSD, pnlClass } from '../lib/theme';
 import { usePersistedFilter } from '../hooks/usePersistedFilter';
@@ -1578,19 +1578,21 @@ export const PastWeekPromotionPanel = React.memo(({
                                       className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-green"
                                     />
                                   </label>
-                                  <label className="flex flex-col gap-0.5 text-[10px] text-dim">
+                                  <div className="flex flex-col gap-0.5 text-[10px] text-dim">
                                     <span>Lookback TF</span>
-                                    <select
+                                    <BrandedSelect
                                       data-testid="promo-sl-lookback-tf-select"
+                                      aria-label="Lookback TF"
                                       value={slLookbackTfOpt}
                                       onChange={(e) => setSlLookbackTfOpt(e.target.value)}
-                                      className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-green cursor-pointer"
+                                      size="xs"
+                                      className="h-7 min-h-[28px] bg-background/80 font-mono text-xs"
                                     >
                                       {SL_LOOKBACK_UI_TIMEFRAMES.map((tf) => (
                                         <option key={tf} value={tf}>{tf}</option>
                                       ))}
-                                    </select>
-                                  </label>
+                                    </BrandedSelect>
+                                  </div>
                                 </div>
                               </div>
                             )}

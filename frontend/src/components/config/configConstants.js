@@ -840,6 +840,9 @@ export const flattenConfig = (config) => {
         ? Number(config.signal_score_w_liquidity)
         : (config.signal_score_weights?.liquidity_quality !== undefined ? Number(config.signal_score_weights.liquidity_quality) : 5),
       anti_whipsaw_sl_only: !!config.anti_whipsaw_sl_only,
+      ...(config.backtest_config && typeof config.backtest_config === 'object' && !Array.isArray(config.backtest_config)
+        ? { backtest_config: { ...config.backtest_config } }
+        : {}),
     };
 
     // Dynamically map params without overwriting live UI edits on already-flattened configs

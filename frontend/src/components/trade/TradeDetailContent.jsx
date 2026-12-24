@@ -9,7 +9,7 @@ import { fmtUSD, pnlColor, pnlClass, fmt } from '../../lib/theme'
 import { useTradingStore } from '../../store/trading'
 import { sessionAPI } from '../../api/client'
 import { price, formatDuration, calculateProximity } from '../../lib/formatters'
-import { StatCard, SectionLabel, cn, CopyButton, Tooltip, PulseDot, Btn } from '../ui/primitives'
+import { StatCard, SectionLabel, cn, CopyButton, Tooltip, PulseDot, Btn, BrandedSelect } from '../ui/primitives'
 import { analyzeTradeDiagnostics } from '../../utils/tradeDiagnostics'
 import { SignalGauge } from '../ui/SignalGauge'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -980,28 +980,36 @@ const ExitMonitor = memo(({ status, logic, trade, interactiveEnabled, setInterac
                           >
                             <span className="text-[7px] text-accent font-black uppercase font-mono mr-0.5">{p.label}:</span>
                             {p.type === 'select' ? (
-                              <select
+                              <BrandedSelect
                                 value={tempParamVal}
-                                onChange={(e) => setTempParamVal(e.target.value)}
-                                onBlur={() => handleUpdateParam(key, p.key, tempParamVal)}
-                                className="bg-transparent font-mono text-[8px] font-bold text-text outline-none border-b border-white/20 px-0.5 h-4 cursor-pointer focus-visible:border-accent"
-                                autoFocus
+                                aria-label={p.label}
+                                size="xs"
+                                onChange={(e) => {
+                                  const next = e.target.value;
+                                  setTempParamVal(next);
+                                  handleUpdateParam(key, p.key, next);
+                                }}
+                                className="h-5 min-h-[20px] w-auto min-w-[56px] px-1.5 py-0 rounded bg-surface/90 border-border/60 font-mono text-[9px] font-bold"
                               >
                                 {p.options.map(opt => (
-                                  <option key={opt.value} value={opt.value} className="bg-surface text-text">{opt.label}</option>
+                                  <option key={opt.value} value={opt.value}>{opt.label}</option>
                                 ))}
-                              </select>
+                              </BrandedSelect>
                             ) : p.type === 'boolean' ? (
-                              <select
+                              <BrandedSelect
                                 value={tempParamVal}
-                                onChange={(e) => setTempParamVal(e.target.value)}
-                                onBlur={() => handleUpdateParam(key, p.key, tempParamVal)}
-                                className="bg-transparent font-mono text-[8px] font-bold text-text outline-none border-b border-white/20 px-0.5 h-4 cursor-pointer focus-visible:border-accent"
-                                autoFocus
+                                aria-label={p.label}
+                                size="xs"
+                                onChange={(e) => {
+                                  const next = e.target.value;
+                                  setTempParamVal(next);
+                                  handleUpdateParam(key, p.key, next);
+                                }}
+                                className="h-5 min-h-[20px] w-auto min-w-[48px] px-1.5 py-0 rounded bg-surface/90 border-border/60 font-mono text-[9px] font-bold"
                               >
-                                <option value="true" className="bg-surface text-text">Yes</option>
-                                <option value="false" className="bg-surface text-text">No</option>
-                              </select>
+                                <option value="true">Yes</option>
+                                <option value="false">No</option>
+                              </BrandedSelect>
                             ) : (
                               <input
                                 type="text"
@@ -3267,11 +3275,13 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                                         {p.label}
                                       </label>
                                       {p.type === 'select' ? (
-                                        <select
+                                        <BrandedSelect
                                           value={val}
+                                          aria-label={p.label}
+                                          size="sm"
                                           onChange={(e) => setFormOverrides({ ...formOverrides, [storeKey]: e.target.value })}
                                           className={cn(
-                                            "px-2 py-1.5 w-full min-w-0 font-mono text-xs bg-background/50 border border-border/50 text-text rounded-lg transition-all focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none",
+                                            "min-h-[32px] font-mono text-xs bg-background/50 border-border/60 font-medium",
                                             ringColorClass
                                           )}
                                         >
@@ -3279,20 +3289,22 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                                           {p.options.map(opt => (
                                             <option key={opt.value} value={opt.value}>{opt.label}</option>
                                           ))}
-                                        </select>
+                                        </BrandedSelect>
                                       ) : p.type === 'boolean' ? (
-                                        <select
+                                        <BrandedSelect
                                           value={val}
+                                          aria-label={p.label}
+                                          size="sm"
                                           onChange={(e) => setFormOverrides({ ...formOverrides, [storeKey]: e.target.value })}
                                           className={cn(
-                                            "px-2 py-1.5 w-full min-w-0 font-mono text-xs bg-background/50 border border-border/50 text-text rounded-lg transition-all focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none",
+                                            "min-h-[32px] font-mono text-xs bg-background/50 border-border/60 font-medium",
                                             ringColorClass
                                           )}
                                         >
                                           <option value="">Default ({p.value ? 'Yes' : 'No'})</option>
                                           <option value="true">Yes</option>
                                           <option value="false">No</option>
-                                        </select>
+                                        </BrandedSelect>
                                       ) : (
                                         <input
                                           type="number"

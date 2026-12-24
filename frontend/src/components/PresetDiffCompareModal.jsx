@@ -10,7 +10,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { cn } from './ui/primitives';
+import { cn, BrandedSelect } from './ui/primitives';
 import {
   CONFIG_CATEGORY_META,
   comparePresets,
@@ -451,7 +451,7 @@ const PresetDiffCompareModal = memo(function PresetDiffCompareModal({
         {/* Ultra-Compact Single-Row A ↔ B Picker + Filter Strip (~66px total) */}
         <div className="px-2.5 sm:px-3.5 py-1.5 border-b border-border/45 bg-background/35 flex flex-col gap-1.5 shrink-0">
           <div className="grid grid-cols-[minmax(0,1fr)_34px_minmax(0,1fr)] gap-1.5 items-center">
-            <select
+            <BrandedSelect
               id="preset-compare-left"
               aria-label="Baseline A"
               data-testid="preset-compare-left-select"
@@ -461,14 +461,15 @@ const PresetDiffCompareModal = memo(function PresetDiffCompareModal({
                 setSelectedFields(new Set());
                 setShowAllMatching(false);
               }}
-              className="w-full h-[34px] px-2 rounded-lg bg-surface border border-border/75 text-[11.5px] font-semibold text-text focus:border-accent focus:outline-none truncate"
+              size="sm"
+              className="h-[34px] min-h-[34px] text-[11.5px] px-2.5"
             >
               {options.map((opt) => (
                 <option key={opt.id} value={opt.id}>
                   A: {opt.name}
                 </option>
               ))}
-            </select>
+            </BrandedSelect>
 
             <button
               type="button"
@@ -481,7 +482,7 @@ const PresetDiffCompareModal = memo(function PresetDiffCompareModal({
               <ArrowLeftRight size={13} />
             </button>
 
-            <select
+            <BrandedSelect
               id="preset-compare-right"
               aria-label="Compare Against B"
               data-testid="preset-compare-right-select"
@@ -491,14 +492,16 @@ const PresetDiffCompareModal = memo(function PresetDiffCompareModal({
                 setSelectedFields(new Set());
                 setShowAllMatching(false);
               }}
-              className="w-full h-[34px] px-2 rounded-lg bg-surface border border-accent/45 text-[11.5px] font-semibold text-text focus:border-accent focus:outline-none truncate"
+              size="sm"
+              align="end"
+              className="h-[34px] min-h-[34px] text-[11.5px] px-2.5 border-accent/45"
             >
               {options.map((opt) => (
                 <option key={opt.id} value={opt.id}>
                   B: {opt.name}
                 </option>
               ))}
-            </select>
+            </BrandedSelect>
           </div>
 
           {/* Single-Line Filter Strip + Same Toggle */}

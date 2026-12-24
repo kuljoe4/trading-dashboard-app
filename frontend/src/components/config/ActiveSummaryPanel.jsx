@@ -14,7 +14,7 @@ import {
   Briefcase,
   ChevronDown,
 } from 'lucide-react';
-import { cn } from '../ui/primitives';
+import { cn, BrandedSelect } from '../ui/primitives';
 import { DraggableSectionList } from './DraggableSectionList';
 import { SmartStrategyNameControl, WatchlistScopeSelector } from './SmartNamingAndScope';
 import { getWatchlistScopeDescriptor } from '../../utils/smartStrategyNaming.js';
@@ -743,17 +743,18 @@ export const ActiveSummaryPanel = React.memo(({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <select
+                      <BrandedSelect
+                        size="xs"
                         aria-label={`Timeframe for ${title}`}
                         value={tfValue}
                         onChange={(e) => onUpdateEntryLayer(sigKey, 'timeframe', e.target.value)}
-                        className="bg-surface/90 border border-border/70 rounded-lg px-2 py-0.5 min-h-[28px] text-xs font-mono font-bold text-text focus:border-accent outline-none cursor-pointer"
+                        className="w-auto min-w-[92px] font-mono font-bold text-xs"
                       >
                         <option value="default">Default ({cfg.scan_interval || '1m'})</option>
                         {TIMEFRAME_OPTIONS.map((tf) => (
                           <option key={tf} value={tf}>{tf}</option>
                         ))}
-                      </select>
+                      </BrandedSelect>
                       <button
                         type="button"
                         onClick={() => (isLayer ? onRemoveEntryLayer(sigKey) : onToggleEntrySignal(baseType, true))}
@@ -977,26 +978,28 @@ export const ActiveSummaryPanel = React.memo(({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <select
+                        <BrandedSelect
+                          size="xs"
                           aria-label={`Exit timeframe for ${title}`}
                           value={tfValue}
                           onChange={(e) => onUpdateExitLayer(sigKey, 'timeframe', e.target.value)}
-                          className="bg-surface/90 border border-border/70 rounded-lg px-2 py-0.5 min-h-[28px] text-xs font-mono font-bold text-text focus:border-accent outline-none cursor-pointer"
+                          className="w-auto min-w-[92px] font-mono font-bold text-xs"
                         >
                           <option value="default">Default ({cfg.scan_interval || '1m'})</option>
                           {TIMEFRAME_OPTIONS.map((tf) => (
                             <option key={tf} value={tf}>{tf}</option>
                           ))}
-                        </select>
-                        <select
+                        </BrandedSelect>
+                        <BrandedSelect
+                          size="xs"
                           aria-label={`Exit action for ${title}`}
                           value={actionVal}
                           onChange={(e) => onUpdateExitLayer(sigKey, 'action', e.target.value)}
-                          className="bg-surface/90 border border-border/70 rounded-lg px-2 py-0.5 min-h-[28px] text-xs font-bold text-text focus:border-accent outline-none cursor-pointer"
+                          className="w-auto min-w-[78px] font-bold text-xs"
                         >
                           <option value="close">Close</option>
                           <option value="lock_sl">Lock SL</option>
-                        </select>
+                        </BrandedSelect>
                         <button
                           type="button"
                           onClick={() => (isLayer ? onRemoveExitLayer(sigKey) : onToggleExitSignal(baseType, true))}

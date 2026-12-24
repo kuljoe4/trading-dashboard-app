@@ -392,6 +392,7 @@ export const computeThemeVariables = (themeName, appearanceInput = null) => {
       '--color-white-dimmed': whiteDimmedHex,
       '--ui-glow-scale': String(Number(glowFactor.toFixed(2))),
     },
+    isLightTheme,
     isLowGlare: !isLightTheme && (app.glowIntensity <= 50 || app.accentIntensity <= 75 || app.screenBrightness <= 88),
     isTextDimmed: !isLightTheme && (app.textBrightness < 96 || app.screenBrightness < 96),
     appearance: app,
@@ -401,12 +402,14 @@ export const computeThemeVariables = (themeName, appearanceInput = null) => {
 export const applyTheme = (themeName, appearanceInput = null) => {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const effectiveThemeName = themeName || (typeof localStorage !== 'undefined' && localStorage.getItem('momentum_theme')) || 'default';
-  const { vars, isLowGlare, isTextDimmed } = computeThemeVariables(effectiveThemeName, appearanceInput);
+  const { vars, isLightTheme, isLowGlare, isTextDimmed } = computeThemeVariables(effectiveThemeName, appearanceInput);
   const root = document.documentElement;
   Object.entries(vars).forEach(([property, value]) => {
     root.style.setProperty(property, value);
   });
+  root.style.colorScheme = isLightTheme ? 'light' : 'dark';
   if (root.dataset) {
+    root.dataset.themeMode = isLightTheme ? 'light' : 'dark';
     root.dataset.lowGlare = isLowGlare ? 'true' : 'false';
     root.dataset.textDimmed = isTextDimmed ? 'true' : 'false';
   }

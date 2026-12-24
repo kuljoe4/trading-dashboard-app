@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Maximize2, Minimize2, X, SlidersHorizontal, ArrowRight, ZoomIn, ZoomOut, RotateCcw, Flame } from 'lucide-react';
-import { cn } from './ui/primitives';
+import { cn, BrandedSelect } from './ui/primitives';
 import {
   ACTIVITY_RANGE_PRESETS,
   alignComparisonStrategySeries,
@@ -1019,19 +1019,20 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             <label htmlFor="activity-strategy-select" className="sr-only">
               Select strategy
             </label>
-            <select
+            <BrandedSelect
               id="activity-strategy-select"
               data-testid="activity-strategy-mobile-select"
+              size="md"
               value={activeStrategyLabel || ''}
               onChange={(e) => handleSelectStrategy(e.target.value)}
-              className="w-full min-h-[36px] rounded-xl bg-background border border-border px-2.5 py-1.5 text-xs font-semibold text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="min-h-[36px]"
             >
               {strategyList.map((st) => (
                 <option key={st.strategyLabel} value={st.strategyLabel}>
                   {st.strategyLabel} ({st.tradeCount} trades{st.configChangeCount > 0 ? ` · ${st.configChangeCount} cfg` : ''})
                 </option>
               ))}
-            </select>
+            </BrandedSelect>
           </div>
 
           {/* Desktop (>= 640px): single-row scrollable tabs in fullscreen, wrap inline */}
@@ -1181,16 +1182,17 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             <label htmlFor="activity-compare-select" className="text-[10.5px] text-dim font-medium shrink-0">
               Compare:
             </label>
-            <select
+            <BrandedSelect
               id="activity-compare-select"
               data-testid="overlay-compare-strategy-select"
+              size="xs"
               value={effectiveCompareLabel}
               onChange={(e) => setCompareStrategy(e.target.value)}
               className={cn(
-                'flex-1 sm:flex-initial min-h-[30px] max-w-full sm:max-w-[180px] rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                'flex-1 sm:flex-initial min-h-[30px] max-w-full sm:w-[170px]',
                 effectiveCompareLabel
-                  ? 'bg-background border-purple/50 text-text'
-                  : 'bg-background/40 border-border/60 text-dim'
+                  ? 'border-accent/55 text-text'
+                  : 'text-dim'
               )}
             >
               <option value="">Off</option>
@@ -1199,7 +1201,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                   {st.strategyLabel} ({st.tradeCount})
                 </option>
               ))}
-            </select>
+            </BrandedSelect>
           </div>
         )}
       </div>

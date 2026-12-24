@@ -29,7 +29,7 @@ import { sessionAPI, formatApiErrorMessage } from '../api/client'
 import { getMarketRegimeInfo } from '../utils/marketRegime'
 import { 
   StatCard, InteractiveLimitCard, SectionLabel, Btn, StatusBadge, PaperBadge, EcoBadge, DemoBadge, LiveBadge,
-    ConditionWidget, PulseDot, Sparkline, PnLBars, CopyButton, cn, Tooltip, VisuallyHidden, ViewHeader, AlertLogBar, MonitoredBadge, InPosBadge
+    ConditionWidget, PulseDot, Sparkline, PnLBars, CopyButton, cn, Tooltip, VisuallyHidden, ViewHeader, AlertLogBar, MonitoredBadge, InPosBadge, BrandedSelect
   } from '../components/ui/primitives'
 import {
   ChevronLeft, ChevronRight, ChevronDown, Plus, Trash2, LayoutDashboard, History,
@@ -307,22 +307,28 @@ const MonthlyRevenueChart = React.memo(({
 
         <div className="flex items-center gap-2 shrink-0 ml-auto">
           {strategyOptions.length > 0 && (
-            <select
-              aria-label="Filter periodic performance by strategy"
-              value={selectedStrategy}
+            <div
+              className="hidden sm:block"
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
-              onChange={(e) => {
-                setSelectedStrategy(e.target.value);
-                setSelectedIndex(null);
-              }}
-              className="hidden sm:block h-8 px-2.5 rounded-lg bg-background/70 border border-border/50 text-[10px] font-mono font-semibold text-text focus:outline-none focus:border-accent max-w-[160px] truncate cursor-pointer"
             >
-              <option value="ALL">All Strategies</option>
-              {strategyOptions.map(label => (
-                <option key={label} value={label}>{label}</option>
-              ))}
-            </select>
+              <BrandedSelect
+                aria-label="Filter periodic performance by strategy"
+                value={selectedStrategy}
+                onChange={(e) => {
+                  setSelectedStrategy(e.target.value);
+                  setSelectedIndex(null);
+                }}
+                size="xs"
+                align="end"
+                className="h-8 min-h-[32px] w-auto max-w-[168px] bg-background/70 text-[10.5px] font-mono"
+              >
+                <option value="ALL">All Strategies</option>
+                {strategyOptions.map(label => (
+                  <option key={label} value={label}>{label}</option>
+                ))}
+              </BrandedSelect>
+            </div>
           )}
           <div className={cn(
             "w-8 h-8 sm:w-7 sm:h-7 rounded-lg border border-border/50 bg-surface/60 text-dim group-hover:text-accent group-hover:border-accent/40 transition-colors flex items-center justify-center shrink-0",
@@ -392,22 +398,27 @@ const MonthlyRevenueChart = React.memo(({
                 </div>
 
                 {strategyOptions.length > 0 && (
-                  <select
-                    aria-label="Filter periodic performance by strategy"
-                    value={selectedStrategy}
+                  <div
+                    className="sm:hidden w-full"
                     onClick={(e) => e.stopPropagation()}
                     onKeyDown={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                      setSelectedStrategy(e.target.value);
-                      setSelectedIndex(null);
-                    }}
-                    className="sm:hidden w-full min-h-[38px] px-3 rounded-xl bg-background/70 border border-border/50 text-xs font-mono font-bold text-text focus:outline-none focus:border-accent truncate cursor-pointer"
                   >
-                    <option value="ALL">All Strategies</option>
-                    {strategyOptions.map(label => (
-                      <option key={label} value={label}>{label}</option>
-                    ))}
-                  </select>
+                    <BrandedSelect
+                      aria-label="Filter periodic performance by strategy"
+                      value={selectedStrategy}
+                      onChange={(e) => {
+                        setSelectedStrategy(e.target.value);
+                        setSelectedIndex(null);
+                      }}
+                      size="md"
+                      className="min-h-[38px] bg-background/70 text-xs font-mono font-bold"
+                    >
+                      <option value="ALL">All Strategies</option>
+                      {strategyOptions.map(label => (
+                        <option key={label} value={label}>{label}</option>
+                      ))}
+                    </BrandedSelect>
+                  </div>
                 )}
               </div>
 
@@ -1301,7 +1312,7 @@ const ReconciliationCenter = React.memo(({ sessionActive, tradingMode, config, a
                             </div>
 
                             <div className="relative">
-                              <select
+                              <BrandedSelect
                                 aria-label={`Select strategy variant to adopt ${pos.symbol}`}
                                 value={chosenStrategy}
                                 onChange={(e) => {
@@ -1312,12 +1323,13 @@ const ReconciliationCenter = React.memo(({ sessionActive, tradingMode, config, a
                                   }));
                                 }}
                                 disabled={isAdopting}
-                                className="w-full sm:w-44 px-3 py-2 bg-background border border-border/50 rounded-xl text-[11px] font-black uppercase tracking-wider text-text hover:border-accent/40 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none transition-all cursor-pointer"
+                                size="md"
+                                className="w-full sm:w-44 min-h-[36px] bg-background text-[11px] font-black uppercase tracking-wider"
                               >
                                 {strategyLabels.map((label) => (
                                   <option key={label} value={label}>{label}</option>
                                 ))}
-                              </select>
+                              </BrandedSelect>
                             </div>
 
                             <motion.button

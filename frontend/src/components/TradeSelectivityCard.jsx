@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SlidersHorizontal, TrendingDown, CheckCircle2, ArrowUpRight, Check, X, RotateCcw, ChevronDown, Layers } from 'lucide-react';
-import { cn, Tooltip } from './ui/primitives';
+import { cn, Tooltip, BrandedSelect } from './ui/primitives';
 import {
   analyzeTradeSelectivity,
   analyzeTradeSelectivityByStrategy,
@@ -273,17 +273,18 @@ export const TradeSelectivityCard = React.memo(function TradeSelectivityCard({
             </button>
           </div>
 
-          {/* Mobile (< 640px): Native full-width selector — zero horizontal overflow */}
+          {/* Mobile (< 640px): Branded full-width selector — zero horizontal overflow */}
           <div className="sm:hidden">
             <label htmlFor="selectivity-strategy-mobile-select" className="sr-only">
               Select strategy to inspect
             </label>
-            <select
+            <BrandedSelect
               id="selectivity-strategy-mobile-select"
               data-testid="selectivity-strategy-mobile-select"
               value={activeStrategyName}
               onChange={(e) => handleSelectStrategy(e.target.value)}
-              className="w-full min-h-[40px] rounded-xl bg-background border border-border px-3 py-2 text-xs font-semibold text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              size="md"
+              className="min-h-[40px] bg-background"
             >
               {strategies.map((st) => {
                 const stMeta = STATUS_META[st.status] || STATUS_META.BALANCED_EFFICIENCY;
@@ -293,7 +294,7 @@ export const TradeSelectivityCard = React.memo(function TradeSelectivityCard({
                   </option>
                 );
               })}
-            </select>
+            </BrandedSelect>
           </div>
 
           {/* Tablet/Desktop (>= 640px): Clean wrapping strategy selector strip */}

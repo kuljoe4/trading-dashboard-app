@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState, useId, useRef } from 
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, Plus, Trash2, Save, FolderOpen, Search, Settings2, ShieldCheck, Clock, CheckCircle2, Check, Zap, XCircle, Activity, LayoutGrid, Briefcase, TrendingUp, Target, ArrowRight, Copy, RefreshCw, ClipboardPaste, Download, Upload, Info, AlertTriangle, Lock, Sparkles, Award, MoreHorizontal, MoreVertical, SlidersHorizontal, ChevronDown, ChevronRight, Layers, Edit3, Filter, GitMerge, GitCompareArrows } from 'lucide-react'
-import { cn, Btn, Tooltip, PaperBadge, DemoBadge, LiveBadge, CopyButton, VisuallyHidden, ModalAlertTicker, StatCard } from './ui/primitives'
+import { cn, Btn, Tooltip, PaperBadge, DemoBadge, LiveBadge, CopyButton, VisuallyHidden, ModalAlertTicker, StatCard, BrandedSelect } from './ui/primitives'
 import { SmoothCollapse, SmoothSwap, SmoothHeightContainer, MotionSegmentedPill } from './ui/SmoothMotion'
 import { usePersistedFilter } from '../hooks/usePersistedFilter'
 import * as Switch from '@radix-ui/react-switch'
@@ -4984,13 +4984,14 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   </div>
 
                   {pasteMode === 'patch' && editingVariantIdx === null && activeVariants.length > 0 && (
-                    <label className="flex items-center gap-1.5 text-[11px] text-dim">
+                    <div className="flex items-center gap-1.5 text-[11px] text-dim">
                       <span className="font-semibold shrink-0">Target:</span>
-                      <select
+                      <BrandedSelect
                         value={pasteTargetLabel}
                         onChange={(e) => setPasteTargetLabel(e.target.value)}
                         aria-label="Target Strategy for Patch"
-                        className="h-7 max-w-[200px] rounded-lg bg-background border border-border px-2 text-[11px] font-semibold text-text focus:outline-none focus:border-accent"
+                        size="xs"
+                        className="h-7 min-h-[28px] w-auto max-w-[200px] bg-background text-[11px]"
                       >
                         <option value="__base__">Base: {cfg.strategy_label || 'Momentum Strategy'}</option>
                         {activeVariants.map((v, idx) => {
@@ -5001,8 +5002,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                             </option>
                           );
                         })}
-                      </select>
-                    </label>
+                      </BrandedSelect>
+                    </div>
                   )}
                 </div>
               )}

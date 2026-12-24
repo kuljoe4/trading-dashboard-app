@@ -20,9 +20,12 @@ export function resolveStrategyConfig(base = {}, override = {}) {
   if (safeBase.signal_score_weights || safeOverride.signal_score_weights) {
     merged.signal_score_weights = { ...(safeBase.signal_score_weights || {}), ...(safeOverride.signal_score_weights || {}) };
   }
-  // Never inherit base's strategy_variants list onto a resolved single strategy/variant
+  // Never inherit base's strategy_variants list or preset backtest_config onto a resolved variant
   if (!Object.prototype.hasOwnProperty.call(safeOverride, 'strategy_variants')) {
     delete merged.strategy_variants;
+  }
+  if (!Object.prototype.hasOwnProperty.call(safeOverride, 'backtest_config')) {
+    delete merged.backtest_config;
   }
   return merged;
 }

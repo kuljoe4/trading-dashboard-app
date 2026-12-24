@@ -337,8 +337,9 @@ export class BacktestService {
     // 0. Resolve Strategy Preset or Strategy Variant if specified
     if (dto.presetId && this.presetRepository) {
       try {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.presetId);
         const preset = await this.presetRepository.findOne({
-          where: [{ id: dto.presetId }, { name: dto.presetId }],
+          where: isUuid ? [{ id: dto.presetId }, { name: dto.presetId }] : { name: dto.presetId },
         });
         if (preset && preset.config) {
           // Preset provides base strategy; explicit dto.config overrides deep-merge signal_params & signal_timeframes
@@ -356,9 +357,15 @@ export class BacktestService {
       this.logger.log(`Backtest resolving strategy variant #${dto.variantIndex} "${config.strategy_label}"`);
     }
 
-    // Explicit scanInterval override from RunBacktestDto always takes precedence
+    const presetBt = config.backtest_config && typeof config.backtest_config === 'object'
+      ? config.backtest_config
+      : undefined;
+
+    // Explicit scanInterval override from RunBacktestDto takes precedence, then preset backtest_config, then strategy scan_interval
     if (dto.scanInterval && BacktestService.VALID_INTERVAL_RE.test(dto.scanInterval)) {
       config.scan_interval = dto.scanInterval;
+    } else if (presetBt?.scan_interval && BacktestService.VALID_INTERVAL_RE.test(presetBt.scan_interval)) {
+      config.scan_interval = presetBt.scan_interval;
     }
 
     const windowStartTs = Number.isFinite(Number(dto.startTs)) && Number(dto.startTs) > 0
@@ -372,8 +379,14 @@ export class BacktestService {
     const derivedDaysFromWindow = windowStartTs
       ? Math.ceil(Math.max(86_400_000, Date.now() - windowStartTs) / 86_400_000)
       : null;
-    const days = Math.min(Math.max(dto.days || derivedDaysFromWindow || 14, 1), 730);
-    const startingBalance = Math.max(dto.startingBalance || 10000, 10);
+    const presetDays = Number.isFinite(Number(presetBt?.days)) && Number(presetBt?.days) >= 1
+      ? Number(presetBt!.days)
+      : null;
+    const days = Math.min(Math.max(dto.days || derivedDaysFromWindow || presetDays || 14, 1), 730);
+    const presetStartBal = Number.isFinite(Number(presetBt?.starting_balance)) && Number(presetBt?.starting_balance) >= 10
+      ? Number(presetBt!.starting_balance)
+      : null;
+    const startingBalance = Math.max(dto.startingBalance || presetStartBal || 10000, 10);
     const scanInterval = config.scan_interval || '5m';
     const scanIntervalMs = this.parseIntervalToMs(scanInterval);
 
@@ -387,10 +400,12 @@ export class BacktestService {
       }
     }
 
-    // 1. Resolve Target Symbols (explicit dto.symbols > config.symbols + enabled single_symbol_configs > default basket)
+    // 1. Resolve Target Symbols (explicit dto.symbols > preset backtest_config.symbols > config.symbols + single_symbol_configs > default basket)
     let symbols: string[];
     if (dto.symbols && dto.symbols.length > 0) {
       symbols = dto.symbols;
+    } else if (Array.isArray(presetBt?.symbols) && presetBt.symbols.length > 0) {
+      symbols = presetBt.symbols;
     } else {
       const combined: string[] = [];
       if (Array.isArray(config.symbols)) combined.push(...config.symbols);
@@ -630,10 +645,12 @@ export class BacktestService {
     // Taker fee rate (0.04% per side)
     const TAKER_FEE_RATE = 0.0004;
 
-    // Respect explicit dto.useGlobalScanner; otherwise fall back to strategy's global_scanner_enabled setting
+    // Respect explicit dto.useGlobalScanner; otherwise fall back to preset backtest_config, then strategy's global_scanner_enabled setting
     const useGlobalScanner = dto.useGlobalScanner !== undefined
       ? Boolean(dto.useGlobalScanner)
-      : (config.global_scanner_enabled !== false);
+      : (presetBt?.use_global_scanner !== undefined
+          ? Boolean(presetBt.use_global_scanner)
+          : (config.global_scanner_enabled !== false));
 
     const totalSimBars = Math.max(1, timelineTimestamps.length);
     const simStartMs = Date.now();

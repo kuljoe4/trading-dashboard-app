@@ -8,7 +8,7 @@ import { sessionAPI, presetsAPI } from '../api/client'
 import { EquityCurve } from './Analytics'
 import { SymbolCatalogPicker } from './SymbolCatalogPicker'
 import {
-  StatCard, cn, Tooltip, CandlestickChart
+  StatCard, cn, Tooltip, CandlestickChart, BrandedSelect
 } from './ui/primitives'
 import { SkeletonBlock, BacktestResultsSkeleton } from './ui/Skeletons'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
@@ -29,13 +29,42 @@ import {
   deleteBacktestRun,
   clearBacktestHistory,
 } from '../utils/backtestHistory.js'
+import {
+  loadRecentlyUsedPresetNames,
+  recordRecentlyUsedPresetName,
+  organizeBacktestPresets,
+} from '../utils/backtestPresetOrganizer.js'
+import {
+  resolvePresetBacktestSettings,
+  buildBacktestConfigPayload,
+  backtestConfigsMatch,
+  copyTextToClipboard,
+  buildStrategySnapshotReport,
+  buildBacktestAnalysisReport,
+  buildBacktestDiffReport,
+} from '../utils/backtestAnalysisExport.js'
+import { computeBacktestComparison } from '../utils/backtestComparison.js'
+import { BacktestDiffCard } from './BacktestDiffCard'
 import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, Search,
-  Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info, History, Trash2
+  Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info, History, Trash2, ChevronDown, Clock,
+  Copy, Save, GitCompareArrows, Bookmark
 } from 'lucide-react'
 
 const AdaptiveRiskVisualizer = lazyWithRetry(() => import('./AdaptiveRiskVisualizer'))
+
+const STANDARD_PERIOD_OPTIONS = [
+  { value: 1, label: '1 Day' },
+  { value: 7, label: '7 Days' },
+  { value: 14, label: '14 Days' },
+  { value: 30, label: '30 Days' },
+  { value: 60, label: '60 Days' },
+  { value: 90, label: '90 Days' },
+  { value: 180, label: '180 Days' },
+  { value: 365, label: '1 Year' },
+  { value: 730, label: '2 Years' },
+]
 
 const TOP_DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT']
 
@@ -80,8 +109,11 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const scannerResults = useTradingStore((state) => state.scannerResults || [])
   const variantScannerResults = useTradingStore((state) => state.variantScannerResults || {})
   const importBulkToWatchlist = useTradingStore((state) => state.importBulkToWatchlist)
+  const removeFromWatchlist = useTradingStore((state) => state.removeFromWatchlist)
 
   const symbolSearchRef = useRef(null)
+  const lastHydratedSelectionRef = useRef('')
+  const copyFeedbackTimerRef = useRef(null)
 
   // Strategy Selection State
   const [strategyType, setStrategyType] = useState('active') // 'active' | 'preset' | 'variant'
@@ -89,6 +121,23 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const [loadingPresets, setLoadingPresets] = useState(false)
   const [selectedPresetName, setSelectedPresetName] = useState('')
   const [selectedVariantIndex, setSelectedVariantIndex] = useState(0)
+  const [presetFilter, setPresetFilter] = useState('all') // 'all' | 'recent' | 'active'
+  const [presetGroupBy, setPresetGroupBy] = useState('recency') // 'recency' | 'timeframe' | 'mode'
+  const [recentlyUsedPresets, setRecentlyUsedPresets] = useState(() => loadRecentlyUsedPresetNames())
+  const [savingPresetBtConfig, setSavingPresetBtConfig] = useState(false)
+
+  // Vertical Density & Collapse Controls
+  const [setupCollapsed, setSetupCollapsed] = useState(false)
+  const [showAllPairs, setShowAllPairs] = useState(false)
+  const [savedRunsExpanded, setSavedRunsExpanded] = useState(false)
+  const [showAllPerfPairs, setShowAllPerfPairs] = useState(false)
+
+  // Copy Feedback, Baseline Diff & Watchlist Pin Target State
+  const [copiedTarget, setCopiedTarget] = useState(null) // 'snapshot' | 'results' | 'diff' | null
+  const [baselineRun, setBaselineRun] = useState(null)
+  const [activeRunMeta, setActiveRunMeta] = useState(null)
+  const [pinTargetId, setPinTargetId] = useState('base')
+  const [lastPinFeedback, setLastPinFeedback] = useState(null)
 
   // Resolve symbols from static watchlist + enabled solo single_symbol_configs
   const resolveStrategySymbols = useCallback((cfg) => {
@@ -109,12 +158,17 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     return unique.length > 0 ? unique : [...TOP_DEFAULT_SYMBOLS]
   }, [])
 
-  // Simulation Horizon & Pair Selection Controls
-  const [days, setDays] = useState(() => (config?.scan_interval === '1d' ? 180 : 14))
-  const [startingBalance, setStartingBalance] = useState(10000)
-  const [scanInterval, setScanInterval] = useState(config?.scan_interval || '5m')
-  const [selectedSymbols, setSelectedSymbols] = useState(() => resolveStrategySymbols(config))
-  const [useGlobalScanner, setUseGlobalScanner] = useState(() => config?.global_scanner_enabled !== false)
+  // Simulation Horizon & Pair Selection Controls (initialized from active config / backtest_config)
+  const initialBtSettings = useMemo(
+    () => resolvePresetBacktestSettings(config, TOP_DEFAULT_SYMBOLS),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  )
+  const [days, setDays] = useState(() => initialBtSettings.days)
+  const [startingBalance, setStartingBalance] = useState(() => initialBtSettings.startingBalance)
+  const [scanInterval, setScanInterval] = useState(() => initialBtSettings.scanInterval)
+  const [selectedSymbols, setSelectedSymbols] = useState(() => initialBtSettings.symbols)
+  const [useGlobalScanner, setUseGlobalScanner] = useState(() => initialBtSettings.useGlobalScanner)
 
   // Execution & Output State + Saved Backtest History
   const [savedRuns, setSavedRuns] = useState(() => loadBacktestHistory())
@@ -236,6 +290,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         cancelAnimationFrame(progressRafRef.current)
         progressRafRef.current = null
       }
+      if (copyFeedbackTimerRef.current) {
+        clearTimeout(copyFeedbackTimerRef.current)
+        copyFeedbackTimerRef.current = null
+      }
     }
   }, [])
 
@@ -248,9 +306,6 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         if (!isMounted) return
         const list = Array.isArray(res.data) ? res.data : []
         setPresets(list)
-        if (list.length > 0) {
-          setSelectedPresetName(list[0].name)
-        }
       })
       .catch((err) => {
         console.warn('Failed to load strategy presets for backtest:', err)
@@ -261,12 +316,47 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     return () => { isMounted = false }
   }, [])
 
+  const activeVariantLabels = useMemo(
+    () => (Array.isArray(config?.strategy_variants) ? config.strategy_variants.map((v) => v?.strategy_label).filter(Boolean) : []),
+    [config?.strategy_variants]
+  )
+
+  const organizedPresets = useMemo(
+    () => organizeBacktestPresets(presets, {
+      filter: presetFilter,
+      groupBy: presetGroupBy,
+      activeBaseLabel: config?.strategy_label || null,
+      activeVariantLabels,
+      recentlyUsedNames: recentlyUsedPresets,
+      savedRuns,
+    }),
+    [presets, presetFilter, presetGroupBy, config?.strategy_label, activeVariantLabels, recentlyUsedPresets, savedRuns]
+  )
+
+  // Default to the most recently used/tested/updated preset once presets load
+  useEffect(() => {
+    if (!selectedPresetName && organizedPresets.defaultPresetName) {
+      setSelectedPresetName(organizedPresets.defaultPresetName)
+    }
+  }, [selectedPresetName, organizedPresets.defaultPresetName])
+
+  const handleSelectPreset = useCallback((nextName) => {
+    setSelectedPresetName(nextName)
+    if (nextName) {
+      setRecentlyUsedPresets(recordRecentlyUsedPresetName(nextName))
+    }
+  }, [])
+
+  const selectedPresetObj = useMemo(
+    () => (strategyType === 'preset' ? presets.find((item) => item.name === selectedPresetName) || null : null),
+    [strategyType, presets, selectedPresetName]
+  )
+
   // Resolve currently active target SessionConfig for the backtest
   const targetStrategyConfig = useMemo(() => {
     if (!config) return {}
     if (strategyType === 'preset') {
-      const p = presets.find((item) => item.name === selectedPresetName)
-      return p?.config || config
+      return selectedPresetObj?.config || config
     }
     if (strategyType === 'variant') {
       const variants = config.strategy_variants || []
@@ -276,19 +366,95 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       }
     }
     return config
-  }, [config, strategyType, presets, selectedPresetName, selectedVariantIndex])
+  }, [config, strategyType, selectedPresetObj, selectedVariantIndex])
 
-  // Sync interval, symbols, scanner gate, and sensible horizon when switching strategy source
+  const resolvedPresetDefaults = useMemo(
+    () => resolvePresetBacktestSettings(targetStrategyConfig, TOP_DEFAULT_SYMBOLS),
+    [targetStrategyConfig]
+  )
+
+  const applyBacktestDefaultsFromConfig = useCallback((cfg) => {
+    const resolved = resolvePresetBacktestSettings(cfg, TOP_DEFAULT_SYMBOLS)
+    setScanInterval(resolved.scanInterval)
+    setSelectedSymbols(resolved.symbols)
+    setUseGlobalScanner(resolved.useGlobalScanner)
+    setDays(resolved.days)
+    setStartingBalance(resolved.startingBalance)
+  }, [])
+
+  // Hydrate simulation settings ONLY when the user switches strategy source / preset / variant
+  // (keyed on selection identity so live WebSocket config refreshes never clobber user edits)
   useEffect(() => {
     if (!targetStrategyConfig || Object.keys(targetStrategyConfig).length === 0) return
-    const nextInterval = targetStrategyConfig.scan_interval || '5m'
-    setScanInterval(nextInterval)
-    setSelectedSymbols(resolveStrategySymbols(targetStrategyConfig))
-    setUseGlobalScanner(targetStrategyConfig.global_scanner_enabled !== false)
-    if (nextInterval === '1d' || nextInterval === '3d' || nextInterval === '1w') {
-      setDays((prev) => (prev < 180 ? 365 : prev))
+    const selectionKey = strategyType === 'preset'
+      ? `preset::${selectedPresetName}::${selectedPresetObj ? 'loaded' : 'pending'}`
+      : strategyType === 'variant'
+        ? `variant::${selectedVariantIndex}`
+        : `active::${config?.strategy_label || 'base'}`
+    if (lastHydratedSelectionRef.current === selectionKey) return
+    lastHydratedSelectionRef.current = selectionKey
+    applyBacktestDefaultsFromConfig(targetStrategyConfig)
+  }, [
+    strategyType,
+    selectedPresetName,
+    selectedPresetObj,
+    selectedVariantIndex,
+    config?.strategy_label,
+    targetStrategyConfig,
+    applyBacktestDefaultsFromConfig,
+  ])
+
+  const periodOptions = useMemo(() => {
+    const numDays = Number(days) || 14
+    if (STANDARD_PERIOD_OPTIONS.some((opt) => opt.value === numDays)) {
+      return STANDARD_PERIOD_OPTIONS
     }
-  }, [strategyType, selectedPresetName, selectedVariantIndex, targetStrategyConfig, resolveStrategySymbols])
+    return [...STANDARD_PERIOD_OPTIONS, { value: numDays, label: formatDurationLabel(numDays) }]
+      .sort((a, b) => a.value - b.value)
+  }, [days])
+
+  const presetBacktestConfigMatches = useMemo(() => {
+    if (strategyType !== 'preset' || !selectedPresetObj?.config) return false
+    return backtestConfigsMatch(selectedPresetObj.config, {
+      days,
+      startingBalance,
+      scanInterval,
+      useGlobalScanner,
+      symbols: selectedSymbols,
+    })
+  }, [strategyType, selectedPresetObj, days, startingBalance, scanInterval, useGlobalScanner, selectedSymbols])
+
+  const handleSaveBacktestConfigToPreset = useCallback(async () => {
+    if (strategyType !== 'preset' || !selectedPresetName) return
+    const btPayload = buildBacktestConfigPayload({
+      days,
+      startingBalance,
+      scanInterval,
+      useGlobalScanner,
+      symbols: selectedSymbols,
+    })
+    if (Object.keys(btPayload).length === 0) return
+    setSavingPresetBtConfig(true)
+    try {
+      const res = await presetsAPI.patch(selectedPresetName, { backtest_config: btPayload })
+      const updatedPreset = res?.data
+      setPresets((prev) => prev.map((p) => (
+        p.name === selectedPresetName
+          ? (updatedPreset && updatedPreset.config ? updatedPreset : { ...p, config: { ...(p.config || {}), backtest_config: btPayload } })
+          : p
+      )))
+      addAlert({
+        level: 'success',
+        title: 'Preset Backtest Config Saved',
+        message: `Saved ${formatDurationLabel(btPayload.days)} · ${btPayload.scan_interval} · ${btPayload.symbols?.length || 0}p defaults to "${selectedPresetName}".`,
+      })
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || 'Failed to save backtest defaults to preset'
+      addAlert({ level: 'error', title: 'Save Failed', message: msg })
+    } finally {
+      setSavingPresetBtConfig(false)
+    }
+  }, [strategyType, selectedPresetName, days, startingBalance, scanInterval, useGlobalScanner, selectedSymbols, addAlert])
 
   // Live metadata lookup for selected pair chips (matches Static Watchlist display)
   const symbolMetaMap = useMemo(() => {
@@ -405,22 +571,155 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     [targetStrategyConfig]
   )
 
-  // Active static watchlist set (for showing "In Watchlist" vs "+ Pin" in Symbol Breakdown)
+  // Available Watchlist Pin Destinations (Base, Active Variants, or Selected Preset)
+  const pinTargets = useMemo(() => {
+    const targets = [
+      {
+        id: 'base',
+        kind: 'base',
+        label: `Base · ${config?.strategy_label || 'Active Strategy'}`,
+        locationHint: 'Strategy Config → Watchlist (Base Static Watchlist)',
+        symbols: Array.isArray(config?.symbols) ? config.symbols : [],
+        targetStrategyLabel: null,
+      },
+    ]
+    const variants = Array.isArray(config?.strategy_variants) ? config.strategy_variants : []
+    variants.forEach((v, idx) => {
+      const vLabel = v?.strategy_label || `Variant #${idx + 1}`
+      targets.push({
+        id: `variant:${idx}`,
+        kind: 'variant',
+        label: `Variant · ${vLabel}`,
+        locationHint: `Strategy Config → Watchlist (${vLabel})`,
+        symbols: Array.isArray(v?.symbols) ? v.symbols : [],
+        targetStrategyLabel: vLabel,
+      })
+    })
+    if (strategyType === 'preset' && selectedPresetName) {
+      targets.push({
+        id: `preset:${selectedPresetName}`,
+        kind: 'preset',
+        label: `Preset · ${selectedPresetName}`,
+        locationHint: `Saved Preset "${selectedPresetName}" Watchlist (Presets Library)`,
+        symbols: Array.isArray(selectedPresetObj?.config?.symbols) ? selectedPresetObj.config.symbols : [],
+        presetName: selectedPresetName,
+      })
+    }
+    return targets
+  }, [config?.strategy_label, config?.symbols, config?.strategy_variants, strategyType, selectedPresetName, selectedPresetObj])
+
+  // Auto-align default pin target with the currently selected strategy source
+  useEffect(() => {
+    if (strategyType === 'variant') {
+      const variantId = `variant:${selectedVariantIndex}`
+      if (pinTargets.some((t) => t.id === variantId)) {
+        setPinTargetId(variantId)
+        return
+      }
+    }
+    if (strategyType === 'preset' && selectedPresetName) {
+      const matchingVariantIdx = (config?.strategy_variants || []).findIndex(
+        (v) => v?.strategy_label === selectedPresetName || v?.strategy_label === selectedPresetObj?.config?.strategy_label
+      )
+      if (matchingVariantIdx >= 0) {
+        setPinTargetId(`variant:${matchingVariantIdx}`)
+        return
+      }
+      if (config?.strategy_label && (config.strategy_label === selectedPresetName || config.strategy_label === selectedPresetObj?.config?.strategy_label)) {
+        setPinTargetId('base')
+        return
+      }
+      setPinTargetId(`preset:${selectedPresetName}`)
+      return
+    }
+    setPinTargetId('base')
+  }, [strategyType, selectedVariantIndex, selectedPresetName, selectedPresetObj, config?.strategy_label, config?.strategy_variants, pinTargets])
+
+  const selectedPinTarget = useMemo(
+    () => pinTargets.find((t) => t.id === pinTargetId) || pinTargets[0],
+    [pinTargets, pinTargetId]
+  )
+
+  // Active watchlist set for the chosen Pin Target (shows accurate "Pinned" vs "+ Pin" status)
   const activeWatchlistSet = useMemo(() => {
-    const base = Array.isArray(config?.symbols) ? config.symbols : []
+    const base = Array.isArray(selectedPinTarget?.symbols) ? selectedPinTarget.symbols : []
     return new Set(base.map((s) => String(s || '').toUpperCase()))
-  }, [config?.symbols])
+  }, [selectedPinTarget])
 
   const handlePinSymbolsToWatchlist = useCallback(async (symbolsToPin) => {
-    if (!Array.isArray(symbolsToPin) || symbolsToPin.length === 0 || typeof importBulkToWatchlist !== 'function') return
+    if (!Array.isArray(symbolsToPin) || symbolsToPin.length === 0 || !selectedPinTarget) return
     const key = symbolsToPin.length === 1 ? symbolsToPin[0] : '__bulk__'
     setPinningSymbol(key)
     try {
-      await importBulkToWatchlist(symbolsToPin, null)
+      const cleanSyms = Array.from(new Set(symbolsToPin.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)))
+      if (selectedPinTarget.kind === 'preset' && selectedPinTarget.presetName) {
+        const existing = Array.isArray(selectedPinTarget.symbols) ? selectedPinTarget.symbols : []
+        const combined = Array.from(new Set([...existing.map((s) => String(s).toUpperCase()), ...cleanSyms]))
+        const res = await presetsAPI.patch(selectedPinTarget.presetName, { symbols: combined })
+        const updatedPreset = res?.data
+        setPresets((prev) => prev.map((p) => (
+          p.name === selectedPinTarget.presetName
+            ? (updatedPreset && updatedPreset.config ? updatedPreset : { ...p, config: { ...(p.config || {}), symbols: combined } })
+            : p
+        )))
+        addAlert({
+          level: 'success',
+          title: 'Pinned to Preset Watchlist',
+          message: `Added ${cleanSyms.length} pair${cleanSyms.length === 1 ? '' : 's'} to Preset "${selectedPinTarget.presetName}" watchlist.`,
+        })
+      } else if (typeof importBulkToWatchlist === 'function') {
+        await importBulkToWatchlist(cleanSyms, selectedPinTarget.targetStrategyLabel)
+      }
+      setLastPinFeedback({
+        action: 'pinned',
+        symbols: cleanSyms,
+        targetLabel: selectedPinTarget.label,
+        locationHint: selectedPinTarget.locationHint,
+      })
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || 'Failed to update watchlist'
+      addAlert({ level: 'error', title: 'Pin Failed', message: msg })
     } finally {
       setPinningSymbol(null)
     }
-  }, [importBulkToWatchlist])
+  }, [selectedPinTarget, importBulkToWatchlist, addAlert])
+
+  const handleUnpinSymbolFromWatchlist = useCallback(async (sym) => {
+    if (!sym || !selectedPinTarget) return
+    const cleanSym = String(sym).trim().toUpperCase()
+    setPinningSymbol(cleanSym)
+    try {
+      if (selectedPinTarget.kind === 'preset' && selectedPinTarget.presetName) {
+        const existing = Array.isArray(selectedPinTarget.symbols) ? selectedPinTarget.symbols : []
+        const nextSyms = existing.map((s) => String(s).toUpperCase()).filter((s) => s !== cleanSym)
+        const res = await presetsAPI.patch(selectedPinTarget.presetName, { symbols: nextSyms })
+        const updatedPreset = res?.data
+        setPresets((prev) => prev.map((p) => (
+          p.name === selectedPinTarget.presetName
+            ? (updatedPreset && updatedPreset.config ? updatedPreset : { ...p, config: { ...(p.config || {}), symbols: nextSyms } })
+            : p
+        )))
+        addAlert({
+          level: 'info',
+          title: 'Removed from Preset Watchlist',
+          message: `Removed ${cleanSym} from Preset "${selectedPinTarget.presetName}" watchlist.`,
+        })
+      } else if (typeof removeFromWatchlist === 'function') {
+        await removeFromWatchlist(cleanSym, selectedPinTarget.targetStrategyLabel)
+      }
+      setLastPinFeedback({
+        action: 'removed',
+        symbols: [cleanSym],
+        targetLabel: selectedPinTarget.label,
+        locationHint: selectedPinTarget.locationHint,
+      })
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || 'Failed to remove symbol from watchlist'
+      addAlert({ level: 'error', title: 'Remove Failed', message: msg })
+    } finally {
+      setPinningSymbol(null)
+    }
+  }, [selectedPinTarget, removeFromWatchlist, addAlert])
 
   const handleCancelBacktest = useCallback(() => {
     if (abortControllerRef.current) {
@@ -500,15 +799,28 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
       setResults(data)
       setSelectedTradeForChart(null)
+      setShowAllPerfPairs(false)
+      setSetupCollapsed(true)
+      setLastPinFeedback(null)
 
-      const updatedHistory = saveBacktestRun({
-        strategyLabel: effectiveConfig?.strategy_label || selectedPresetName || 'Strategy',
+      if (strategyType === 'preset' && selectedPresetName) {
+        setRecentlyUsedPresets(recordRecentlyUsedPresetName(selectedPresetName))
+      }
+
+      const runMeta = {
+        strategyLabel: effectiveConfig?.strategy_label || selectedPresetName || strategyTitle || 'Strategy',
         sourceType: strategyType,
-        symbols: selectedSymbols,
+        symbols: [...selectedSymbols],
         days: Number(days) || 14,
         scanInterval,
         startingBalance: Number(startingBalance) || 10000,
+        useGlobalScanner,
         config: effectiveConfig,
+      }
+      setActiveRunMeta(runMeta)
+
+      const updatedHistory = saveBacktestRun({
+        ...runMeta,
         result: data,
       })
       setSavedRuns(updatedHistory)
@@ -722,14 +1034,28 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     if (!run || !run.result) return
     setResults(run.result)
     setActiveSavedRunId(run.id)
+    setActiveRunMeta({
+      strategyLabel: run.strategyLabel || 'Strategy',
+      sourceType: run.sourceType || 'active',
+      symbols: Array.isArray(run.symbols) ? run.symbols : [],
+      days: Number(run.days) || 14,
+      scanInterval: run.scanInterval || '5m',
+      startingBalance: Number(run.startingBalance) || 10000,
+      useGlobalScanner: run.useGlobalScanner,
+      config: run.config || null,
+    })
     setSelectedTradeForChart(null)
     setTradeFilter('all')
     setSearchQuery('')
     setVisibleTradeCount(TRADE_PAGE_SIZE)
+    setShowAllPerfPairs(false)
+    setSetupCollapsed(true)
+    setLastPinFeedback(null)
     if (Array.isArray(run.symbols) && run.symbols.length > 0) setSelectedSymbols(run.symbols)
     if (run.days) setDays(run.days)
     if (run.scanInterval) setScanInterval(run.scanInterval)
     if (run.startingBalance) setStartingBalance(run.startingBalance)
+    if (typeof run.useGlobalScanner === 'boolean') setUseGlobalScanner(run.useGlobalScanner)
   }, [])
 
   const handleDeleteSavedRun = useCallback((id) => {
@@ -738,569 +1064,856 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     if (activeSavedRunId === id) {
       setActiveSavedRunId(null)
     }
-  }, [activeSavedRunId])
+    if (baselineRun?.id === id) {
+      setBaselineRun(null)
+    }
+  }, [activeSavedRunId, baselineRun?.id])
 
   const handleClearSavedRuns = useCallback(() => {
     setSavedRuns(clearBacktestHistory())
     setActiveSavedRunId(null)
+    setBaselineRun(null)
   }, [])
 
+  // Build normalized current run record for Copy Analysis & Baseline Diff
+  const currentRunRecord = useMemo(() => {
+    if (!results) return null
+    return {
+      id: activeSavedRunId || '__current__',
+      strategyLabel: activeRunMeta?.strategyLabel || strategyTitle,
+      sourceType: activeRunMeta?.sourceType || strategyType,
+      symbols: activeRunMeta?.symbols?.length ? activeRunMeta.symbols : selectedSymbols,
+      days: activeRunMeta?.days || Number(days) || 14,
+      scanInterval: activeRunMeta?.scanInterval || scanInterval,
+      startingBalance: activeRunMeta?.startingBalance || Number(results.startingBalance) || Number(startingBalance) || 10000,
+      useGlobalScanner: activeRunMeta?.useGlobalScanner !== undefined ? activeRunMeta.useGlobalScanner : useGlobalScanner,
+      config: activeRunMeta?.config || results.config || targetStrategyConfig,
+      result: results,
+    }
+  }, [results, activeSavedRunId, activeRunMeta, strategyTitle, strategyType, selectedSymbols, days, scanInterval, startingBalance, useGlobalScanner, targetStrategyConfig])
+
+  // Compute Before -> After diff whenever a baseline run is pinned (and differs from active run)
+  const activeComparison = useMemo(() => {
+    if (!baselineRun || !currentRunRecord) return null
+    if (baselineRun.id && currentRunRecord.id && baselineRun.id === currentRunRecord.id) return null
+    return computeBacktestComparison(baselineRun, currentRunRecord)
+  }, [baselineRun, currentRunRecord])
+
+  const comparableSavedRuns = useMemo(
+    () => savedRuns.filter((r) => r && r.id !== activeSavedRunId),
+    [savedRuns, activeSavedRunId]
+  )
+
+  const triggerCopyFeedback = useCallback((target) => {
+    setCopiedTarget(target)
+    if (copyFeedbackTimerRef.current) clearTimeout(copyFeedbackTimerRef.current)
+    copyFeedbackTimerRef.current = setTimeout(() => {
+      setCopiedTarget(null)
+    }, 2200)
+  }, [])
+
+  const handleCopyStrategySnapshot = useCallback(async () => {
+    const text = buildStrategySnapshotReport({
+      strategyTitle,
+      strategySource: strategySourceTag,
+      config: targetStrategyConfig,
+      simulation: {
+        days: Number(days) || 14,
+        scanInterval,
+        startingBalance: Number(startingBalance) || 10000,
+        useGlobalScanner,
+        symbols: selectedSymbols,
+      },
+    })
+    const ok = await copyTextToClipboard(text)
+    if (ok) {
+      triggerCopyFeedback('snapshot')
+      addAlert({ level: 'success', title: 'Snapshot Copied', message: `Copied strategy snapshot & importable JSON for "${strategyTitle}".` })
+    } else {
+      addAlert({ level: 'error', title: 'Copy Failed', message: 'Unable to write strategy snapshot to clipboard.' })
+    }
+  }, [strategyTitle, strategySourceTag, targetStrategyConfig, days, scanInterval, startingBalance, useGlobalScanner, selectedSymbols, triggerCopyFeedback, addAlert])
+
+  const handleCopyFullResults = useCallback(async () => {
+    if (!currentRunRecord) return
+    const text = buildBacktestAnalysisReport({
+      strategyTitle: currentRunRecord.strategyLabel,
+      strategySource: currentRunRecord.sourceType === 'preset' ? 'Saved Preset' : currentRunRecord.sourceType === 'variant' ? 'Strategy Variant' : 'Active Strategy',
+      config: currentRunRecord.config,
+      simulation: {
+        days: currentRunRecord.days,
+        scanInterval: currentRunRecord.scanInterval,
+        startingBalance: currentRunRecord.startingBalance,
+        useGlobalScanner: currentRunRecord.useGlobalScanner,
+        symbols: currentRunRecord.symbols,
+      },
+      results: currentRunRecord.result,
+      comparison: activeComparison,
+    })
+    const ok = await copyTextToClipboard(text)
+    if (ok) {
+      triggerCopyFeedback('results')
+      addAlert({ level: 'success', title: 'Results Copied', message: 'Copied full backtest analysis report & strategy config JSON to clipboard.' })
+    } else {
+      addAlert({ level: 'error', title: 'Copy Failed', message: 'Unable to write backtest report to clipboard.' })
+    }
+  }, [currentRunRecord, activeComparison, triggerCopyFeedback, addAlert])
+
+  const handleCopyDiffReport = useCallback(async () => {
+    if (!activeComparison) return
+    const text = buildBacktestDiffReport(activeComparison)
+    const ok = await copyTextToClipboard(text)
+    if (ok) {
+      triggerCopyFeedback('diff')
+      addAlert({ level: 'success', title: 'Diff Report Copied', message: 'Copied Before → After backtest diff report to clipboard.' })
+    } else {
+      addAlert({ level: 'error', title: 'Copy Failed', message: 'Unable to write diff report to clipboard.' })
+    }
+  }, [activeComparison, triggerCopyFeedback, addAlert])
+
+  const handlePinCurrentAsBaseline = useCallback(() => {
+    if (!currentRunRecord) return
+    setBaselineRun({ ...currentRunRecord, id: activeSavedRunId || `baseline-${Date.now()}` })
+    addAlert({
+      level: 'info',
+      title: 'Baseline Pinned',
+      message: `Pinned "${currentRunRecord.strategyLabel}" as Baseline. Run an updated strategy to see the results diff automatically.`,
+    })
+  }, [currentRunRecord, activeSavedRunId, addAlert])
+
+  const COMPACT_PAIR_LIMIT = 8
+  const visibleSelectedSymbols = showAllPairs || selectedSymbols.length <= COMPACT_PAIR_LIMIT
+    ? selectedSymbols
+    : selectedSymbols.slice(0, COMPACT_PAIR_LIMIT)
+  const hiddenPairCount = Math.max(0, selectedSymbols.length - visibleSelectedSymbols.length)
+
   return (
-    <div className="flex flex-col gap-5 w-full max-w-[1200px] min-w-0 mx-auto">
-      {/* Main Setup Card — 3 Clear Sequential Steps */}
-      <div className="w-full min-w-0 bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-6 overflow-hidden">
-        {/* Card Intro */}
-        <div className="flex flex-col gap-1 pb-4 border-b border-border/50">
-          <div className="flex items-center gap-2 min-w-0">
-            <BarChart3 size={18} className="text-accent shrink-0" />
-            <h2 className="text-base sm:text-lg font-bold text-text tracking-tight text-balance">
-              Strategy Backtest
-            </h2>
-          </div>
-          <p className="text-xs sm:text-[13px] text-dim leading-relaxed max-w-2xl">
-            Replay a strategy on historical Binance Futures candles to check profit, win rate, and drawdown before trading live.
-          </p>
-        </div>
-
-        {/* STEP 1: CHOOSE STRATEGY */}
-        <section className="flex flex-col gap-3.5 min-w-0" aria-labelledby="bt-step-strategy">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
-            <div className="min-w-0">
-              <h3 id="bt-step-strategy" className="text-sm font-semibold text-text">
-                1. Choose Strategy
-              </h3>
-              <p className="text-xs text-dim mt-0.5">
-                Test your current strategy, a saved preset, or a configured variant.
-              </p>
-            </div>
-
-            {/* Responsive 3-Way Source Switcher (fits 360px mobile without ever overflowing) */}
-            <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-background/60 border border-border/60 rounded-xl w-full sm:w-auto min-w-0">
-              <button
-                type="button"
-                onClick={() => setStrategyType('active')}
-                className={cn(
-                  'relative min-h-[38px] sm:min-h-[30px] px-2 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center',
-                  strategyType === 'active' ? 'text-white' : 'text-dim hover:text-text'
-                )}
-              >
-                {strategyType === 'active' && (
-                  <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
-                )}
-                <span className="relative z-10 truncate">Active</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setStrategyType('preset')}
-                className={cn(
-                  'relative min-h-[38px] sm:min-h-[30px] px-2 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
-                  strategyType === 'preset' ? 'text-white' : 'text-dim hover:text-text'
-                )}
-              >
-                {strategyType === 'preset' && (
-                  <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
-                )}
-                <span className="relative z-10 flex items-center gap-1 truncate">
-                  <Layers size={12} className="shrink-0 hidden sm:inline" />
-                  <span className="truncate">
-                    Presets{presets.length > 0 ? ` (${presets.length})` : ''}
+    <div className="flex flex-col gap-3.5 sm:gap-4 w-full max-w-[1200px] min-w-0 mx-auto">
+      {/* Main Setup Card — Compact 3-Step Flow (Collapsible once results exist) */}
+      <div className="w-full min-w-0 bg-surface border border-border rounded-2xl p-3.5 sm:p-4 md:p-5 flex flex-col gap-3.5 overflow-hidden">
+        {/* Compact Card Header */}
+        <div className={cn(
+          'flex items-center justify-between gap-2 min-w-0',
+          !setupCollapsed && 'pb-2.5 border-b border-border/50'
+        )}>
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <BarChart3 size={16} className="text-accent shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-sm sm:text-base font-bold text-text tracking-tight truncate">
+                  Strategy Backtest
+                </h2>
+                {setupCollapsed && (
+                  <span className="hidden sm:inline text-xs text-dim font-mono truncate">
+                    · {strategyTitle} · {selectedSymbols.length}p · {formatDurationLabel(days)} · {scanInterval}
                   </span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setStrategyType('variant')}
-                disabled={variantsCount === 0}
-                className={cn(
-                  'relative min-h-[38px] sm:min-h-[30px] px-2 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
-                  strategyType === 'variant' ? 'text-white' : 'text-dim hover:text-text',
-                  variantsCount === 0 && 'opacity-40 cursor-not-allowed'
                 )}
-              >
-                {strategyType === 'variant' && (
-                  <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
-                )}
-                <span className="relative z-10 flex items-center gap-1 truncate">
-                  <Sliders size={12} className="shrink-0 hidden sm:inline" />
-                  <span className="truncate">
-                    Variants{variantsCount > 0 ? ` (${variantsCount})` : ''}
-                  </span>
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Preset or Variant Dropdown when selected */}
-          {strategyType === 'preset' && (
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label htmlFor="bt-preset-select" className="text-xs font-medium text-dim">
-                Saved Preset
-              </label>
-              {loadingPresets ? (
-                <SkeletonBlock className="h-[40px] w-full rounded-xl" />
-              ) : presets.length === 0 ? (
-                <div className="text-xs text-dim py-2.5 px-3 rounded-xl bg-background/40 border border-border/50">
-                  No saved presets found yet. Save a preset from Strategy Config to test it here.
+              </div>
+              {setupCollapsed && (
+                <div className="sm:hidden text-[11px] text-dim font-mono truncate mt-0.5">
+                  {strategyTitle} · {selectedSymbols.length}p · {formatDurationLabel(days)} · {scanInterval}
                 </div>
-              ) : (
-                <select
-                  id="bt-preset-select"
-                  value={selectedPresetName}
-                  onChange={(e) => setSelectedPresetName(e.target.value)}
-                  className="w-full min-h-[40px] bg-background border border-border rounded-xl px-3 py-2 text-xs font-semibold text-text focus:border-accent focus-visible:outline-none"
-                >
-                  {presets.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name}{p.config?.strategy_label && p.config.strategy_label !== p.name ? ` — ${p.config.strategy_label}` : ''}
-                    </option>
-                  ))}
-                </select>
               )}
             </div>
-          )}
+          </div>
 
-          {strategyType === 'variant' && (
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label htmlFor="bt-variant-select" className="text-xs font-medium text-dim">
-                Strategy Variant
-              </label>
-              <select
-                id="bt-variant-select"
-                value={selectedVariantIndex}
-                onChange={(e) => setSelectedVariantIndex(Number(e.target.value))}
-                className="w-full min-h-[40px] bg-background border border-border rounded-xl px-3 py-2 text-xs font-semibold text-text focus:border-accent focus-visible:outline-none"
+          <div className="flex items-center gap-1.5 shrink-0">
+            {setupCollapsed && (
+              <button
+                type="button"
+                onClick={handleRunBacktest}
+                disabled={isExecuting || selectedSymbols.length === 0}
+                className="min-h-[32px] px-2.5 rounded-lg bg-accent text-on-accent hover:bg-accent-light text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
-                {(config?.strategy_variants || []).map((v, idx) => (
-                  <option key={idx} value={idx}>
-                    Variant #{idx + 1}: {v.strategy_label || `Variant ${idx + 1}`}
-                  </option>
-                ))}
-              </select>
+                <Play size={11} fill="currentColor" />
+                <span>Re-run</span>
+              </button>
+            )}
+            {(results || isExecuting) && (
+              <button
+                type="button"
+                data-testid="bt-toggle-setup"
+                onClick={() => setSetupCollapsed((v) => !v)}
+                aria-expanded={!setupCollapsed}
+                className="min-h-[32px] px-2.5 rounded-lg border border-border/70 bg-background/60 hover:border-border-hover text-[11px] font-semibold text-dim hover:text-text inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <span>{setupCollapsed ? 'Edit Setup' : 'Compact'}</span>
+                <ChevronDown size={13} className={cn('transition-transform duration-200', !setupCollapsed && 'rotate-180')} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <SmoothCollapse isOpen={!setupCollapsed} duration={0.22} innerClassName="flex flex-col gap-3.5 sm:gap-4">
+          {/* STEP 1: CHOOSE STRATEGY */}
+          <section className="flex flex-col gap-2.5 min-w-0" aria-labelledby="bt-step-strategy">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+              <h3 id="bt-step-strategy" className="text-xs sm:text-sm font-semibold text-text">
+                1. Choose Strategy
+              </h3>
+
+              {/* Responsive 3-Way Source Switcher (fits 360px mobile without ever overflowing) */}
+              <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-background/60 border border-border/60 rounded-xl w-full sm:w-auto min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setStrategyType('active')}
+                  className={cn(
+                    'relative min-h-[34px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center',
+                    strategyType === 'active' ? 'text-on-accent' : 'text-dim hover:text-text'
+                  )}
+                >
+                  {strategyType === 'active' && (
+                    <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
+                  )}
+                  <span className="relative z-10 truncate">Active</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStrategyType('preset')}
+                  className={cn(
+                    'relative min-h-[34px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
+                    strategyType === 'preset' ? 'text-on-accent' : 'text-dim hover:text-text'
+                  )}
+                >
+                  {strategyType === 'preset' && (
+                    <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
+                  )}
+                  <span className="relative z-10 flex items-center gap-1 truncate">
+                    <Layers size={12} className="shrink-0 hidden sm:inline" />
+                    <span className="truncate">
+                      Presets{presets.length > 0 ? ` (${presets.length})` : ''}
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStrategyType('variant')}
+                  disabled={variantsCount === 0}
+                  className={cn(
+                    'relative min-h-[34px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
+                    strategyType === 'variant' ? 'text-on-accent' : 'text-dim hover:text-text',
+                    variantsCount === 0 && 'opacity-40 cursor-not-allowed'
+                  )}
+                >
+                  {strategyType === 'variant' && (
+                    <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
+                  )}
+                  <span className="relative z-10 flex items-center gap-1 truncate">
+                    <Sliders size={12} className="shrink-0 hidden sm:inline" />
+                    <span className="truncate">
+                      Variants{variantsCount > 0 ? ` (${variantsCount})` : ''}
+                    </span>
+                  </span>
+                </button>
+              </div>
             </div>
-          )}
 
-          {/* Clean Structured Strategy Rules Snapshot (no orphan dots, human-readable signals) */}
-          <div className="rounded-xl bg-background/50 border border-border/60 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-border/40 min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="text-sm font-semibold text-text truncate">{strategyTitle}</span>
-                <span aria-hidden="true" className="text-dim/50">·</span>
-                <span className="text-xs text-dim whitespace-nowrap shrink-0">{strategySourceTag}</span>
+            {/* Preset Picker with Recency Filter, Group Mode & Live Search */}
+            {strategyType === 'preset' && (
+              <div className="flex flex-col gap-1.5 min-w-0">
+                {loadingPresets ? (
+                  <SkeletonBlock className="h-[38px] w-full rounded-xl" />
+                ) : presets.length === 0 ? (
+                  <div className="text-xs text-dim py-2 px-3 rounded-xl bg-background/40 border border-border/50">
+                    No saved presets found yet. Save a preset from Strategy Config to test it here.
+                  </div>
+                ) : (
+                  <>
+                    {/* Compact Filter & Group Bar */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+                      <div
+                        className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/60 border border-border/50"
+                        role="group"
+                        aria-label="Filter backtest presets"
+                      >
+                        {[
+                          { id: 'all', label: `All (${organizedPresets.counts.all})` },
+                          { id: 'recent', label: `Recent (${organizedPresets.counts.recent})` },
+                          { id: 'active', label: `Active (${organizedPresets.counts.active})` },
+                        ].map((tab) => {
+                          const isCurrent = presetFilter === tab.id
+                          const isEmpty = tab.id !== 'all' && organizedPresets.counts[tab.id] === 0
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              data-testid={`bt-preset-filter-${tab.id}`}
+                              disabled={isEmpty}
+                              onClick={() => setPresetFilter(tab.id)}
+                              className={cn(
+                                'px-2 py-1 min-h-[26px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                                isCurrent
+                                  ? 'bg-accent/15 text-accent'
+                                  : 'text-dim hover:text-text',
+                                isEmpty && 'opacity-40 cursor-not-allowed'
+                              )}
+                            >
+                              {tab.label}
+                            </button>
+                          )
+                        })}
+                      </div>
+
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <Clock size={11} className="text-dim hidden sm:inline" />
+                        <span className="text-[10.5px] font-medium text-dim">Group</span>
+                        <BrandedSelect
+                          id="bt-preset-group-by"
+                          data-testid="bt-preset-group-by"
+                          aria-label="Group presets by"
+                          size="xs"
+                          align="end"
+                          value={presetGroupBy}
+                          onChange={(e) => setPresetGroupBy(e.target.value)}
+                          className="w-auto min-w-[96px] min-h-[26px] bg-background/70 text-[11px]"
+                        >
+                          <option value="recency">Recency</option>
+                          <option value="timeframe">Timeframe</option>
+                          <option value="mode">Mode</option>
+                        </BrandedSelect>
+                      </div>
+                    </div>
+
+                    <BrandedSelect
+                      id="bt-preset-select"
+                      data-testid="bt-preset-select"
+                      aria-label="Saved Preset"
+                      size="md"
+                      searchable
+                      searchPlaceholder="Search presets by name, TF, or signal…"
+                      emptyMessage={presetFilter === 'all' ? 'No presets available' : `No ${presetFilter} presets found`}
+                      value={selectedPresetName}
+                      onChange={(e) => handleSelectPreset(e.target.value)}
+                      options={organizedPresets.options}
+                      className="min-h-[38px]"
+                    />
+                  </>
+                )}
               </div>
-              <span className="text-xs font-mono font-semibold text-accent whitespace-nowrap shrink-0">
-                {formatSideLabel(targetStrategyConfig.entry_side)}
-              </span>
-            </div>
+            )}
 
-            <dl className="grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-2.5 text-xs min-w-0">
+            {strategyType === 'variant' && (
               <div className="min-w-0">
-                <dt className="text-[11px] text-dim">Risk per Trade</dt>
-                <dd className="font-mono font-semibold text-text tabular-nums mt-0.5">
-                  {targetStrategyConfig.risk_pct_per_trade ?? 1.0}%
-                </dd>
+                <BrandedSelect
+                  id="bt-variant-select"
+                  aria-label="Strategy Variant"
+                  size="md"
+                  value={selectedVariantIndex}
+                  onChange={(e) => setSelectedVariantIndex(Number(e.target.value))}
+                  className="min-h-[38px]"
+                >
+                  {(config?.strategy_variants || []).map((v, idx) => (
+                    <option key={idx} value={idx}>
+                      Variant #{idx + 1}: {v.strategy_label || `Variant ${idx + 1}`}
+                    </option>
+                  ))}
+                </BrandedSelect>
               </div>
-              <div className="min-w-0">
-                <dt className="text-[11px] text-dim">Timeframe</dt>
-                <dd className="font-mono font-semibold text-text tabular-nums mt-0.5">
-                  {scanInterval}
-                </dd>
-              </div>
-              <div className="min-w-0 col-span-2 sm:col-span-1">
-                <dt className="text-[11px] text-dim">Stop Loss</dt>
-                <dd className="font-mono font-semibold text-text tabular-nums mt-0.5 break-words">
-                  {stopLossDesc.fullText}
-                </dd>
-              </div>
-              <div className="min-w-0 col-span-2 sm:col-span-1">
-                <dt className="text-[11px] text-dim">Take Profit</dt>
-                <dd className="font-mono font-semibold text-text tabular-nums mt-0.5 break-words">
-                  {takeProfitDesc.fullText}
-                </dd>
-              </div>
-            </dl>
+            )}
 
-            {signalItems.length > 0 && (
-              <div className="pt-2.5 border-t border-border/40 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2 text-xs min-w-0">
-                <span className="text-[11px] text-dim shrink-0">
-                  Entry Signals ({targetStrategyConfig.signal_logic === 'any' ? 'Any matches' : 'All must match'}):
-                </span>
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-text font-medium min-w-0">
+            {/* Compact Strategy Rules Snapshot */}
+            <div className="rounded-xl bg-background/50 border border-border/60 px-3 py-2.5 flex flex-col gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-semibold text-text truncate">{strategyTitle}</span>
+                  <span aria-hidden="true" className="text-dim/50 shrink-0">·</span>
+                  <span className="text-[11px] text-dim whitespace-nowrap shrink-0">{strategySourceTag}</span>
+                </div>
+                <div className="flex items-center gap-2 font-mono text-[11px] shrink-0">
+                  <span className="text-dim tabular-nums">{targetStrategyConfig.risk_pct_per_trade ?? 1.0}% · {scanInterval}</span>
+                  <span className="font-semibold text-accent whitespace-nowrap">
+                    {formatSideLabel(targetStrategyConfig.entry_side)}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="bt-copy-snapshot-btn"
+                    onClick={handleCopyStrategySnapshot}
+                    title="Copy strategy rules & importable JSON snapshot to share for analysis"
+                    className="font-sans px-2 py-0.5 min-h-[24px] rounded-md border border-border/70 bg-surface hover:border-accent/50 hover:text-accent text-[10.5px] font-semibold text-dim inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    {copiedTarget === 'snapshot' ? <Check size={11} className="text-green" /> : <Copy size={11} />}
+                    <span>{copiedTarget === 'snapshot' ? 'Copied' : 'Copy Snapshot'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] border-t border-border/35 pt-1.5 min-w-0">
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="text-dim shrink-0">SL:</span>
+                  <span className="font-mono font-semibold text-text tabular-nums truncate" title={stopLossDesc.fullText}>
+                    {stopLossDesc.fullText}
+                  </span>
+                </div>
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="text-dim shrink-0">TP:</span>
+                  <span className="font-mono font-semibold text-text tabular-nums truncate" title={takeProfitDesc.fullText}>
+                    {takeProfitDesc.fullText}
+                  </span>
+                </div>
+              </div>
+
+              {signalItems.length > 0 && (
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] border-t border-border/35 pt-1.5 min-w-0">
+                  <span className="text-dim shrink-0">
+                    Signals ({targetStrategyConfig.signal_logic === 'any' ? 'Any' : 'All'}):
+                  </span>
                   {signalItems.map((item, idx) => (
                     <React.Fragment key={item.key}>
                       {idx > 0 && <span aria-hidden="true" className="text-dim/50">·</span>}
-                      <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                      <span className="inline-flex items-baseline gap-1 whitespace-nowrap font-medium text-text">
                         <span>{item.label}</span>
-                        <span className="font-mono text-[11px] text-dim">{item.tf}</span>
+                        <span className="font-mono text-[10px] text-dim">{item.tf}</span>
                       </span>
                     </React.Fragment>
                   ))}
                 </div>
-              </div>
-            )}
-          </div>
-        </section>
+              )}
+            </div>
+          </section>
 
-        {/* STEP 2: SELECT PAIRS TO TEST (Exact same selection experience as Static Watchlist) */}
-        <section className="flex flex-col gap-3.5 pt-5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-symbols">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 id="bt-step-symbols" className="text-sm font-semibold text-text">
+          {/* STEP 2: SELECT PAIRS TO TEST (Dense Chip Strip + Collapsible Overflow) */}
+          <section className="flex flex-col gap-2.5 pt-3.5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-symbols">
+            <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 id="bt-step-symbols" className="text-xs sm:text-sm font-semibold text-text">
                   2. Select Pairs to Test
                 </h3>
-                <span className="text-xs font-mono tabular-nums text-accent font-semibold">
+                <span className="text-[11px] font-mono tabular-nums text-accent font-semibold">
                   {selectedSymbols.length} selected
                 </span>
               </div>
-              <p className="text-xs text-dim mt-0.5">
-                Pick Binance Futures pairs from the catalog or import from any strategy, just like Static Watchlist.
-              </p>
-            </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-              {!symbolsMatchStrategy && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedSymbols(strategyDefaultSymbols)}
-                  className="min-h-[34px] sm:min-h-[28px] px-2.5 py-1 rounded-lg border border-border/70 bg-background/50 text-xs font-medium text-dim hover:text-text hover:border-border transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <RotateCcw size={12} />
-                  <span>Use Strategy Pairs</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => handleAddBulkSymbols(TOP_DEFAULT_SYMBOLS)}
-                className="min-h-[34px] sm:min-h-[28px] px-2.5 py-1 rounded-lg border border-border/70 bg-background/50 text-xs font-medium text-dim hover:text-text hover:border-border transition-colors cursor-pointer whitespace-nowrap"
-              >
-                + Top 5
-              </button>
-              {selectedSymbols.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedSymbols([])}
-                  className="min-h-[34px] sm:min-h-[28px] px-2.5 py-1 rounded-lg border border-border/70 bg-background/50 text-xs font-medium text-dim hover:text-red hover:border-red/40 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Selected Symbols Tray (mirrors Static Watchlist selected pair chips) */}
-          {selectedSymbols.length === 0 ? (
-            <div className="px-3.5 py-3 rounded-xl border border-dashed border-amber/40 bg-amber/5 flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-xs text-text">
-                No pairs selected. Search below or tap <strong className="font-semibold">Catalog</strong> / <strong className="font-semibold">From Strategy</strong> to add pairs to test.
-              </span>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-1.5 min-w-0">
-              {selectedSymbols.map((sym) => {
-                const meta = symbolMetaMap.get(sym)
-                const pct = meta?.pct
-                const isPos = (pct || 0) >= 0
-                const priceStr = formatPriceCompact(meta?.price)
-                const htfInfo = formatHtfCrossCompact(meta?.htf_ema_cross || meta?.htf_ema_cross_perf)
-                const scoreTone = !htfInfo
-                  ? 'text-dim'
-                  : htfInfo.score >= 70
-                    ? 'text-green'
-                    : htfInfo.score >= 55
-                      ? 'text-accent'
-                      : 'text-amber'
-
-                return (
-                  <div
-                    key={sym}
-                    className="min-h-[40px] sm:min-h-[32px] flex items-center justify-between sm:justify-start gap-2 pl-2.5 pr-1.5 py-1.5 sm:py-1 rounded-lg border border-border/70 bg-background/60 text-xs font-mono text-text transition-colors min-w-0"
+              <div className="flex items-center gap-1 flex-wrap shrink-0">
+                {!symbolsMatchStrategy && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSymbols(strategyDefaultSymbols)}
+                    className="min-h-[28px] px-2 py-0.5 rounded-lg border border-border/70 bg-background/50 text-[11px] font-medium text-dim hover:text-text hover:border-border transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                    <RotateCcw size={11} />
+                    <span>Strategy Pairs</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleAddBulkSymbols(TOP_DEFAULT_SYMBOLS)}
+                  className="min-h-[28px] px-2 py-0.5 rounded-lg border border-border/70 bg-background/50 text-[11px] font-medium text-dim hover:text-text hover:border-border transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  + Top 5
+                </button>
+                {selectedSymbols.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSymbols([])}
+                    className="min-h-[28px] px-2 py-0.5 rounded-lg border border-border/70 bg-background/50 text-[11px] font-medium text-dim hover:text-red hover:border-red/40 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Dense Wrapping Selected Symbols Strip (prevents 30-row mobile scroll walls) */}
+            {selectedSymbols.length === 0 ? (
+              <div className="px-3 py-2 rounded-xl border border-dashed border-amber/40 bg-amber/5 text-xs text-text">
+                No pairs selected. Use the catalog or strategy picker below to add pairs.
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0" data-testid="bt-selected-pairs-strip">
+                {visibleSelectedSymbols.map((sym) => {
+                  const meta = symbolMetaMap.get(sym)
+                  const pct = meta?.pct
+                  const isPos = (pct || 0) >= 0
+                  const priceStr = formatPriceCompact(meta?.price)
+                  const htfInfo = formatHtfCrossCompact(meta?.htf_ema_cross || meta?.htf_ema_cross_perf)
+                  const tooltipParts = [sym]
+                  if (meta?.assetClass === 'tradfi') tooltipParts.push('TradFi')
+                  if (priceStr) tooltipParts.push(priceStr)
+                  if (pct !== undefined && meta?.price > 0) tooltipParts.push(`${isPos ? '+' : ''}${Number(pct).toFixed(1)}%`)
+                  if (htfInfo) tooltipParts.push(`${htfInfo.stateLabel} ${htfInfo.dirShort} · ${htfInfo.score}/100`)
+
+                  return (
+                    <div
+                      key={sym}
+                      title={tooltipParts.join(' · ')}
+                      className="h-[28px] inline-flex items-center gap-1.5 pl-2 pr-1 rounded-lg border border-border/70 bg-background/60 text-[11px] font-mono text-text max-w-full"
+                    >
                       <span className="font-semibold text-text">{sym.replace(/USDT$/, '')}</span>
                       {meta?.assetClass === 'tradfi' && (
-                        <span className="text-[10px] text-amber">TradFi</span>
-                      )}
-                      {priceStr && (
-                        <span className="text-[11px] text-dim tabular-nums">{priceStr}</span>
+                        <span className="text-[9.5px] font-sans font-semibold text-amber">TF</span>
                       )}
                       {pct !== undefined && meta?.price > 0 && (
-                        <span className={cn('text-[11px] tabular-nums', isPos ? 'text-green' : 'text-red')}>
+                        <span className={cn('text-[10px] tabular-nums', isPos ? 'text-green' : 'text-red')}>
                           {isPos ? '+' : ''}{Number(pct).toFixed(1)}%
                         </span>
                       )}
-                      {htfInfo && (
-                        <span className={cn('text-[10.5px] font-semibold tabular-nums', scoreTone)}>
-                          {htfInfo.stateLabel} {htfInfo.dirShort} · {htfInfo.score}/100
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSymbol(sym)}
+                        aria-label={`Remove ${sym} from backtest`}
+                        className="p-0.5 rounded text-dim hover:text-red transition-colors cursor-pointer shrink-0"
+                      >
+                        <X size={11} />
+                      </button>
                     </div>
+                  )
+                })}
+
+                {hiddenPairCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="bt-pairs-expand-toggle"
+                    onClick={() => setShowAllPairs(true)}
+                    className="h-[28px] px-2.5 rounded-lg border border-accent/35 bg-accent/10 text-accent hover:bg-accent/15 text-[11px] font-mono font-semibold cursor-pointer transition-colors"
+                  >
+                    +{hiddenPairCount} more
+                  </button>
+                )}
+
+                {showAllPairs && selectedSymbols.length > COMPACT_PAIR_LIMIT && (
+                  <button
+                    type="button"
+                    data-testid="bt-pairs-expand-toggle"
+                    onClick={() => setShowAllPairs(false)}
+                    className="h-[28px] px-2.5 rounded-lg border border-border/70 bg-surface text-dim hover:text-text text-[11px] font-semibold cursor-pointer transition-colors"
+                  >
+                    Show less
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Unified Binance Futures Catalog & Strategy Copy Picker */}
+            <SymbolCatalogPicker
+              selectedSymbols={selectedSymbols}
+              onAddSymbol={handleAddSymbol}
+              onAddBulkSymbols={handleAddBulkSymbols}
+              onRemoveSymbol={handleRemoveSymbol}
+              currentStrategyLabel={null}
+              compact
+              defaultExpanded={selectedSymbols.length === 0}
+              inputRef={symbolSearchRef}
+            />
+          </section>
+
+          {/* STEP 3: SIMULATION SETTINGS (Single-Row 3-Column Grid + Inline Scanner Switch) */}
+          <section className="flex flex-col gap-2.5 pt-3.5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-settings">
+            <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 id="bt-step-settings" className="text-xs sm:text-sm font-semibold text-text">
+                  3. Simulation Settings
+                </h3>
+                {resolvedPresetDefaults.hasPresetBacktestConfig && (
+                  <span className="text-[10.5px] font-mono text-accent truncate">
+                    · Preset defaults loaded
+                  </span>
+                )}
+              </div>
+
+              {strategyType === 'preset' && selectedPresetName && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {resolvedPresetDefaults.hasPresetBacktestConfig && !presetBacktestConfigMatches && (
                     <button
                       type="button"
-                      onClick={() => handleRemoveSymbol(sym)}
-                      aria-label={`Remove ${sym} from backtest`}
-                      className="p-1 rounded text-dim hover:text-red transition-colors cursor-pointer shrink-0"
+                      onClick={() => applyBacktestDefaultsFromConfig(targetStrategyConfig)}
+                      className="min-h-[26px] px-2 rounded-lg border border-border/70 bg-background/50 hover:border-border-hover text-[11px] font-medium text-dim hover:text-text inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                     >
-                      <X size={13} />
+                      <RotateCcw size={11} />
+                      <span>Reset</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="bt-save-preset-bt-config"
+                    disabled={savingPresetBtConfig || presetBacktestConfigMatches}
+                    onClick={handleSaveBacktestConfigToPreset}
+                    title="Save current period, capital, interval, pairs, and scanner gate directly into this preset so it auto-loads next time"
+                    className={cn(
+                      'min-h-[26px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors',
+                      presetBacktestConfigMatches
+                        ? 'border-green/35 bg-green/10 text-green cursor-default'
+                        : 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/15 cursor-pointer disabled:opacity-50'
+                    )}
+                  >
+                    {presetBacktestConfigMatches ? <Check size={11} /> : <Save size={11} />}
+                    <span>
+                      {savingPresetBtConfig
+                        ? 'Saving…'
+                        : presetBacktestConfigMatches
+                          ? 'Saved to Preset'
+                          : 'Save to Preset'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 sm:gap-3 min-w-0">
+              <div className="flex flex-col gap-1 min-w-0">
+                <label htmlFor="bt-duration" className="text-[11px] font-medium text-dim truncate">
+                  Period
+                </label>
+                <BrandedSelect
+                  id="bt-duration"
+                  size="sm"
+                  value={days}
+                  onChange={(e) => setDays(Number(e.target.value))}
+                  className="min-h-[36px] font-mono px-2 sm:px-2.5"
+                >
+                  {periodOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </BrandedSelect>
+              </div>
+
+              <div className="flex flex-col gap-1 min-w-0">
+                <label htmlFor="bt-balance" className="text-[11px] font-medium text-dim truncate">
+                  Capital ($)
+                </label>
+                <input
+                  id="bt-balance"
+                  type="number"
+                  value={startingBalance}
+                  onChange={(e) => setStartingBalance(Number(e.target.value))}
+                  className="w-full min-h-[36px] bg-surface/95 border border-border/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-lg px-2 sm:px-2.5 py-1 text-xs font-mono font-semibold text-text tabular-nums hover:border-border-hover focus:border-accent focus:outline-none"
+                  min={10}
+                  max={10000000}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1 min-w-0">
+                <label htmlFor="bt-interval" className="text-[11px] font-medium text-dim truncate">
+                  Interval
+                </label>
+                <BrandedSelect
+                  id="bt-interval"
+                  size="sm"
+                  align="end"
+                  value={scanInterval}
+                  onChange={(e) => {
+                    const next = e.target.value
+                    setScanInterval(next)
+                    if ((next === '1d' || next === '3d' || next === '1w') && days < 180) {
+                      setDays(365)
+                    }
+                  }}
+                  className="min-h-[36px] font-mono px-2 sm:px-2.5"
+                >
+                  <option value="1m">1m</option>
+                  <option value="3m">3m</option>
+                  <option value="5m">5m</option>
+                  <option value="15m">15m</option>
+                  <option value="30m">30m</option>
+                  <option value="1h">1h</option>
+                  <option value="2h">2h</option>
+                  <option value="4h">4h</option>
+                  <option value="6h">6h</option>
+                  <option value="8h">8h</option>
+                  <option value="12h">12h</option>
+                  <option value="1d">1d</option>
+                  <option value="3d">3d</option>
+                  <option value="1w">1w</option>
+                </BrandedSelect>
+              </div>
+            </div>
+
+            {/* Compact Single-Row Scanner Gate Switch */}
+            <div className="flex items-center justify-between gap-2.5 rounded-xl bg-background/45 border border-border/50 px-3 py-2 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-xs font-semibold text-text truncate">Scanner Gate</span>
+                <Tooltip content="When enabled, simulates the live momentum scanner gate before checking entry signals. Disable to test your entry signals directly on every candle.">
+                  <span className="text-dim hover:text-text cursor-help inline-flex shrink-0">
+                    <Info size={12} />
+                  </span>
+                </Tooltip>
+                <span className="text-[11px] text-dim font-mono truncate">
+                  · {useGlobalScanner
+                    ? `${targetStrategyConfig.scan_pct_threshold ?? 2.0}% / ${targetStrategyConfig.scan_lookback || 3}c`
+                    : 'Direct signals'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={useGlobalScanner}
+                aria-label="Toggle Momentum Scanner Pre-Filter"
+                onClick={() => setUseGlobalScanner((v) => !v)}
+                className={cn(
+                  'inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                  useGlobalScanner
+                    ? 'bg-accent border-accent/90 shadow-inner'
+                    : 'bg-surface-elevated border-border-hover/75 hover:border-accent/50'
+                )}
+              >
+                <span className={cn(
+                  'block h-4 w-4 rounded-full bg-on-accent shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]',
+                  useGlobalScanner ? 'translate-x-[20px]' : 'translate-x-[2px]'
+                )} />
+              </button>
+            </div>
+          </section>
+
+          {/* Compact Primary Action Footer */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-border/50 min-w-0">
+            <div className="text-[11px] text-dim leading-snug min-w-0 truncate">
+              {selectedSymbols.length > 0 ? (
+                <span>
+                  <strong className="text-text font-semibold">{strategyTitle}</strong> ·{' '}
+                  <span className="font-mono tabular-nums text-text">{selectedSymbols.length}p</span> ·{' '}
+                  <span className="font-mono tabular-nums text-text">{formatDurationLabel(days)}</span> ·{' '}
+                  <span className="font-mono text-text">{scanInterval}</span> ·{' '}
+                  <span className="font-mono tabular-nums text-text">{fmtUSD(Number(startingBalance) || 10000)}</span>
+                </span>
+              ) : (
+                <span className="text-amber">Add at least one pair in Step 2 to run a backtest.</span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleRunBacktest}
+              disabled={isExecuting || selectedSymbols.length === 0}
+              className={cn(
+                'w-full sm:w-auto min-h-[40px] sm:min-h-[38px] px-5 rounded-xl text-xs font-bold tracking-wide transition-[background-color,transform,opacity] duration-200 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                isExecuting
+                  ? 'bg-accent/50 text-on-accent cursor-wait'
+                  : selectedSymbols.length === 0
+                    ? 'bg-accent/35 text-on-accent/70 cursor-not-allowed'
+                    : 'bg-accent text-on-accent hover:bg-accent-light active:scale-[0.98]'
+              )}
+            >
+              {isExecuting ? (
+                <>
+                  <RefreshCw size={14} className="animate-spin" />
+                  Running Simulation...
+                </>
+              ) : (
+                <>
+                  <Play size={14} fill="currentColor" />
+                  Run Backtest
+                </>
+              )}
+            </button>
+          </div>
+        </SmoothCollapse>
+      </div>
+
+      {/* Execution Error Banner */}
+      {executionErr && (
+        <div className="bg-red/10 border border-red/30 rounded-2xl p-3.5 flex items-start gap-2.5 text-red min-w-0">
+          <AlertCircle size={16} className="shrink-0 mt-0.5" />
+          <span className="text-xs font-semibold leading-relaxed">{executionErr}</span>
+        </div>
+      )}
+
+      {/* Saved Backtest History (Compact Collapsible Drawer) */}
+      {savedRuns.length > 0 && (
+        <div className="bg-surface border border-border rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-col gap-2 min-w-0">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSavedRunsExpanded((v) => !v)}
+              aria-expanded={savedRunsExpanded || !results}
+              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+            >
+              <History size={14} className="text-dim group-hover:text-accent shrink-0 transition-colors" />
+              <h3 className="text-xs sm:text-sm font-semibold text-text truncate">Saved Backtests</h3>
+              <span className="text-[11px] text-dim font-mono tabular-nums shrink-0">· {savedRuns.length}</span>
+              <ChevronDown
+                size={13}
+                className={cn(
+                  'text-dim transition-transform duration-200 ml-0.5 shrink-0',
+                  (savedRunsExpanded || !results) && 'rotate-180'
+                )}
+              />
+            </button>
+            {(savedRunsExpanded || !results) && (
+              <button
+                type="button"
+                onClick={handleClearSavedRuns}
+                className="text-[11px] font-medium text-dim hover:text-red transition-colors cursor-pointer px-2 py-0.5 rounded-md hover:bg-surface-elevated/60 shrink-0"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+
+          <SmoothCollapse isOpen={savedRunsExpanded || !results} duration={0.2}>
+            <div className="divide-y divide-border/50 max-h-[210px] overflow-y-auto -mx-1 px-1 pt-1 border-t border-border/40">
+              {savedRuns.map((run) => {
+                const isSelected = activeSavedRunId === run.id
+                const isBaseline = baselineRun?.id === run.id
+                const pnl = Number(run.summary?.totalPnl || 0)
+                const pnlPct = Number(run.summary?.pnlPct || 0)
+                const wr = Number(run.summary?.winRate || 0)
+                const count = Number(run.summary?.totalTrades || 0)
+                return (
+                  <div
+                    key={run.id}
+                    className={cn(
+                      'flex items-center justify-between gap-2 py-2 px-2 rounded-lg transition-colors min-w-0',
+                      isSelected ? 'bg-accent/10' : isBaseline ? 'bg-green/10' : 'hover:bg-surface-elevated/50'
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleLoadSavedRun(run)}
+                      className="flex-1 flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-3 text-left min-w-0 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-semibold text-text truncate">
+                            {run.strategyLabel}
+                          </span>
+                          {isBaseline && (
+                            <span className="text-[10px] font-mono font-bold text-green shrink-0">· Baseline</span>
+                          )}
+                        </div>
+                        <div className="text-[10.5px] text-dim font-mono tabular-nums truncate">
+                          {formatDurationLabel(run.days)} · {run.scanInterval} · {run.symbols?.length || 0}p · {fmtDateTime(run.savedAt)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums text-[11px]">
+                        <span className={cn('font-semibold', pnlClass(pnl))}>
+                          {fmtUSD(pnl)} ({pnlPct >= 0 ? '+' : ''}{pnlPct}%)
+                        </span>
+                        <span className="text-[10.5px] text-dim">
+                          {wr}% · {count}T
+                        </span>
+                      </div>
+                    </button>
+                    {results && !isSelected && (
+                      <button
+                        type="button"
+                        data-testid="bt-compare-saved-run"
+                        onClick={() => setBaselineRun(isBaseline ? null : run)}
+                        title={isBaseline ? 'Clear baseline comparison' : `Compare current results against ${run.strategyLabel}`}
+                        className={cn(
+                          'px-2 py-1 rounded-md border text-[10.5px] font-semibold shrink-0 cursor-pointer whitespace-nowrap transition-colors',
+                          isBaseline
+                            ? 'border-green/40 bg-green/15 text-green'
+                            : 'border-border/70 bg-background/60 text-dim hover:text-accent hover:border-accent/45'
+                        )}
+                      >
+                        {isBaseline ? 'Comparing' : 'Compare'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSavedRun(run.id)}
+                      aria-label={`Delete saved backtest ${run.strategyLabel}`}
+                      className="p-1 rounded-md text-dim hover:text-red hover:bg-red/10 transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Trash2 size={12} />
                     </button>
                   </div>
                 )
               })}
             </div>
-          )}
-
-          {/* Unified Binance Futures Catalog & Strategy Copy Picker (identical to Static Watchlist) */}
-          <SymbolCatalogPicker
-            selectedSymbols={selectedSymbols}
-            onAddSymbol={handleAddSymbol}
-            onAddBulkSymbols={handleAddBulkSymbols}
-            onRemoveSymbol={handleRemoveSymbol}
-            currentStrategyLabel={null}
-            compact
-            defaultExpanded={selectedSymbols.length === 0}
-            inputRef={symbolSearchRef}
-          />
-        </section>
-
-        {/* STEP 3: SIMULATION SETTINGS */}
-        <section className="flex flex-col gap-3.5 pt-5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-settings">
-          <div className="min-w-0">
-            <h3 id="bt-step-settings" className="text-sm font-semibold text-text">
-              3. Simulation Settings
-            </h3>
-            <p className="text-xs text-dim mt-0.5">
-              Choose how far back to test, your simulated balance, and candle timeframe.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label htmlFor="bt-duration" className="text-xs font-medium text-dim">
-                Test Period
-              </label>
-              <select
-                id="bt-duration"
-                value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
-                className="w-full min-h-[40px] bg-background border border-border rounded-xl px-3 py-2 text-xs font-mono font-semibold text-text focus:border-accent focus-visible:outline-none"
-              >
-                <option value={1}>1 Day</option>
-                <option value={7}>7 Days</option>
-                <option value={14}>14 Days</option>
-                <option value={30}>30 Days</option>
-                <option value={60}>60 Days</option>
-                <option value={90}>90 Days</option>
-                <option value={180}>180 Days (6 Months)</option>
-                <option value={365}>365 Days (1 Year)</option>
-                <option value={730}>730 Days (2 Years)</option>
-              </select>
-            </div>
-
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label htmlFor="bt-balance" className="text-xs font-medium text-dim">
-                Starting Capital (USDT)
-              </label>
-              <input
-                id="bt-balance"
-                type="number"
-                value={startingBalance}
-                onChange={(e) => setStartingBalance(Number(e.target.value))}
-                className="w-full min-h-[40px] bg-background border border-border rounded-xl px-3 py-2 text-xs font-mono font-semibold text-text tabular-nums focus:border-accent focus-visible:outline-none"
-                min={10}
-                max={10000000}
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label htmlFor="bt-interval" className="text-xs font-medium text-dim">
-                Candle Interval
-              </label>
-              <select
-                id="bt-interval"
-                value={scanInterval}
-                onChange={(e) => {
-                  const next = e.target.value
-                  setScanInterval(next)
-                  if ((next === '1d' || next === '3d' || next === '1w') && days < 180) {
-                    setDays(365)
-                  }
-                }}
-                className="w-full min-h-[40px] bg-background border border-border rounded-xl px-3 py-2 text-xs font-mono font-semibold text-text focus:border-accent focus-visible:outline-none"
-              >
-                <option value="1m">1 minute</option>
-                <option value="3m">3 minutes</option>
-                <option value="5m">5 minutes</option>
-                <option value="15m">15 minutes</option>
-                <option value="30m">30 minutes</option>
-                <option value="1h">1 hour</option>
-                <option value="2h">2 hours</option>
-                <option value="4h">4 hours</option>
-                <option value="6h">6 hours</option>
-                <option value="8h">8 hours</option>
-                <option value="12h">12 hours</option>
-                <option value="1d">1 day</option>
-                <option value="3d">3 days</option>
-                <option value="1w">1 week</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Scanner Pre-Filter Toggle — always explained clearly on mobile and desktop */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-background/45 border border-border/50 px-3.5 py-3 min-w-0">
-            <div className="flex flex-col gap-0.5 min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-semibold text-text">Momentum Scanner Pre-Filter</span>
-                <Tooltip content="When enabled, simulates the live momentum scanner gate before checking entry signals. Disable to test your entry signals directly on every candle.">
-                  <span className="text-dim hover:text-text cursor-help inline-flex">
-                    <Info size={13} />
-                  </span>
-                </Tooltip>
-              </div>
-              <p className="text-[11px] text-dim leading-snug">
-                {useGlobalScanner
-                  ? `Only checks entries after a ${targetStrategyConfig.scan_pct_threshold ?? 2.0}% move within ${targetStrategyConfig.scan_lookback || 3} candles (matches live scanner).`
-                  : 'Direct signal mode — tests your entry signals on every candle with no momentum threshold.'}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={useGlobalScanner}
-              onClick={() => setUseGlobalScanner((v) => !v)}
-              className={cn(
-                'min-h-[38px] sm:min-h-[32px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-[background-color,border-color,color] duration-200 cursor-pointer shrink-0 whitespace-nowrap self-start sm:self-center',
-                useGlobalScanner
-                  ? 'bg-accent/15 border-accent/45 text-accent'
-                  : 'bg-surface border-border text-dim hover:text-text'
-              )}
-            >
-              {useGlobalScanner ? 'Scanner Gate: On' : 'Direct Signals Only'}
-            </button>
-          </div>
-        </section>
-
-        {/* Primary Action Footer */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-border/50 min-w-0">
-          <div className="text-xs text-dim leading-snug min-w-0">
-            {selectedSymbols.length > 0 ? (
-              <span>
-                Ready to simulate <strong className="text-text font-semibold">{strategyTitle}</strong> on{' '}
-                <strong className="text-text font-mono tabular-nums">{selectedSymbols.length}</strong>{' '}
-                pair{selectedSymbols.length === 1 ? '' : 's'} ·{' '}
-                <span className="font-mono tabular-nums text-text">{formatDurationLabel(days)}</span> ·{' '}
-                <span className="font-mono text-text">{scanInterval}</span> ·{' '}
-                <span className="font-mono tabular-nums text-text">{fmtUSD(Number(startingBalance) || 10000)}</span>
-              </span>
-            ) : (
-              <span className="text-amber">Add at least one pair in Step 2 to run a backtest.</span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={handleRunBacktest}
-            disabled={isExecuting || selectedSymbols.length === 0}
-            className={cn(
-              'w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-6 rounded-xl text-xs font-bold tracking-wide transition-[background-color,transform,opacity] duration-200 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-              isExecuting
-                ? 'bg-accent/50 text-on-accent cursor-wait'
-                : selectedSymbols.length === 0
-                  ? 'bg-accent/35 text-on-accent/70 cursor-not-allowed'
-                  : 'bg-accent text-on-accent hover:bg-accent-light active:scale-[0.98]'
-            )}
-          >
-            {isExecuting ? (
-              <>
-                <RefreshCw size={15} className="animate-spin" />
-                Running Simulation...
-              </>
-            ) : (
-              <>
-                <Play size={15} fill="currentColor" />
-                Run Backtest
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Execution Error Banner */}
-      {executionErr && (
-        <div className="bg-red/10 border border-red/30 rounded-2xl p-4 flex items-start gap-3 text-red min-w-0">
-          <AlertCircle size={18} className="shrink-0 mt-0.5" />
-          <span className="text-xs font-semibold leading-relaxed">{executionErr}</span>
-        </div>
-      )}
-
-      {/* Saved Backtest History (persisted locally across tab switches & reloads) */}
-      {savedRuns.length > 0 && (
-        <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 flex flex-col gap-3 min-w-0">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <History size={15} className="text-dim shrink-0" />
-              <h3 className="text-sm font-semibold text-text truncate">Saved Backtests</h3>
-              <span className="text-xs text-dim font-mono tabular-nums">· {savedRuns.length}</span>
-            </div>
-            <button
-              type="button"
-              onClick={handleClearSavedRuns}
-              className="text-xs font-medium text-dim hover:text-red transition-colors cursor-pointer px-2 py-1 rounded-md hover:bg-surface-elevated/60"
-            >
-              Clear all
-            </button>
-          </div>
-
-          <div className="divide-y divide-border/50 max-h-[240px] overflow-y-auto -mx-1 px-1">
-            {savedRuns.map((run) => {
-              const isSelected = activeSavedRunId === run.id
-              const pnl = Number(run.summary?.totalPnl || 0)
-              const pnlPct = Number(run.summary?.pnlPct || 0)
-              const wr = Number(run.summary?.winRate || 0)
-              const count = Number(run.summary?.totalTrades || 0)
-              return (
-                <div
-                  key={run.id}
-                  className={cn(
-                    'flex items-center justify-between gap-3 py-2.5 px-2.5 rounded-lg transition-colors min-w-0',
-                    isSelected ? 'bg-accent/10' : 'hover:bg-surface-elevated/50'
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleLoadSavedRun(run)}
-                    className="flex-1 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4 text-left min-w-0 cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-text truncate">
-                        {run.strategyLabel}
-                      </div>
-                      <div className="text-[11px] text-dim font-mono tabular-nums truncate mt-0.5">
-                        {formatDurationLabel(run.days)} · {run.scanInterval} · {run.symbols?.length || 0} pairs · {fmtDateTime(run.savedAt)}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums text-xs">
-                      <span className={cn('font-semibold', pnlClass(pnl))}>
-                        {fmtUSD(pnl)} ({pnlPct >= 0 ? '+' : ''}{pnlPct}%)
-                      </span>
-                      <span className="text-[11px] text-dim">
-                        {wr}% WR · {count}T
-                      </span>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSavedRun(run.id)}
-                    aria-label={`Delete saved backtest ${run.strategyLabel}`}
-                    className="p-1.5 rounded-md text-dim hover:text-red hover:bg-red/10 transition-colors shrink-0 cursor-pointer"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              )
-            })}
-          </div>
+          </SmoothCollapse>
         </div>
       )}
 
@@ -1420,8 +2033,93 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22, ease: MOTION_EASE.outExpo }}
-          className="flex flex-col gap-5 min-w-0 [contain:layout_style]"
+          className="flex flex-col gap-4 min-w-0 [contain:layout_style]"
         >
+          {/* Compact Results Action Bar: Copy for Analysis & Before/After Diff */}
+          <div
+            data-testid="bt-results-toolbar"
+            className="bg-surface border border-border rounded-2xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-bold text-text truncate">
+                {currentRunRecord?.strategyLabel || strategyTitle}
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-dim truncate">
+                · {formatDurationLabel(currentRunRecord?.days || days)} · {currentRunRecord?.scanInterval || scanInterval} · {currentRunRecord?.symbols?.length || selectedSymbols.length}p
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap shrink-0">
+              <button
+                type="button"
+                data-testid="bt-copy-results-btn"
+                onClick={handleCopyFullResults}
+                title="Copy full Markdown backtest report + strategy config JSON to paste for analysis"
+                className="min-h-[32px] px-2.5 rounded-lg bg-accent/15 border border-accent/40 text-accent hover:bg-accent/20 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                {copiedTarget === 'results' ? <Check size={12} className="text-green" /> : <Copy size={12} />}
+                <span>{copiedTarget === 'results' ? 'Copied Report' : 'Copy Results & Snapshot'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="bt-pin-baseline-btn"
+                onClick={handlePinCurrentAsBaseline}
+                title="Pin this result as Baseline A so your next backtest run shows an automatic Before → After diff"
+                className={cn(
+                  'min-h-[32px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors',
+                  baselineRun?.id && baselineRun.id === activeSavedRunId
+                    ? 'border-green/40 bg-green/12 text-green'
+                    : 'border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover'
+                )}
+              >
+                <Bookmark size={11} />
+                <span>{baselineRun?.id && baselineRun.id === activeSavedRunId ? 'Pinned Baseline' : 'Pin Baseline'}</span>
+              </button>
+
+              {comparableSavedRuns.length > 0 && (
+                <div className="inline-flex items-center gap-1 min-w-0">
+                  <GitCompareArrows size={12} className="text-dim shrink-0 hidden sm:inline" />
+                  <BrandedSelect
+                    id="bt-compare-select"
+                    data-testid="bt-compare-select"
+                    aria-label="Compare against baseline run"
+                    size="xs"
+                    align="end"
+                    value={baselineRun?.id && comparableSavedRuns.some((r) => r.id === baselineRun.id) ? baselineRun.id : ''}
+                    onChange={(e) => {
+                      const id = e.target.value
+                      if (!id) {
+                        setBaselineRun(null)
+                      } else {
+                        const found = comparableSavedRuns.find((r) => r.id === id)
+                        if (found) setBaselineRun(found)
+                      }
+                    }}
+                    className="w-auto min-w-[130px] max-w-[200px] min-h-[32px] bg-background/70 text-[11px]"
+                  >
+                    <option value="">Compare vs…</option>
+                    {comparableSavedRuns.map((run) => (
+                      <option key={run.id} value={run.id}>
+                        {run.strategyLabel} ({fmtUSD(run.summary?.totalPnl || 0)} · {run.summary?.profitFactor || 0} PF)
+                      </option>
+                    ))}
+                  </BrandedSelect>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Before -> After Results Diff Panel */}
+          {activeComparison && (
+            <BacktestDiffCard
+              comparison={activeComparison}
+              onCopyDiff={handleCopyDiffReport}
+              onClear={() => setBaselineRun(null)}
+              copiedDiff={copiedTarget === 'diff'}
+            />
+          )}
+
           {/* KPI Cards Strip */}
           <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-3 min-w-0">
             <Tooltip content="Total simulated net profit or loss after fees compared to starting capital.">
@@ -1541,8 +2239,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
           {/* Symbol Performance Breakdown */}
           {results.symbolPerformance && results.symbolPerformance.length > 0 && (
-            <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0 overflow-hidden">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+            <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-3.5 min-w-0 overflow-hidden">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
                 <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-text">Performance by Pair</h3>
                   <p className="text-xs text-dim font-mono tabular-nums mt-0.5">
@@ -1550,37 +2248,84 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   </p>
                 </div>
 
-                {recommendedUnpinned.length > 0 && typeof importBulkToWatchlist === 'function' && (
-                  <button
-                    type="button"
-                    disabled={pinningSymbol !== null}
-                    onClick={() => handlePinSymbolsToWatchlist(recommendedUnpinned)}
-                    className="min-h-[36px] sm:min-h-[30px] px-3 py-1.5 rounded-lg bg-green/12 border border-green/35 text-green hover:bg-green/20 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <Plus size={13} />
-                    <span>Pin {recommendedUnpinned.length} Recommended to Watchlist</span>
-                  </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="inline-flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-medium text-dim whitespace-nowrap">Pin to</span>
+                    <BrandedSelect
+                      id="bt-pin-target-select"
+                      data-testid="bt-pin-target-select"
+                      aria-label="Watchlist pin destination"
+                      size="xs"
+                      align="end"
+                      value={selectedPinTarget?.id || 'base'}
+                      onChange={(e) => {
+                        setPinTargetId(e.target.value)
+                        setLastPinFeedback(null)
+                      }}
+                      className="w-auto min-w-[140px] max-w-[230px] min-h-[30px] bg-background/70 text-[11px]"
+                    >
+                      {pinTargets.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label} ({t.symbols.length})
+                        </option>
+                      ))}
+                    </BrandedSelect>
+                  </div>
+
+                  {recommendedUnpinned.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="bt-pin-all-recommended-btn"
+                      disabled={pinningSymbol !== null}
+                      onClick={() => handlePinSymbolsToWatchlist(recommendedUnpinned)}
+                      title={`Adds ${recommendedUnpinned.length} recommended pair(s) to ${selectedPinTarget?.locationHint || 'Static Watchlist'}`}
+                      className="min-h-[32px] sm:min-h-[30px] px-3 py-1 rounded-lg bg-green/12 border border-green/35 text-green hover:bg-green/20 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <Plus size={13} />
+                      <span>Pin {recommendedUnpinned.length} Recommended</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Clear Watchlist Destination Hint & Pin Confirmation */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px] text-dim px-2.5 py-1.5 rounded-xl bg-background/45 border border-border/45 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Info size={12} className="text-accent shrink-0" />
+                  <span className="truncate">
+                    Pinned pairs are saved to <strong className="text-text font-semibold">{selectedPinTarget?.locationHint}</strong> ({activeWatchlistSet.size} pinned)
+                  </span>
+                </div>
+                {lastPinFeedback && (
+                  <span className={cn(
+                    'font-semibold shrink-0 truncate',
+                    lastPinFeedback.action === 'pinned' ? 'text-green' : 'text-dim'
+                  )}>
+                    {lastPinFeedback.action === 'pinned'
+                      ? `✓ Added ${lastPinFeedback.symbols.length === 1 ? lastPinFeedback.symbols[0] : `${lastPinFeedback.symbols.length} pairs`} to ${lastPinFeedback.targetLabel}`
+                      : `Removed ${lastPinFeedback.symbols[0]} from ${lastPinFeedback.targetLabel}`}
+                  </span>
                 )}
               </div>
 
-              {/* Mobile Compact Pair Cards (zero horizontal scrolling) */}
-              <div className="flex flex-col gap-2 sm:hidden">
-                {results.symbolPerformance.map((sym) => {
+              {/* Mobile Compact Pair Cards (capped to 6 by default to save vertical space) */}
+              <div className="flex flex-col gap-1.5 sm:hidden">
+                {(showAllPerfPairs ? results.symbolPerformance : results.symbolPerformance.slice(0, 6)).map((sym) => {
                   const alreadyPinned = activeWatchlistSet.has(sym.symbol)
                   return (
                     <div
                       key={sym.symbol}
-                      className="rounded-xl border border-border/50 bg-background/45 p-3 flex flex-col gap-2 min-w-0"
+                      className="rounded-xl border border-border/50 bg-background/45 px-3 py-2 flex flex-col gap-1 min-w-0"
                     >
                       <div className="flex items-center justify-between gap-2 min-w-0">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="text-xs font-mono font-bold text-text truncate">{sym.symbol}</span>
                           {sym.isRecommended ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-green shrink-0">
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-green shrink-0">
                               <CheckCircle2 size={11} /> Top Pick
                             </span>
                           ) : (
-                            <span className="text-[11px] text-dim shrink-0">Weak</span>
+                            <span className="text-[10.5px] text-dim shrink-0">Weak</span>
                           )}
                         </div>
                         <span className={cn('text-xs font-mono font-bold tabular-nums shrink-0', pnlClass(sym.totalPnl))}>
@@ -1588,15 +2333,28 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-dim">
-                        <span>{sym.totalTrades} trades · {sym.winRate}% WR · {sym.profitFactor} PF</span>
+                        <span>{sym.totalTrades}T · {sym.winRate}% WR · {sym.profitFactor} PF</span>
                         {alreadyPinned ? (
-                          <span className="font-sans text-[11px] text-dim">In Watchlist</span>
+                          <div className="inline-flex items-center gap-1 font-sans">
+                            <span className="text-[10.5px] font-semibold text-green inline-flex items-center gap-0.5">
+                              <Check size={10} /> Pinned
+                            </span>
+                            <button
+                              type="button"
+                              disabled={pinningSymbol !== null}
+                              onClick={() => handleUnpinSymbolFromWatchlist(sym.symbol)}
+                              aria-label={`Remove ${sym.symbol} from ${selectedPinTarget?.label || 'watchlist'}`}
+                              className="p-0.5 rounded text-dim hover:text-red cursor-pointer disabled:opacity-50"
+                            >
+                              <X size={11} />
+                            </button>
+                          </div>
                         ) : (
                           <button
                             type="button"
                             disabled={pinningSymbol !== null}
                             onClick={() => handlePinSymbolsToWatchlist([sym.symbol])}
-                            className="font-sans px-2 py-0.5 rounded-md border border-border/70 bg-surface text-text text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                            className="font-sans px-2 py-0.5 rounded-md border border-border/70 bg-surface text-text text-[10.5px] font-medium cursor-pointer disabled:opacity-50"
                           >
                             {pinningSymbol === sym.symbol ? 'Pinning…' : '+ Pin'}
                           </button>
@@ -1605,6 +2363,15 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     </div>
                   )
                 })}
+                {results.symbolPerformance.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllPerfPairs((v) => !v)}
+                    className="w-full min-h-[34px] rounded-xl border border-border/70 bg-background/50 text-xs font-semibold text-accent hover:bg-accent/10 transition-colors cursor-pointer"
+                  >
+                    {showAllPerfPairs ? 'Show top 6 pairs' : `Show all ${results.symbolPerformance.length} pairs`}
+                  </button>
+                )}
               </div>
 
               {/* Desktop Table */}
@@ -1644,12 +2411,26 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                           </td>
                           <td className="py-2.5 pl-3 text-right font-sans">
                             {alreadyPinned ? (
-                              <span className="text-[11px] text-dim font-medium">In Watchlist</span>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <span className="text-[11px] text-green font-semibold inline-flex items-center gap-0.5">
+                                  <Check size={11} /> Pinned
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={pinningSymbol !== null}
+                                  onClick={() => handleUnpinSymbolFromWatchlist(sym.symbol)}
+                                  title={`Remove ${sym.symbol} from ${selectedPinTarget?.label || 'watchlist'}`}
+                                  className="px-1.5 py-0.5 rounded border border-border/60 text-[10.5px] text-dim hover:text-red hover:border-red/40 cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  Remove
+                                </button>
+                              </div>
                             ) : (
                               <button
                                 type="button"
                                 disabled={pinningSymbol !== null}
                                 onClick={() => handlePinSymbolsToWatchlist([sym.symbol])}
+                                title={`Pin ${sym.symbol} to ${selectedPinTarget?.locationHint || 'Static Watchlist'}`}
                                 className="px-2 py-1 rounded-md border border-border/70 bg-background/50 hover:border-accent/45 hover:text-accent text-xs font-medium text-text transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                               >
                                 {pinningSymbol === sym.symbol ? 'Pinning...' : '+ Pin'}

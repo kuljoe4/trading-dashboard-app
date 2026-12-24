@@ -419,7 +419,56 @@ const sessionConfigAllowedKeys = [
   'signal_min_entry_score',
   'signal_score_weights',
   'anti_whipsaw_sl_only',
+  'backtest_config',
 ]
+
+const VALID_BACKTEST_INTERVAL_RE = /^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|3d|1w|1M)$/
+
+const sanitizeBacktestConfig = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = {}
+
+  const rawDays = raw.days
+  if (rawDays !== undefined && rawDays !== null && rawDays !== '') {
+    const n = Number(rawDays)
+    if (Number.isFinite(n)) {
+      out.days = Math.min(730, Math.max(1, Math.round(n)))
+    }
+  }
+
+  const rawBal = raw.starting_balance ?? raw.startingBalance
+  if (rawBal !== undefined && rawBal !== null && rawBal !== '') {
+    const n = Number(rawBal)
+    if (Number.isFinite(n)) {
+      out.starting_balance = Math.min(100000000, Math.max(10, n))
+    }
+  }
+
+  const rawInterval = raw.scan_interval ?? raw.scanInterval
+  if (typeof rawInterval === 'string' && VALID_BACKTEST_INTERVAL_RE.test(rawInterval.trim())) {
+    out.scan_interval = rawInterval.trim()
+  }
+
+  const rawScanner = raw.use_global_scanner ?? raw.useGlobalScanner
+  if (typeof rawScanner === 'boolean') {
+    out.use_global_scanner = rawScanner
+  }
+
+  if (Array.isArray(raw.symbols)) {
+    const cleaned = Array.from(new Set(
+      raw.symbols
+        .map((s) => String(s || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, ''))
+        .filter((s) => s.length >= 2 && s.length <= 20)
+        .map((s) => (s.endsWith('USDT') ? s : `${s}USDT`))
+        .filter((s) => /^[A-Z0-9_-]{3,20}$/.test(s))
+    )).slice(0, 50)
+    if (cleaned.length > 0) {
+      out.symbols = cleaned
+    }
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined
+}
 
 const sanitizeSessionConfig = (config) => {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return {}
@@ -443,6 +492,9 @@ const sanitizeSessionConfig = (config) => {
           }
           return ssc
         })
+      } else if (key === 'backtest_config') {
+        const cleanBt = sanitizeBacktestConfig(config[key])
+        if (cleanBt) sanitized[key] = cleanBt
       } else {
         sanitized[key] = config[key]
       }
@@ -856,6 +908,6 @@ export const formatApiErrorMessage = (error, fallback = 'Request failed') => {
   return error.message || fallback;
 }
 
-export { sanitizeSessionConfig, sessionConfigAllowedKeys }
+export { sanitizeSessionConfig, sanitizeBacktestConfig, sessionConfigAllowedKeys }
 
 export default api

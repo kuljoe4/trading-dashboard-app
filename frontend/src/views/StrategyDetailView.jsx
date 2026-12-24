@@ -26,7 +26,7 @@ import {
 } from '../utils/antiWhipsaw.js'
 import {
   StatCard, SectionLabel, StatusBadge,
-  CopyButton, cn, ViewHeader, Tooltip
+  CopyButton, cn, ViewHeader, Tooltip, BrandedSelect
 } from '../components/ui/primitives'
 import { CandidateConditionsGauge } from '../components/ui/CandidateConditionsGauge'
 import { SmoothCollapse, SmoothHeightContainer, SmoothSwap, MotionSegmentedPill, FocusCueBar } from '../components/ui/SmoothMotion'
@@ -4288,14 +4288,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                     {/* Stage & Symbol Facets */}
                     <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
                       <div className="col-span-1 sm:col-span-5">
-                        <select
+                        <BrandedSelect
                           aria-label="Filter by lifecycle stage"
                           value={reasonsStage}
                           onChange={(e) => {
                             setReasonsStage(e.target.value);
                             setVisibleReasonsLimit(25);
                           }}
-                          className="w-full min-h-[38px] sm:min-h-[34px] px-2.5 py-1.5 bg-background/70 border border-border/50 rounded-xl text-xs font-mono text-text focus:outline-none focus:border-accent"
+                          size="md"
+                          className="min-h-[38px] sm:min-h-[34px] bg-background/70 font-mono font-medium"
                         >
                           <option value="all">All Stages</option>
                           <option value="1">1. Discovery</option>
@@ -4304,18 +4305,19 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                           <option value="4">4. Execution</option>
                           <option value="5">5. Protection</option>
                           <option value="6">6. Exit</option>
-                        </select>
+                        </BrandedSelect>
                       </div>
 
                       <div className="col-span-1 sm:col-span-5">
-                        <select
+                        <BrandedSelect
                           aria-label="Filter by symbol"
                           value={reasonsSymbol}
                           onChange={(e) => {
                             setReasonsSymbol(e.target.value);
                             setVisibleReasonsLimit(25);
                           }}
-                          className="w-full min-h-[38px] sm:min-h-[34px] px-2.5 py-1.5 bg-background/70 border border-border/50 rounded-xl text-xs font-mono text-text focus:outline-none focus:border-accent"
+                          size="md"
+                          className="min-h-[38px] sm:min-h-[34px] bg-background/70 font-mono font-medium"
                         >
                           <option value="all">All Pairs ({availableReasonSymbols.length})</option>
                           {reasonsSymbol !== 'all' && !availableReasonSymbols.includes(reasonsSymbol) && (
@@ -4324,7 +4326,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                           {availableReasonSymbols.map(sym => (
                             <option key={sym} value={sym}>{sym}</option>
                           ))}
-                        </select>
+                        </BrandedSelect>
                       </div>
 
                       <div className="hidden sm:flex sm:col-span-2 items-center justify-end gap-2 text-[11px] font-mono text-dim px-0.5">

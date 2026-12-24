@@ -18,7 +18,7 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import { cn, Btn } from './ui/primitives';
+import { cn, Btn, BrandedSelect } from './ui/primitives';
 import { MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion';
 import { fmtUSD, pnlClass } from '../lib/theme';
 import { formatRiskPct } from '../utils/strategyPromotion';
@@ -1387,11 +1387,13 @@ export const PromotionTimelinePanel = ({
         </div>
 
         {model.strategyOptions.length > 1 && (
-          <select
+          <BrandedSelect
             aria-label="Filter timeline by strategy"
             value={strategyFilter}
             onChange={(e) => setStrategyFilter(e.target.value)}
-            className="min-h-[42px] sm:min-h-[26px] w-full sm:w-auto sm:max-w-[220px] px-2.5 sm:px-2 rounded-lg text-xs sm:text-[11px] font-medium bg-background/60 border border-border/55 text-text focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none cursor-pointer"
+            size="xs"
+            align="end"
+            className="min-h-[40px] sm:min-h-[28px] w-full sm:w-auto sm:max-w-[220px] bg-background/60 text-xs sm:text-[11px] font-medium"
           >
             <option value="all">All Strategies ({model.strategyOptions.length})</option>
             {model.strategyOptions.map((opt) => (
@@ -1399,7 +1401,7 @@ export const PromotionTimelinePanel = ({
                 {opt.label} ({opt.count})
               </option>
             ))}
-          </select>
+          </BrandedSelect>
         )}
       </div>
 

@@ -23,7 +23,7 @@ import {
   Trash2,
   BookOpen,
 } from 'lucide-react';
-import { cn, Tooltip } from './ui/primitives';
+import { cn, Tooltip, BrandedSelect } from './ui/primitives';
 import { LiveProgressTicker } from './ui/LiveProgressTicker';
 import { SmoothCollapse } from './ui/SmoothMotion';
 import { fmtUSD } from '../lib/theme';
@@ -1336,19 +1336,20 @@ const WhatIfOverlayDrawer = React.memo(({
             <div className="flex flex-col gap-2 pt-2 border-t border-border/25">
               {/* Stop-Loss Row */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
-                <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim">
+                <div className="inline-flex items-center gap-1.5 text-[10.5px] text-dim">
                   <span className="text-[10px] font-semibold uppercase tracking-wider">SL Mode</span>
-                  <select
+                  <BrandedSelect
                     aria-label="Stop-Loss Mode"
                     value={draftConfig.sl_type || 'pct'}
                     onChange={(e) => onMarketConfigDraftChange({ ...draftConfig, sl_type: e.target.value })}
-                    className="min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[10.5px] font-mono font-semibold focus:border-purple focus:outline-none cursor-pointer"
+                    size="xs"
+                    className="w-auto min-w-[96px] bg-background/70 text-[10.5px] font-mono"
                   >
                     {WHAT_IF_SL_TYPES.map((opt) => (
                       <option key={opt.id} value={opt.id}>{opt.label}</option>
                     ))}
-                  </select>
-                </label>
+                  </BrandedSelect>
+                </div>
 
                 {((draftConfig.sl_type || 'pct') === 'pct' || draftConfig.sl_type === 'trailing') && (
                   <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
@@ -1393,18 +1394,20 @@ const WhatIfOverlayDrawer = React.memo(({
                         className="w-14 min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[11px] font-mono tabular-nums focus:border-purple focus:outline-none"
                       />
                     </label>
-                    <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
+                    <div className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">
                       <span className="font-sans text-[10px] font-semibold uppercase tracking-wider">SL TF</span>
-                      <select
+                      <BrandedSelect
+                        aria-label="SL Lookback Timeframe"
                         value={draftConfig.sl_lookback_timeframe || draftConfig.scan_interval || '5m'}
                         onChange={(e) => onMarketConfigDraftChange({ ...draftConfig, sl_lookback_timeframe: e.target.value })}
-                        className="min-h-[28px] px-1.5 rounded-lg bg-background/70 border border-border/45 text-text text-[10.5px] font-mono focus:border-purple focus:outline-none cursor-pointer"
+                        size="xs"
+                        className="w-auto min-w-[64px] bg-background/70 text-[10.5px] font-mono"
                       >
                         {SCAN_INTERVALS.map((tf) => (
                           <option key={tf} value={tf}>{tf}</option>
                         ))}
-                      </select>
-                    </label>
+                      </BrandedSelect>
+                    </div>
                   </>
                 )}
 
@@ -1527,19 +1530,20 @@ const WhatIfOverlayDrawer = React.memo(({
 
               {/* Take-Profit / R-Ladder Row */}
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
-                <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim">
+                <div className="inline-flex items-center gap-1.5 text-[10.5px] text-dim">
                   <span className="text-[10px] font-semibold uppercase tracking-wider">TP Mode</span>
-                  <select
+                  <BrandedSelect
                     aria-label="Take-Profit Mode"
                     value={draftConfig.tp_mode || 'fixed'}
                     onChange={(e) => onMarketConfigDraftChange({ ...draftConfig, tp_mode: e.target.value })}
-                    className="min-h-[28px] px-2 rounded-lg bg-background/70 border border-border/45 text-text text-[10.5px] font-mono font-semibold focus:border-purple focus:outline-none cursor-pointer"
+                    size="xs"
+                    className="w-auto min-w-[96px] bg-background/70 text-[10.5px] font-mono"
                   >
                     {WHAT_IF_TP_MODES.map((opt) => (
                       <option key={opt.id} value={opt.id}>{opt.label}</option>
                     ))}
-                  </select>
-                </label>
+                  </BrandedSelect>
+                </div>
 
                 {(draftConfig.tp_mode || 'fixed') === 'fixed' ? (
                   <label className="inline-flex items-center gap-1.5 text-[10.5px] text-dim font-mono">

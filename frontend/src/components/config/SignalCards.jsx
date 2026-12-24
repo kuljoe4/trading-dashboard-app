@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { AlertTriangle, ChevronDown, Plus, Trash2, Info } from 'lucide-react';
-import { cn, Tooltip } from '../ui/primitives';
+import { cn, Tooltip, BrandedSelect } from '../ui/primitives';
 
 export const ExitSignalCard = React.memo(({
   signal,
@@ -45,10 +45,13 @@ export const ExitSignalCard = React.memo(({
         <Switch.Root
           checked={active}
           onCheckedChange={() => onToggle(key, active)}
-          className={cn("h-6 w-11 rounded-full transition-colors relative outline-none shrink-0 focus-visible:ring-2 focus-visible:ring-accent", active ? "bg-red" : "bg-border")}
+          className={cn(
+            "relative inline-flex h-[22px] w-10 items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-200 ease-[var(--ease-out-expo)] outline-none shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent/40",
+            active ? "bg-red border-transparent" : "bg-surface-elevated border-border-hover/75 hover:border-border-hover"
+          )}
           aria-label={`Toggle ${label} exit signal`}
         >
-          <Switch.Thumb className={cn("block h-5 w-5 rounded-full bg-white transition-transform duration-100", active ? "translate-x-5" : "translate-x-0.5")} />
+          <Switch.Thumb className={cn("block h-4 w-4 rounded-full shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]", active ? "translate-x-[20px] bg-white" : "translate-x-[2px] bg-text/80")} />
         </Switch.Root>
       </div>
 
@@ -119,11 +122,12 @@ export const ExitSignalCard = React.memo(({
                   {/* Timeframe Selection */}
                   <div className="flex flex-col gap-1 text-left min-w-0">
                     <label htmlFor={`tf-${layerKey}`} className="text-[9px] text-dim uppercase tracking-wider font-bold">Timeframe</label>
-                    <select
+                    <BrandedSelect
                       id={`tf-${layerKey}`}
+                      size="sm"
                       value={tfValue}
                       onChange={(e) => onUpdateLayer(layerKey, 'timeframe', e.target.value)}
-                      className="bg-surface border border-border/80 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none cursor-pointer min-h-[32px] w-full"
+                      className="font-bold"
                     >
                       <option value="default">Scan default ({scanTimeframe})</option>
                       <option value="1m">1m</option>
@@ -134,7 +138,7 @@ export const ExitSignalCard = React.memo(({
                       <option value="1h">1h</option>
                       <option value="4h">4h</option>
                       <option value="1d">1d</option>
-                    </select>
+                    </BrandedSelect>
                   </div>
 
                   {/* Delay Input (Time or Candles) */}
@@ -230,20 +234,21 @@ export const ExitSignalCard = React.memo(({
                   {/* Action Selection */}
                   <div className="flex flex-col gap-1 text-left">
                     <label htmlFor={`action-${layerKey}`} className="text-[9px] text-dim uppercase tracking-wider font-bold">Action</label>
-                    <select
+                    <BrandedSelect
                       id={`action-${layerKey}`}
+                      size="sm"
                       value={actionValue}
                       onChange={(e) => onUpdateLayer(layerKey, 'action', e.target.value)}
                       className={cn(
-                        "border rounded-lg px-2.5 py-1.5 text-xs font-black uppercase tracking-tight outline-none cursor-pointer min-h-[32px] text-center w-full focus:ring-1",
+                        "font-black uppercase tracking-tight",
                         actionValue === 'lock_sl'
-                          ? "bg-purple/10 border-purple/30 text-purple focus:border-purple focus:ring-purple/30"
-                          : "bg-red/10 border-red/30 text-red focus:border-red focus:ring-red/30"
+                          ? "bg-purple/10 border-purple/35 text-purple hover:border-purple/60"
+                          : "bg-red/10 border-red/35 text-red hover:border-red/60"
                       )}
                     >
                       <option value="close">Close</option>
                       <option value="lock_sl">Lock SL</option>
-                    </select>
+                    </BrandedSelect>
                   </div>
                 </div>
               </div>
@@ -343,10 +348,13 @@ export const EntrySignalCard = React.memo(({
             <Switch.Root
               checked={active}
               onCheckedChange={() => onToggle(key, active)}
-              className={cn("h-6 w-11 rounded-full transition-colors relative outline-none shrink-0 focus-visible:ring-2 focus-visible:ring-accent", active ? "bg-accent" : "bg-border")}
+              className={cn(
+                "relative inline-flex h-[22px] w-10 items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-200 ease-[var(--ease-out-expo)] outline-none shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent/40",
+                active ? "bg-accent border-transparent" : "bg-surface-elevated border-border-hover/75 hover:border-border-hover"
+              )}
               aria-label={`Toggle ${label} entry signal`}
             >
-              <Switch.Thumb className={cn("block h-5 w-5 rounded-full bg-white transition-transform duration-100", active ? "translate-x-5" : "translate-x-0.5")} />
+              <Switch.Thumb className={cn("block h-4 w-4 rounded-full shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]", active ? "translate-x-[20px] bg-on-accent" : "translate-x-[2px] bg-text/80")} />
             </Switch.Root>
           )}
         </div>
@@ -396,11 +404,12 @@ export const EntrySignalCard = React.memo(({
                 <div className="flex items-center gap-2">
                   <div className="flex items-center gap-1.5 text-left">
                     <label htmlFor={`tf-${layerKey}`} className="text-[8px] text-dim uppercase tracking-wider font-bold">Timeframe</label>
-                    <select
+                    <BrandedSelect
                       id={`tf-${layerKey}`}
+                      size="sm"
                       value={tfValue}
                       onChange={(e) => onUpdateLayer(layerKey, 'timeframe', e.target.value)}
-                      className="bg-surface border border-border/80 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none cursor-pointer min-h-[32px] w-full"
+                      className="min-w-[130px] font-bold"
                     >
                       <option value="default">Scan default ({scanTimeframe})</option>
                       <option value="1m">1m</option>
@@ -411,7 +420,7 @@ export const EntrySignalCard = React.memo(({
                       <option value="1h">1h</option>
                       <option value="4h">4h</option>
                       <option value="1d">1d</option>
-                    </select>
+                    </BrandedSelect>
                   </div>
 
                   {!isBase && (

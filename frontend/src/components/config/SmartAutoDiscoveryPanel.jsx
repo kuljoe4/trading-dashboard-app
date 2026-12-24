@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Zap, Sparkles, RefreshCw, Check, Save, Award, AlertTriangle, TrendingUp, Activity, Target, ShieldCheck, Layers, SlidersHorizontal, ChevronDown, ChevronRight, XCircle, Trash2 } from 'lucide-react'
-import { cn, Btn, Tooltip } from '../ui/primitives'
+import { cn, Btn, Tooltip, BrandedSelect } from '../ui/primitives'
 import { LiveProgressTicker } from '../ui/LiveProgressTicker'
 import { SmoothCollapse } from '../ui/SmoothMotion'
 import { smartOptimizerAPI, formatApiErrorMessage } from '../../api/client'
@@ -202,32 +202,34 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 pt-2 border-t border-border/40">
           <div>
             <label htmlFor="smart-iterations" className="text-[9px] text-dim font-black uppercase tracking-widest block mb-1">Randomized Variations</label>
-              <select
+            <BrandedSelect
               id="smart-iterations"
+              size="sm"
               value={iterations}
               onChange={(e) => setIterations(Number(e.target.value))}
-              className="w-full bg-surface border border-border rounded-lg px-2.5 py-1 min-h-[32px] text-xs font-mono font-bold text-text outline-none focus:border-accent cursor-pointer"
+              className="font-mono font-bold"
             >
               <option value={10}>10 Variations (Fast)</option>
               <option value={15}>15 Variations (Recommended)</option>
               <option value={25}>25 Variations (Thorough)</option>
               <option value={50}>50 Variations (Deep Search)</option>
-            </select>
+            </BrandedSelect>
           </div>
 
           <div>
             <label htmlFor="smart-days" className="text-[9px] text-dim font-black uppercase tracking-widest block mb-1">Testing Period (Days)</label>
-            <select
+            <BrandedSelect
               id="smart-days"
+              size="sm"
               value={days}
               onChange={(e) => setDays(Number(e.target.value))}
-              className="w-full bg-surface border border-border rounded-lg px-2.5 py-1 min-h-[32px] text-xs font-mono font-bold text-text outline-none focus:border-accent cursor-pointer"
+              className="font-mono font-bold"
             >
               <option value={7}>7 Days (1 Week)</option>
               <option value={14}>14 Days (2 Weeks)</option>
               <option value={30}>30 Days (1 Month)</option>
               <option value={60}>60 Days (2 Months)</option>
-            </select>
+            </BrandedSelect>
           </div>
 
           <div>

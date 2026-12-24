@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { Activity, Zap, RefreshCw, Save, AlertTriangle, Check, CheckCircle2, XCircle, TrendingUp, Target, ShieldCheck, Layers, Clock, ChevronDown, ChevronRight, Sparkles, Award, X, Search, Plus } from 'lucide-react'
-import { cn, Btn, Tooltip, StatCard } from '../ui/primitives'
+import { cn, Btn, Tooltip, StatCard, BrandedSelect } from '../ui/primitives'
 import { LiveProgressTicker } from '../ui/LiveProgressTicker'
 import { SmoothCollapse } from '../ui/SmoothMotion'
 import { sessionAPI, formatApiErrorMessage } from '../../api/client'
@@ -222,11 +222,12 @@ export const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigTo
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-border/40">
           <div>
             <label htmlFor="backtest-days" className="text-[9px] text-dim font-black uppercase tracking-widest block mb-1">Time Horizon (Days)</label>
-            <select
+            <BrandedSelect
               id="backtest-days"
+              size="sm"
               value={days}
               onChange={(e) => setDays(Number(e.target.value))}
-              className="w-full bg-surface border border-border rounded-lg px-2.5 py-1 min-h-[32px] text-xs font-mono font-bold text-text outline-none focus:border-accent cursor-pointer"
+              className="font-mono font-bold"
             >
               <option value={7}>7 Days (1 Week)</option>
               <option value={14}>14 Days (2 Weeks)</option>
@@ -236,7 +237,7 @@ export const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigTo
               <option value={180}>180 Days (6 Months)</option>
               <option value={365}>365 Days (1 Year)</option>
               <option value={730}>730 Days (2 Years)</option>
-            </select>
+            </BrandedSelect>
           </div>
 
           <div>

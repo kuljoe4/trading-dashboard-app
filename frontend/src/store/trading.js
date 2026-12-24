@@ -948,6 +948,7 @@ const ATOMIC_CONFIG_MAP_KEYS = new Set([
   'exit_signal_actions',
   'signal_timeframes',
   'scanner_weights',
+  'backtest_config',
 ]);
 
 export const mergeConfigObjects = (target, source) => {

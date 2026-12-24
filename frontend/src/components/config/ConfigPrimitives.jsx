@@ -1,7 +1,7 @@
 import React, { useState, useId, useMemo, useRef, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, Plus, Save, FolderOpen, Search, Settings2, ShieldCheck, CheckCircle2, Check, Zap, XCircle, Activity, LayoutGrid, Briefcase, TrendingUp, Target, Info, AlertTriangle, Sparkles, ChevronDown, ChevronRight, Layers, SlidersHorizontal, MoreHorizontal, Lock } from 'lucide-react'
-import { cn, Btn, Tooltip, VisuallyHidden } from '../ui/primitives'
+import { cn, Btn, Tooltip, VisuallyHidden, BrandedSelect } from '../ui/primitives'
 import { SmoothCollapse, MotionSegmentedPill } from '../ui/SmoothMotion'
 import * as Switch from '@radix-ui/react-switch'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -481,11 +481,25 @@ CollapsibleInfoCard.displayName = 'CollapsibleInfoCard';
 export const Toggle = React.memo(({ value, onChange, label, color = "bg-accent" }) => {
   const isChecked = value === true || value === 'true' || value === 1 || value === '1';
   return (
-    <label className="flex items-center gap-3 cursor-pointer group">
-      <Switch.Root checked={isChecked} onCheckedChange={onChange} className={cn("relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none focus-visible:ring-offset-1 focus-visible:ring-offset-surface", isChecked ? color : "bg-border")}>
-        <Switch.Thumb className={cn("pointer-events-none block h-5 w-5 rounded-full bg-white shadow-lg ring-0 transition-transform", isChecked ? "translate-x-5" : "translate-x-0.5")} />
+    <label className="flex items-center gap-3 cursor-pointer group select-none">
+      <Switch.Root
+        checked={isChecked}
+        onCheckedChange={onChange}
+        className={cn(
+          "relative inline-flex h-[22px] w-10 shrink-0 cursor-pointer items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-200 ease-[var(--ease-out-expo)] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-surface",
+          isChecked
+            ? cn(color, "border-transparent shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]")
+            : "bg-surface-elevated border-border-hover/75 hover:border-border-hover"
+        )}
+      >
+        <Switch.Thumb
+          className={cn(
+            "pointer-events-none block h-4 w-4 rounded-full shadow-sm ring-0 transition-transform duration-200 ease-[var(--ease-out-expo)]",
+            isChecked ? "translate-x-[20px] bg-on-accent" : "translate-x-[2px] bg-text/80 group-hover:bg-text"
+          )}
+        />
       </Switch.Root>
-      {label && <span className={cn("text-xs font-bold transition-colors", isChecked ? "text-text" : "text-dim group-hover:text-dim/80")}>{label}</span>}
+      {label && <span className={cn("text-xs font-bold transition-colors", isChecked ? "text-text" : "text-dim group-hover:text-text/80")}>{label}</span>}
     </label>
   );
 })
@@ -571,22 +585,18 @@ export const ConfigField = React.memo(({ label, id, name, type, value, onChange,
         {warning && !error && <span role="alert" className="text-[9px] text-amber font-bold uppercase shrink-0">{warning}</span>}
       </div>
       {Array.isArray(opts) ? (
-        <div className="relative w-full">
-          <select
-            id={id}
-            value={localValue ?? ''}
-            {...cleanAttrs}
-            onChange={handleSelectChange}
-            className="bg-surface/90 border border-border/80 rounded-lg pl-2.5 pr-7 py-1.5 sm:py-1 min-h-[36px] sm:min-h-[32px] text-xs font-bold text-text focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none appearance-none transition-all cursor-pointer hover:border-border-hover w-full truncate"
-          >
-            {opts.map((o) => {
-              const val = typeof o === 'string' ? o : o?.value;
-              const lbl = typeof o === 'string' ? o : o?.label;
-              return <option key={val} value={val}>{lbl}</option>;
-            })}
-          </select>
-          <ChevronDown size={13} aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-dim/80" />
-        </div>
+        <BrandedSelect
+          id={id}
+          name={name}
+          size="sm"
+          value={localValue ?? ''}
+          options={opts}
+          error={Boolean(error)}
+          warning={Boolean(warning && !error)}
+          onChange={handleSelectChange}
+          {...cleanAttrs}
+          className={cn("font-bold", cleanAttrs?.className)}
+        />
       ) : (
         <input
           id={id}
@@ -618,7 +628,14 @@ export const ConfigField = React.memo(({ label, id, name, type, value, onChange,
             }
             cleanAttrs?.onKeyDown?.(e);
           }}
-          className="bg-surface/90 border border-border/80 rounded-lg px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-[32px] text-xs font-mono font-bold text-text focus:border-accent focus:ring-1 focus:ring-accent/30 outline-none transition-all hover:border-border-hover w-full tabular-nums"
+          className={cn(
+            "bg-surface/95 border rounded-lg px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-[32px] text-xs font-mono font-bold text-text shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] outline-none transition-[background-color,border-color,box-shadow] hover:border-border-hover hover:bg-surface-elevated/40 focus:bg-surface w-full tabular-nums",
+            error
+              ? "border-red/70 focus:border-red"
+              : warning
+                ? "border-amber/65 focus:border-amber"
+                : "border-border/85 focus:border-accent"
+          )}
         />
       )}
       {showHelp && resolvedHelp && (

@@ -51,6 +51,43 @@ export class TradingWindow {
   end: string = "";
 }
 
+export class BacktestPresetConfig {
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(730)
+  days?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(10)
+  @Max(100000000)
+  starting_balance?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  @Matches(/^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|3d|1w|1M)$/, {
+    message: 'backtest_config.scan_interval must be a valid Binance kline interval',
+  })
+  scan_interval?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  use_global_scanner?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @ArrayMaxSize(50, { message: 'backtest_config.symbols cannot exceed 50 items' })
+  @MaxLength(20, { each: true, message: 'backtest_config.symbols entry cannot exceed 20 characters' })
+  @Matches(/^[a-zA-Z0-9_\-]{3,20}$/, {
+    each: true,
+    message: 'backtest_config.symbols entries must be valid uppercase/alphanumeric symbol names',
+  })
+  symbols?: string[];
+}
+
 export class SessionConfig {
   @IsBoolean()
   @IsOptional()
@@ -1288,4 +1325,11 @@ export class SessionConfig {
     volatility: 0.3,
     trend: 0.2
   };
+
+  // Optional Preset Backtest Simulation Defaults (persisted with presets, ignored by live engine)
+  @IsObject()
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BacktestPresetConfig)
+  backtest_config?: BacktestPresetConfig;
 }

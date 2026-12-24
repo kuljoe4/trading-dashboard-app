@@ -10,7 +10,7 @@ import { SymbolCatalogPicker } from './SymbolCatalogPicker'
 import {
   StatCard, cn, Tooltip, CandlestickChart, BrandedSelect
 } from './ui/primitives'
-import { AdaptiveRiskSkeleton, BacktestResultsSkeleton } from './ui/Skeletons'
+import { AdaptiveRiskSkeleton, BacktestResultsSkeleton, SkeletonBlock } from './ui/Skeletons'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { formatSignalLabel } from '../utils/strategyDiagnostics.js'
 import { resolveStrategyConfig } from '../utils/strategyConfig.js'

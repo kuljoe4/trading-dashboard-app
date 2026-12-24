@@ -4,6 +4,8 @@
  * per route without external dependencies or layout thrashing.
  */
 
+import { safeDecodeURIComponent } from './navigation.js';
+
 export const SEO_ROUTE_META = {
   cockpit: {
     title: 'Momentum Engine – Binance Futures Trading & Analytics',
@@ -40,7 +42,7 @@ export const SEO_ROUTE_META = {
 export function resolveRouteSeoMeta(view = 'cockpit') {
   const key = String(view || 'cockpit').toLowerCase();
   if (key.startsWith('strategy/')) {
-    const label = decodeURIComponent(view.replace(/^strategy\//i, '')).trim();
+    const label = safeDecodeURIComponent(view.replace(/^strategy\//i, '')).trim();
     return {
       title: label ? `${label} – Strategy Inspector | Momentum Engine` : SEO_ROUTE_META.strategy.title,
       description: SEO_ROUTE_META.strategy.description,

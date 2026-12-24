@@ -9,6 +9,7 @@ import {
   buildGuideBookMarkdown,
 } from '../utils/guideBookContent.js';
 import { resolveRouteSeoMeta } from '../utils/seoManager.js';
+import { getViewFromHash } from '../utils/navigation.js';
 
 test('Optional Multi-R Verdict, Guide Book, Internal SEO Isolation & Overflow Guards suite', async (t) => {
   await t.test('resolveMultiRVerdict returns backend verdict directly and handles insufficient data', () => {
@@ -176,6 +177,19 @@ test('Optional Multi-R Verdict, Guide Book, Internal SEO Isolation & Overflow Gu
     assert.ok(historyMeta.title.includes('Review Analysis'));
     const stratMeta = resolveRouteSeoMeta('strategy/Breakout%2015m');
     assert.ok(stratMeta.title.includes('Breakout 15m'));
+    const percentView = getViewFromHash('#/strategy/Quant%20Noise-Band%20Breakout%20(2.7%25%20SL)');
+    assert.equal(percentView, 'strategy/Quant Noise-Band Breakout (2.7% SL)');
+    const percentMeta = resolveRouteSeoMeta(percentView);
+    assert.ok(percentMeta.title.includes('Quant Noise-Band Breakout (2.7% SL)'));
+    const malformedMeta = resolveRouteSeoMeta('strategy/Bad%E0%A4%A');
+    assert.ok(malformedMeta.title.includes('Bad%E0%A4%A'));
+
+    const serverSrc = fs.readFileSync(new URL('../../../server.ts', import.meta.url), 'utf-8');
+    assert.ok(!/decodeURIComponent\(\s*req\.params\./.test(serverSrc), 'server.ts must not call raw decodeURIComponent on req.params');
+    const engineSwitchSrc = fs.readFileSync(new URL('../components/EngineSwitch.jsx', import.meta.url), 'utf-8');
+    assert.ok(/try\s*\{\s*const url = new URL\(window\.location\.href\)/.test(engineSwitchSrc), 'EngineSwitch must guard new URL(window.location.href)');
+    const detailSrc = fs.readFileSync(new URL('../views/StrategyDetailView.jsx', import.meta.url), 'utf-8');
+    assert.ok(detailSrc.includes("const escapedSymbol = String(r.symbol).replace("), 'StrategyDetailView must escape symbol before new RegExp');
   });
 
   await t.test('Responsive mobile, tablet, and desktop overflow guards are enforced across shell, headers, modals, and cards', () => {

@@ -2108,8 +2108,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         r.stageNum !== '6' &&
         r.timestamp >= cutoff
       ) {
+        const escapedSymbol = String(r.symbol).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const cleaned = String(r.reason || r.title || '')
-          .replace(new RegExp(`^${r.symbol}\\s*(?:\\([^)]*\\))?:?\\s*`, 'i'), '')
+          .replace(new RegExp(`^${escapedSymbol}\\s*(?:\\([^)]*\\))?:?\\s*`, 'i'), '')
           .replace(/^(Candidate removed|Entry skipped)\s*[-:]\s*/i, '')
           .replace(/^Rejected:\s*/i, '')
           .replace(/^(Green|Red)\s+bar\s+count\s+is\s+(\d+)\s*\(Entry Window:\s*([^)]+)\)/i, '$1 bar #$2 (win $3)')

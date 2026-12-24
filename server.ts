@@ -2881,8 +2881,16 @@ app.post('/presets', (req, res) => {
   res.json({ success: true, preset: newPreset });
 });
 
+const safeDecodeURIComponent = (value: string) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
 app.patch('/presets/:name', (req, res) => {
-  const name = decodeURIComponent(req.params.name || '').trim();
+  const name = safeDecodeURIComponent(String(req.params.name || '')).trim();
   if (
     !name ||
     name.length > 100 ||
@@ -2924,7 +2932,7 @@ app.patch('/presets/:name', (req, res) => {
 });
 
 app.delete('/presets/:name', (req, res) => {
-  const name = decodeURIComponent(req.params.name).trim();
+  const name = safeDecodeURIComponent(String(req.params.name || '')).trim();
   state.presets = state.presets.filter(p => p?.name !== name);
   saveSessionStateToDisk();
   addLog(`Deleted strategy preset "${name}"`);

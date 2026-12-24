@@ -90,10 +90,14 @@ export const EngineSwitch = ({ running = null, className = '' }) => {
         const statusLabel = status === null ? 'Status unavailable' : status ? 'Running' : 'Stopped';
         let href = `?engine=${mode}#/`;
         if (typeof window !== 'undefined') {
-          const url = new URL(window.location.href);
-          url.searchParams.set('engine', mode);
-          url.hash = '#/';
-          href = url.href;
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('engine', mode);
+            url.hash = '#/';
+            href = url.href;
+          } catch {
+            href = `?engine=${mode}#/`;
+          }
         }
         return (
           <a

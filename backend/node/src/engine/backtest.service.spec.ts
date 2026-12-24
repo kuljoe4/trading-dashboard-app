@@ -117,7 +117,7 @@ describe('BacktestService', () => {
     const config = new SessionConfig();
     Object.assign(config, {
       symbols, scan_interval: '5m', entry_side: 'long', sl_type: 'pct',
-      sl_distance_pct: 1, tp_mode: 'fixed', tp_ratio: 2,
+      sl_distance_pct: 1, max_fee_drag_pct: 0, tp_mode: 'fixed', tp_ratio: 2,
       risk_pct_per_trade: 1, anti_whipsaw_candle_delay: 2,
       anti_whipsaw_sl_only: slOnly, min_trade_interval_min: minMinutes,
     });

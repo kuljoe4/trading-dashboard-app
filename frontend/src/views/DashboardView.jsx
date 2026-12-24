@@ -2283,6 +2283,12 @@ export function DashboardView({ initialStrategy }) {
     const fallbackEntryCount = vStats?.entryCount ?? (stratMetric ? (stratMetric.wins + stratMetric.losses) : (isBaseSelected && activeVariantsCount === 0 ? currentStrategy.entryCount : (activeTradeCountsMap[selected] || 0)));
     const fallbackHitCount = vStats?.hitCount ?? (stratMetric ? stratMetric.wins : (isBaseSelected && activeVariantsCount === 0 ? currentStrategy.hitCount : 0));
 
+    const rawEstToRealize = vStats?.totalEstPnlToRealize;
+    const computedEstFallback = activeEstPnlToRealizeMap[selected] || safeNum(cachedVar?.totalEstPnlToRealize);
+    const resolvedEstToRealize = (rawEstToRealize !== undefined && rawEstToRealize !== null && (safeNum(rawEstToRealize) !== 0 || computedEstFallback === 0))
+      ? safeNum(rawEstToRealize)
+      : computedEstFallback;
+
     return {
       ...currentStrategy,
       strategy_label: selected,
@@ -2292,7 +2298,7 @@ export function DashboardView({ initialStrategy }) {
       hitCount: fallbackHitCount,
       totalRiskPct: fallbackRiskPct,
       activeTradeCount: activeTradeCountsMap[selected] || vStats?.activeTradeCount || 0,
-      totalEstPnlToRealize: vStats?.totalEstPnlToRealize ?? activeEstPnlToRealizeMap[selected] ?? 0,
+      totalEstPnlToRealize: resolvedEstToRealize,
       activePnl: effectiveActivePnl
     };
   }, [selected, currentStrategy, safeVariantStats, lastKnownPnl, stratMetricsMap, config?.strategy_variants, activePnlMap, activeRiskMap, activeTradeCountsMap, activeEstPnlToRealizeMap, balance, totalRiskPct, sessionActive, isResuming]);
@@ -2313,7 +2319,10 @@ export function DashboardView({ initialStrategy }) {
     const baseActivePnl = (activePnlMap[baseLabel] || 0) !== 0
       ? (activePnlMap[baseLabel] || 0)
       : safeNum(baseStats?.activePnl ?? baseCachedVar?.activePnl);
-    const baseTotal = baseStats?.totalPnl ?? (baseMetric ? baseMetric.totalPnl + baseActivePnl : (currentStrategy.totalPnl || baseActivePnl));
+    const baseTotalCandidate = baseMetric ? baseMetric.totalPnl + baseActivePnl : (currentStrategy.totalPnl || safeNum(baseCachedVar?.totalPnl) || baseActivePnl);
+    const baseTotal = (baseStats?.totalPnl !== undefined && baseStats?.totalPnl !== null && (safeNum(baseStats.totalPnl) !== 0 || baseTotalCandidate === 0))
+      ? baseStats.totalPnl
+      : baseTotalCandidate;
     const baseRiskUsd = activeRiskMap[baseLabel] || 0;
     const baseRiskPct = baseStats?.totalRiskPct ?? (balance > 0 && baseRiskUsd > 0 ? (baseRiskUsd / balance) * 100 : (activeVariants.length === 0 ? totalRiskPct : 0));
 
@@ -2335,7 +2344,10 @@ export function DashboardView({ initialStrategy }) {
       const vActivePnl = (activePnlMap[label] || 0) !== 0
         ? (activePnlMap[label] || 0)
         : safeNum(vStats?.activePnl ?? cached?.activePnl);
-      const vTotal = vStats?.totalPnl ?? (m ? m.totalPnl + vActivePnl : vActivePnl);
+      const vTotalCandidate = m ? m.totalPnl + vActivePnl : (safeNum(cached?.totalPnl) || vActivePnl);
+      const vTotal = (vStats?.totalPnl !== undefined && vStats?.totalPnl !== null && (safeNum(vStats.totalPnl) !== 0 || vTotalCandidate === 0))
+        ? vStats.totalPnl
+        : vTotalCandidate;
       const vRiskUsd = activeRiskMap[label] || 0;
       const vRiskPct = vStats?.totalRiskPct ?? (balance > 0 && vRiskUsd > 0 ? (vRiskUsd / balance) * 100 : 0);
       list.push({

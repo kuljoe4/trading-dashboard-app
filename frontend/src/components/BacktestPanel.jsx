@@ -13,6 +13,7 @@ import {
 import { SkeletonBlock, BacktestResultsSkeleton } from './ui/Skeletons'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { formatSignalLabel } from '../utils/strategyDiagnostics.js'
+import { resolveStrategyConfig } from '../utils/strategyConfig.js'
 import { extractHtfEmaCross, formatHtfCrossCompact } from '../utils/htfEmaCross'
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import {
@@ -263,7 +264,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       const variants = config.strategy_variants || []
       const v = variants[selectedVariantIndex]
       if (v) {
-        return { ...config, ...v }
+        return resolveStrategyConfig(config, v)
       }
     }
     return config

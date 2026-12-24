@@ -10,7 +10,23 @@ import { KlineStoreService, Candle } from './kline_store.service';
 import { BinanceClientFactory } from '../lib/binanceClientFactory';
 import { roundTo } from '../lib/math';
 import { AdaptiveRiskTracker, AdaptiveRiskDecision, RiskScalingMode, RegimeState } from './adaptive-risk.util';
-import { computeAtrSwingStop } from './regime-pullback.util';
+import { computeAtrSwingStop, evaluateMfeTimeStop, intervalStringToMs, computeWeightedSignalScore } from './regime-pullback.util';
+import { resolveStrategyConfig } from './strategyConfig';
+import { MTF_INTERVALS } from './mtf-correlation.util';
+import {
+  resolveBacktestStepInterval,
+  buildAlignedBacktestTimeline,
+  evaluateBacktestExitSignals,
+  computeBacktestActiveRisk,
+  computeEffectiveMaxOpenTrades,
+  applyKnifeAutoRatchet,
+  isTimestampInTradingWindows,
+  isEntryBlockedByFrequencyCaps,
+  computeAntiWhipsawCooldownMs,
+  passesAfterOpportunityTiming,
+  passesFeeDragGate,
+  evaluateBacktestMtfGuards,
+} from './backtest-parity.util';
 import { IsOptional, IsObject, ValidateNested, IsArray, IsString, IsNumber, Min, Max, IsBoolean, ArrayMaxSize, MaxLength, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -199,6 +215,8 @@ interface SimulatedPosition {
   current_sl: number;
   tp_price: number | null;
   risk_usdt: number;
+  initial_risk_usdt: number;
+  active_risk_usdt: number;
   peak_rr: number;
   is_knife?: boolean;
   trigger_candle_low?: number;
@@ -341,9 +359,9 @@ export class BacktestService {
           where: [{ id: dto.presetId }, { name: dto.presetId }],
         });
         if (preset && preset.config) {
-          // Preset provides base strategy; explicit dto.config overrides (e.g. from UI tweaks) apply on top
+          // Preset provides base strategy; explicit dto.config overrides deep-merge signal_params & signal_timeframes
           config = dto.config
-            ? Object.assign(new SessionConfig(), preset.config, dto.config)
+            ? Object.assign(new SessionConfig(), resolveStrategyConfig(preset.config as SessionConfig, dto.config))
             : Object.assign(new SessionConfig(), preset.config);
           this.logger.log(`Backtest resolving preset "${preset.name}" (${dto.presetId})`);
         }
@@ -352,7 +370,7 @@ export class BacktestService {
       }
     } else if (dto.variantIndex !== undefined && dto.variantIndex >= 0 && Array.isArray(config.strategy_variants) && config.strategy_variants[dto.variantIndex]) {
       const variant = config.strategy_variants[dto.variantIndex];
-      config = Object.assign(new SessionConfig(), config, variant);
+      config = Object.assign(new SessionConfig(), resolveStrategyConfig(config, variant as Partial<SessionConfig>));
       this.logger.log(`Backtest resolving strategy variant #${dto.variantIndex} "${config.strategy_label}"`);
     }
 
@@ -375,7 +393,7 @@ export class BacktestService {
     const days = Math.min(Math.max(dto.days || derivedDaysFromWindow || 14, 1), 730);
     const startingBalance = Math.max(dto.startingBalance || 10000, 10);
     const scanInterval = config.scan_interval || '5m';
-    const intervalMs = this.parseIntervalToMs(scanInterval);
+    const scanIntervalMs = this.parseIntervalToMs(scanInterval);
 
     // Resolve single-symbol solo monitors (including custom per-symbol config overrides)
     const singleSymbolMap = new Map<string, SingleSymbolConfig>();
@@ -412,12 +430,15 @@ export class BacktestService {
       ? ENGINE_CONSTANTS.BINANCE_TESTNET_REST_URL
       : (process.env.BINANCE_REST_BASE || ENGINE_CONSTANTS.BINANCE_REST_BASE);
 
-    // Build per-symbol effective configs (honoring single_symbol_configs.custom_config)
+    // Build per-symbol effective configs (deep-merging single_symbol_configs.custom_config via resolveStrategyConfig)
     const symbolConfigMap = new Map<string, SessionConfig>();
     for (const symbol of symbols) {
       const ssc = singleSymbolMap.get(symbol);
       if (ssc?.use_custom_config && ssc.custom_config) {
-        const merged = Object.assign(new SessionConfig(), config, ssc.custom_config);
+        const merged = Object.assign(
+          new SessionConfig(),
+          resolveStrategyConfig(config, ssc.custom_config as Partial<SessionConfig>),
+        );
         if (dto.scanInterval && BacktestService.VALID_INTERVAL_RE.test(dto.scanInterval)) {
           merged.scan_interval = dto.scanInterval;
         }
@@ -427,7 +448,15 @@ export class BacktestService {
       }
     }
 
-    this.logger.log(`Starting Backtest over ${days} days (${scanInterval}) for ${symbols.length} symbol(s) [${symbols.join(', ')}]...`);
+    // Step simulation on the fastest active timeframe across signals/SL/scan_interval so lower-TF signals never lose granularity
+    const stepInterval = resolveBacktestStepInterval(
+      Array.from(symbolConfigMap.values()),
+      scanInterval,
+      (tf) => this.parseIntervalToMs(tf),
+    );
+    const intervalMs = this.parseIntervalToMs(stepInterval);
+
+    this.logger.log(`Starting Backtest over ${days} days (scan=${scanInterval}, step=${stepInterval}) for ${symbols.length} symbol(s) [${symbols.join(', ')}]...`);
 
     // 2. Fetch Historical Klines per Symbol (base interval + any multi-timeframe intervals)
     const symbolCandlesMap = new Map<string, Candle[]>();
@@ -478,10 +507,10 @@ export class BacktestService {
         }, true);
       }
       const symCfg = symbolConfigMap.get(symbol) || config;
-      const baseWarmup = this.getWarmupForInterval(symCfg, scanInterval, true);
+      const baseWarmup = this.getWarmupForInterval(symCfg, stepInterval, true);
       const totalCandlesNeeded = Math.ceil((days * 24 * 60 * 60 * 1000) / intervalMs) + baseWarmup + 2;
 
-      const baseRes = await this.fetchHistoricalCandles(symbol, scanInterval, totalCandlesNeeded, restBase);
+      const baseRes = await this.fetchHistoricalCandles(symbol, stepInterval, totalCandlesNeeded, restBase);
       if (baseRes.httpStatus) lastFetchHttpStatus = baseRes.httpStatus;
       if (baseRes.errorMessage) lastFetchError = baseRes.errorMessage;
 
@@ -489,9 +518,10 @@ export class BacktestService {
         symbolCandlesMap.set(symbol, baseRes.candles);
         symbolWarmupMap.set(symbol, baseWarmup);
 
-        // Fetch any additional timeframes referenced by signal_timeframes, sl_lookback_timeframe, htf_breakout, etc.
+        // Fetch any additional timeframes referenced by scan_interval, signal_timeframes, sl_lookback_timeframe, htf_breakout, MTF guards, etc.
         const extraIntervals = this.collectRequiredIntervals(symCfg, scanInterval);
-        extraIntervals.delete(scanInterval);
+        extraIntervals.add(scanInterval);
+        extraIntervals.delete(stepInterval);
 
         if (extraIntervals.size > 0) {
           const tfStateMap = new Map<string, ExtraTimeframeState>();
@@ -592,10 +622,11 @@ export class BacktestService {
       );
     }
 
-    // 3. Determine starting warmup index and reference symbol timeline
-    const sampleSymbol = Array.from(symbolCandlesMap.keys())[0];
-    const fullCandles = symbolCandlesMap.get(sampleSymbol)!;
-    const maxWarmup = Math.max(1, ...Array.from(symbolWarmupMap.values()));
+    // 3. Build chronologically aligned multi-symbol timestamp timeline (prevents index skew across symbols)
+    const { timestamps: timelineTimestamps, symbolIndexByTs } = buildAlignedBacktestTimeline(
+      symbolCandlesMap,
+      symbolWarmupMap,
+    );
 
     // 4. Run Event-Driven Candle Simulation
     let balance = startingBalance;
@@ -607,6 +638,7 @@ export class BacktestService {
     const closedTrades: BacktestTradeDto[] = [];
     const activePositions = new Map<string, SimulatedPosition>();
     const lastExitBySymbol = new Map<string, { time: number; reason: string }>();
+    const entryTimestamps: number[] = [];
     const equityCurve: EquityCurvePoint[] = [];
 
     // Switch state for backtesting (tracks active hit count)
@@ -621,10 +653,13 @@ export class BacktestService {
       ? Boolean(dto.useGlobalScanner)
       : (config.global_scanner_enabled !== false);
 
-    const totalSimBars = Math.max(1, fullCandles.length - maxWarmup);
+    const totalSimBars = Math.max(1, timelineTimestamps.length);
     const simStartMs = Date.now();
     let lastYieldMs = simStartMs;
     const activeSymbolsCount = symbolCandlesMap.size;
+
+    // Track last aligned TF map per symbol so MTF correlation guard can compare against all open positions at currentTs
+    const latestSymbolAlignedMaps = new Map<string, Map<string, Candle[]>>();
 
     // O(1)-step adaptive risk trackers keyed by strategy label (zero extra memory per bar)
     const adaptiveTrackers = new Map<string, AdaptiveRiskTracker>();
@@ -641,8 +676,8 @@ export class BacktestService {
     emitProgress({
       phase: 'simulating',
       pct: 36,
-      interval: scanInterval,
-      message: `Replaying ${totalSimBars.toLocaleString()} ${scanInterval} candles across ${activeSymbolsCount} pair${activeSymbolsCount === 1 ? '' : 's'}…`,
+      interval: stepInterval,
+      message: `Replaying ${totalSimBars.toLocaleString()} ${stepInterval} candles across ${activeSymbolsCount} pair${activeSymbolsCount === 1 ? '' : 's'}…`,
       symbolsDone: activeSymbolsCount,
       symbolsTotal: symbols.length,
       barsProcessed: 0,
@@ -655,33 +690,39 @@ export class BacktestService {
     }, true);
 
     try {
-      for (let i = maxWarmup; i < fullCandles.length; i++) {
-        const currentTs = fullCandles[i].time;
+      for (let tIdx = 0; tIdx < timelineTimestamps.length; tIdx++) {
+        const currentTs = timelineTimestamps[tIdx];
         let unrealizedPnlTotal = 0;
 
-        // Evaluate each symbol at index i
+        // Pre-advance zero-lookahead multi-timeframe pointers for all symbols active at currentTs
         for (const [symbol, candles] of symbolCandlesMap) {
-          if (i >= candles.length) continue;
-          const symWarmup = symbolWarmupMap.get(symbol) || maxWarmup;
-          if (i < symWarmup) continue;
-
-          const symCfg = symbolConfigMap.get(symbol) || config;
-          const currentCandle = candles[i];
+          const i = symbolIndexByTs.get(symbol)?.get(currentTs);
+          if (i === undefined) continue;
           const extraTfStates = symbolExtraTfMap.get(symbol);
-
-          // Advance zero-lookahead multi-timeframe pointers for this symbol once per bar
-          let alignedTfMap: Map<string, Candle[]> | undefined;
           if (extraTfStates && extraTfStates.size > 0) {
-            alignedTfMap = this.advanceAndBuildTimeAlignedMap(
-              scanInterval,
+            const symWarmup = symbolWarmupMap.get(symbol) || 1;
+            const alignedMap = this.advanceAndBuildTimeAlignedMap(
+              stepInterval,
               intervalMs,
               candles,
               i,
               symWarmup,
-              currentCandle,
+              candles[i],
               extraTfStates,
             );
+            latestSymbolAlignedMaps.set(symbol, alignedMap);
           }
+        }
+
+        // Evaluate each symbol at exact timestamp currentTs
+        for (const [symbol, candles] of symbolCandlesMap) {
+          const i = symbolIndexByTs.get(symbol)?.get(currentTs);
+          if (i === undefined) continue;
+          const symWarmup = symbolWarmupMap.get(symbol) || 1;
+
+          const symCfg = symbolConfigMap.get(symbol) || config;
+          const currentCandle = candles[i];
+          const alignedTfMap = latestSymbolAlignedMaps.get(symbol);
 
           // A. Evaluate Active Position on this symbol
           const pos = activePositions.get(symbol);
@@ -689,6 +730,7 @@ export class BacktestService {
             let closed = false;
             let exitPrice = currentCandle.close;
             let exitReason = '';
+            let latestExitDetails: Record<string, any> | undefined;
 
             // 1. Check Stop Loss breach
             if (pos.direction === 'LONG') {
@@ -718,7 +760,7 @@ export class BacktestService {
               }
             }
 
-            // 3. Trailing Ratchet SL logic & Peak RR calculation
+            // 3. Trailing Ratchet SL logic, Knife Auto-Ratchet, Peak RR & MFE Time-Stop
             if (!closed) {
               const candleExtremeReward = pos.direction === 'LONG'
                 ? currentCandle.high - pos.entry_price
@@ -726,6 +768,11 @@ export class BacktestService {
               const slDist = Math.abs(pos.entry_price - pos.initial_sl);
               const extremeRr = slDist > 0 ? (candleExtremeReward / slDist) : 0;
               if (extremeRr > pos.peak_rr) pos.peak_rr = extremeRr;
+
+              // Knife-Catch Auto-Ratchet Milestones (BE & +0.5R lock)
+              if (pos.is_knife) {
+                applyKnifeAutoRatchet(pos, symCfg);
+              }
 
               // Dynamic Trailing Stop Loss
               const trailingEnabled = pos.is_knife
@@ -793,7 +840,7 @@ export class BacktestService {
                 }
               }
 
-              // Ratchet SL on Exponential RR sequence milestone
+              // Ratchet SL on Exponential RR sequence milestone (uses immutable initial_risk_usdt)
               if ((symCfg.tp_mode === 'exp_rr_seq' || symCfg.tp_mode === 'exp_rr_seq_switch') && symCfg.live_rr_sequence && symCfg.exit_rr_sequence) {
                 let liveSeq = symCfg.live_rr_sequence;
                 let exitSeq = symCfg.exit_rr_sequence;
@@ -801,12 +848,13 @@ export class BacktestService {
                   liveSeq = symCfg.switched_live_rr_sequence || liveSeq;
                   exitSeq = symCfg.switched_exit_rr_sequence || exitSeq;
                 }
+                const riskPerUnit = pos.qty > 0 ? (pos.initial_risk_usdt / pos.qty) : slDist;
                 for (let k = 0; k < liveSeq.length; k++) {
                   if (pos.peak_rr >= liveSeq[k]) {
                     const targetExitRr = exitSeq[k] !== undefined ? exitSeq[k] : 0;
                     const newSl = pos.direction === 'LONG'
-                      ? pos.entry_price + (targetExitRr * (pos.risk_usdt / pos.qty))
-                      : pos.entry_price - (targetExitRr * (pos.risk_usdt / pos.qty));
+                      ? pos.entry_price + (targetExitRr * riskPerUnit)
+                      : pos.entry_price - (targetExitRr * riskPerUnit);
 
                     if (pos.direction === 'LONG' && newSl > pos.current_sl) {
                       pos.current_sl = newSl;
@@ -816,9 +864,35 @@ export class BacktestService {
                   }
                 }
               }
+
+              // MFE Time-Stop Evaluation (exits stagnant trades that fail to reach min MFE R within N candles)
+              if ((symCfg as any).time_stop_enabled === true) {
+                const closeReward = pos.direction === 'LONG'
+                  ? currentCandle.close - pos.entry_price
+                  : pos.entry_price - currentCandle.close;
+                const currentRr = slDist > 0 ? closeReward / slDist : 0;
+                const tsTf = (symCfg as any).time_stop_timeframe;
+                const tsIntervalMs = tsTf && tsTf !== 'default'
+                  ? intervalStringToMs(tsTf)
+                  : scanIntervalMs;
+                const timeStopRes = evaluateMfeTimeStop({
+                  entryTsMs: pos.entry_ts,
+                  nowMs: currentTs,
+                  intervalMs: tsIntervalMs,
+                  maxRrAchieved: pos.peak_rr,
+                  currentRr,
+                  timeStopCandles: (symCfg as any).time_stop_candles,
+                  minMfeR: (symCfg as any).time_stop_min_mfe_r,
+                });
+                if (timeStopRes.triggered) {
+                  closed = true;
+                  exitPrice = currentCandle.close;
+                  exitReason = `TIME_STOP_MFE (${timeStopRes.elapsedCandles}c < ${timeStopRes.minMfeR}R)`;
+                }
+              }
             }
 
-            // 4. Check Exit Signals via SignalEngineService
+            // 4. Check Exit Signals via SignalEngineService + Exit Delays / Actions / Override
             const hasExitSignals = Boolean((symCfg.exit_signals && symCfg.exit_signals.length > 0) || symCfg.trigger_candle_exit_enabled);
             if (!closed && hasExitSignals) {
               const exitCheck = this.evaluateSignalOnSlice(
@@ -833,11 +907,29 @@ export class BacktestService {
                 alignedTfMap,
                 pos,
               );
-              if (exitCheck.allFired) {
+              latestExitDetails = exitCheck.details;
+              const exitOutcome = evaluateBacktestExitSignals(
+                pos,
+                currentCandle.close,
+                currentTs,
+                symCfg,
+                exitCheck,
+                stepInterval,
+                (tf) => this.parseIntervalToMs(tf),
+              );
+              if (exitOutcome.action === 'close') {
                 closed = true;
                 exitPrice = currentCandle.close;
-                exitReason = `EXIT_SIGNAL: ${exitCheck.firedSignals.join(', ')}`;
+                exitReason = exitOutcome.reason || `EXIT_SIGNAL: ${exitOutcome.firedSignals.join(', ')}`;
+              } else if (exitOutcome.action === 'lock_sl' && exitOutcome.proposedSl !== undefined) {
+                pos.current_sl = exitOutcome.proposedSl;
               }
+            }
+
+            // 5. Refresh live active risk (breakeven / Est. P&L risk release / force_risk_release)
+            if (!closed) {
+              pos.active_risk_usdt = computeBacktestActiveRisk(pos, symCfg, latestExitDetails);
+              pos.risk_usdt = pos.active_risk_usdt;
             }
 
             if (closed) {
@@ -856,7 +948,7 @@ export class BacktestService {
 
               const pnlPct = (netPnl / (pos.entry_price * pos.qty)) * 100;
               const slDist = Math.abs(pos.entry_price - pos.initial_sl);
-              const rr = slDist > 0 && pos.risk_usdt > 0 ? roundTo(netPnl / pos.risk_usdt, 2) : 0;
+              const rr = slDist > 0 && pos.initial_risk_usdt > 0 ? roundTo(netPnl / pos.initial_risk_usdt, 2) : 0;
 
               // Handle switch revert on trade closure
               if (symCfg.tp_mode === 'exp_rr_seq_switch' && tradesContributingToSwitch.has(pos.id)) {
@@ -915,24 +1007,27 @@ export class BacktestService {
 
           // B. Evaluate Entry Signal if position slot available
           let isScannerCandidate = true;
+          let scanMomPct = 0;
+          const scanCandles = alignedTfMap?.get(scanInterval) || candles;
 
           if (useGlobalScanner && !activePositions.has(symbol)) {
-            // Compute historical momentum over scan_lookback
-            // BOLT OPTIMIZATION: Zero-allocation direct array index lookup instead of slicing
+            // Compute historical momentum over scan_lookback on scan_interval candles
             const lookback = Math.max(symCfg.scan_lookback || 3, 1);
             const scanThreshold = symCfg.scan_pct_threshold ?? 2.0;
-            if (scanThreshold > 0 && i >= lookback) {
-              const firstClose = candles[i - lookback].close;
-              const lastClose = candles[i].close;
-              const momPct = firstClose > 0 ? Math.abs(((lastClose - firstClose) / firstClose) * 100) : 0;
-              isScannerCandidate = momPct >= scanThreshold;
+            const scanLen = scanCandles === candles ? (i + 1) : scanCandles.length;
+            if (scanThreshold > 0 && scanLen > lookback) {
+              const lastScanIdx = scanLen - 1;
+              const firstClose = scanCandles[lastScanIdx - lookback].close;
+              const lastClose = scanCandles[lastScanIdx].close;
+              scanMomPct = firstClose > 0 ? Math.abs(((lastClose - firstClose) / firstClose) * 100) : 0;
+              isScannerCandidate = scanMomPct >= scanThreshold;
             }
           }
 
-          // Check global SL guard limit (total_sl_guard_usdt) & max_total_risk_pct against active open position risk
+          // Check global SL guard limit (total_sl_guard_usdt) & max_total_risk_pct against live active risk
           let activeTotalSlRisk = 0;
           for (const openPos of activePositions.values()) {
-            activeTotalSlRisk += openPos.risk_usdt || 0;
+            activeTotalSlRisk += openPos.active_risk_usdt ?? openPos.risk_usdt ?? 0;
           }
           const totalSlGuardBreached = (symCfg.total_sl_guard_usdt && symCfg.total_sl_guard_usdt > 0)
             ? activeTotalSlRisk >= symCfg.total_sl_guard_usdt
@@ -946,94 +1041,110 @@ export class BacktestService {
             ? ((activeTotalSlRisk + prospectiveRiskUsdt) / balance) * 100 > maxTotalRiskPct + 0.0001
             : false;
 
+          const effectiveMaxOpenTrades = computeEffectiveMaxOpenTrades(activePositions.values(), symCfg);
           const inReplayWindow =
             (windowStartTs === null || currentTs >= windowStartTs) &&
             (windowEndTs === null || currentTs <= windowEndTs);
+          const inTradingWindow = isTimestampInTradingWindows(currentTs, symCfg.trading_windows);
+          const frequencyBlocked = isEntryBlockedByFrequencyCaps(entryTimestamps, currentTs, symCfg);
 
           if (
             inReplayWindow &&
+            inTradingWindow &&
+            !frequencyBlocked &&
             isScannerCandidate &&
             !totalSlGuardBreached &&
             !totalRiskCeilingBreached &&
             !activePositions.has(symbol) &&
-            activePositions.size < (symCfg.max_open_trades || 5)
+            activePositions.size < effectiveMaxOpenTrades
           ) {
-            // Check per-symbol anti-whipsaw cooldown and min_trade_interval_min
-            const candleDelayBars = Math.max(0, Number(symCfg.anti_whipsaw_candle_delay ?? 1));
+            // Check per-symbol multi-TF anti-whipsaw cooldown and min_trade_interval_min
             const lastExit = lastExitBySymbol.get(symbol);
-            const lastExitWasStopLoss = lastExit?.reason === 'STOP_LOSS' || lastExit?.reason === 'STOP_LOSS_BREAKEVEN';
-            const antiWhipsawMs = !symCfg.anti_whipsaw_sl_only || lastExitWasStopLoss
-              ? candleDelayBars * intervalMs
-              : 0;
-            const minTradeIntervalMs = Math.max(antiWhipsawMs, (symCfg.min_trade_interval_min || 0) * 60 * 1000);
-            if (!lastExit || currentTs >= lastExit.time + minTradeIntervalMs) {
+            const cooldownMs = computeAntiWhipsawCooldownMs(
+              lastExit,
+              symCfg,
+              scanIntervalMs,
+              (tf) => this.parseIntervalToMs(tf),
+            );
+            if (!lastExit || currentTs >= lastExit.time + cooldownMs) {
               const entrySide = (symCfg.entry_side || 'both').toLowerCase();
+              const scanSliceForAfterOpp = scanCandles === candles
+                ? candles.slice(Math.max(0, i - 3), i + 1)
+                : scanCandles;
 
-              // Test LONG entry
-              if (entrySide === 'both' || entrySide === 'long') {
-                const longCheck = this.evaluateSignalOnSlice(
+              const trySideEntry = (side: 'LONG' | 'SHORT'): boolean => {
+                if (!passesAfterOpportunityTiming(scanSliceForAfterOpp, side, symCfg)) {
+                  return false;
+                }
+                const check = this.evaluateSignalOnSlice(
                   symbol,
                   symCfg,
                   scanInterval,
-                  'LONG',
+                  side,
                   'entry',
                   candles,
                   i,
                   symWarmup,
                   alignedTfMap,
                 );
-                if (longCheck.allFired) {
-                  const opened = this.openSimulatedPosition(
-                    'LONG',
-                    symbol,
-                    currentCandle,
-                    currentTs,
-                    balance,
-                    symCfg,
-                    activePositions,
-                    activeSwitchHits,
-                    longCheck.details,
-                    candles,
-                    i,
-                    alignedTfMap,
-                    scanInterval,
-                    adaptiveDecision,
-                  );
-                  if (opened) continue;
+                if (!check.allFired) return false;
+
+                // MTF 15m/1h/4h Entry Sync Guard + Open-Position Correlation Overlap Guard
+                const mtfOutcome = evaluateBacktestMtfGuards(
+                  symbol,
+                  side,
+                  currentCandle.close,
+                  symCfg,
+                  alignedTfMap,
+                  latestSymbolAlignedMaps,
+                  activePositions,
+                );
+                if (!mtfOutcome.allowed) return false;
+
+                // Weighted 100-Point Signal Score Entry Gate
+                if ((symCfg as any).signal_scoring_enabled === true) {
+                  const scoreRes = computeWeightedSignalScore({
+                    details: check.details,
+                    direction: side,
+                    pctMove: scanMomPct,
+                    scanPctThreshold: symCfg.scan_pct_threshold,
+                    mtfSyncScore: mtfOutcome.syncScore ?? undefined,
+                    minScore: Number((symCfg as any).signal_min_entry_score ?? 65),
+                    weights: (symCfg as any).signal_score_weights,
+                  });
+                  if (!scoreRes.passed) return false;
                 }
+
+                const opened = this.openSimulatedPosition(
+                  side,
+                  symbol,
+                  currentCandle,
+                  currentTs,
+                  balance,
+                  symCfg,
+                  activePositions,
+                  activeSwitchHits,
+                  check.details,
+                  candles,
+                  i,
+                  alignedTfMap,
+                  stepInterval,
+                  adaptiveDecision,
+                );
+                if (opened) {
+                  entryTimestamps.push(currentTs);
+                }
+                return opened;
+              };
+
+              // Test LONG entry
+              if (entrySide === 'both' || entrySide === 'long') {
+                if (trySideEntry('LONG')) continue;
               }
 
               // Test SHORT entry
               if (!activePositions.has(symbol) && (entrySide === 'both' || entrySide === 'short')) {
-                const shortCheck = this.evaluateSignalOnSlice(
-                  symbol,
-                  symCfg,
-                  scanInterval,
-                  'SHORT',
-                  'entry',
-                  candles,
-                  i,
-                  symWarmup,
-                  alignedTfMap,
-                );
-                if (shortCheck.allFired) {
-                  this.openSimulatedPosition(
-                    'SHORT',
-                    symbol,
-                    currentCandle,
-                    currentTs,
-                    balance,
-                    symCfg,
-                    activePositions,
-                    activeSwitchHits,
-                    shortCheck.details,
-                    candles,
-                    i,
-                    alignedTfMap,
-                    scanInterval,
-                    adaptiveDecision,
-                  );
-                }
+                trySideEntry('SHORT');
               }
             }
           }
@@ -1049,7 +1160,8 @@ export class BacktestService {
         if (drawdownPct > maxDrawdownPct) maxDrawdownPct = drawdownPct;
 
         // Sample equity curve every N steps to optimize bandwidth
-        if (i % Math.max(1, Math.floor((fullCandles.length - maxWarmup) / 100)) === 0 || i === fullCandles.length - 1) {
+        const sampleEvery = Math.max(1, Math.floor(timelineTimestamps.length / 100));
+        if (tIdx % sampleEvery === 0 || tIdx === timelineTimestamps.length - 1) {
           equityCurve.push({
             timestamp: currentTs,
             balance: roundTo(balance, 2),
@@ -1060,18 +1172,18 @@ export class BacktestService {
         }
 
         // Cooperative event-loop yield & throttled progress emission (prevents event-loop starvation during long runs)
-        const barsProcessed = i - maxWarmup + 1;
-        if ((barsProcessed & 31) === 0 || i === fullCandles.length - 1) {
+        const barsProcessed = tIdx + 1;
+        if ((barsProcessed & 31) === 0 || tIdx === timelineTimestamps.length - 1) {
           checkAborted();
           const now = Date.now();
-          if (onProgress && (now - lastProgressEmitMs >= 150 || i === fullCandles.length - 1)) {
+          if (onProgress && (now - lastProgressEmitMs >= 150 || tIdx === timelineTimestamps.length - 1)) {
             const simFrac = barsProcessed / totalSimBars;
             const simElapsed = Math.max(1, now - simStartMs);
             const etaMs = simFrac > 0.03 && simFrac < 1 ? Math.round((simElapsed / simFrac) * (1 - simFrac)) : null;
             emitProgress({
               phase: 'simulating',
               pct: Math.min(97, 36 + Math.round(simFrac * 61)),
-              interval: scanInterval,
+              interval: stepInterval,
               message: `Replaying ${barsProcessed.toLocaleString()}/${totalSimBars.toLocaleString()} candles · ${closedTrades.length} closed${activePositions.size > 0 ? `, ${activePositions.size} open` : ''}`,
               symbolsDone: activeSymbolsCount,
               symbolsTotal: symbols.length,
@@ -1082,7 +1194,7 @@ export class BacktestService {
               runningPnl: roundTo(currentEquity - startingBalance, 2),
               elapsedMs: now - startMs,
               etaMs,
-            }, i === fullCandles.length - 1);
+            }, tIdx === timelineTimestamps.length - 1);
           }
           if (now - lastYieldMs >= 25) {
             lastYieldMs = now;
@@ -1117,7 +1229,7 @@ export class BacktestService {
 
       const pnlPct = (netPnl / (pos.entry_price * pos.qty)) * 100;
       const slDist = Math.abs(pos.entry_price - pos.initial_sl);
-      const rr = slDist > 0 && pos.risk_usdt > 0 ? roundTo(netPnl / pos.risk_usdt, 2) : 0;
+      const rr = slDist > 0 && pos.initial_risk_usdt > 0 ? roundTo(netPnl / pos.initial_risk_usdt, 2) : 0;
 
       const candleSlice = includeTradeCandles
         ? this.sampleTradeCandles(
@@ -1341,6 +1453,12 @@ export class BacktestService {
 
     if (config.trigger_candle_exit_enabled) {
       addIfValid(config.trigger_candle_exit_timeframe);
+    }
+
+    if (config.mtf_sync_entry_guard_enabled || config.mtf_corr_risk_guard_enabled) {
+      for (const mtf of MTF_INTERVALS) {
+        addIfValid(mtf);
+      }
     }
 
     return intervals;
@@ -1686,6 +1804,11 @@ export class BacktestService {
     const qty = slDistAbs > 0 ? riskUsdt / slDistAbs : (riskUsdt / entryPrice);
     if (!Number.isFinite(qty) || qty <= 0) return false;
 
+    // Fee Drag Gate (matches execution.service.ts max_fee_drag_pct)
+    if (!passesFeeDragGate(entryPrice, initialSl, qty, config, 0.0008)) {
+      return false;
+    }
+
     let tpPrice: number | null = null;
     if (config.tp_mode === 'fixed' && config.tp_ratio) {
       tpPrice = direction === 'LONG'
@@ -1707,6 +1830,8 @@ export class BacktestService {
       current_sl: initialSl,
       tp_price: tpPrice,
       risk_usdt: riskUsdt,
+      initial_risk_usdt: riskUsdt,
+      active_risk_usdt: riskUsdt,
       peak_rr: 0,
       is_knife: isKnife,
       trigger_candle_low: currentCandle.low,

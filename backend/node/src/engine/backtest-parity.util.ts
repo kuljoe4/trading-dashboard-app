@@ -1,0 +1,657 @@
+import { SessionConfig } from '../models/SessionConfig';
+import { Candle } from './kline_store.service';
+import {
+  MTF_INTERVALS,
+  evaluateSymbolMtfSync,
+  computeBlendedPairCorrelation,
+} from './mtf-correlation.util';
+
+const VALID_INTERVAL_RE = /^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|3d|1w|1M)$/;
+
+export interface ParityPositionState {
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  entry_price: number;
+  entry_ts: number;
+  qty: number;
+  initial_sl: number;
+  current_sl: number;
+  initial_risk_usdt: number;
+  active_risk_usdt: number;
+  peak_rr: number;
+  is_knife?: boolean;
+}
+
+export interface ExitSignalEvaluationOutcome {
+  action: 'none' | 'close' | 'lock_sl';
+  firedSignals: string[];
+  reason?: string;
+  proposedSl?: number;
+}
+
+export interface MtfGuardOutcome {
+  allowed: boolean;
+  syncScore: number | null;
+  reason?: string;
+}
+
+/**
+ * Resolves the fastest active timeframe referenced by entry/exit signals, SL lookback,
+ * trigger-candle exit, or scan_interval across all per-symbol configs so lower-timeframe
+ * signals (e.g. 5m EMA under a 1h scan_interval) step bar-by-bar with zero lookahead.
+ */
+export function resolveBacktestStepInterval(
+  configs: SessionConfig[],
+  scanInterval: string,
+  parseIntervalToMs: (tf: string) => number,
+): string {
+  let fastestTf = VALID_INTERVAL_RE.test(scanInterval) ? scanInterval : '5m';
+  let fastestMs = parseIntervalToMs(fastestTf);
+
+  const consider = (tf?: string) => {
+    if (!tf || tf === 'default' || !VALID_INTERVAL_RE.test(tf)) return;
+    const ms = parseIntervalToMs(tf);
+    if (ms > 0 && ms < fastestMs) {
+      fastestMs = ms;
+      fastestTf = tf;
+    }
+  };
+
+  for (const cfg of configs) {
+    if (!cfg) continue;
+    consider(cfg.scan_interval);
+
+    const allSignals = [
+      ...(cfg.enabled_signals || []),
+      ...(cfg.exit_signals || []),
+    ];
+    const params: any = cfg.signal_params || {};
+
+    for (const sig of allSignals) {
+      const baseType = sig.replace(/_\d+$/, '');
+      consider(cfg.signal_timeframes?.[sig]);
+      consider(cfg.signal_timeframes?.[baseType]);
+      if (baseType === 'htf_breakout' || baseType === 'prev_day_breakout') {
+        consider(params.htf_breakout_trigger_timeframe || (cfg as any).htf_breakout_trigger_timeframe);
+      }
+    }
+
+    if (cfg.sl_type === 'lookback_low/high' || cfg.sl_type === 'atr_swing') {
+      consider(cfg.sl_lookback_timeframe);
+    }
+
+    if (cfg.trigger_candle_exit_enabled) {
+      consider(cfg.trigger_candle_exit_timeframe);
+    }
+  }
+
+  return fastestTf;
+}
+
+/**
+ * Builds a chronologically sorted, deduplicated timestamp timeline across all symbols
+ * (after each symbol's warmup) along with O(1) per-symbol timestamp->index lookup maps.
+ * Prevents multi-symbol timestamp skew when coins have different listing dates or gaps.
+ */
+export function buildAlignedBacktestTimeline(
+  symbolCandlesMap: Map<string, Candle[]>,
+  symbolWarmupMap: Map<string, number>,
+): {
+  timestamps: number[];
+  symbolIndexByTs: Map<string, Map<number, number>>;
+} {
+  const tsSet = new Set<number>();
+  const symbolIndexByTs = new Map<string, Map<number, number>>();
+
+  for (const [symbol, candles] of symbolCandlesMap) {
+    const warmup = Math.max(1, symbolWarmupMap.get(symbol) || 1);
+    const idxMap = new Map<number, number>();
+    for (let idx = warmup; idx < candles.length; idx++) {
+      const t = candles[idx].time;
+      idxMap.set(t, idx);
+      tsSet.add(t);
+    }
+    symbolIndexByTs.set(symbol, idxMap);
+  }
+
+  const timestamps = Array.from(tsSet).sort((a, b) => a - b);
+  return { timestamps, symbolIndexByTs };
+}
+
+/**
+ * Parses an exit_signal_delays entry (numeric seconds or candle notation like "3c")
+ * into milliseconds, matching OrderManagerService.checkExitSignals.
+ */
+export function parseExitDelayToMs(
+  delay: number | string | undefined | null,
+  signalTfMs: number,
+): number {
+  if (delay === undefined || delay === null) return 0;
+  if (typeof delay === 'number') {
+    return Number.isFinite(delay) && delay > 0 ? delay * 1000 : 0;
+  }
+  const str = String(delay).trim().toLowerCase();
+  if (!str) return 0;
+  const candleMatch = str.match(/^(\d+(?:\.\d+)?)c$/);
+  if (candleMatch) {
+    const count = parseFloat(candleMatch[1]);
+    return Number.isFinite(count) && count > 0 ? count * Math.max(1000, signalTfMs) : 0;
+  }
+  const num = parseFloat(str);
+  return Number.isFinite(num) && num > 0 ? num * 1000 : 0;
+}
+
+/**
+ * Evaluates exit_signal_delays, exit_signals_override_ratchet, exit_signal_logic
+ * ('any' | 'all' | 'combo'), required_exit_signals, and exit_signal_actions ('close' | 'lock_sl')
+ * over SignalEngine's exit evaluation result.
+ */
+export function evaluateBacktestExitSignals(
+  pos: ParityPositionState,
+  currentPrice: number,
+  currentTs: number,
+  config: SessionConfig,
+  exitCheck: { allFired: boolean; firedSignals: string[]; details?: Record<string, any> },
+  stepInterval: string,
+  parseIntervalToMs: (tf: string) => number,
+): ExitSignalEvaluationOutcome {
+  const details = exitCheck?.details || {};
+  const configuredExits = Array.isArray(config.exit_signals) ? config.exit_signals : [];
+  const delays: Record<string, any> = (config as any).exit_signal_delays || {};
+  const actions: Record<string, string> = (config as any).exit_signal_actions || {};
+  const logic = (config.exit_signal_logic || 'any').toLowerCase();
+  const requiredSet = new Set<string>(Array.isArray(config.required_exit_signals) ? config.required_exit_signals : []);
+
+  const detailKeys = Object.keys(details);
+  const candidateKeys = detailKeys.length > 0 ? detailKeys : (exitCheck?.firedSignals || []);
+  if (candidateKeys.length === 0) {
+    return { action: 'none', firedSignals: [] };
+  }
+
+  const elapsedMs = Math.max(0, currentTs - pos.entry_ts);
+  const activeFiredKeys: string[] = [];
+  let totalExpectedSignals = 0;
+
+  for (const key of candidateKeys) {
+    const detail = details[key];
+    const baseType = key.replace(/_\d+$/, '');
+    const sigTf = config.signal_timeframes?.[key] || config.signal_timeframes?.[baseType] || config.scan_interval || stepInterval;
+    const effectiveTf = sigTf === 'default' ? (config.scan_interval || stepInterval) : sigTf;
+    const sigTfMs = parseIntervalToMs(effectiveTf);
+
+    const rawDelay = delays[key] ?? delays[baseType] ?? 0;
+    let delayMs = parseExitDelayToMs(rawDelay, sigTfMs);
+
+    // Override delay to 0 when exit_signals_override_ratchet is enabled and price is past threshold in profit
+    if (
+      delayMs > 0 &&
+      config.exit_signals_override_ratchet &&
+      detail &&
+      detail.threshold_is_price &&
+      typeof detail.threshold === 'number' &&
+      detail.threshold > 0
+    ) {
+      const inProfitPastThreshold = pos.direction === 'LONG'
+        ? currentPrice > pos.entry_price && detail.threshold >= pos.entry_price
+        : currentPrice < pos.entry_price && detail.threshold <= pos.entry_price;
+      if (inProfitPastThreshold) {
+        delayMs = 0;
+      }
+    }
+
+    const isTriggerCandle = key === 'trigger_candle_exit';
+    const isTrackedSignal = isTriggerCandle || configuredExits.includes(key) || configuredExits.includes(baseType);
+    if (isTrackedSignal) totalExpectedSignals++;
+
+    const isFired = detail ? Boolean(detail.fired) : (exitCheck.firedSignals || []).includes(key);
+    if (isFired && elapsedMs >= delayMs) {
+      activeFiredKeys.push(key);
+    }
+  }
+
+  if (activeFiredKeys.length === 0) {
+    return { action: 'none', firedSignals: [] };
+  }
+
+  // Evaluate exit_signal_logic ('any' | 'all' | 'combo')
+  let triggered = false;
+  if (logic === 'all') {
+    const requiredCount = Math.max(configuredExits.length, totalExpectedSignals, 1);
+    triggered = activeFiredKeys.length >= requiredCount;
+  } else if (logic === 'combo') {
+    if (requiredSet.size > 0) {
+      let allRequiredMet = true;
+      for (const req of requiredSet) {
+        if (!activeFiredKeys.includes(req)) {
+          allRequiredMet = false;
+          break;
+        }
+      }
+      triggered = allRequiredMet && activeFiredKeys.length > 0;
+    } else {
+      triggered = activeFiredKeys.length > 0;
+    }
+  } else {
+    // 'any'
+    triggered = activeFiredKeys.length > 0;
+  }
+
+  if (!triggered) {
+    return { action: 'none', firedSignals: [] };
+  }
+
+  // Determine whether any active fired signal requests a market close vs lock_sl
+  let hasCloseAction = false;
+  for (const k of activeFiredKeys) {
+    const baseType = k.replace(/_\d+$/, '');
+    const act = actions[k] ?? actions[baseType] ?? 'close';
+    if (act !== 'lock_sl') {
+      hasCloseAction = true;
+      break;
+    }
+  }
+
+  if (hasCloseAction || logic === 'all' || logic === 'combo') {
+    return {
+      action: 'close',
+      firedSignals: activeFiredKeys,
+      reason: `EXIT_SIGNAL: ${activeFiredKeys.join(', ')}`,
+    };
+  }
+
+  // Only 'lock_sl' actions fired: compute tightened SL level without crossing current price
+  let bestSl: number | undefined;
+  for (const k of activeFiredKeys) {
+    const detail = details[k];
+    let proposed = detail && detail.threshold_is_price && typeof detail.threshold === 'number' && detail.threshold > 0
+      ? detail.threshold
+      : (detail && typeof detail.value === 'number' && detail.value > 0 ? detail.value : currentPrice);
+
+    if (!Number.isFinite(proposed) || proposed <= 0) {
+      proposed = currentPrice;
+    }
+
+    // Clamp to stay strictly protective relative to currentPrice (avoid crossing market price)
+    if (pos.direction === 'LONG') {
+      const capped = Math.min(proposed, currentPrice * 0.9995);
+      if (capped > pos.current_sl && (bestSl === undefined || capped > bestSl)) {
+        bestSl = capped;
+      }
+    } else {
+      const capped = Math.max(proposed, currentPrice * 1.0005);
+      if (capped < pos.current_sl && (bestSl === undefined || capped < bestSl)) {
+        bestSl = capped;
+      }
+    }
+  }
+
+  if (bestSl !== undefined) {
+    return {
+      action: 'lock_sl',
+      firedSignals: activeFiredKeys,
+      proposedSl: bestSl,
+    };
+  }
+
+  return { action: 'none', firedSignals: activeFiredKeys };
+}
+
+/**
+ * Computes live active risk (USDT) for a simulated position, honoring:
+ * - force_risk_release
+ * - Breakeven / profitable physical SL ratchet (releases risk to 0)
+ * - release_risk_on_est_pnl_be (USDT or R:R threshold using SL + exit signal thresholds)
+ * Immutable pos.initial_risk_usdt is preserved for all R:R calculations.
+ */
+export function computeBacktestActiveRisk(
+  pos: ParityPositionState,
+  config: SessionConfig,
+  exitDetails?: Record<string, any>,
+): number {
+  if ((config as any).force_risk_release === true) {
+    return 0;
+  }
+
+  const entry = pos.entry_price;
+  const sl = pos.current_sl;
+  const qty = pos.qty;
+  const initRisk = pos.initial_risk_usdt;
+
+  const isBreakevenOrBetter = pos.direction === 'LONG'
+    ? sl >= entry
+    : sl <= entry;
+
+  if (isBreakevenOrBetter) {
+    return 0;
+  }
+
+  const physicalRisk = Math.min(initRisk, Math.max(0, Math.abs(entry - sl) * qty));
+
+  if ((config as any).release_risk_on_est_pnl_be === true && initRisk > 0) {
+    let bestEstPnl = pos.direction === 'LONG'
+      ? (sl - entry) * qty
+      : (entry - sl) * qty;
+
+    if (exitDetails) {
+      for (const k in exitDetails) {
+        if (!Object.prototype.hasOwnProperty.call(exitDetails, k)) continue;
+        const d = exitDetails[k];
+        if (d && d.threshold_is_price && typeof d.threshold === 'number' && d.threshold > 0 && Number.isFinite(d.threshold)) {
+          const sigPnl = pos.direction === 'LONG'
+            ? (d.threshold - entry) * qty
+            : (entry - d.threshold) * qty;
+          if (sigPnl > bestEstPnl) {
+            bestEstPnl = sigPnl;
+          }
+        }
+      }
+    }
+
+    const mode = (config as any).release_risk_est_pnl_mode === 'rr' ? 'rr' : 'usdt';
+    if (mode === 'rr') {
+      const minRr = Number((config as any).release_risk_est_pnl_min_rr ?? 0);
+      const estRr = bestEstPnl / initRisk;
+      if (estRr >= minRr) return 0;
+    } else {
+      const minUsdt = Number((config as any).release_risk_est_pnl_min_usdt ?? 0);
+      if (bestEstPnl >= minUsdt) return 0;
+    }
+  }
+
+  return physicalRisk;
+}
+
+/**
+ * Computes effective max open trades, supporting auto_adjust_max_trades_enabled
+ * (unlocks extra slots as existing positions become risk-free via BE ratchet).
+ */
+export function computeEffectiveMaxOpenTrades(
+  activePositions: Iterable<ParityPositionState>,
+  config: SessionConfig,
+): number {
+  const baseLimit = Math.max(1, Number(config.max_open_trades ?? 5));
+  if (!config.auto_adjust_max_trades_enabled) {
+    return baseLimit;
+  }
+
+  let riskFreeCount = 0;
+  for (const pos of activePositions) {
+    if ((pos.active_risk_usdt ?? pos.initial_risk_usdt) <= 0.0001) {
+      riskFreeCount++;
+    }
+  }
+
+  const minLimit = Math.max(1, Number(config.auto_adjust_max_trades_min ?? Math.min(1, baseLimit)));
+  const maxLimit = Math.max(baseLimit, Number(config.auto_adjust_max_trades_max ?? Math.max(5, baseLimit + 2)));
+  const step = Math.max(1, Number(config.auto_adjust_max_trades_step ?? 1));
+
+  return Math.min(maxLimit, Math.max(minLimit, baseLimit + riskFreeCount * step));
+}
+
+/**
+ * Evaluates knife-catch auto-ratchet milestones (knife_auto_ratchet_be_rr -> breakeven,
+ * knife_auto_ratchet_lock_rr -> +0.5R), matching PositionTrackerService.checkKnifeTrailingStop.
+ */
+export function applyKnifeAutoRatchet(
+  pos: ParityPositionState,
+  config: SessionConfig,
+): void {
+  if (!pos.is_knife) return;
+  const initialRiskDist = Math.abs(pos.entry_price - pos.initial_sl);
+  if (initialRiskDist <= 0) return;
+
+  const beRr = Number((config as any).knife_auto_ratchet_be_rr ?? 0.5);
+  const lockRr = Number((config as any).knife_auto_ratchet_lock_rr ?? 1.0);
+
+  if (lockRr > 0 && pos.peak_rr >= lockRr) {
+    const lockedSl = pos.direction === 'LONG'
+      ? pos.entry_price + initialRiskDist * 0.5
+      : pos.entry_price - initialRiskDist * 0.5;
+    if ((pos.direction === 'LONG' && lockedSl > pos.current_sl) || (pos.direction === 'SHORT' && lockedSl < pos.current_sl)) {
+      pos.current_sl = lockedSl;
+    }
+  } else if (beRr > 0 && pos.peak_rr >= beRr) {
+    const beSl = pos.entry_price;
+    if ((pos.direction === 'LONG' && beSl > pos.current_sl) || (pos.direction === 'SHORT' && beSl < pos.current_sl)) {
+      pos.current_sl = beSl;
+    }
+  }
+}
+
+/**
+ * Checks whether a UTC timestamp falls within any configured trading_windows
+ * (format: [{ start: "HH:MM", end: "HH:MM" }]), supporting overnight wrap.
+ */
+export function isTimestampInTradingWindows(
+  tsMs: number,
+  tradingWindows?: Array<{ start?: string; end?: string }> | null,
+): boolean {
+  if (!Array.isArray(tradingWindows) || tradingWindows.length === 0) {
+    return true;
+  }
+
+  const validWindows = tradingWindows.filter(
+    (w) => w && typeof w.start === 'string' && typeof w.end === 'string' && w.start.includes(':') && w.end.includes(':'),
+  );
+  if (validWindows.length === 0) return true;
+
+  const dt = new Date(tsMs);
+  const curMin = dt.getUTCHours() * 60 + dt.getUTCMinutes();
+
+  const parseHHMM = (s: string): number => {
+    const [hStr, mStr] = s.split(':');
+    const h = Number(hStr);
+    const m = Number(mStr);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
+    return h * 60 + m;
+  };
+
+  for (const w of validWindows) {
+    const startMin = parseHHMM(w.start!);
+    const endMin = parseHHMM(w.end!);
+    if (startMin < 0 || endMin < 0) continue;
+    if (startMin === endMin) return true;
+    if (startMin < endMin) {
+      if (curMin >= startMin && curMin < endMin) return true;
+    } else {
+      // Overnight window (e.g. 22:00 - 02:00 UTC)
+      if (curMin >= startMin || curMin < endMin) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Enforces max_trades_per_period (over trades_period_min) and max_trades_24h.
+ */
+export function isEntryBlockedByFrequencyCaps(
+  entryTimestamps: number[],
+  nowMs: number,
+  config: SessionConfig,
+): boolean {
+  const maxPerPeriod = Number(config.max_trades_per_period ?? 0);
+  const periodMin = Math.max(1, Number(config.trades_period_min ?? 60));
+  const max24h = Number(config.max_trades_24h ?? 0);
+
+  if (maxPerPeriod <= 0 && max24h <= 0) return false;
+
+  const periodCutoff = nowMs - periodMin * 60_000;
+  const dayCutoff = nowMs - 86_400_000;
+
+  let periodCount = 0;
+  let dayCount = 0;
+
+  for (let i = entryTimestamps.length - 1; i >= 0; i--) {
+    const ts = entryTimestamps[i];
+    if (ts < dayCutoff && ts < periodCutoff) break;
+    if (ts >= periodCutoff) periodCount++;
+    if (ts >= dayCutoff) dayCount++;
+  }
+
+  if (maxPerPeriod > 0 && periodCount >= maxPerPeriod) return true;
+  if (max24h > 0 && dayCount >= max24h) return true;
+  return false;
+}
+
+/**
+ * Computes effective per-symbol anti-whipsaw cooldown in ms, supporting:
+ * - anti_whipsaw_candle_delay * scanIntervalMs
+ * - min_trade_interval_min * 60_000
+ * - multi-timeframe anti_whipsaw_timeframes + anti_whipsaw_tf_delay_min
+ * - anti_whipsaw_sl_only
+ */
+export function computeAntiWhipsawCooldownMs(
+  lastExit: { time: number; reason: string } | undefined,
+  config: SessionConfig,
+  scanIntervalMs: number,
+  parseIntervalToMs: (tf: string) => number,
+): number {
+  if (!lastExit) return 0;
+
+  const lastExitWasStopLoss = lastExit.reason === 'STOP_LOSS' || lastExit.reason === 'STOP_LOSS_BREAKEVEN';
+  const slOnlyBlocked = Boolean(config.anti_whipsaw_sl_only) && !lastExitWasStopLoss;
+
+  let antiWhipsawMs = 0;
+  if (!slOnlyBlocked) {
+    const candleDelayBars = Math.max(0, Number(config.anti_whipsaw_candle_delay ?? 1));
+    antiWhipsawMs = candleDelayBars * scanIntervalMs;
+
+    const multiTfs: string[] = Array.isArray((config as any).anti_whipsaw_timeframes)
+      ? (config as any).anti_whipsaw_timeframes
+      : [];
+    const tfDelayMinMap: Record<string, number> = (config as any).anti_whipsaw_tf_delay_min || {};
+
+    for (const tf of multiTfs) {
+      if (!tf || !VALID_INTERVAL_RE.test(tf)) continue;
+      const explicitMin = Number(tfDelayMinMap[tf]);
+      const tfCooldownMs = Number.isFinite(explicitMin) && explicitMin > 0
+        ? explicitMin * 60_000
+        : parseIntervalToMs(tf) * Math.max(1, candleDelayBars);
+      if (tfCooldownMs > antiWhipsawMs) {
+        antiWhipsawMs = tfCooldownMs;
+      }
+    }
+  }
+
+  const minTradeIntervalMs = Math.max(0, Number(config.min_trade_interval_min || 0)) * 60_000;
+  return Math.max(antiWhipsawMs, minTradeIntervalMs);
+}
+
+/**
+ * Mirrors execution.service.ts "after_opportunity" engulfing timing guard:
+ * requires the previous completed scan-interval candle to have moved >= scan_pct_threshold
+ * in the entry direction.
+ */
+export function passesAfterOpportunityTiming(
+  scanCandles: Candle[] | undefined,
+  direction: 'LONG' | 'SHORT',
+  config: SessionConfig,
+): boolean {
+  if (config.engulfing_timing !== 'after_opportunity') return true;
+  if (!Array.isArray(config.enabled_signals) || !config.enabled_signals.includes('engulfing')) return true;
+  if (!scanCandles || scanCandles.length < 3) return false;
+
+  const prevCandle = scanCandles[scanCandles.length - 2];
+  const prevPrevCandle = scanCandles[scanCandles.length - 3];
+  if (!prevCandle || !prevPrevCandle || !prevPrevCandle.close || prevPrevCandle.close <= 0) return false;
+
+  const prevMomentum = ((prevCandle.close - prevPrevCandle.close) / prevPrevCandle.close) * 100;
+  const threshold = Number(config.scan_pct_threshold ?? 0);
+  return direction === 'LONG' ? prevMomentum >= threshold : prevMomentum <= -threshold;
+}
+
+/**
+ * Mirrors execution.service.ts max_fee_drag_pct gate:
+ * rejects entries where round-trip taker fees (0.08% default) consume too much of 1R risk.
+ */
+export function passesFeeDragGate(
+  entryPrice: number,
+  initialSl: number,
+  qty: number,
+  config: SessionConfig,
+  roundTripFeeRate = 0.0008,
+): boolean {
+  const maxFeeDragPct = Number(config.max_fee_drag_pct ?? 5);
+  if (!Number.isFinite(maxFeeDragPct) || maxFeeDragPct <= 0) return true;
+
+  const prospectiveRiskUsdt = Math.abs(entryPrice - initialSl) * qty;
+  if (prospectiveRiskUsdt <= 0) return true;
+
+  const notional = entryPrice * qty;
+  const estimatedFeeUsdt = notional * roundTripFeeRate;
+  const feeDragPct = (estimatedFeeUsdt / prospectiveRiskUsdt) * 100;
+  return feeDragPct <= maxFeeDragPct;
+}
+
+/**
+ * Mirrors execution.service.ts MTF 15m/1h/4h Entry Sync Guard and Open-Position
+ * Correlation Overlap Guard using time-aligned historical slices (zero lookahead).
+ */
+export function evaluateBacktestMtfGuards(
+  symbol: string,
+  direction: 'LONG' | 'SHORT',
+  currentPrice: number,
+  config: SessionConfig,
+  symbolAlignedMap: Map<string, Candle[]> | undefined,
+  allSymbolAlignedMaps: Map<string, Map<string, Candle[]>>,
+  activePositions: Map<string, ParityPositionState>,
+): MtfGuardOutcome {
+  let syncScore: number | null = null;
+
+  if (config.mtf_sync_entry_guard_enabled && symbolAlignedMap) {
+    const candlesByInterval: Record<string, Candle[]> = {};
+    let readyTfs = 0;
+    for (const tf of MTF_INTERVALS) {
+      const tfCandles = symbolAlignedMap.get(tf) || [];
+      candlesByInterval[tf] = tfCandles;
+      if (tfCandles.length >= 12) readyTfs++;
+    }
+
+    if (readyTfs >= 2) {
+      const mtfEval = evaluateSymbolMtfSync({
+        symbol,
+        price: currentPrice,
+        candlesByInterval,
+      });
+      syncScore = Number(mtfEval.syncScore ?? 0);
+      const isLong = direction === 'LONG';
+      const entryMode = config.mtf_sync_entry_mode === 'full_sync' ? 'full_sync' : 'partial_or_full';
+      const aligned = isLong
+        ? (entryMode === 'full_sync'
+          ? mtfEval.syncState === 'bull_sync'
+          : (mtfEval.syncState === 'bull_sync' || mtfEval.syncState === 'partial_bull'))
+        : (entryMode === 'full_sync'
+          ? mtfEval.syncState === 'bear_sync'
+          : (mtfEval.syncState === 'bear_sync' || mtfEval.syncState === 'partial_bear'));
+
+      if (!aligned) {
+        return { allowed: false, syncScore, reason: 'mtf_sync_guard' };
+      }
+    }
+  }
+
+  if (config.mtf_corr_risk_guard_enabled && activePositions.size > 0 && symbolAlignedMap) {
+    const maxOverlap = Math.min(0.98, Math.max(0.3, Number(config.mtf_corr_max_overlap ?? 0.75)));
+    const candByTf: Record<string, Candle[]> = {};
+    for (const tf of MTF_INTERVALS) {
+      candByTf[tf] = symbolAlignedMap.get(tf) || [];
+    }
+
+    for (const openSym of activePositions.keys()) {
+      if (!openSym || openSym === symbol) continue;
+      const openMap = allSymbolAlignedMaps.get(openSym);
+      if (!openMap) continue;
+      const openByTf: Record<string, Candle[]> = {};
+      for (const tf of MTF_INTERVALS) {
+        openByTf[tf] = openMap.get(tf) || [];
+      }
+      const corrRes = computeBlendedPairCorrelation(candByTf, openByTf, 36);
+      if (corrRes.blended !== null && Math.abs(corrRes.blended) >= maxOverlap) {
+        return { allowed: false, syncScore, reason: 'mtf_corr_guard' };
+      }
+    }
+  }
+
+  return { allowed: true, syncScore };
+}

@@ -249,6 +249,16 @@ export const resolveNonZeroMetric = (nextVal, currentVal, isResuming = false) =>
   return currentVal ?? 0;
 };
 
+// Protects account balance from transient 0 payloads during active sessions, WS reconnects, or API hiccups
+export const resolveSafeBalance = (nextVal, currentVal, allowExplicitZero = false) => {
+  if (nextVal !== undefined && nextVal !== null) {
+    const num = toNumber(nextVal);
+    if (num > 0 || allowExplicitZero || toNumber(currentVal, 0) <= 0) return num;
+    return toNumber(currentVal, 0);
+  }
+  return toNumber(currentVal, 0);
+};
+
 export const createEmptyLastKnownPnl = (sessionId = null) => ({
   sessionId: sessionId || null,
   realizedPnl: 0,
@@ -267,12 +277,12 @@ export const createEmptyLastKnownPnl = (sessionId = null) => ({
 
 const getTradeCacheKey = (t) => (t?.id ? String(t.id) : (t?.symbol ? String(t.symbol) : null));
 
-export const isTradeUnpricedZero = (t) => {
+export const isTradeUnpricedZero = (t, fallback = null) => {
   if (!t || typeof t !== 'object') return false;
   if (t.status && t.status !== 'OPEN') return false;
   const pnl = toNumber(t.pnl, 0);
   if (pnl !== 0) return false;
-  const ep = toNumber(t.entry_price, 0);
+  const ep = toNumber(t.entry_price ?? fallback?.entry_price, 0);
   const cp = toNumber(t.current_price, 0);
   return ep > 0 && (cp === 0 || Math.abs(cp - ep) < 1e-12);
 };
@@ -750,7 +760,9 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
     const entry_ts_ms = entry_ts ? new Date(entry_ts).getTime() : (createdAt ? new Date(createdAt).getTime() : 0);
 
     const unpricedIncoming = !isTerminal && isTradeUnpricedZero(t) && toNumber(p.pnl, 0) !== 0;
-    const holdTradeMetrics = isMetricResuming || unpricedIncoming;
+    const unpricedThinIncoming = !isTerminal && !unpricedIncoming && t.entry_price == null && ep > 0 && isTradeUnpricedZero(t, p) && toNumber(p.pnl, 0) !== 0;
+    const holdTradeMetrics = isMetricResuming || unpricedIncoming || unpricedThinIncoming;
+    const isSameOpenTrade = !isTerminal && Boolean(p && ((t.id && p.id && t.id === p.id) || (t.symbol && p.symbol && t.symbol === p.symbol && (!t.entry_ts || !p.entry_ts || t.entry_ts === p.entry_ts))));
 
     const rawPnl = t.pnl !== undefined ? toNumber(t.pnl) : p.pnl;
     const pnl = resolveNonZeroMetric(rawPnl, p.pnl, holdTradeMetrics);
@@ -762,10 +774,13 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
     const rr = resolveNonZeroMetric(rawRr, p.rr, holdTradeMetrics);
 
     const rawMaxRr = (t.max_rr !== undefined && t.max_rr !== null) ? toNumber(t.max_rr) : (t.max_rr_achieved !== undefined ? toNumber(t.max_rr_achieved) : p.max_rr);
-    const max_rr = resolveNonZeroMetric(rawMaxRr, p.max_rr, holdTradeMetrics);
+    const resolvedMaxRr = resolveNonZeroMetric(rawMaxRr, p.max_rr, holdTradeMetrics);
+    const prevMaxRr = toNumber(p.max_rr ?? p.max_rr_achieved, 0);
+    const max_rr = isSameOpenTrade && prevMaxRr > 0 ? Math.max(toNumber(resolvedMaxRr, 0), prevMaxRr) : resolvedMaxRr;
 
     const rawMaxRrAchieved = (t.max_rr_achieved !== undefined && t.max_rr_achieved !== null) ? toNumber(t.max_rr_achieved) : (t.max_rr !== undefined ? toNumber(t.max_rr) : p.max_rr_achieved);
-    const max_rr_achieved = resolveNonZeroMetric(rawMaxRrAchieved, p.max_rr_achieved, holdTradeMetrics);
+    const resolvedMaxRrAchieved = resolveNonZeroMetric(rawMaxRrAchieved, p.max_rr_achieved, holdTradeMetrics);
+    const max_rr_achieved = isSameOpenTrade && prevMaxRr > 0 ? Math.max(toNumber(resolvedMaxRrAchieved, 0), prevMaxRr) : resolvedMaxRrAchieved;
 
     const rawEstPnl = t.est_pnl_to_realize !== undefined ? toNumber(t.est_pnl_to_realize) : p.est_pnl_to_realize;
     const est_pnl_to_realize = resolveNonZeroMetric(rawEstPnl, p.est_pnl_to_realize, holdTradeMetrics);
@@ -774,11 +789,15 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
     const exit_rr = resolveNonZeroMetric(rawExitRr, p.exit_rr, holdTradeMetrics);
 
     const rawMinRr = t.min_rr_achieved != null ? toNumber(t.min_rr_achieved) : p.min_rr_achieved;
-    const min_rr_achieved = resolveNonZeroMetric(rawMinRr, p.min_rr_achieved, holdTradeMetrics);
+    const resolvedMinRr = resolveNonZeroMetric(rawMinRr, p.min_rr_achieved, holdTradeMetrics);
+    const prevMinRr = toNumber(p.min_rr_achieved, 0);
+    const min_rr_achieved = isSameOpenTrade && prevMinRr < 0 ? Math.min(toNumber(resolvedMinRr, 0), prevMinRr) : resolvedMinRr;
 
     const resolvedCurrentPrice = (holdTradeMetrics && unpricedIncoming && toNumber(p.current_price, 0) > 0)
       ? toNumber(p.current_price, 0)
-      : (t.current_price != null ? toNumber(t.current_price) : p.current_price);
+      : (holdTradeMetrics && unpricedThinIncoming && toNumber(p.current_price, 0) > 0)
+        ? toNumber(p.current_price, 0)
+        : (t.current_price != null ? toNumber(t.current_price) : p.current_price);
 
     return {
       ...p, ...t,
@@ -836,8 +855,10 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
   const entry_ts_ms = entry_ts ? new Date(entry_ts).getTime() : (createdAt ? new Date(createdAt).getTime() : 0);
 
   const unpricedIncoming = !isTerminal && isTradeUnpricedZero(t) && toNumber(p.pnl, 0) !== 0;
-  const holdTradeMetrics = isMetricResuming || unpricedIncoming;
-  const resolvedCp = (holdTradeMetrics && unpricedIncoming && toNumber(p.current_price, 0) > 0)
+  const unpricedThinIncoming = !isTerminal && !unpricedIncoming && t.entry_price == null && ep > 0 && isTradeUnpricedZero(t, p) && toNumber(p.pnl, 0) !== 0;
+  const holdTradeMetrics = isMetricResuming || unpricedIncoming || unpricedThinIncoming;
+  const isSameOpenTrade = !isTerminal && Boolean(p && ((t.id && p.id && t.id === p.id) || (t.symbol && p.symbol && t.symbol === p.symbol && (!t.entry_ts || !p.entry_ts || t.entry_ts === p.entry_ts))));
+  const resolvedCp = (holdTradeMetrics && (unpricedIncoming || unpricedThinIncoming) && toNumber(p.current_price, 0) > 0)
     ? toNumber(p.current_price, 0)
     : cp;
   const resolvedPnlPct = resolveNonZeroMetric(pnlPct, toNumber(p.pnl_pct, 0), holdTradeMetrics);
@@ -849,7 +870,9 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
   const rr = resolveNonZeroMetric(rawRr, p.rr ?? 0, holdTradeMetrics);
 
   const maxRrVal = toNumber(t.max_rr ?? t.max_rr_achieved ?? p.max_rr ?? p.max_rr_achieved ?? 0);
-  const max_rr = resolveNonZeroMetric(maxRrVal, p.max_rr ?? p.max_rr_achieved ?? 0, holdTradeMetrics);
+  const resolvedMaxRrFull = resolveNonZeroMetric(maxRrVal, p.max_rr ?? p.max_rr_achieved ?? 0, holdTradeMetrics);
+  const prevMaxRrFull = toNumber(p.max_rr ?? p.max_rr_achieved, 0);
+  const max_rr = isSameOpenTrade && prevMaxRrFull > 0 ? Math.max(toNumber(resolvedMaxRrFull, 0), prevMaxRrFull) : resolvedMaxRrFull;
 
   const rawEstPnl = t.est_pnl_to_realize != null ? toNumber(t.est_pnl_to_realize) : p.est_pnl_to_realize ?? 0;
   const est_pnl_to_realize = resolveNonZeroMetric(rawEstPnl, p.est_pnl_to_realize ?? 0, holdTradeMetrics);
@@ -858,7 +881,9 @@ export const normalizeTrade = (t = {}, pt = null, isResuming = false) => {
   const exit_rr = resolveNonZeroMetric(rawExitRr, p.exit_rr ?? 0, holdTradeMetrics);
 
   const rawMinRr = t.min_rr_achieved != null ? toNumber(t.min_rr_achieved) : p.min_rr_achieved ?? 0;
-  const min_rr_achieved = resolveNonZeroMetric(rawMinRr, p.min_rr_achieved ?? 0, holdTradeMetrics);
+  const resolvedMinRrFull = resolveNonZeroMetric(rawMinRr, p.min_rr_achieved ?? 0, holdTradeMetrics);
+  const prevMinRrFull = toNumber(p.min_rr_achieved, 0);
+  const min_rr_achieved = isSameOpenTrade && prevMinRrFull < 0 ? Math.min(toNumber(resolvedMinRrFull, 0), prevMinRrFull) : resolvedMinRrFull;
 
   const rawTradingMode = t.trading_mode ?? t.tradingMode ?? p.trading_mode ?? p.tradingMode;
   const resolvedPaperMode = t.paper_mode ?? t.paperMode ?? p.paper_mode ?? p.paperMode ?? (rawTradingMode ? rawTradingMode === 'paper' : true);
@@ -1531,20 +1556,29 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           base.sessionPaused = Boolean(d.paused);
           base.pausedStrategies = Array.isArray(d.paused_strategies) ? d.paused_strategies : [];
           base.strategyGateStates = d.strategy_gate_states || {};
-          if (d.balance !== undefined) base.balance = toNumber(d.balance, base.balance);
+          if (d.balance !== undefined) base.balance = resolveSafeBalance(d.balance, base.balance, false);
           if (running) {
-            base.realizedPnl = toNumber(d.realizedPnl ?? d.realized_pnl, base.realizedPnl);
-            base.activePnl = toNumber(d.activePnl ?? d.active_pnl, base.activePnl);
-            base.totalPnl = toNumber(d.totalPnl ?? d.total_pnl, base.totalPnl);
-            base.totalRiskPct = toNumber(d.totalRiskPct, base.totalRiskPct);
-            base.totalSlUsed = toNumber(d.totalSlUsed, base.totalSlUsed);
-            base.totalEstPnlToRealize = toNumber(d.totalEstPnlToRealize ?? d.total_est_pnl_to_realize, base.totalEstPnlToRealize);
-            base.entryCount = d.stats?.entryCount !== undefined ? toNumber(d.stats.entryCount, 0) : base.entryCount;
-            base.hitCount = d.stats?.hitCount !== undefined ? toNumber(d.stats.hitCount, 0) : base.hitCount;
+            const prevTrades = Array.isArray(base.activeTrades) ? base.activeTrades : [];
+            const prevTradeMap = new Map(prevTrades.map((t) => [t.id || t.symbol, t]));
+            const prewarmCache = base.lastKnownPnl?.trades || {};
+            const isSamePrewarmSession = Boolean(sid && base.strategyId && sid === base.strategyId);
+            const prewarmUnpriced = Array.isArray(d.activeTrades) && d.activeTrades.length > 0 && d.activeTrades.every((t) => isTradeUnpricedZero(t, prevTradeMap.get(t.id || t.symbol)));
             if (Array.isArray(d.activeTrades)) {
-              base.activeTrades = d.activeTrades.map((t) => normalizeTrade(t, null, false)).filter(Boolean);
+              base.activeTrades = d.activeTrades
+                .map((t) => normalizeTrade(t, isSamePrewarmSession ? prevTradeMap.get(t.id || t.symbol) : null, isSamePrewarmSession && prewarmUnpriced))
+                .filter(Boolean)
+                .map((t) => mergeTradeWithCachedPnl(t, isSamePrewarmSession ? prewarmCache : {}, isSamePrewarmSession && prewarmUnpriced));
             }
-            if (d.variant_stats) base.variantStats = d.variant_stats;
+            const prewarmGuard = isSamePrewarmSession && prewarmUnpriced;
+            base.realizedPnl = resolveNonZeroMetric(d.realizedPnl ?? d.realized_pnl, isSamePrewarmSession ? base.realizedPnl : 0, prewarmGuard);
+            base.activePnl = resolveNonZeroMetric(d.activePnl ?? d.active_pnl, isSamePrewarmSession ? base.activePnl : 0, prewarmGuard);
+            base.totalPnl = resolveNonZeroMetric(d.totalPnl ?? d.total_pnl, isSamePrewarmSession ? base.totalPnl : 0, prewarmGuard);
+            base.totalRiskPct = resolveNonZeroMetric(d.totalRiskPct, isSamePrewarmSession ? base.totalRiskPct : 0, prewarmGuard);
+            base.totalSlUsed = resolveNonZeroMetric(d.totalSlUsed, isSamePrewarmSession ? base.totalSlUsed : 0, prewarmGuard);
+            base.totalEstPnlToRealize = resolveNonZeroMetric(d.totalEstPnlToRealize ?? d.total_est_pnl_to_realize, isSamePrewarmSession ? base.totalEstPnlToRealize : 0, prewarmGuard);
+            base.entryCount = d.stats?.entryCount !== undefined ? (isSamePrewarmSession ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(base.entryCount, 0)) : toNumber(d.stats.entryCount, 0)) : base.entryCount;
+            base.hitCount = d.stats?.hitCount !== undefined ? (isSamePrewarmSession ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(base.hitCount, 0)) : toNumber(d.stats.hitCount, 0)) : base.hitCount;
+            if (d.variant_stats) base.variantStats = resolveVariantStats(d.variant_stats, isSamePrewarmSession ? base.variantStats : {}, prewarmGuard);
             if (Array.isArray(d.scannerResults)) {
               base.scannerResults = d.scannerResults.map((o) => normalizeOpportunity(o, null)).filter(Boolean);
             }
@@ -2557,18 +2591,18 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
          ? toNumber(merged.realizedPnl, 0) + toNumber(merged.activePnl, 0)
          : nextPnl;
        merged.totalPnl = resolveNonZeroMetric(resolvedTotalCandidate, prevTotalPnl, guardZero);
-       merged.balance = resolveNonZeroMetric(updates.balance, resetBaseline ? 0 : st.balance, guardZero);
+       merged.balance = resolveSafeBalance(updates.balance, resetBaseline ? 0 : st.balance, isEngineSwitchCommit);
        merged.totalRiskPct = isAuthoritativeEmptyTrades ? 0 : resolveNonZeroMetric(updates.totalRiskPct, prevRiskPct, guardZero);
        merged.totalSlUsed = isAuthoritativeEmptyTrades ? 0 : resolveNonZeroMetric(updates.totalSlUsed, prevSlUsed, guardZero);
        const incomingEstPnl = updates.totalEstPnlToRealize ?? updates.total_est_pnl_to_realize;
        merged.totalEstPnlToRealize = isAuthoritativeEmptyTrades ? 0 : resolveNonZeroMetric(incomingEstPnl, prevEstPnl, guardZero);
        if (updates.entryCount !== undefined) {
-         merged.entryCount = guardZero ? Math.max(toNumber(updates.entryCount, 0), prevEntryCount) : toNumber(updates.entryCount, 0);
+         merged.entryCount = resetBaseline ? toNumber(updates.entryCount, 0) : Math.max(toNumber(updates.entryCount, 0), prevEntryCount);
        } else if (resetBaseline) {
          merged.entryCount = 0;
        }
        if (updates.hitCount !== undefined) {
-         merged.hitCount = guardZero ? Math.max(toNumber(updates.hitCount, 0), prevHitCount) : toNumber(updates.hitCount, 0);
+         merged.hitCount = resetBaseline ? toNumber(updates.hitCount, 0) : Math.max(toNumber(updates.hitCount, 0), prevHitCount);
        } else if (resetBaseline) {
          merged.hitCount = 0;
        }
@@ -3317,14 +3351,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const isAuthoritativeEmptyHeartbeat = Boolean(d._heartbeat && !isResuming && !hasTargetedFocus && Array.isArray(d.trades) && d.trades.length === 0);
         const hasUnpricedCachedTickTrade = Array.isArray(d.trades) && d.trades.length > 0 &&
           d.trades.some((t) => {
-            if (!isTradeUnpricedZero(t)) return false;
+            const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+            if (!isTradeUnpricedZero(t, existing)) return false;
             const idKey = t.id ? String(t.id) : null;
             const symKey = t.symbol ? String(t.symbol) : null;
             const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
-            const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
             return (cached && toNumber(cached.pnl, 0) !== 0) || (existing && toNumber(existing.pnl, 0) !== 0);
           });
-        const incomingTradesUnpriced = Array.isArray(d.trades) && d.trades.length > 0 && d.trades.every(isTradeUnpricedZero);
+        const incomingTradesUnpriced = Array.isArray(d.trades) && d.trades.length > 0 && d.trades.every((t) => {
+          const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+          return isTradeUnpricedZero(t, existing);
+        });
         const emptyOrUnpricedTrades = !Array.isArray(d.trades) || d.trades.length === 0 || incomingTradesUnpriced || hasUnpricedCachedTickTrade;
         const hasCachedActive = toNumber(st.activePnl, 0) !== 0 || toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 || currentActiveTrades.some(t => toNumber(t.pnl, 0) !== 0);
         const activeDroppedToZeroOnResume = Boolean(
@@ -3347,12 +3384,20 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             )
           )
         );
-        const guardZero = isResuming || isUnpricedResumeTick;
+        const computedNtActivePnl = nt.reduce((sum, t) => sum + toNumber(t?.pnl, 0), 0);
+        const hasFocusOrDeltaZeroDrop = Boolean(
+          nt.length > 0 &&
+          !isAuthoritativeEmptyHeartbeat &&
+          (
+            (computedNtActivePnl !== 0 && incomingActiveTick !== undefined && toNumber(incomingActiveTick, 0) === 0) ||
+            (hasTargetedFocus && toNumber(incomingActiveTick, 0) === 0 && hasCachedActive && emptyOrUnpricedTrades)
+          )
+        );
+        const guardZero = isResuming || isUnpricedResumeTick || hasFocusOrDeltaZeroDrop;
         const prevTotalPnl = toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0);
         const prevRealizedPnl = toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0);
         const prevActivePnl = toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0);
-        const computedNtActivePnl = nt.reduce((sum, t) => sum + toNumber(t?.pnl, 0), 0);
-        const effectiveIncomingTickActive = (isUnpricedResumeTick && computedNtActivePnl !== 0)
+        const effectiveIncomingTickActive = ((isUnpricedResumeTick || hasFocusOrDeltaZeroDrop) && computedNtActivePnl !== 0)
           ? computedNtActivePnl
           : (incomingActiveTick !== undefined ? incomingActiveTick : (nt.length > 0 ? computedNtActivePnl : undefined));
 
@@ -3364,35 +3409,46 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               guardZero
             );
         const rawRealizedTick = d.realized_pnl ?? d.realizedPnl;
+        const tradeCountUnchangedOnTick = nt.length === currentActiveTrades.length;
+        const transientRealizedZero = Boolean(
+          st.sessionActive &&
+          tradeCountUnchangedOnTick &&
+          prevRealizedPnl !== 0 &&
+          rawRealizedTick !== undefined &&
+          rawRealizedTick !== null &&
+          toNumber(rawRealizedTick, 0) === 0 &&
+          (d.stats?.entryCount === undefined || toNumber(d.stats.entryCount, 0) <= toNumber(st.entryCount, 0))
+        );
         const nextRealizedPnl = resolveNonZeroMetric(
           rawRealizedTick !== undefined && rawRealizedTick !== null
             ? rawRealizedTick
             : (nextPnl !== undefined ? toNumber(nextPnl, 0) - toNumber(nextActivePnl, 0) : undefined),
           prevRealizedPnl,
-          guardZero
+          guardZero || transientRealizedZero
         );
         const tickActiveDroppedWithCache = Boolean(
-          guardZero &&
-          prevActivePnl !== 0 &&
-          toNumber(incomingActiveTick, 0) === 0 &&
-          toNumber(nextActivePnl, 0) !== 0
+          (guardZero || transientRealizedZero) &&
+          (
+            (prevActivePnl !== 0 && toNumber(incomingActiveTick, 0) === 0 && toNumber(nextActivePnl, 0) !== 0) ||
+            transientRealizedZero
+          )
         );
         const nextTotalPnl = resolveNonZeroMetric(
           tickActiveDroppedWithCache && nextPnl !== undefined
             ? toNumber(nextRealizedPnl, 0) + toNumber(nextActivePnl, 0)
             : nextPnl,
           prevTotalPnl,
-          guardZero
+          guardZero || transientRealizedZero
         );
-        const nextVariantStats = resolveVariantStats(d.variant_stats, st.variantStats, guardZero);
+        const nextVariantStats = resolveVariantStats(d.variant_stats, st.variantStats, guardZero || transientRealizedZero);
         const nextTotalRiskPct = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_risk_pct, st.totalRiskPct, guardZero);
         const nextTotalSlUsed = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_sl_used, st.totalSlUsed, guardZero);
         const nextTotalEstPnlToRealize = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_est_pnl_to_realize, st.totalEstPnlToRealize, guardZero);
         const nextEntryCount = d.stats?.entryCount !== undefined
-          ? (guardZero ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(st.entryCount, 0)) : toNumber(d.stats.entryCount, 0))
+          ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(st.entryCount, 0))
           : st.entryCount;
         const nextHitCount = d.stats?.hitCount !== undefined
-          ? (guardZero ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(st.hitCount, 0)) : toNumber(d.stats.hitCount, 0))
+          ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(st.hitCount, 0))
           : st.hitCount;
 
         const nextLastKnownPnl = reconcileLastKnownPnl({
@@ -3423,7 +3479,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
 
         return {
           lastAuthoritativeUpdateTs: nowTs,
-          balance: resolveNonZeroMetric(d.balance, st.balance, guardZero),
+          balance: resolveSafeBalance(d.balance, st.balance, false),
           realizedPnl: nextRealizedPnl,
           activePnl: nextActivePnl,
           totalPnl: nextTotalPnl,
@@ -3670,10 +3726,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             currentActiveTrades.length > 0
           );
           const isStatusEmptyTrades = !stop && hasStatusTradesArray && d.activeTrades.length === 0 && !isUnconfirmedEmptyResumeStatus;
-          const guardZero = !stop && !isEngineSwitchStatus && (rawIncomingUnpriced || isUnconfirmedEmptyResumeStatus || (!hasStatusTradesArray && isResuming));
-          const prevTotalPnl = isEngineSwitchStatus ? 0 : (toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0));
-          const prevRealizedPnl = isEngineSwitchStatus ? 0 : (toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0));
-          const prevActivePnl = isEngineSwitchStatus ? 0 : (toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0));
+          const isNewStatusSession = Boolean(!stop && d.strategyId && st.strategyId && d.strategyId !== st.strategyId);
+          const guardZero = !stop && !isEngineSwitchStatus && !isNewStatusSession && (rawIncomingUnpriced || isUnconfirmedEmptyResumeStatus || (isResuming && !isStatusEmptyTrades));
+          const prevTotalPnl = (isEngineSwitchStatus || isNewStatusSession) ? 0 : (toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0));
+          const prevRealizedPnl = (isEngineSwitchStatus || isNewStatusSession) ? 0 : (toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0));
+          const prevActivePnl = (isEngineSwitchStatus || isNewStatusSession) ? 0 : (toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0));
 
           const computedNtActivePnl = nt.reduce((sum, t) => sum + toNumber(t?.pnl, 0), 0);
           const incomingActiveStatus = d.activePnl ?? d.active_pnl;
@@ -3712,19 +3769,20 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             ? {}
             : (isEngineSwitchStatus && d.variant_stats && typeof d.variant_stats === 'object'
                 ? d.variant_stats
-                : resolveVariantStats(d.variant_stats, isEngineSwitchStatus ? {} : st.variantStats, guardZero));
-          const nextTotalRiskPct = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalRiskPct, isEngineSwitchStatus ? 0 : st.totalRiskPct, guardZero);
-          const nextTotalSlUsed = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalSlUsed, isEngineSwitchStatus ? 0 : st.totalSlUsed, guardZero);
-          const nextTotalEstPnlToRealize = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalEstPnlToRealize ?? d.total_est_pnl_to_realize, isEngineSwitchStatus ? 0 : st.totalEstPnlToRealize, guardZero);
+                : resolveVariantStats(d.variant_stats, (isEngineSwitchStatus || isNewStatusSession) ? {} : st.variantStats, guardZero));
+          const nextTotalRiskPct = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalRiskPct, (isEngineSwitchStatus || isNewStatusSession) ? 0 : st.totalRiskPct, guardZero);
+          const nextTotalSlUsed = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalSlUsed, (isEngineSwitchStatus || isNewStatusSession) ? 0 : st.totalSlUsed, guardZero);
+          const nextTotalEstPnlToRealize = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalEstPnlToRealize ?? d.total_est_pnl_to_realize, (isEngineSwitchStatus || isNewStatusSession) ? 0 : st.totalEstPnlToRealize, guardZero);
+          const resetStatusCounters = stop || isEngineSwitchStatus || isNewStatusSession;
           const nextEntryCount = d.stats?.entryCount !== undefined
-            ? (guardZero ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(st.entryCount, 0)) : toNumber(d.stats.entryCount, 0))
-            : (isEngineSwitchStatus ? 0 : st.entryCount);
+            ? (resetStatusCounters ? toNumber(d.stats.entryCount, 0) : Math.max(toNumber(d.stats.entryCount, 0), toNumber(st.entryCount, 0)))
+            : (resetStatusCounters ? 0 : st.entryCount);
           const nextHitCount = d.stats?.hitCount !== undefined
-            ? (guardZero ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(st.hitCount, 0)) : toNumber(d.stats.hitCount, 0))
-            : (isEngineSwitchStatus ? 0 : st.hitCount);
+            ? (resetStatusCounters ? toNumber(d.stats.hitCount, 0) : Math.max(toNumber(d.stats.hitCount, 0), toNumber(st.hitCount, 0)))
+            : (resetStatusCounters ? 0 : st.hitCount);
 
           const nextLastKnownPnl = reconcileLastKnownPnl({
-            prevCache: isEngineSwitchStatus ? createEmptyLastKnownPnl(resolvedSid) : st.lastKnownPnl,
+            prevCache: (isEngineSwitchStatus || isNewStatusSession) ? createEmptyLastKnownPnl(resolvedSid) : st.lastKnownPnl,
             sessionId: resolvedSid,
             sessionActive: nextActiveSession,
             stopped: stop,
@@ -3750,7 +3808,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             pausedStrategies: d.paused_strategies ?? st.pausedStrategies ?? [],
             strategyGateStates: d.strategy_gate_states ?? st.strategyGateStates ?? {},
             strategyId: d.strategyId || st.strategyId,
-            balance: resolveNonZeroMetric(d.balance, isEngineSwitchStatus ? 0 : st.balance, guardZero),
+            balance: resolveSafeBalance(d.balance, isEngineSwitchStatus ? 0 : st.balance, isEngineSwitchStatus),
             realizedPnl: nextRealizedPnl,
             activePnl: nextActivePnl,
             totalPnl: nextTotalPnl,
@@ -3821,7 +3879,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       } else if (d.type === 'balance_update') {
         set(st => ({
           lastAuthoritativeUpdateTs: nowTs,
-          balance: resolveNonZeroMetric(d.balance, st.balance, st.isSyncingOnResume),
+          balance: resolveSafeBalance(d.balance, st.balance, d.reason === 'LIQUIDATION' || d.explicitZero === true),
           lastUdsBalanceReason: d.reason ?? st.lastUdsBalanceReason,
           lastUdsBalanceTs: d.ts ?? nowTs,
         }));
@@ -3911,8 +3969,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         frameCoalescer.enqueueScanner(d, nowTs);
       } else if (d.type === 'trade_event') {
         frameCoalescer.clearPending();
-        const t = d.trade ? normalizeTrade(d.trade) : null;
         set(st => {
+          const cachedTradesMap = st.lastKnownPnl?.trades || {};
+          const prevMatchingTrade = d.trade
+            ? (st.activeTrades || []).find(x => (d.trade.id && x.id === d.trade.id) || (d.trade.symbol && x.symbol === d.trade.symbol)) || null
+            : null;
+          const holdTradeEventMetrics = d.event !== 'closed' && Boolean(prevMatchingTrade);
+          const rawNormalized = d.trade ? normalizeTrade(d.trade, prevMatchingTrade, holdTradeEventMetrics) : null;
+          const t = rawNormalized && d.event !== 'closed'
+            ? mergeTradeWithCachedPnl(rawNormalized, cachedTradesMap, holdTradeEventMetrics)
+            : rawNormalized;
+
           let nextActive = st.activeTrades;
           if (d.event === 'closed') {
             nextActive = st.activeTrades.filter(x => x.symbol !== d.symbol && x.id !== d.id);
@@ -3923,10 +3990,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             nextActive = [...st.activeTrades.filter(x => x.symbol !== t.symbol), t];
           }
 
+          const nextEntryCount = d.stats?.entryCount !== undefined
+            ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(st.entryCount, 0))
+            : st.entryCount;
+          const nextHitCount = d.stats?.hitCount !== undefined
+            ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(st.hitCount, 0))
+            : st.hitCount;
+
           const tradeHistory = st.tradeHistory || [];
           let updatedHistory = tradeHistory;
           if (d.event === 'closed') {
-            const rawClosed = t || (d.trade ? normalizeTrade(d.trade) : null) || {
+            const rawClosed = t || (d.trade ? normalizeTrade(d.trade, prevMatchingTrade, false) : null) || {
               symbol: d.symbol,
               pnl: d.pnl ?? 0,
               exit_reason: d.reason || 'Closed',
@@ -3966,6 +4040,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               }
             }, 100);
             const nextActivePnl = nextActive.reduce((sum, x) => sum + toNumber(x?.pnl, 0), 0);
+            const nextRealizedPnl = alreadyInAll
+              ? toNumber(st.realizedPnl, 0)
+              : toNumber(st.realizedPnl, 0) + toNumber(closedTradeObj.pnl, 0);
+            const nextTotalPnl = nextRealizedPnl + nextActivePnl;
+            const allClosed = nextActive.length === 0;
+            const nextTotalRiskPct = allClosed ? 0 : st.totalRiskPct;
+            const nextTotalSlUsed = allClosed ? 0 : st.totalSlUsed;
+            const nextTotalEstPnlToRealize = allClosed ? nextRealizedPnl : st.totalEstPnlToRealize;
             const nextLastKnownPnl = reconcileLastKnownPnl({
               prevCache: st.lastKnownPnl,
               sessionId: st.strategyId,
@@ -3973,9 +4055,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               stopped: false,
               activeTrades: nextActive,
               variantStats: st.variantStats,
-              totalPnl: st.totalPnl,
-              realizedPnl: toNumber(st.realizedPnl, 0) + toNumber(closedTradeObj.pnl, 0),
+              totalPnl: nextTotalPnl,
+              realizedPnl: nextRealizedPnl,
               activePnl: nextActivePnl,
+              entryCount: nextEntryCount,
+              hitCount: nextHitCount,
+              totalRiskPct: nextTotalRiskPct,
+              totalSlUsed: nextTotalSlUsed,
+              totalEstPnlToRealize: nextTotalEstPnlToRealize,
               holdZero: false,
               isAuthoritativeTradeList: true,
             });
@@ -3983,6 +4070,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               lastAuthoritativeUpdateTs: nowTs,
               activeTrades: nextActive,
               activePnl: nextActivePnl,
+              realizedPnl: nextRealizedPnl,
+              totalPnl: nextTotalPnl,
+              totalRiskPct: nextTotalRiskPct,
+              totalSlUsed: nextTotalSlUsed,
+              totalEstPnlToRealize: nextTotalEstPnlToRealize,
               lastKnownPnl: nextLastKnownPnl,
               tradeHistory: updatedHistory,
               sessionTradeHistory: updatedSessionHistory,
@@ -3990,11 +4082,18 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               sessionTradeHistoryCounts: st.strategyId && (closedTradeObj.sessionId === st.strategyId || closedTradeObj.session_id === st.strategyId)
                 ? bumpClosedCounts(st.sessionTradeHistoryCounts)
                 : st.sessionTradeHistoryCounts,
-              entryCount: d.stats?.entryCount ?? st.entryCount,
-              hitCount: d.stats?.hitCount ?? st.hitCount
+              entryCount: nextEntryCount,
+              hitCount: nextHitCount
             };
           }
-          const nextActivePnl = nextActive.reduce((sum, x) => sum + toNumber(x?.pnl, 0), 0);
+          const rawNextActivePnl = nextActive.reduce((sum, x) => sum + toNumber(x?.pnl, 0), 0);
+          const unpricedEventActive = nextActive.length > 0 && nextActive.every((x) => isTradeUnpricedZero(x));
+          const holdEventZero = st.isSyncingOnResume || unpricedEventActive || (holdTradeEventMetrics && rawNextActivePnl === 0);
+          const nextActivePnl = resolveNonZeroMetric(
+            rawNextActivePnl,
+            toNumber(st.activePnl, 0) !== 0 ? st.activePnl : toNumber(st.lastKnownPnl?.activePnl, 0),
+            holdEventZero
+          );
           return {
             lastAuthoritativeUpdateTs: nowTs,
             activeTrades: nextActive,
@@ -4009,12 +4108,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               totalPnl: st.totalPnl,
               realizedPnl: st.realizedPnl,
               activePnl: nextActivePnl,
-              holdZero: false,
+              entryCount: nextEntryCount,
+              hitCount: nextHitCount,
+              totalRiskPct: st.totalRiskPct,
+              totalSlUsed: st.totalSlUsed,
+              totalEstPnlToRealize: st.totalEstPnlToRealize,
+              holdZero: holdEventZero,
               isAuthoritativeTradeList: true,
             }),
             tradeHistory: updatedHistory,
-            entryCount: d.stats?.entryCount ?? st.entryCount,
-            hitCount: d.stats?.hitCount ?? st.hitCount
+            entryCount: nextEntryCount,
+            hitCount: nextHitCount
           };
         });
       } else if (d.type === 'gate') {

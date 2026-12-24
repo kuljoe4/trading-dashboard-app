@@ -137,7 +137,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
       <div className="px-2.5 py-2 sm:px-3 border-b border-[#1e2329] bg-[#161a1e] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <GitCompareArrows size={14} className="text-purple-400 shrink-0" />
+            <GitCompareArrows size={14} className="text-accent shrink-0" />
             <span className="font-mono font-bold text-xs text-[#eaecef] tracking-tight truncate">
               MACD Div / Conv Ranks
             </span>
@@ -186,7 +186,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
                 className={cn(
                   'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap',
                   mode === opt.id
-                    ? 'bg-[#2b3139] text-purple-300'
+                    ? 'bg-[#2b3139] text-accent'
                     : 'text-[#848e9c] hover:text-[#eaecef]'
                 )}
               >
@@ -293,7 +293,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
       <div className="max-h-[300px] overflow-y-auto overscroll-contain">
         {loading && !data ? (
           <div className="py-8 flex items-center justify-center gap-2 text-xs font-mono text-[#848e9c]">
-            <Loader2 size={14} className="animate-spin text-purple-400" />
+            <Loader2 size={14} className="animate-spin text-accent" />
             <span>Scoring {interval} MACD patterns…</span>
           </div>
         ) : error ? (
@@ -313,12 +313,12 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
               const isConv = item.category === 'convergence';
               const isBull = item.direction === 'LONG';
               const toneColor = isConv
-                ? 'text-purple-300'
+                ? 'text-accent'
                 : isBull
                   ? 'text-[#0ecb81]'
                   : 'text-[#f6465d]';
               const barColor = isConv
-                ? 'bg-purple-400'
+                ? 'bg-accent'
                 : isBull
                   ? 'bg-[#0ecb81]'
                   : 'bg-[#f6465d]';
@@ -331,7 +331,7 @@ export const MacdDivConvRankPanel = memo(function MacdDivConvRankPanel({
                   key={`${item.symbol}-${item.interval}-${item.pattern}`}
                   className={cn(
                     'px-3 py-2 flex items-center justify-between gap-2 text-xs font-mono transition-colors hover:bg-[#161a1e]/90',
-                    isSelected && 'bg-purple-500/10'
+                    isSelected && 'bg-accent/10'
                   )}
                 >
                   {/* Rank + Symbol + Pattern */}

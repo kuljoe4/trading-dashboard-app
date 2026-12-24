@@ -1256,7 +1256,7 @@ export const OptimizationPanel = ({ analytics, cfg, setField, type = 'rr' }) => 
      return (
        <div className="mt-4 p-4 bg-purple/5 border border-purple/20 rounded-2xl flex flex-col gap-3 shadow-sm animate-in fade-in slide-in-from-top-2 duration-300">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-purple-400">
+            <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-accent">
               <Activity size={12} /> Volatility Recommendation
             </div>
             <InfoHelpButton
@@ -1278,7 +1278,7 @@ export const OptimizationPanel = ({ analytics, cfg, setField, type = 'rr' }) => 
              <Btn
                variant="ghost"
                onClick={() => setField('trailing_stop_distance_pct', dist)}
-               className="px-4 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest bg-purple/10 text-purple-400 border-purple/20 hover:bg-purple/20"
+               className="px-4 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest bg-purple/10 text-accent border-purple/20 hover:bg-purple/20"
              >
                Use Recommended
              </Btn>

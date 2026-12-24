@@ -12,15 +12,11 @@ import { useDelayedActive } from '../../hooks/useDelayedActive'
 import { ViewModeSwitcher } from '../ViewModeSwitcher'
 import { getViewReductionPct } from '../../utils/viewMode.js'
 
-// --- Pulse dot ---
+// --- Pulse dot (calm live telemetry dot without distracting ping halo) ---
 export const PulseDot = React.memo(({ color = "bg-green" }) => (
-  <span className="relative inline-flex items-center justify-center w-3 h-3">
+  <span className="relative inline-flex items-center justify-center w-2.5 h-2.5">
     <span className={cn(
-      "absolute w-3 h-3 rounded-full opacity-40 animate-ping",
-      color
-    )} />
-    <span className={cn(
-      "w-2 h-2 rounded-full flex-shrink-0 shadow-[0_0_8px_rgba(0,0,0,0.5)]",
+      "w-2 h-2 rounded-full flex-shrink-0",
       color
     )} />
   </span>
@@ -30,28 +26,23 @@ export const PulseDot = React.memo(({ color = "bg-green" }) => (
 export const AlertRipple = React.memo(({ level = "info" }) => {
   const colorMap = {
     error: {
-      shadow: "shadow-[0_0_25px_rgba(255,68,102,0.6)]",
-      border: "border-red/40",
+      border: "border-red/35",
       bg: "bg-red/5"
     },
     warn: {
-      shadow: "shadow-[0_0_25px_rgba(245,166,35,0.6)]",
-      border: "border-amber/40",
+      border: "border-amber/35",
       bg: "bg-amber/5"
     },
     warning: {
-      shadow: "shadow-[0_0_25px_rgba(245,166,35,0.6)]",
-      border: "border-amber/40",
+      border: "border-amber/35",
       bg: "bg-amber/5"
     },
     success: {
-      shadow: "shadow-[0_0_25px_rgba(0,229,160,0.6)]",
-      border: "border-green/40",
+      border: "border-green/35",
       bg: "bg-green/5"
     },
     info: {
-      shadow: "shadow-[0_0_25px_rgba(91,111,255,0.6)]",
-      border: "border-accent/40",
+      border: "border-accent/35",
       bg: "bg-accent/5"
     }
   }
@@ -60,20 +51,19 @@ export const AlertRipple = React.memo(({ level = "info" }) => {
 
   return (
     <motion.div
-      initial={{ scale: 0.98, opacity: 0.8 }}
+      initial={{ scale: 0.99, opacity: 0.6 }}
       animate={{
-        scale: [0.98, 1.025, 1.05],
-        opacity: [0.8, 0.4, 0]
+        scale: [0.99, 1.015, 1.03],
+        opacity: [0.6, 0.25, 0]
       }}
       transition={{
-        duration: 1.2,
+        duration: 0.9,
         ease: "easeOut"
       }}
       className={cn(
         "absolute inset-0 rounded-full border pointer-events-none z-0",
         activeColor.border,
-        activeColor.bg,
-        activeColor.shadow
+        activeColor.bg
       )}
     />
   )
@@ -114,10 +104,10 @@ export const InteractiveLimitCard = React.memo(({ label, value, unit = "", onInc
     <div
       className={cn(
         "bg-surface border p-3 md:p-4 rounded-xl shadow-xs transition-all group relative overflow-hidden flex flex-col items-start h-full w-full min-h-[64px] md:min-h-[76px] min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-        isLocked ? "border-border hover:border-border-hover" : "border-accent/50 bg-accent/[0.03] shadow-[0_0_20px_rgba(79,70,229,0.08)]",
+        isLocked ? "border-border hover:border-border-hover" : "border-accent/50 bg-accent/[0.03]",
         disabled && "opacity-40 grayscale pointer-events-none",
-        usagePct >= 90 && "border-red/50 bg-red/[0.03] shadow-[0_0_20px_rgba(244,63,94,0.1)]",
-        usagePct >= 70 && usagePct < 90 && "border-amber/50 bg-amber/[0.03] shadow-[0_0_20px_rgba(245,158,11,0.08)]",
+        usagePct >= 90 && "border-red/50 bg-red/[0.03]",
+        usagePct >= 70 && usagePct < 90 && "border-amber/50 bg-amber/[0.03]",
         subValue?.includes('Wait') && "border-amber/40 bg-amber/[0.02]",
         className
       )}
@@ -421,8 +411,8 @@ export const EcoBadge = () => {
 }
 
 export const DemoBadge = () => (
-  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-purple font-mono whitespace-nowrap shrink-0">
-    <span className="w-1.5 h-1.5 rounded-full bg-purple shrink-0" />
+  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-accent font-mono whitespace-nowrap shrink-0">
+    <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />
     Testnet
   </span>
 )
@@ -435,8 +425,8 @@ export const LiveBadge = () => (
 )
 
 export const BacktestBadge = () => (
-  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue font-mono whitespace-nowrap shrink-0">
-    <span className="w-1.5 h-1.5 rounded-full bg-blue shrink-0" />
+  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-accent font-mono whitespace-nowrap shrink-0">
+    <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />
     Backtest
   </span>
 )
@@ -458,8 +448,8 @@ export const InPosBadge = React.memo(({ className, label = "In Pos" }) => (
 InPosBadge.displayName = 'InPosBadge'
 
 export const SmartCandidateBadge = React.memo(({ className, label = "Predictive" }) => (
-  <span data-micro="25" className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-purple font-mono", className)}>
-    <Activity size={11} className="text-purple shrink-0" />
+  <span data-micro="25" className={cn("inline-flex items-center gap-1 text-[10.5px] font-semibold text-dim font-mono", className)}>
+    <Activity size={11} className="text-accent shrink-0" />
     <span>{label}</span>
   </span>
 ))
@@ -476,7 +466,7 @@ export const ConditionWidget = React.memo(({ label, value, threshold, unit = "%"
         : Math.min(value > 0 ? 100 : 0, 100));
   const colorClass = satisfied ? "bg-green" : "bg-amber";
   const textColorClass = satisfied ? "text-green" : "text-amber";
-  const borderColorClass = satisfied ? "border-green/30 shadow-[0_0_15px_rgba(0,229,160,0.05)]" : "border-border";
+  const borderColorClass = satisfied ? "border-green/30" : "border-border";
   const formattedValue = Number.isFinite(value)
     ? `${!isCount && value > 0 ? "+" : ""}${isCount ? Math.round(value) : Number(value).toFixed(2)}${unit}`
     : `N/A ${unit}`;
@@ -569,8 +559,8 @@ export const PnLBars = React.memo(({ trades }) => {
               className={cn(
                 "flex-1 transition-all duration-300 hover:opacity-100 opacity-80 z-10",
                 isPos
-                  ? "bg-green rounded-t-[1px] shadow-[0_0_10px_rgba(0,229,160,0.1)]"
-                  : "bg-red rounded-b-[1px] shadow-[0_0_10px_rgba(255,68,102,0.1)]"
+                  ? "bg-green rounded-t-[1px]"
+                  : "bg-red rounded-b-[1px]"
               )}
               style={{
                 height: `${h}px`,
@@ -1380,35 +1370,35 @@ export const ToastItem = React.memo(React.forwardRef(({ alert, onDismiss }, ref)
 
   const configByLevel = {
     success: {
-      colorClass: "bg-green/10 border-green/20 shadow-[0_0_20px_rgba(0,229,160,0.06)]",
+      colorClass: "bg-surface border-green/30",
       accentClass: "bg-green",
       iconColor: "text-green",
       icon: CheckCircle2,
       role: "status"
     },
     error: {
-      colorClass: "bg-red/10 border-red/20 shadow-[0_0_20px_rgba(255,68,102,0.06)]",
+      colorClass: "bg-surface border-red/30",
       accentClass: "bg-red",
       iconColor: "text-red",
       icon: AlertCircle,
       role: "alert"
     },
     warn: {
-      colorClass: "bg-amber/10 border-amber/20 shadow-[0_0_20px_rgba(245,166,35,0.06)]",
+      colorClass: "bg-surface border-amber/30",
       accentClass: "bg-amber",
       iconColor: "text-amber",
       icon: AlertTriangle,
       role: "alert"
     },
     warning: {
-      colorClass: "bg-amber/10 border-amber/20 shadow-[0_0_20px_rgba(245,166,35,0.06)]",
+      colorClass: "bg-surface border-amber/30",
       accentClass: "bg-amber",
       iconColor: "text-amber",
       icon: AlertTriangle,
       role: "alert"
     },
     info: {
-      colorClass: "bg-accent/10 border-accent/20 shadow-[0_0_20px_rgba(91,111,255,0.06)]",
+      colorClass: "bg-surface border-accent/30",
       accentClass: "bg-accent",
       iconColor: "text-accent",
       icon: Info,

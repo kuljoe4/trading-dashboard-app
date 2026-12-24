@@ -3728,7 +3728,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   className={cn(
                     'inline-flex items-center gap-1 h-6 px-1.5 sm:px-2 rounded-md border text-[10px] sm:text-[10.5px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                     showMacdRanks
-                      ? 'bg-purple-500/15 border-purple-400/50 text-purple-300'
+                      ? 'bg-accent/15 border-accent/50 text-accent'
                       : 'bg-background/60 border-border/50 text-dim hover:text-text hover:border-border'
                   )}
                 >
@@ -3762,7 +3762,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                 <Suspense
                   fallback={
                     <div className="rounded-xl border border-border/50 bg-[#0b0e11] py-6 flex items-center justify-center gap-2 text-xs font-mono text-dim">
-                      <Loader2 size={14} className="animate-spin text-purple-400" />
+                      <Loader2 size={14} className="animate-spin text-accent" />
                       <span>Loading MACD Div/Conv ranks…</span>
                     </div>
                   }
@@ -4646,7 +4646,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   aria-pressed={showSortino}
                   className={cn(
                     "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                    showSortino ? "bg-background border border-border/60 text-cyan-400" : "text-dim hover:text-text"
+                    showSortino ? "bg-background border border-border/60 text-accent" : "text-dim hover:text-text"
                   )}
                 >
                   So
@@ -4658,7 +4658,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   data-testid="perf-overlay-header-avgr"
                   className={cn(
                     "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                    showAvgR ? "bg-background border border-pink-400/50 text-pink-400" : "text-dim hover:text-text"
+                    showAvgR ? "bg-background border border-accent/50 text-accent" : "text-dim hover:text-text"
                   )}
                 >
                   Avg R
@@ -4694,7 +4694,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
                   data-testid="perf-overlay-header-whatif"
                   className={cn(
                     "min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                    showWhatIf ? "bg-background border border-purple/50 text-purple-300" : "text-dim hover:text-text"
+                    showWhatIf ? "bg-background border border-purple/50 text-accent" : "text-dim hover:text-text"
                   )}
                 >
                   <FlaskConical size={11} />

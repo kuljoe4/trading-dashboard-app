@@ -4083,7 +4083,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                    : (loadedPresetName || cfg.strategy_label || 'Configure Engine')}
                </span>
                {editingVariantIdx !== null ? (
-                 <span className="text-[8.5px] px-1.5 py-0.5 rounded font-black tracking-widest uppercase bg-violet-500/20 text-violet-300 border border-violet-500/40 shrink-0 flex items-center gap-1">
+                 <span className="text-[8.5px] px-1.5 py-0.5 rounded font-black tracking-widest uppercase bg-accent/20 text-accent border border-accent/40 shrink-0 flex items-center gap-1">
                    <Layers size={9} /> V{editingVariantIdx + 1}
                  </span>
                ) : loadedPresetName ? (
@@ -4128,13 +4128,13 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         {/* Ultra-Dense, High-Clarity Sub-Header Ribbon across tabs (auto-collapses while keyboard is active) */}
         {!isInputFocused && (
           editingVariantIdx !== null ? (
-            <div className="px-3 sm:px-4 py-1 bg-violet-950/35 border-t border-b border-violet-500/30 flex items-center justify-between gap-2 text-xs transition-all relative z-30 animate-in fade-in duration-150">
+            <div className="px-3 sm:px-4 py-1 bg-accent/10 border-t border-b border-accent/25 flex items-center justify-between gap-2 text-xs transition-all relative z-30 animate-in fade-in duration-150">
               {/* Left: Indicator, Variant Badge, and Full Strategy Name */}
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                <span className="p-0.5 rounded bg-violet-500/20 text-violet-300 shrink-0">
+                <span className="p-0.5 rounded bg-accent/20 text-accent shrink-0">
                   <Layers size={11} />
                 </span>
-                <span className="text-[10px] font-black uppercase text-violet-300 bg-violet-500/20 px-1.5 py-0.2 rounded border border-violet-500/30 shrink-0">
+                <span className="text-[10px] font-black uppercase text-accent bg-accent/20 px-1.5 py-0.2 rounded border border-accent/30 shrink-0">
                   V{editingVariantIdx + 1}
                 </span>
                 <span
@@ -4144,11 +4144,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   {cfg.strategy_label || `Variant #${editingVariantIdx + 1}`}
                 </span>
                 {isDirty && (
-                  <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+                  <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.2 rounded bg-amber/20 text-amber border border-amber/30 shrink-0">
                     Modified
                   </span>
                 )}
-                <span className="text-[9px] px-1.5 py-0.2 rounded font-bold bg-violet-500/15 text-violet-300/80 border border-violet-500/30 shrink-0 hidden md:inline">
+                <span className="text-[9px] px-1.5 py-0.2 rounded font-bold bg-accent/15 text-accent/80 border border-accent/30 shrink-0 hidden md:inline">
                   Base Safe
                 </span>
               </div>
@@ -4170,7 +4170,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 <button
                   type="button"
                   onClick={saveVariantChanges}
-                  className="px-2 py-1 rounded-lg text-[11px] font-bold bg-violet-600 hover:bg-violet-500 text-white shadow-xs flex items-center gap-1 transition-all cursor-pointer active:scale-95 shrink-0"
+                  className="px-2 py-1 rounded-lg text-[11px] font-bold bg-accent hover:bg-accent text-white shadow-xs flex items-center gap-1 transition-all cursor-pointer active:scale-95 shrink-0"
                   title="Save changes to this variant in active session"
                 >
                   <Check size={10} />
@@ -4179,7 +4179,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 <button
                   type="button"
                   onClick={() => handleOpenSaveAsNew(null)}
-                  className="px-2 py-1 rounded-lg text-[11px] font-bold text-violet-200 hover:text-white border border-violet-500/30 hover:bg-white/5 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
+                  className="px-2 py-1 rounded-lg text-[11px] font-bold text-text hover:text-white border border-accent/30 hover:bg-white/5 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
                   title="Save this variant as a new preset in library"
                 >
                   Save As
@@ -4200,7 +4200,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 <button
                   type="button"
                   onClick={promoteVariantToBase}
-                  className="px-2 py-1 rounded-lg text-[10px] font-medium text-violet-300 hover:text-white border border-violet-500/30 hover:bg-white/5 transition-colors cursor-pointer hidden lg:inline-flex shrink-0"
+                  className="px-2 py-1 rounded-lg text-[10px] font-medium text-accent hover:text-white border border-accent/30 hover:bg-white/5 transition-colors cursor-pointer hidden lg:inline-flex shrink-0"
                   title="Make this variant your main base strategy"
                 >
                   Promote
@@ -4223,14 +4223,14 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               <div className={cn(
                 "px-3 sm:px-4 py-0.5 sm:py-1 border-t border-b items-center justify-between gap-2 text-xs relative z-30",
                 isDirty
-                  ? "flex bg-amber-950/25 border-amber-500/30 text-amber-200"
+                  ? "flex bg-amber/10 border-amber/30 text-amber"
                   : "flex bg-surface border-border/60 text-text/90"
               )}>
                 {/* Left: Dot/Status, Strategy Name (Full Width on Mobile), and Status Pill */}
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
                   <span className={cn(
                     "w-2 h-2 rounded-full shrink-0",
-                    isDirty ? "bg-amber-400 animate-pulse" : "bg-accent"
+                    isDirty ? "bg-amber animate-pulse" : "bg-accent"
                   )} />
                   <span
                     className="font-mono font-bold text-[11px] sm:text-xs truncate text-text min-w-0 flex-1"
@@ -4240,11 +4240,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                   </span>
                   {loadedPresetName ? (
                     isDirty ? (
-                      <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+                      <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.2 rounded bg-amber/20 text-amber border border-amber/30 shrink-0">
                         Modified
                       </span>
                     ) : (
-                      <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.2 rounded bg-green-500/10 text-green-400 border border-green-500/30 shrink-0 flex items-center gap-1">
+                      <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.2 rounded bg-green/10 text-green border border-green/30 shrink-0 flex items-center gap-1">
                         <Check size={9} /> Synced
                       </span>
                     )
@@ -4949,7 +4949,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                       className={cn(
                         "px-2.5 py-1.5 sm:py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap",
                         pasteMode === 'add_variant'
-                          ? "bg-violet-500 text-white"
+                          ? "bg-accent text-white"
                           : "text-dim hover:text-text"
                       )}
                     >
@@ -5075,7 +5075,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                         Safe mode: saves &ldquo;{pastePresetName || pastePreview.classified.suggestedName}&rdquo; as a standalone preset in your library. Your current active Base &amp; Variants remain 100% untouched.
                       </div>
                     ) : pasteMode === 'add_variant' ? (
-                      <div className="text-violet-300 font-semibold">
+                      <div className="text-accent font-semibold">
                         Safe mode: stages &ldquo;{pastePresetName || pastePreview.classified.suggestedName}&rdquo; as a new variant ({activeVariants.length}/{CONFIG_LIMITS.MAX_VARIANTS} used). Your Base strategy and sibling variants remain untouched.
                       </div>
                     ) : pasteMode === 'patch' && pastePreview.analysis && !pastePreview.analysis.error ? (
@@ -5101,7 +5101,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                           </div>
                         )}
                         {pastePreview.analysis.unknownKeys.length > 0 && (
-                          <div className="text-[10px] text-amber-400 font-semibold flex flex-wrap items-center gap-1">
+                          <div className="text-[10px] text-amber font-semibold flex flex-wrap items-center gap-1">
                             <AlertTriangle size={11} className="shrink-0" />
                             <span>
                               Ignoring {pastePreview.analysis.unknownKeys.length} unknown key(s):
@@ -5111,7 +5111,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                                 key={uk}
                                 type="button"
                                 onClick={() => pasteEditorRef.current?.jumpToKey(uk)}
-                                className="px-1.5 py-0.5 rounded bg-amber-400/15 border border-amber-400/35 font-mono text-[9.5px] text-amber-300 hover:bg-amber-400/25 cursor-pointer transition-colors"
+                                className="px-1.5 py-0.5 rounded bg-amber/15 border border-amber/35 font-mono text-[9.5px] text-amber hover:bg-amber/25 cursor-pointer transition-colors"
                               >
                                 {uk}
                               </button>
@@ -5122,7 +5122,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     ) : (
                       <div className="flex flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-amber-300 font-semibold">
+                          <span className="text-amber font-semibold">
                             {editingVariantIdx !== null
                               ? `Replaces ONLY variant "${cfg.strategy_label || 'Variant'}" (Base & sibling variants stay safe).`
                               : `Replaces active Base "${cfg.strategy_label || 'Base'}". Omitted fields reset to defaults.`}
@@ -5203,7 +5203,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                     pasteMode === 'save_preset' || pasteMode === 'import_library'
                       ? "bg-green text-black hover:bg-green/90"
                       : pasteMode === 'add_variant'
-                        ? "bg-violet-500 text-white hover:bg-violet-500/90"
+                        ? "bg-accent text-white hover:bg-accent/90"
                         : pasteMode === 'replace'
                           ? "bg-amber text-black hover:bg-amber/90"
                           : "bg-accent text-white"

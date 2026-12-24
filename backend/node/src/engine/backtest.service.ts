@@ -26,6 +26,13 @@ import {
   passesAfterOpportunityTiming,
   passesFeeDragGate,
   evaluateBacktestMtfGuards,
+  SupersetCandleCacheEntry,
+  buildCandleCacheKey,
+  lookupSupersetCandleCache,
+  storeSupersetCandleCache,
+  advanceExtraTimeframeCursors,
+  materializeTimeAlignedMap,
+  computeScanMomentumPct,
 } from './backtest-parity.util';
 import { IsOptional, IsObject, ValidateNested, IsArray, IsString, IsNumber, Min, Max, IsBoolean, ArrayMaxSize, MaxLength, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -239,7 +246,7 @@ interface HistoricalFetchResult {
 @Injectable()
 export class BacktestService {
   private readonly logger = new Logger(BacktestService.name);
-  private readonly candleCacheMap = new Map<string, { candles: Candle[]; fetchedAt: number }>();
+  private readonly candleCacheMap = new Map<string, SupersetCandleCacheEntry>();
   private totalCachedCandles = 0;
   private readonly MAX_CACHED_CANDLES = 250_000;
   private readonly MAX_CACHE_ENTRIES = 200;
@@ -283,45 +290,20 @@ export class BacktestService {
     };
   }
 
-  private putCandleCache(cacheKey: string, candles: Candle[], now: number): void {
-    if (candles.length === 0 || candles.length > this.MAX_CACHED_CANDLES) return;
-
-    const existing = this.candleCacheMap.get(cacheKey);
-    if (existing) {
-      this.totalCachedCandles = Math.max(0, this.totalCachedCandles - existing.candles.length);
-      this.candleCacheMap.delete(cacheKey);
-    }
-
-    // Evict expired entries first when approaching entry or candle cap
-    if (
-      this.candleCacheMap.size >= this.MAX_CACHE_ENTRIES ||
-      this.totalCachedCandles + candles.length > this.MAX_CACHED_CANDLES
-    ) {
-      for (const [k, v] of this.candleCacheMap.entries()) {
-        if (now - v.fetchedAt > this.CACHE_TTL_MS) {
-          this.totalCachedCandles = Math.max(0, this.totalCachedCandles - v.candles.length);
-          this.candleCacheMap.delete(k);
-        }
-      }
-    }
-
-    // FIFO eviction until both entry count and total candle memory budget are satisfied
-    while (
-      this.candleCacheMap.size > 0 &&
-      (this.candleCacheMap.size >= this.MAX_CACHE_ENTRIES ||
-        this.totalCachedCandles + candles.length > this.MAX_CACHED_CANDLES)
-    ) {
-      const oldestKey = this.candleCacheMap.keys().next().value;
-      if (!oldestKey) break;
-      const oldest = this.candleCacheMap.get(oldestKey);
-      if (oldest) {
-        this.totalCachedCandles = Math.max(0, this.totalCachedCandles - oldest.candles.length);
-      }
-      this.candleCacheMap.delete(oldestKey);
-    }
-
-    this.candleCacheMap.set(cacheKey, { candles, fetchedAt: now });
-    this.totalCachedCandles += candles.length;
+  private putCandleCache(cacheKey: string, candles: Candle[], now: number, exhausted: boolean = false): void {
+    this.totalCachedCandles = storeSupersetCandleCache(
+      this.candleCacheMap,
+      this.totalCachedCandles,
+      cacheKey,
+      candles,
+      now,
+      exhausted,
+      {
+        maxCandles: this.MAX_CACHED_CANDLES,
+        maxEntries: this.MAX_CACHE_ENTRIES,
+        ttlMs: this.CACHE_TTL_MS,
+      },
+    );
   }
 
   public async runBacktest(dto: RunBacktestDto, options?: BacktestRunOptions): Promise<BacktestResultDto> {
@@ -658,8 +640,34 @@ export class BacktestService {
     let lastYieldMs = simStartMs;
     const activeSymbolsCount = symbolCandlesMap.size;
 
-    // Track last aligned TF map per symbol so MTF correlation guard can compare against all open positions at currentTs
+    // Lazily materialize aligned TF maps per symbol only when exit/entry/correlation logic actually evaluates them
     const latestSymbolAlignedMaps = new Map<string, Map<string, Candle[]>>();
+    const alignedMapBuiltAtTs = new Map<string, number>();
+    const lastSeenIndexBySymbol = new Map<string, number>();
+    const lastSeenTsBySymbol = new Map<string, number>();
+    const getAlignedTfMap = (sym: string): Map<string, Candle[]> | undefined => {
+      const extraTfStates = symbolExtraTfMap.get(sym);
+      if (!extraTfStates || extraTfStates.size === 0) return undefined;
+      const seenTs = lastSeenTsBySymbol.get(sym);
+      if (seenTs === undefined) return undefined;
+      if (alignedMapBuiltAtTs.get(sym) === seenTs) {
+        return latestSymbolAlignedMaps.get(sym);
+      }
+      const symCandles = symbolCandlesMap.get(sym);
+      const symIdx = lastSeenIndexBySymbol.get(sym);
+      if (!symCandles || symIdx === undefined) return undefined;
+      const symWarmup = symbolWarmupMap.get(sym) || 1;
+      const built = this.materializeTimeAlignedMap(
+        stepInterval,
+        symCandles,
+        symIdx,
+        symWarmup,
+        extraTfStates,
+      );
+      latestSymbolAlignedMaps.set(sym, built);
+      alignedMapBuiltAtTs.set(sym, seenTs);
+      return built;
+    };
 
     // O(1)-step adaptive risk trackers keyed by strategy label (zero extra memory per bar)
     const adaptiveTrackers = new Map<string, AdaptiveRiskTracker>();
@@ -694,23 +702,15 @@ export class BacktestService {
         const currentTs = timelineTimestamps[tIdx];
         let unrealizedPnlTotal = 0;
 
-        // Pre-advance zero-lookahead multi-timeframe pointers for all symbols active at currentTs
+        // Pre-advance zero-lookahead multi-timeframe cursors & forming bars in O(1) without allocating slices
         for (const [symbol, candles] of symbolCandlesMap) {
           const i = symbolIndexByTs.get(symbol)?.get(currentTs);
           if (i === undefined) continue;
+          lastSeenIndexBySymbol.set(symbol, i);
+          lastSeenTsBySymbol.set(symbol, currentTs);
           const extraTfStates = symbolExtraTfMap.get(symbol);
           if (extraTfStates && extraTfStates.size > 0) {
-            const symWarmup = symbolWarmupMap.get(symbol) || 1;
-            const alignedMap = this.advanceAndBuildTimeAlignedMap(
-              stepInterval,
-              intervalMs,
-              candles,
-              i,
-              symWarmup,
-              candles[i],
-              extraTfStates,
-            );
-            latestSymbolAlignedMaps.set(symbol, alignedMap);
+            this.advanceExtraTimeframeCursors(intervalMs, candles[i], extraTfStates);
           }
         }
 
@@ -722,7 +722,6 @@ export class BacktestService {
 
           const symCfg = symbolConfigMap.get(symbol) || config;
           const currentCandle = candles[i];
-          const alignedTfMap = latestSymbolAlignedMaps.get(symbol);
 
           // A. Evaluate Active Position on this symbol
           const pos = activePositions.get(symbol);
@@ -895,6 +894,7 @@ export class BacktestService {
             // 4. Check Exit Signals via SignalEngineService + Exit Delays / Actions / Override
             const hasExitSignals = Boolean((symCfg.exit_signals && symCfg.exit_signals.length > 0) || symCfg.trigger_candle_exit_enabled);
             if (!closed && hasExitSignals) {
+              const alignedTfMap = getAlignedTfMap(symbol);
               const exitCheck = this.evaluateSignalOnSlice(
                 symbol,
                 symCfg,
@@ -1006,21 +1006,30 @@ export class BacktestService {
           }
 
           // B. Evaluate Entry Signal if position slot available
+          const inReplayWindow =
+            (windowStartTs === null || currentTs >= windowStartTs) &&
+            (windowEndTs === null || currentTs <= windowEndTs);
+
           let isScannerCandidate = true;
           let scanMomPct = 0;
-          const scanCandles = alignedTfMap?.get(scanInterval) || candles;
 
-          if (useGlobalScanner && !activePositions.has(symbol)) {
-            // Compute historical momentum over scan_lookback on scan_interval candles
+          if (inReplayWindow && useGlobalScanner && !activePositions.has(symbol)) {
+            // Compute historical momentum in O(1) directly from cursor/forming state without slicing
             const lookback = Math.max(symCfg.scan_lookback || 3, 1);
             const scanThreshold = symCfg.scan_pct_threshold ?? 2.0;
-            const scanLen = scanCandles === candles ? (i + 1) : scanCandles.length;
-            if (scanThreshold > 0 && scanLen > lookback) {
-              const lastScanIdx = scanLen - 1;
-              const firstClose = scanCandles[lastScanIdx - lookback].close;
-              const lastClose = scanCandles[lastScanIdx].close;
-              scanMomPct = firstClose > 0 ? Math.abs(((lastClose - firstClose) / firstClose) * 100) : 0;
-              isScannerCandidate = scanMomPct >= scanThreshold;
+            if (scanThreshold > 0) {
+              const momPct = this.computeScanMomentumPct(
+                candles,
+                i,
+                stepInterval,
+                scanInterval,
+                lookback,
+                symbolExtraTfMap.get(symbol),
+              );
+              if (momPct !== null) {
+                scanMomPct = momPct;
+                isScannerCandidate = scanMomPct >= scanThreshold;
+              }
             }
           }
 
@@ -1042,9 +1051,6 @@ export class BacktestService {
             : false;
 
           const effectiveMaxOpenTrades = computeEffectiveMaxOpenTrades(activePositions.values(), symCfg);
-          const inReplayWindow =
-            (windowStartTs === null || currentTs >= windowStartTs) &&
-            (windowEndTs === null || currentTs <= windowEndTs);
           const inTradingWindow = isTimestampInTradingWindows(currentTs, symCfg.trading_windows);
           const frequencyBlocked = isEntryBlockedByFrequencyCaps(entryTimestamps, currentTs, symCfg);
 
@@ -1067,10 +1073,12 @@ export class BacktestService {
               (tf) => this.parseIntervalToMs(tf),
             );
             if (!lastExit || currentTs >= lastExit.time + cooldownMs) {
+              const alignedTfMap = getAlignedTfMap(symbol);
               const entrySide = (symCfg.entry_side || 'both').toLowerCase();
-              const scanSliceForAfterOpp = scanCandles === candles
-                ? candles.slice(Math.max(0, i - 3), i + 1)
-                : scanCandles;
+              const alignedScanCandles = alignedTfMap?.get(scanInterval);
+              const scanSliceForAfterOpp = alignedScanCandles
+                ? alignedScanCandles
+                : candles.slice(Math.max(0, i - 3), i + 1);
 
               const trySideEntry = (side: 'LONG' | 'SHORT'): boolean => {
                 if (!passesAfterOpportunityTiming(scanSliceForAfterOpp, side, symCfg)) {
@@ -1088,6 +1096,15 @@ export class BacktestService {
                   alignedTfMap,
                 );
                 if (!check.allFired) return false;
+
+                // Ensure all open positions have materialized TF maps when correlation guard is enabled
+                if (symCfg.mtf_corr_risk_guard_enabled && activePositions.size > 0) {
+                  for (const openSym of activePositions.keys()) {
+                    if (openSym && openSym !== symbol) {
+                      getAlignedTfMap(openSym);
+                    }
+                  }
+                }
 
                 // MTF 15m/1h/4h Entry Sync Guard + Open-Position Correlation Overlap Guard
                 const mtfOutcome = evaluateBacktestMtfGuards(
@@ -1322,7 +1339,7 @@ export class BacktestService {
     const lossRateFrac = losses / (totalTrades || 1);
     const expectancy = roundTo((winRateFrac * avgWin) - (lossRateFrac * avgLoss), 2);
 
-    // Sharpe ratio approximation (annualized return over std deviation of returns)
+    // Per-trade Sharpe ratio (meanReturn / stdDev) — matches AnalyticsService & HistoryView scale
     let sharpeRatio = 0;
     if (totalTrades > 1) {
       const meanReturn = sumReturnPct / totalTrades;
@@ -1333,7 +1350,7 @@ export class BacktestService {
       }
       const variance = varianceSum / (totalTrades - 1);
       const stdDev = Math.sqrt(variance);
-      sharpeRatio = stdDev > 0 ? roundTo((meanReturn / stdDev) * Math.sqrt(252), 2) : 0;
+      sharpeRatio = stdDev > 0 ? roundTo(meanReturn / stdDev, 2) : 0;
     }
 
     const executionTimeMs = Date.now() - startMs;
@@ -1491,83 +1508,33 @@ export class BacktestService {
     return warmup;
   }
 
-  /**
-   * Advances monotonic cursors for auxiliary timeframes and synthesizes any active higher-timeframe
-   * forming bar strictly from past/current base candles so zero future data is ever leaked.
-   */
-  private advanceAndBuildTimeAlignedMap(
-    baseInterval: string,
+  private advanceExtraTimeframeCursors(
     baseIntervalMs: number,
+    currentCandle: Candle,
+    extraTfStates: Map<string, ExtraTimeframeState>,
+  ): void {
+    advanceExtraTimeframeCursors(baseIntervalMs, currentCandle, extraTfStates);
+  }
+
+  private materializeTimeAlignedMap(
+    baseInterval: string,
     baseCandles: Candle[],
     currentIndex: number,
     baseWarmup: number,
-    currentCandle: Candle,
     extraTfStates: Map<string, ExtraTimeframeState>,
   ): Map<string, Candle[]> {
-    const map = new Map<string, Candle[]>();
-    const baseMaxWindow = Math.max(baseWarmup * 2, 200);
-    const baseSliceStart = Math.max(0, currentIndex + 1 - baseMaxWindow);
-    map.set(baseInterval, baseCandles.slice(baseSliceStart, currentIndex + 1));
+    return materializeTimeAlignedMap(baseInterval, baseCandles, currentIndex, baseWarmup, extraTfStates);
+  }
 
-    const currentTs = currentCandle.time;
-    const currentCloseTs = currentTs + baseIntervalMs - 1;
-
-    for (const [tf, state] of extraTfStates) {
-      const tfCandles = state.candles;
-      const tfMs = state.intervalMs;
-
-      // Advance cursor over all strictly completed candles (closeTs <= currentCloseTs)
-      while (state.cursor < tfCandles.length) {
-        const c = tfCandles[state.cursor];
-        const cClose = c.time + tfMs - 1;
-        if (cClose <= currentCloseTs) {
-          state.cursor++;
-          if (state.formingBar && state.formingBar.time === c.time) {
-            state.formingBar = null;
-          }
-        } else {
-          break;
-        }
-      }
-
-      const maxWindow = Math.max(state.warmup * 2, 200);
-      const sliceStart = Math.max(0, state.cursor - maxWindow);
-      const completedSlice = tfCandles.slice(sliceStart, state.cursor);
-
-      // If this is a higher timeframe with an active forming bucket, synthesize it incrementally
-      // from base candles to prevent lookahead into future base candles of the same HTF bar.
-      if (tfMs > baseIntervalMs && state.cursor < tfCandles.length && tfCandles[state.cursor].time <= currentTs) {
-        const bucketCandle = tfCandles[state.cursor];
-        if (!state.formingBar || state.formingBar.time !== bucketCandle.time) {
-          state.formingBar = {
-            time: bucketCandle.time,
-            open: currentCandle.open,
-            high: currentCandle.high,
-            low: currentCandle.low,
-            close: currentCandle.close,
-            volume: currentCandle.volume,
-          };
-        } else {
-          state.formingBar.high = Math.max(state.formingBar.high, currentCandle.high);
-          state.formingBar.low = Math.min(state.formingBar.low, currentCandle.low);
-          state.formingBar.close = currentCandle.close;
-          state.formingBar.volume += currentCandle.volume;
-        }
-        const formingSnapshot: Candle = {
-          time: state.formingBar.time,
-          open: state.formingBar.open,
-          high: state.formingBar.high,
-          low: state.formingBar.low,
-          close: state.formingBar.close,
-          volume: state.formingBar.volume,
-        };
-        completedSlice.push(formingSnapshot);
-      }
-
-      map.set(tf, completedSlice);
-    }
-
-    return map;
+  private computeScanMomentumPct(
+    candles: Candle[],
+    currentIndex: number,
+    stepInterval: string,
+    scanInterval: string,
+    lookback: number,
+    extraTfStates?: Map<string, ExtraTimeframeState>,
+  ): number | null {
+    return computeScanMomentumPct(candles, currentIndex, stepInterval, scanInterval, lookback, extraTfStates);
   }
 
   /**
@@ -1854,12 +1821,19 @@ export class BacktestService {
     totalCount: number,
     restBase: string = ENGINE_CONSTANTS.BINANCE_REST_BASE,
   ): Promise<HistoricalFetchResult> {
-    const cacheKey = `${restBase}_${symbol}_${interval}_${totalCount}`;
-    const cached = this.candleCacheMap.get(cacheKey);
+    // Superset cache key: share cached history across different periods/warmups on the same (restBase, symbol, interval)
+    const cacheKey = buildCandleCacheKey(restBase, symbol, interval);
     const now = Date.now();
+    const cachedSlice = lookupSupersetCandleCache(
+      this.candleCacheMap,
+      cacheKey,
+      totalCount,
+      now,
+      this.CACHE_TTL_MS,
+    );
 
-    if (cached && (now - cached.fetchedAt) < this.CACHE_TTL_MS) {
-      return { candles: cached.candles };
+    if (cachedSlice) {
+      return { candles: cachedSlice };
     }
 
     // Reuse hot in-memory KlineStore candles first if already warm, native, and fresh (0 DB + 0 REST weight)
@@ -1913,6 +1887,7 @@ export class BacktestService {
       const batches: Candle[][] = [];
       let accumulatedCount = 0;
       let endTimeParam: number | null = null;
+      let historyExhausted = false;
       const maxBatchCount = Math.min(Math.ceil(totalCount / 1000), 100);
       const useQueuedFetch = typeof (this.binanceClientFactory as any)?.genericRequest === 'function';
       const useProxyFetch = typeof (this.binanceClientFactory as any)?.proxyFetch === 'function';
@@ -1968,7 +1943,10 @@ export class BacktestService {
         }
 
         const raw = (await response.json()) as any[][];
-        if (!Array.isArray(raw) || raw.length === 0) break;
+        if (!Array.isArray(raw) || raw.length === 0) {
+          if (accumulatedCount > 0) historyExhausted = true;
+          break;
+        }
 
         const batchCandles: Candle[] = raw.map(k => ({
           time: Number(k[0]),
@@ -1986,6 +1964,7 @@ export class BacktestService {
         endTimeParam = earliestTime - 1;
 
         if (batchCandles.length < limit) {
+          historyExhausted = true;
           break;
         }
 
@@ -2005,7 +1984,7 @@ export class BacktestService {
       }
 
       if (accumulatedCandles.length > 0) {
-        this.putCandleCache(cacheKey, accumulatedCandles, now);
+        this.putCandleCache(cacheKey, accumulatedCandles, now, historyExhausted && !lastHttpStatus);
       }
 
       return {

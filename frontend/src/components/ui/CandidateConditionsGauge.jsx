@@ -31,7 +31,7 @@ const ZONE_TEXT_CLASS = {
   late: 'text-green',
   crossed_stale: 'text-amber',
   warming: 'text-amber',
-  blocked: 'text-purple-400',
+  blocked: 'text-accent',
 };
 
 const ZONE_DOT_CLASS = {
@@ -42,7 +42,7 @@ const ZONE_DOT_CLASS = {
   late: 'bg-green',
   crossed_stale: 'bg-amber',
   warming: 'bg-amber',
-  blocked: 'bg-purple-400',
+  blocked: 'bg-accent',
 };
 
 function formatCleanCardStatus(cZone, stateLabel) {
@@ -528,7 +528,7 @@ const LADDER_ZONE_TONE = {
   },
   rejected: {
     color: '#a855f7',
-    textClass: 'text-purple-400',
+    textClass: 'text-accent',
   },
 };
 
@@ -1193,7 +1193,7 @@ export const HtfBreakoutLadder = React.memo(function HtfBreakoutLadder({ ladder,
               </strong>
               <span className="text-dim/75"> ({capRoomFormatted} left)</span>
               {slExceedsMax && (
-                <span className={cn('ml-1 font-semibold', slRejected ? 'text-purple-400' : 'text-amber')}>
+                <span className={cn('ml-1 font-semibold', slRejected ? 'text-accent' : 'text-amber')}>
                   · SL {slUsedRound}%
                 </span>
               )}
@@ -1206,7 +1206,7 @@ export const HtfBreakoutLadder = React.memo(function HtfBreakoutLadder({ ladder,
               Cap <strong className="text-dim">Off</strong>
               <span className="text-dim/75"> ({refTf} {refRangePct.toFixed(1)}%)</span>
               {slExceedsMax && (
-                <span className={cn('ml-1 font-semibold', slRejected ? 'text-purple-400' : 'text-amber')}>
+                <span className={cn('ml-1 font-semibold', slRejected ? 'text-accent' : 'text-amber')}>
                   · SL {slUsedRound}%
                 </span>
               )}
@@ -1287,7 +1287,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
   const statusColorClass = macdFilter.aligned
     ? 'text-green'
     : (macdFilter.rejected || isLate || pullbackExceeded)
-      ? 'text-purple-400'
+      ? 'text-accent'
       : isSecondEngulfArmed
         ? 'text-amber'
         : 'text-red';
@@ -1370,7 +1370,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
               const pbcExpanding = expectPositive ? n > prevN : n < prevN;
               const pbcPullback = expectPositive ? n < prevN : n > prevN;
               if (pbcPullback) {
-                barToneClass = 'bg-blue-400/70';
+                barToneClass = 'bg-accent/70';
                 pbcPhaseTitle = 'PBC Pullback';
               } else if (pbcExpanding) {
                 let hadPbBefore = false;
@@ -1400,13 +1400,13 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
                     ? latestContCount
                     : run;
                   if (effectiveCount <= pbcMaxCont) {
-                    barToneClass = expectPositive ? 'bg-cyan-400/90' : 'bg-orange-400/90';
+                    barToneClass = expectPositive ? 'bg-accent/90' : 'bg-amber/90';
                     pbcHighlightClass = expectPositive
-                      ? 'ring-1 ring-cyan-300/75 ring-offset-1 ring-offset-bg'
-                      : 'ring-1 ring-orange-300/75 ring-offset-1 ring-offset-bg';
+                      ? 'ring-1 ring-accent/75 ring-offset-1 ring-offset-bg'
+                      : 'ring-1 ring-amber/75 ring-offset-1 ring-offset-bg';
                     pbcPhaseTitle = `PBC ${expectPositive ? 'LONG' : 'SHORT'} #${effectiveCount}`;
                   } else {
-                    barToneClass = 'bg-purple-400/65';
+                    barToneClass = 'bg-accent/65';
                     pbcPhaseTitle = `PBC Late #${effectiveCount}`;
                   }
                 }
@@ -1432,7 +1432,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
       <div className="flex items-center justify-between gap-2">
         <span className={cn('font-semibold', histColorClass)}>{histColorLabel}</span>
         {isImpulse ? (
-          <span className={cn('font-bold', isLate ? 'text-purple-400' : macdFilter.aligned ? 'text-green' : 'text-dim')}>
+          <span className={cn('font-bold', isLate ? 'text-accent' : macdFilter.aligned ? 'text-green' : 'text-dim')}>
             Candle {Number.isFinite(barCount) ? barCount : '—'} / {maxEntryCandle}
           </span>
         ) : (
@@ -1445,7 +1445,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
           data-testid="macd-subgates-grid"
         >
           {subGates.map((g) => {
-            const gTone = g.rejected ? 'text-purple-400' : g.passed ? 'text-green' : g.armed ? 'text-amber' : 'text-dim';
+            const gTone = g.rejected ? 'text-accent' : g.passed ? 'text-green' : g.armed ? 'text-amber' : 'text-dim';
             const gMark = g.rejected ? '✕' : g.passed ? '✓' : g.armed ? '●' : '·';
             const inlineVal = g.key === 'cont_window' && g.value
               ? ` ${String(g.value).replace('Bar ', '')}`
@@ -1539,7 +1539,7 @@ export const MacdFilterStrip = React.memo(function MacdFilterStrip({ macdFilter,
                 : searchingCross && !pullbackExceeded
                   ? 'text-amber'
                   : pullbackExceeded
-                    ? 'text-purple-400'
+                    ? 'text-accent'
                     : Number.isFinite(macdFilter.pullbackCount)
                       ? 'text-green'
                       : 'text-dim',
@@ -1575,7 +1575,7 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
   const stateClass = pattern.state === 'confirmed'
     ? 'text-green'
     : isOverCap || pattern.state === 'late'
-      ? 'text-purple-400'
+      ? 'text-accent'
       : pattern.state === 'waiting_break'
         ? 'text-amber'
         : 'text-dim';
@@ -1585,14 +1585,14 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
   const maxCapVal = hasCap ? Number(pattern.maxExpansionPct) : 0;
   const capFillFrac = hasCap ? Math.max(0, Math.min(1, expVal / maxCapVal)) : 0;
   const capToneClass = isOverCap
-    ? 'text-purple-400'
+    ? 'text-accent'
     : capFillFrac >= 0.75
       ? 'text-amber'
       : expVal > 0
         ? 'text-green'
         : 'text-dim';
   const capBarClass = isOverCap
-    ? 'bg-purple-400'
+    ? 'bg-accent'
     : capFillFrac >= 0.75
       ? 'bg-amber'
       : 'bg-green';
@@ -1626,7 +1626,7 @@ export const EngulfingPatternStrip = React.memo(function EngulfingPatternStrip({
         <span className={cn(
           'relative w-4 h-6 rounded-sm border-2 shrink-0',
           isOverCap
-            ? 'border-purple-400 bg-purple-400/25'
+            ? 'border-accent bg-accent/25'
             : pattern.fired
               ? (bullish ? 'border-green bg-green/30' : 'border-red bg-red/30')
               : 'border-accent/60 bg-accent/10'
@@ -1691,13 +1691,13 @@ export const MacdDivConvStrip = React.memo(function MacdDivConvStrip({ divConv }
   if (!divConv) return null;
   const fillFrac = divConv.minScore > 0 ? Math.max(0, Math.min(1, divConv.score / divConv.minScore)) : 0;
   const toneClass = divConv.rejected
-    ? 'text-purple-400'
+    ? 'text-accent'
     : divConv.passed
       ? 'text-green'
       : divConv.hasPattern && divConv.sideMatched
         ? 'text-accent'
         : 'text-dim';
-  const barClass = divConv.rejected ? 'bg-purple-400' : divConv.passed ? 'bg-green' : 'bg-accent';
+  const barClass = divConv.rejected ? 'bg-accent' : divConv.passed ? 'bg-green' : 'bg-accent';
   return (
     <div className="border-t border-border/30 pt-1.5 flex flex-col gap-1 text-[9px] font-mono tabular-nums min-w-0 overflow-hidden" data-testid="macd-divconv-strip">
       <div className="flex items-center justify-between gap-2 min-w-0">
@@ -2129,7 +2129,7 @@ export const CloseConfirmationStrip = React.memo(function CloseConfirmationStrip
     : isConfirmed
       ? 'text-green'
       : isRejected
-        ? 'text-purple-400'
+        ? 'text-accent'
         : isWaitClose
           ? 'text-accent'
           : 'text-dim';

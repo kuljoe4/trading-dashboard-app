@@ -98,7 +98,7 @@ const getRoleDescriptor = (item) => {
   if (!flags) return { label: 'Session', cls: 'text-dim' };
   if (flags.isActiveBase) return { label: 'Active Base', cls: 'text-accent font-semibold' };
   if (flags.isActiveVariant) {
-    return { label: `Variant #${flags.variantIndex + 1}`, cls: 'text-violet-300 font-semibold' };
+    return { label: `Variant #${flags.variantIndex + 1}`, cls: 'text-accent font-semibold' };
   }
   if (flags.hasPreset) return { label: 'Preset', cls: 'text-green font-medium' };
   return { label: 'Session', cls: 'text-dim' };
@@ -958,7 +958,7 @@ export const PastWeekPromotionPanel = React.memo(({
                           className={cn(
                             'min-h-[34px] sm:min-h-[26px] px-2.5 sm:px-2 py-0.5 rounded-lg sm:rounded-md text-[11px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap',
                             isSlotsTunesOnly
-                              ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
+                              ? 'bg-accent/15 border-accent/45 text-accent'
                               : 'bg-background/60 border-border/60 text-dim hover:text-text'
                           )}
                         >
@@ -1100,7 +1100,7 @@ export const PastWeekPromotionPanel = React.memo(({
                       className={cn(
                         'rounded-xl border p-2.5 flex flex-col gap-2 transition-colors',
                         liveSlotPlan.hasChange
-                          ? 'border-cyan-500/45 bg-cyan-500/[0.05]'
+                          ? 'border-accent/45 bg-accent/[0.05]'
                           : 'border-border/70 bg-background/45'
                       )}
                     >
@@ -1181,7 +1181,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                       setTargetMaxTradesOpt(Math.min(MAX_OPEN_TRADES_LIMITS.MAX, Math.max(MAX_OPEN_TRADES_LIMITS.MIN, n)));
                                     }
                                   }}
-                                  className="w-12 h-9 sm:w-11 sm:h-6 rounded-lg sm:rounded-md border border-border/70 bg-background/80 text-center text-xs font-bold text-text outline-none focus:border-cyan-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                  className="w-12 h-9 sm:w-11 sm:h-6 rounded-lg sm:rounded-md border border-border/70 bg-background/80 text-center text-xs font-bold text-text outline-none focus:border-accent [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                                 />
                                 <button
                                   type="button"
@@ -1228,7 +1228,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                   setTargetMaxTradesOpt(slotRec.recommendedMaxOpenTrades);
                                   setIncludeMaxTradesOpt(true);
                                 }}
-                                className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 shrink-0 cursor-pointer"
+                                className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 shrink-0 cursor-pointer"
                               >
                                 Use {slotRec.recommendedMaxOpenTrades}
                               </button>
@@ -1251,7 +1251,7 @@ export const PastWeekPromotionPanel = React.memo(({
                               className="w-4 h-4 rounded border-border accent-cyan-400 cursor-pointer shrink-0"
                             />
                             <span className={cn('font-semibold truncate inline-flex items-center gap-1', includeAutoAdjustOpt ? 'text-text' : 'text-dim')}>
-                              <Zap size={12} className="text-cyan-400 shrink-0" />
+                              <Zap size={12} className="text-accent shrink-0" />
                               Auto-Adjust Max Trades
                             </span>
                           </label>
@@ -1304,7 +1304,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                   const n = Math.round(Number(e.target.value));
                                   if (Number.isFinite(n)) setAutoAdjustMinOpt(Math.min(20, Math.max(1, n)));
                                 }}
-                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-cyan-400"
+                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-accent"
                               />
                             </label>
                             <label className="flex flex-col gap-0.5 text-[10px] text-dim">
@@ -1319,7 +1319,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                   const n = Math.round(Number(e.target.value));
                                   if (Number.isFinite(n)) setAutoAdjustMaxOpt(Math.min(50, Math.max(1, n)));
                                 }}
-                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-cyan-400"
+                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-accent"
                               />
                             </label>
                             <label className="flex flex-col gap-0.5 text-[10px] text-dim">
@@ -1334,7 +1334,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                   const n = Math.round(Number(e.target.value));
                                   if (Number.isFinite(n)) setAutoAdjustStepOpt(Math.min(5, Math.max(1, n)));
                                 }}
-                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-cyan-400"
+                                className="h-7 px-2 rounded-lg border border-border/70 bg-background/80 text-xs font-mono font-semibold text-text outline-none focus:border-accent"
                               />
                             </label>
                           </div>
@@ -1344,7 +1344,7 @@ export const PastWeekPromotionPanel = React.memo(({
                           <div className="pl-6 flex items-start justify-between gap-2 text-[10.5px] leading-snug">
                             <span className="text-dim">
                               {autoRec.favorable && (
-                                <strong className={cn('mr-1', autoRec.action === 'disable' ? 'text-amber' : 'text-cyan-300')}>
+                                <strong className={cn('mr-1', autoRec.action === 'disable' ? 'text-amber' : 'text-accent')}>
                                   Rec {autoRec.headline}:
                                 </strong>
                               )}
@@ -1361,7 +1361,7 @@ export const PastWeekPromotionPanel = React.memo(({
                                   setAutoAdjustStepOpt(autoRec.recommended.step);
                                   setIncludeAutoAdjustOpt(true);
                                 }}
-                                className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 shrink-0 cursor-pointer"
+                                className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 shrink-0 cursor-pointer"
                               >
                                 Apply Rec
                               </button>
@@ -2037,7 +2037,7 @@ export const PastWeekPromotionPanel = React.memo(({
                               className={cn(
                                 'min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer',
                                 activationMode === 'variant'
-                                  ? 'bg-violet-500/15 border-violet-500/45 text-violet-200'
+                                  ? 'bg-accent/15 border-accent/45 text-text'
                                   : 'bg-background/60 border-border/60 text-dim hover:text-text'
                               )}
                             >
@@ -2454,7 +2454,7 @@ export const PastWeekPromotionPanel = React.memo(({
                             className={cn(
                               'font-semibold',
                               featuredCycle.tradeRateDirection === 'increased'
-                                ? 'text-cyan-300'
+                                ? 'text-accent'
                                 : featuredCycle.tradeRateDirection === 'reduced'
                                   ? 'text-amber'
                                   : 'text-dim'
@@ -2944,10 +2944,10 @@ export const PastWeekPromotionPanel = React.memo(({
                   {(slotRec?.favorable || autoRec?.favorable || recTunes.length > 0) && (
                     <div
                       data-testid={`tuning-insight-strip-${item.rank}`}
-                      className="rounded-lg border border-cyan-500/25 bg-cyan-500/[0.04] px-2 py-1.5 flex flex-col gap-1 text-[10.5px] leading-snug"
+                      className="rounded-lg border border-accent/25 bg-accent/[0.04] px-2 py-1.5 flex flex-col gap-1 text-[10.5px] leading-snug"
                     >
                       <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono tabular-nums">
-                        <span className="font-sans font-semibold text-cyan-300 inline-flex items-center gap-1">
+                        <span className="font-sans font-semibold text-accent inline-flex items-center gap-1">
                           <SlidersHorizontal size={11} className="shrink-0" />
                           <span>Suggested Tunes</span>
                         </span>
@@ -2976,7 +2976,7 @@ export const PastWeekPromotionPanel = React.memo(({
                               'px-1.5 py-0.5 rounded-md border cursor-help font-semibold',
                               autoRec.action === 'disable'
                                 ? 'border-amber/35 bg-amber/10 text-amber'
-                                : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-300'
+                                : 'border-accent/35 bg-accent/10 text-accent'
                             )}>
                               {autoRec.action === 'disable'
                                 ? 'Auto-Adjust Off'
@@ -3088,7 +3088,7 @@ export const PastWeekPromotionPanel = React.memo(({
                               className={cn(
                                 'font-semibold whitespace-nowrap',
                                 cycleStatus.tradeRateDirection === 'increased'
-                                  ? 'text-cyan-300'
+                                  ? 'text-accent'
                                   : cycleStatus.tradeRateDirection === 'reduced'
                                     ? 'text-amber'
                                     : 'text-dim'
@@ -3157,11 +3157,11 @@ export const PastWeekPromotionPanel = React.memo(({
                             : 'Adjust Max Open Trades, Auto-Adjust, and recommended strategy tunes'
                         }
                         className={cn(
-                          'min-h-[42px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none',
+                          'min-h-[42px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-center gap-1 whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                           isStrictlyLocked
                             ? 'bg-background/35 border-border/45 text-dim/55 cursor-not-allowed'
                             : totalSuggestedTunes > 0
-                              ? 'bg-cyan-500/12 border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/20 cursor-pointer'
+                              ? 'bg-accent/12 border-accent/40 text-accent hover:bg-accent/20 cursor-pointer'
                               : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border cursor-pointer'
                         )}
                       >

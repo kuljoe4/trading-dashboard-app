@@ -275,12 +275,12 @@ export const RrWinRateCalculator = React.memo(({ trades, startingBalance: initia
 
     const total = trades.length || 1;
     return [
-      { label: '< -0.5 R', count: rangeSubOne, pct: Number(((rangeSubOne / total) * 100).toFixed(1)), pnl: pnlSubOne, color: 'text-red-500 bg-red-500/10 border-red-500/20' },
-      { label: '-0.5 to -0.25 R', count: rangeHalfToZero, pct: Number(((rangeHalfToZero / total) * 100).toFixed(1)), pnl: pnlHalfToZero, color: 'text-red-400 bg-red-400/10 border-red-400/20' },
-      { label: '-0.25 to 0 R', count: rangeQuarterToZero, pct: Number(((rangeQuarterToZero / total) * 100).toFixed(1)), pnl: pnlQuarterToZero, color: 'text-amber-500 bg-amber-500/10 border-amber-500/20' },
+      { label: '< -0.5 R', count: rangeSubOne, pct: Number(((rangeSubOne / total) * 100).toFixed(1)), pnl: pnlSubOne, color: 'text-red bg-red/10 border-red/20' },
+      { label: '-0.5 to -0.25 R', count: rangeHalfToZero, pct: Number(((rangeHalfToZero / total) * 100).toFixed(1)), pnl: pnlHalfToZero, color: 'text-red bg-red/10 border-red/20' },
+      { label: '-0.25 to 0 R', count: rangeQuarterToZero, pct: Number(((rangeQuarterToZero / total) * 100).toFixed(1)), pnl: pnlQuarterToZero, color: 'text-amber bg-amber/10 border-amber/20' },
       { label: '0 to 0.25 R', count: rangeZeroToQuarter, pct: Number(((rangeZeroToQuarter / total) * 100).toFixed(1)), pnl: pnlZeroToQuarter, color: 'text-dim bg-background/20 border-border/20' },
       { label: '0.25 to 0.5 R', count: rangeQuarterToHalf, pct: Number(((rangeQuarterToHalf / total) * 100).toFixed(1)), pnl: pnlQuarterToHalf, color: 'text-amber bg-amber/10 border-amber/20' },
-      { label: '0.5 to 1 R', count: rangeHalfToOne, pct: Number(((rangeHalfToOne / total) * 100).toFixed(1)), pnl: pnlHalfToOne, color: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
+      { label: '0.5 to 1 R', count: rangeHalfToOne, pct: Number(((rangeHalfToOne / total) * 100).toFixed(1)), pnl: pnlHalfToOne, color: 'text-accent bg-accent/10 border-accent/20' },
       { label: '1 to 2 R', count: rangeOneToTwo, pct: Number(((rangeOneToTwo / total) * 100).toFixed(1)), pnl: pnlOneToTwo, color: 'text-accent bg-accent/10 border-accent/20' },
       { label: '2 to 3 R', count: rangeTwoToThree, pct: Number(((rangeTwoToThree / total) * 100).toFixed(1)), pnl: pnlTwoToThree, color: 'text-green bg-green/10 border-green/20' },
       { label: '3R +', count: rangeThreePlus, pct: Number(((rangeThreePlus / total) * 100).toFixed(1)), pnl: pnlThreePlus, color: 'text-purple bg-purple/10 border-purple/20' },

@@ -672,7 +672,7 @@ export async function executeLightweightBacktest(
     let varSum = 0;
     for (const t of closedTrades) varSum += (t.pnl_pct - mean) ** 2;
     const sd = Math.sqrt(varSum / totalTrades);
-    if (sd > 0) sharpeRatio = Number(((mean / sd) * Math.sqrt(Math.min(252, totalTrades))).toFixed(2));
+    if (sd > 0) sharpeRatio = Number((mean / sd).toFixed(2));
   }
 
   const symbolPerformance = Array.from(bySymbol.entries()).map(([symbol, s]) => {

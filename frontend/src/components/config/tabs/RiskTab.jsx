@@ -755,7 +755,7 @@ export function RiskTab({
                                     : s.state === 'boost'
                                       ? 'text-green'
                                       : s.state === 'throttle'
-                                        ? 'text-amber-400'
+                                        ? 'text-amber'
                                         : 'text-text',
                                 )}
                               >

@@ -357,7 +357,7 @@ const StaticThreePanelSvg = React.memo(function StaticThreePanelSvg({
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2 min-h-[18px] text-[11px]">
           <span className="font-semibold text-text truncate">
-            Rolling Regime ({replay.rollingWindow}-Trade Window)
+            Rolling Regime ({replay.rollingWindow}T)
           </span>
           <div className="flex items-center gap-3 text-dim font-mono tabular-nums shrink-0">
             {showPf && (
@@ -373,8 +373,8 @@ const StaticThreePanelSvg = React.memo(function StaticThreePanelSvg({
               </>
             )}
             {showWr && (
-              <span className="inline-flex items-center gap-1.5 text-sky-400 whitespace-nowrap">
-                <span className="inline-block w-3 h-0.5 bg-sky-400 rounded-full" />
+              <span className="inline-flex items-center gap-1.5 text-accent whitespace-nowrap">
+                <span className="inline-block w-3 h-0.5 bg-accent rounded-full" />
                 WR %
               </span>
             )}
@@ -480,7 +480,7 @@ const StaticThreePanelSvg = React.memo(function StaticThreePanelSvg({
             <span
               className={cn(
                 'absolute right-1.5 -translate-y-1/2',
-                showPf ? 'text-amber-400' : 'text-dim',
+                showPf ? 'text-amber' : 'text-dim',
               )}
               style={{ top: `${showPf ? geometry.pfBreakevenPct : 50}%` }}
             >
@@ -500,8 +500,8 @@ const StaticThreePanelSvg = React.memo(function StaticThreePanelSvg({
               <span className="inline-block w-2 h-2 bg-green rounded-[2px]" />
               Boost
             </span>
-            <span className="inline-flex items-center gap-1 text-amber-400 whitespace-nowrap">
-              <span className="inline-block w-2 h-2 bg-amber-400 rounded-[2px]" />
+            <span className="inline-flex items-center gap-1 text-amber whitespace-nowrap">
+              <span className="inline-block w-2 h-2 bg-amber rounded-[2px]" />
               Cut
             </span>
             <span className="hidden sm:inline text-dim whitespace-nowrap">Base 1.0x</span>
@@ -1171,7 +1171,7 @@ export default function AdaptiveRiskVisualizer({
           <div className="font-mono tabular-nums font-semibold text-text truncate">
             {s.adaptiveProfitFactor.toFixed(2)}
           </div>
-          <span className={cn('text-[11px] font-mono tabular-nums truncate', pfImproved ? 'text-green' : 'text-amber-400')}>
+          <span className={cn('text-[11px] font-mono tabular-nums truncate', pfImproved ? 'text-green' : 'text-amber')}>
             Flat {s.flatProfitFactor.toFixed(2)} · WR {s.winRatePct.toFixed(1)}%
           </span>
         </div>
@@ -1223,7 +1223,7 @@ export default function AdaptiveRiskVisualizer({
             <span className="text-accent font-semibold whitespace-nowrap truncate">Adapt {fmtUSD(activeBucket.adaptiveEquity)}</span>
             <span className="whitespace-nowrap truncate">Raw PF {activeBucket.rawRollingPf.toFixed(2)}</span>
             <span className="text-green font-semibold whitespace-nowrap truncate">Adapt PF {activeBucket.adaptiveRollingPf.toFixed(2)}</span>
-            <span className="text-sky-400 whitespace-nowrap truncate">WR {activeBucket.rollingWinRate.toFixed(0)}%</span>
+            <span className="text-accent whitespace-nowrap truncate">WR {activeBucket.rollingWinRate.toFixed(0)}%</span>
             <span
               className={cn(
                 'font-semibold whitespace-nowrap truncate',
@@ -1232,7 +1232,7 @@ export default function AdaptiveRiskVisualizer({
                   : activeBucket.multiplier > 1.01
                     ? 'text-green'
                     : activeBucket.multiplier < 0.99
-                      ? 'text-amber-400'
+                      ? 'text-amber'
                       : 'text-text',
               )}
             >
@@ -1244,7 +1244,7 @@ export default function AdaptiveRiskVisualizer({
               Cap {(activeBucket.effectiveMaxTotalRiskPct ?? s.baseMaxTotalRiskPct).toFixed(1)}%
             </span>
             {activeMode === 'fractional_kelly' && activeBucket.fullKellyPct != null && (
-              <span className={cn('whitespace-nowrap font-semibold truncate', activeBucket.fullKellyPct > 0 ? 'text-green' : 'text-amber-400')}>
+              <span className={cn('whitespace-nowrap font-semibold truncate', activeBucket.fullKellyPct > 0 ? 'text-green' : 'text-amber')}>
                 f* {activeBucket.fullKellyPct.toFixed(1)}%
               </span>
             )}

@@ -1128,12 +1128,12 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             className={cn(
               'inline-flex items-center gap-1 px-2 py-1 min-h-[28px] rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
               showWinRate
-                ? 'bg-background border-cyan-400/50 text-text'
+                ? 'bg-background border-accent/50 text-text'
                 : 'bg-transparent border-border/50 text-dim/75 hover:text-text'
             )}
           >
             <span
-              className={cn('w-2 h-0.5 rounded-full shrink-0', showWinRate ? 'bg-cyan-400' : 'bg-dim/35')}
+              className={cn('w-2 h-0.5 rounded-full shrink-0', showWinRate ? 'bg-accent' : 'bg-dim/35')}
               aria-hidden="true"
             />
             WR%
@@ -1249,7 +1249,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
               </span>
             )}
             {showWinRate && (
-              <span className="text-cyan-400 font-semibold">
+              <span className="text-accent font-semibold">
                 WR {activeBucket.cumWinRate.toFixed(1)}%
               </span>
             )}
@@ -1284,7 +1284,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             )}
             {showWinRate && (
               <span className="inline-flex items-center gap-1 shrink-0">
-                <span className="w-2.5 h-0.5 rounded-full bg-cyan-400 inline-block" aria-hidden="true" />
+                <span className="w-2.5 h-0.5 rounded-full bg-accent inline-block" aria-hidden="true" />
                 WR%
               </span>
             )}

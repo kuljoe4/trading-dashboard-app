@@ -3652,7 +3652,7 @@ export const StrategyPerformanceOverlayChart = ({
                     aria-label="Toggle Sortino series"
                     className={cn(
                       "px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
-                      showSortino ? "bg-cyan-400/10 border-cyan-400/40 text-cyan-400 font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                      showSortino ? "bg-accent/10 border-accent/40 text-accent font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
                     )}
                   >
                     So
@@ -3668,10 +3668,10 @@ export const StrategyPerformanceOverlayChart = ({
                   aria-pressed={effectiveShowAvgR}
                   className={cn(
                     "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                    effectiveShowAvgR ? "bg-pink-500/10 border-pink-400/40 text-pink-400 font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                    effectiveShowAvgR ? "bg-accent/10 border-accent/40 text-accent font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
                   )}
                 >
-                  <span className="w-2 h-0.5 bg-pink-400 rounded-full inline-block" /> Avg R
+                  <span className="w-2 h-0.5 bg-accent rounded-full inline-block" /> Avg R
                 </button>
               )}
               <button
@@ -3709,7 +3709,7 @@ export const StrategyPerformanceOverlayChart = ({
                 className={cn(
                   "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                   effectiveShowWhatIf || activeWhatIfOverlay
-                    ? "bg-purple/15 border-purple/50 text-purple-300 font-bold"
+                    ? "bg-purple/15 border-purple/50 text-accent font-bold"
                     : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
                 )}
               >
@@ -3722,7 +3722,7 @@ export const StrategyPerformanceOverlayChart = ({
               {showHitRate && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-accent rounded-full inline-block" /> WR%</span>}
               {showPf && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-purple rounded-full inline-block" /> PF</span>}
               {showSharpe && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-amber rounded-full inline-block" /> Sh</span>}
-              {showSortino && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-cyan-400 rounded-full inline-block" /> So</span>}
+              {showSortino && <span className="flex items-center gap-1 whitespace-nowrap"><span className="w-2 h-0.5 bg-accent rounded-full inline-block" /> So</span>}
               {hasRData && (
                 <button
                   type="button"
@@ -3731,10 +3731,10 @@ export const StrategyPerformanceOverlayChart = ({
                   aria-pressed={effectiveShowAvgR}
                   className={cn(
                     "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
-                    effectiveShowAvgR ? "bg-pink-500/10 border-pink-400/40 text-pink-400 font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
+                    effectiveShowAvgR ? "bg-accent/10 border-accent/40 text-accent font-bold" : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
                   )}
                 >
-                  <span className="w-2 h-0.5 bg-pink-400 rounded-full inline-block" /> Avg R
+                  <span className="w-2 h-0.5 bg-accent rounded-full inline-block" /> Avg R
                 </button>
               )}
               <button
@@ -3757,7 +3757,7 @@ export const StrategyPerformanceOverlayChart = ({
                 className={cn(
                   "flex items-center gap-1 px-1.5 py-0.5 min-h-[26px] rounded border transition-all cursor-pointer whitespace-nowrap",
                   effectiveShowWhatIf || activeWhatIfOverlay
-                    ? "bg-purple/15 border-purple/50 text-purple-300 font-bold"
+                    ? "bg-purple/15 border-purple/50 text-accent font-bold"
                     : "bg-surface/30 border-border/20 text-dim/60 hover:text-text"
                 )}
               >
@@ -3798,7 +3798,7 @@ export const StrategyPerformanceOverlayChart = ({
             </span>
           )}
           {showPf && (
-            <span className="font-bold text-purple-400 whitespace-nowrap">
+            <span className="font-bold text-accent whitespace-nowrap">
               PF: {Number(activePoint?.pf || 0).toFixed(2)}
             </span>
           )}
@@ -3808,12 +3808,12 @@ export const StrategyPerformanceOverlayChart = ({
             </span>
           )}
           {showSortino && (
-            <span className="font-bold text-cyan-400 whitespace-nowrap">
+            <span className="font-bold text-accent whitespace-nowrap">
               So: {Number(activePoint?.sortino || 0).toFixed(2)}
             </span>
           )}
           {effectiveShowAvgR && hasRData && (
-            <span className="font-bold text-pink-400 whitespace-nowrap">
+            <span className="font-bold text-accent whitespace-nowrap">
               Avg R: {fmtR(activePoint?.avgR || 0, 2)} ({fmtR(activePoint?.cumR || 0, 1)})
             </span>
           )}
@@ -3839,7 +3839,7 @@ export const StrategyPerformanceOverlayChart = ({
               type="button"
               data-testid="perf-whatif-open-candles"
               onClick={() => setInspectedDiff(activeMatchedDiff)}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-purple/40 bg-purple/15 hover:bg-purple/25 text-purple-200 text-[9.5px] font-sans font-semibold cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-purple/40 bg-purple/15 hover:bg-purple/25 text-text text-[9.5px] font-sans font-semibold cursor-pointer whitespace-nowrap"
               title="Inspect entry & exit candlestick diff for this trade"
             >
               <CandlestickChart size={10} />
@@ -3903,10 +3903,10 @@ export const StrategyPerformanceOverlayChart = ({
           {pickForkOnChart && (
             <div
               data-testid="perf-whatif-pick-banner"
-              className="absolute top-1.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-2.5 py-1 rounded-lg bg-surface/95 border border-purple/55 shadow-lg text-[10px] font-sans text-purple-100 whitespace-nowrap"
+              className="absolute top-1.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-2.5 py-1 rounded-lg bg-surface/95 border border-purple/55 shadow-lg text-[10px] font-sans text-text whitespace-nowrap"
               onClick={(e) => e.stopPropagation()}
             >
-              <GitBranch size={11} className="text-purple-400 shrink-0" />
+              <GitBranch size={11} className="text-accent shrink-0" />
               <span>Click any point on the curve to set branch point</span>
               <button
                 type="button"
@@ -4246,7 +4246,7 @@ export const StrategyPerformanceOverlayChart = ({
               <div
                 data-testid="perf-whatif-fork-marker"
                 title={`Branch point: ${forkMarker.label}`}
-                className="absolute w-3 h-3 -ml-1.5 -mt-1.5 rotate-45 rounded-[2px] bg-purple-400 border border-background shadow-md"
+                className="absolute w-3 h-3 -ml-1.5 -mt-1.5 rotate-45 rounded-[2px] bg-accent border border-background shadow-md"
                 style={{
                   left: `${forkMarker.x}%`,
                   top: `${forkMarker.yPnl}%`,
@@ -4284,7 +4284,7 @@ export const StrategyPerformanceOverlayChart = ({
               )}
               {effectiveShowAvgR && hasRData && (
                 <div
-                  className="absolute w-2.5 h-2.5 -ml-1.25 -mt-1.25 rounded-full bg-pink-500 border border-surface shadow-md transition-all duration-75"
+                  className="absolute w-2.5 h-2.5 -ml-1.25 -mt-1.25 rounded-full bg-accent border border-surface shadow-md transition-all duration-75"
                   style={{
                     left: `${activePoint.x}%`,
                     top: `${activePoint.yAvgR}%`
@@ -4365,7 +4365,7 @@ export const StrategyPerformanceOverlayChart = ({
               <div className="border-t border-border/20 pt-1 text-[8.5px] text-dim flex items-center justify-between gap-2">
                 <span>
                   {hoverData.rCount > 0 ? (
-                    <>Avg R: <span className="font-bold text-pink-400">{fmtR(hoverData.avgR, 2)}</span></>
+                    <>Avg R: <span className="font-bold text-accent">{fmtR(hoverData.avgR, 2)}</span></>
                   ) : (
                     <>Streak:{' '}
                       <span className={cn("font-bold", hoverData.streakSigned > 0 ? "text-green" : hoverData.streakSigned < 0 ? "text-red" : "text-text")}>
@@ -4411,9 +4411,9 @@ export const StrategyPerformanceOverlayChart = ({
               </>
             ) : (effectiveShowAvgR && hasRData && !showPf && !showSharpe && !showSortino) ? (
               <>
-                <span className="text-pink-400">{fmtR(avgRMax, 1)}</span>
-                <span className="text-pink-400">{fmtR((avgRMax + avgRMin) / 2, 1)}</span>
-                <span className="text-pink-400">{fmtR(avgRMin, 1)}</span>
+                <span className="text-accent">{fmtR(avgRMax, 1)}</span>
+                <span className="text-accent">{fmtR((avgRMax + avgRMin) / 2, 1)}</span>
+                <span className="text-accent">{fmtR(avgRMin, 1)}</span>
               </>
             ) : (
               <>
@@ -4565,7 +4565,7 @@ export const StrategyPerformanceOverlayChart = ({
           <Suspense
             fallback={
               <div className="border border-purple/30 bg-surface/40 rounded-xl p-3 flex items-center gap-2 text-xs text-dim">
-                <Loader2 size={13} className="animate-spin text-purple-400" />
+                <Loader2 size={13} className="animate-spin text-accent" />
                 <span>Loading What-If simulator...</span>
               </div>
             }
@@ -4635,7 +4635,7 @@ export const StrategyPerformanceOverlayChart = ({
                 type="button"
                 data-testid="perf-config-diff-whatif"
                 onClick={() => handleWhatIfFromConfigMarker(activeConfigDiff)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple/15 hover:bg-purple/25 border border-purple/45 text-purple-200 font-sans text-[10px] font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple/15 hover:bg-purple/25 border border-purple/45 text-text font-sans text-[10px] font-semibold transition-colors cursor-pointer"
                 title="Simulate this config change across the full chart window"
               >
                 <FlaskConical size={10} />

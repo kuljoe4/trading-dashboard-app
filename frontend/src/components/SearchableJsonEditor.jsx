@@ -10,8 +10,8 @@ import {
 } from '../utils/jsonEditorSearch';
 
 const SEGMENT_CLASS_BY_KIND = {
-  'active-search': 'bg-amber-400/55 ring-1 ring-amber-300/90 text-transparent rounded-[2px]',
-  search: 'bg-amber-400/22 text-transparent rounded-[2px]',
+  'active-search': 'bg-amber/55 ring-1 ring-amber/90 text-transparent rounded-[2px]',
+  search: 'bg-amber/22 text-transparent rounded-[2px]',
   'active-error-token': 'bg-red/45 ring-1 ring-red/90 text-transparent rounded-[2px]',
   'error-token': 'bg-red/30 text-transparent rounded-[2px]',
   'active-error-line': 'bg-red/20 text-transparent rounded-[2px]',
@@ -288,7 +288,7 @@ export const SearchableJsonEditor = forwardRef(function SearchableJsonEditor(
               className={cn(
                 'px-2 h-8 inline-flex items-center rounded-lg border text-[10px] font-mono font-bold whitespace-nowrap',
                 searchMatches.length > 0
-                  ? 'border-amber-400/35 bg-amber-400/10 text-amber-300'
+                  ? 'border-amber/35 bg-amber/10 text-amber'
                   : 'border-red/35 bg-red/10 text-red'
               )}
             >

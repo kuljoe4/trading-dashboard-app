@@ -57,7 +57,7 @@ export const PresetItem = React.memo(React.forwardRef(({
   let modeLabel = "Paper";
   let modeTextClass = "text-dim";
   if (pMode === 'live') { modeLabel = "Live"; modeTextClass = "text-green"; }
-  else if (pMode === 'testnet') { modeLabel = "Testnet"; modeTextClass = "text-cyan-400"; }
+  else if (pMode === 'testnet') { modeLabel = "Testnet"; modeTextClass = "text-accent"; }
 
   const { scopeDesc, slDesc, tpDesc, execTf, tfTooltip } = useMemo(() => {
     const scope = getWatchlistScopeDescriptor(displayConfig);
@@ -95,7 +95,7 @@ export const PresetItem = React.memo(React.forwardRef(({
   let roleTextClass = 'text-dim';
   if (isVariant) {
     roleLabel = variantIndex !== undefined && variantIndex >= 0 ? `Variant #${variantIndex + 1}` : 'Variant';
-    roleTextClass = 'text-violet-300 font-semibold';
+    roleTextClass = 'text-accent font-semibold';
   } else if (isLoaded) {
     roleLabel = 'Active Base';
     roleTextClass = 'text-accent font-semibold';
@@ -170,7 +170,7 @@ export const PresetItem = React.memo(React.forwardRef(({
             : isLoaded
               ? "border-accent/40 bg-accent/[0.04] hover:bg-accent/[0.07]"
               : "border-border/55 bg-surface-elevated/35 hover:bg-surface-elevated/60 hover:border-border-hover",
-        isEditingVariant && "ring-1 ring-violet-500 bg-violet-500/[0.08]"
+        isEditingVariant && "ring-1 ring-accent bg-accent/[0.08]"
       )}
     >
       {/* Card Primary Surface — Compact Vertical Rhythm */}
@@ -250,10 +250,10 @@ export const PresetItem = React.memo(React.forwardRef(({
                     {!isCompactPresetView && (showRoleKicker || showModeKicker) && <span aria-hidden="true" className="text-dim/45">·</span>}
                     <span
                       data-testid={`preset-status-${preset.name}`}
-                      className="inline-flex items-center gap-1 font-semibold text-cyan-400"
+                      className="inline-flex items-center gap-1 font-semibold text-accent"
                       title={runtimeStatus?.statusLabel}
                     >
-                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />
                       <span>{runtimeStatus?.shortStatusLabel}</span>
                     </span>
                   </>
@@ -261,7 +261,7 @@ export const PresetItem = React.memo(React.forwardRef(({
                 {rtState !== 'in_trade' && openTradesCount > 0 && (
                   <>
                     {!isCompactPresetView && <span aria-hidden="true" className="text-dim/45">·</span>}
-                    <span className="font-mono tabular-nums font-semibold text-cyan-400">
+                    <span className="font-mono tabular-nums font-semibold text-accent">
                       {openTradesCount} open
                     </span>
                   </>
@@ -295,7 +295,7 @@ export const PresetItem = React.memo(React.forwardRef(({
                 {isEditingVariant && (
                   <>
                     {!isCompactPresetView && <span aria-hidden="true" className="text-dim/45">·</span>}
-                    <span className="font-semibold text-violet-200">Editing</span>
+                    <span className="font-semibold text-text">Editing</span>
                   </>
                 )}
                 {isLoaded && isDirty && !isVariant && (
@@ -309,7 +309,7 @@ export const PresetItem = React.memo(React.forwardRef(({
 
             <h4 className={cn(
               "text-sm font-bold truncate tracking-tight transition-colors leading-tight",
-              isVariant ? "text-violet-100 group-hover/preset:text-white" : "text-text group-hover/preset:text-accent"
+              isVariant ? "text-text group-hover/preset:text-white" : "text-text group-hover/preset:text-accent"
             )}>
               {preset.name}
             </h4>
@@ -361,10 +361,10 @@ export const PresetItem = React.memo(React.forwardRef(({
                   e.stopPropagation();
                   onEditVariant?.(preset, variantIndex);
                 }}
-                className="flex-1 min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-violet-600/20 hover:bg-violet-600/30 text-violet-200 border border-violet-500/40 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                className="flex-1 min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-accent/20 hover:bg-accent/30 text-text border border-accent/40 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                 title={`Edit this variant's parameters at ${lastEditedLabel} without altering base strategy`}
               >
-                <Edit3 size={11} className="text-violet-400 shrink-0" />
+                <Edit3 size={11} className="text-accent shrink-0" />
                 <span>Edit Variant</span>
               </button>
               {removeLocked ? (
@@ -451,10 +451,10 @@ export const PresetItem = React.memo(React.forwardRef(({
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); onToggleVariant(e, preset); }}
-                className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-text/90 hover:border-violet-500/45 hover:text-violet-300 hover:bg-violet-500/10 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg border border-border/70 text-[11px] font-semibold text-text/90 hover:border-accent/45 hover:text-accent hover:bg-accent/10 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 title="Add as secondary trading variant"
               >
-                <Layers size={11} className="text-violet-400 shrink-0" />
+                <Layers size={11} className="text-accent shrink-0" />
                 <span>+ Variant</span>
               </button>
               {onCompare && (
@@ -606,7 +606,7 @@ export const PresetItem = React.memo(React.forwardRef(({
                 <Btn
                   variant="ghost"
                   onClick={onRevert}
-                  className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-amber/30 text-amber hover:text-amber-300 font-semibold"
+                  className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-amber/30 text-amber hover:text-amber font-semibold"
                 >
                   Revert
                 </Btn>

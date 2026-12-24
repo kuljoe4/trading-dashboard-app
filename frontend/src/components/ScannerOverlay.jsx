@@ -766,7 +766,7 @@ const ScannerRow = React.memo(({ opp, i, config, isInPosition, isMonitored, effe
               </div>
               <div className="flex justify-between items-center text-[9px]">
                 <span className="text-dim uppercase font-bold">Trend</span>
-                <span className="font-mono text-purple-400">{Number(opp.score_breakdown?.trend || 0).toFixed(1)}</span>
+                <span className="font-mono text-accent">{Number(opp.score_breakdown?.trend || 0).toFixed(1)}</span>
               </div>
               {rankMeta.hasSlCap && (
                 <div className="flex justify-between items-center text-[9px] gap-2">
@@ -1238,8 +1238,8 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
             className={cn(
               "h-8 sm:h-7 inline-flex items-center gap-1 px-2 rounded-lg text-[10.5px] font-mono font-bold transition-colors border shrink-0 cursor-pointer select-none",
               showMacdRanks
-                ? "bg-purple-500/15 border-purple-400/50 text-purple-300"
-                : "bg-surface/90 border-border/80 text-dim hover:text-text hover:border-purple-400/40"
+                ? "bg-accent/15 border-accent/50 text-accent"
+                : "bg-surface/90 border-border/80 text-dim hover:text-text hover:border-accent/40"
             )}
           >
             <GitCompareArrows data-micro="25" size={11} className="shrink-0" />
@@ -1328,7 +1328,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
           <Suspense
             fallback={
               <div className="rounded-xl border border-border/50 bg-[#0b0e11] py-6 flex items-center justify-center gap-2 text-xs font-mono text-dim">
-                <Loader2 size={14} className="animate-spin text-purple-400" />
+                <Loader2 size={14} className="animate-spin text-accent" />
                 <span>Loading MACD Div/Conv ranker…</span>
               </div>
             }

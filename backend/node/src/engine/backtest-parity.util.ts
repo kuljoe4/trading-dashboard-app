@@ -655,3 +655,226 @@ export function evaluateBacktestMtfGuards(
 
   return { allowed: true, syncScore };
 }
+
+export interface ExtraTimeframeCursorState {
+  candles: Candle[];
+  intervalMs: number;
+  cursor: number;
+  warmup: number;
+  formingBar: Candle | null;
+}
+
+export interface SupersetCandleCacheEntry {
+  candles: Candle[];
+  fetchedAt: number;
+  exhausted?: boolean;
+}
+
+/**
+ * Builds a superset cache key scoped to (restBase, symbol, interval) so different backtest
+ * durations or indicator warmup counts reuse the same cached candle history.
+ */
+export function buildCandleCacheKey(restBase: string, symbol: string, interval: string): string {
+  return `${restBase}_${symbol}_${interval}`;
+}
+
+/**
+ * Looks up a fresh superset candle entry and returns the exact trailing `totalCount` candles
+ * (zero-copy when cached length <= totalCount, shallow tail slice when cached is a strict superset).
+ */
+export function lookupSupersetCandleCache(
+  cacheMap: Map<string, SupersetCandleCacheEntry>,
+  cacheKey: string,
+  totalCount: number,
+  now: number,
+  ttlMs: number,
+): Candle[] | null {
+  const cached = cacheMap.get(cacheKey);
+  if (!cached || (now - cached.fetchedAt) >= ttlMs) return null;
+  if (cached.candles.length < totalCount && !cached.exhausted) return null;
+  return cached.candles.length <= totalCount
+    ? cached.candles
+    : cached.candles.slice(-totalCount);
+}
+
+/**
+ * Stores candles in the superset cache while preserving any larger fresh superset and enforcing
+ * both max entry count and total candle memory budget via TTL + FIFO eviction.
+ */
+export function storeSupersetCandleCache(
+  cacheMap: Map<string, SupersetCandleCacheEntry>,
+  totalCachedCandles: number,
+  cacheKey: string,
+  candles: Candle[],
+  now: number,
+  exhausted: boolean,
+  limits: { maxCandles: number; maxEntries: number; ttlMs: number },
+): number {
+  let nextTotal = totalCachedCandles;
+  if (candles.length === 0 || candles.length > limits.maxCandles) return nextTotal;
+
+  const existing = cacheMap.get(cacheKey);
+  if (existing) {
+    const isExistingFresh = (now - existing.fetchedAt) < limits.ttlMs;
+    if (isExistingFresh && existing.candles.length > candles.length) {
+      return nextTotal;
+    }
+    nextTotal = Math.max(0, nextTotal - existing.candles.length);
+    cacheMap.delete(cacheKey);
+  }
+
+  if (cacheMap.size >= limits.maxEntries || nextTotal + candles.length > limits.maxCandles) {
+    for (const [k, v] of cacheMap.entries()) {
+      if (now - v.fetchedAt > limits.ttlMs) {
+        nextTotal = Math.max(0, nextTotal - v.candles.length);
+        cacheMap.delete(k);
+      }
+    }
+  }
+
+  while (
+    cacheMap.size > 0 &&
+    (cacheMap.size >= limits.maxEntries || nextTotal + candles.length > limits.maxCandles)
+  ) {
+    const oldestKey = cacheMap.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = cacheMap.get(oldestKey);
+    if (oldest) {
+      nextTotal = Math.max(0, nextTotal - oldest.candles.length);
+    }
+    cacheMap.delete(oldestKey);
+  }
+
+  cacheMap.set(cacheKey, { candles, fetchedAt: now, exhausted });
+  return nextTotal + candles.length;
+}
+
+/**
+ * O(1) zero-allocation advancement of monotonic cursors and active higher-timeframe forming bars.
+ * Runs on every bar so forming HTF candles remain bit-for-bit accurate with zero lookahead
+ * without allocating Maps or array slices on idle bars.
+ */
+export function advanceExtraTimeframeCursors(
+  baseIntervalMs: number,
+  currentCandle: Candle,
+  extraTfStates: Map<string, ExtraTimeframeCursorState>,
+): void {
+  const currentTs = currentCandle.time;
+  const currentCloseTs = currentTs + baseIntervalMs - 1;
+
+  for (const state of extraTfStates.values()) {
+    const tfCandles = state.candles;
+    const tfMs = state.intervalMs;
+
+    while (state.cursor < tfCandles.length) {
+      const c = tfCandles[state.cursor];
+      const cClose = c.time + tfMs - 1;
+      if (cClose <= currentCloseTs) {
+        state.cursor++;
+        if (state.formingBar && state.formingBar.time === c.time) {
+          state.formingBar = null;
+        }
+      } else {
+        break;
+      }
+    }
+
+    if (tfMs > baseIntervalMs && state.cursor < tfCandles.length && tfCandles[state.cursor].time <= currentTs) {
+      const bucketCandle = tfCandles[state.cursor];
+      if (!state.formingBar || state.formingBar.time !== bucketCandle.time) {
+        state.formingBar = {
+          time: bucketCandle.time,
+          open: currentCandle.open,
+          high: currentCandle.high,
+          low: currentCandle.low,
+          close: currentCandle.close,
+          volume: currentCandle.volume,
+        };
+      } else {
+        state.formingBar.high = Math.max(state.formingBar.high, currentCandle.high);
+        state.formingBar.low = Math.min(state.formingBar.low, currentCandle.low);
+        state.formingBar.close = currentCandle.close;
+        state.formingBar.volume += currentCandle.volume;
+      }
+    } else {
+      state.formingBar = null;
+    }
+  }
+}
+
+/**
+ * Lazily materializes bounded time-aligned candle slices for all timeframes on demand.
+ */
+export function materializeTimeAlignedMap(
+  baseInterval: string,
+  baseCandles: Candle[],
+  currentIndex: number,
+  baseWarmup: number,
+  extraTfStates: Map<string, ExtraTimeframeCursorState>,
+): Map<string, Candle[]> {
+  const map = new Map<string, Candle[]>();
+  const baseMaxWindow = Math.max(baseWarmup * 2, 200);
+  const baseSliceStart = Math.max(0, currentIndex + 1 - baseMaxWindow);
+  map.set(baseInterval, baseCandles.slice(baseSliceStart, currentIndex + 1));
+
+  for (const [tf, state] of extraTfStates) {
+    const tfCandles = state.candles;
+    const maxWindow = Math.max(state.warmup * 2, 200);
+    const sliceStart = Math.max(0, state.cursor - maxWindow);
+    const completedSlice = tfCandles.slice(sliceStart, state.cursor);
+
+    if (state.formingBar) {
+      completedSlice.push({
+        time: state.formingBar.time,
+        open: state.formingBar.open,
+        high: state.formingBar.high,
+        low: state.formingBar.low,
+        close: state.formingBar.close,
+        volume: state.formingBar.volume,
+      });
+    }
+
+    map.set(tf, completedSlice);
+  }
+
+  return map;
+}
+
+/**
+ * Computes scanner momentum percentage in O(1) directly from cursor/forming state without slicing.
+ * Returns null when fewer than (lookback + 1) candles are available.
+ */
+export function computeScanMomentumPct(
+  candles: Candle[],
+  currentIndex: number,
+  stepInterval: string,
+  scanInterval: string,
+  lookback: number,
+  extraTfStates?: Map<string, ExtraTimeframeCursorState>,
+): number | null {
+  if (scanInterval !== stepInterval && extraTfStates && extraTfStates.has(scanInterval)) {
+    const state = extraTfStates.get(scanInterval)!;
+    const maxWindow = Math.max(state.warmup * 2, 200);
+    const sliceStart = Math.max(0, state.cursor - maxWindow);
+    const completedCount = state.cursor - sliceStart;
+    const hasForming = state.formingBar !== null;
+    const scanLen = completedCount + (hasForming ? 1 : 0);
+    if (scanLen <= lookback) return null;
+
+    const lastClose = hasForming
+      ? state.formingBar!.close
+      : state.candles[state.cursor - 1].close;
+    const firstIdx = hasForming
+      ? state.cursor - lookback
+      : state.cursor - 1 - lookback;
+    const firstClose = state.candles[firstIdx].close;
+    return firstClose > 0 ? Math.abs(((lastClose - firstClose) / firstClose) * 100) : 0;
+  }
+
+  const scanLen = currentIndex + 1;
+  if (scanLen <= lookback) return null;
+  const firstClose = candles[currentIndex - lookback].close;
+  const lastClose = candles[currentIndex].close;
+  return firstClose > 0 ? Math.abs(((lastClose - firstClose) / firstClose) * 100) : 0;
+}
+

@@ -3313,7 +3313,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             className={cn(
               'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
               showDivConv
-                ? 'bg-purple-500/15 border-purple-400/50 text-purple-300'
+                ? 'bg-accent/15 border-accent/50 text-accent'
                 : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef]'
             )}
             title="Visualize MACD Divergence & Convergence P1→P2 lines on Price and MACD panes"
@@ -3342,7 +3342,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
             className={cn(
               'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold transition-colors cursor-pointer shrink-0',
               showNoiseBand
-                ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-300'
+                ? 'bg-accent/15 border-accent/50 text-accent'
                 : 'bg-[#0b0e11] border-[#2b3139] text-[#848e9c] hover:text-[#eaecef]'
             )}
             title="Toggle Volatility Noise Band (Upper / Anchor / Lower) overlay on price chart"
@@ -3560,12 +3560,12 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
                 <span
                   className={cn(
                     'w-1.5 h-1.5 rounded-full shrink-0',
-                    indicators.oscillator.type === 'efficiency_ratio' ? 'bg-[#0ecb81]' : 'bg-purple-400'
+                    indicators.oscillator.type === 'efficiency_ratio' ? 'bg-[#0ecb81]' : 'bg-accent'
                   )}
                 />
                 <span
                   className={
-                    indicators.oscillator.type === 'efficiency_ratio' ? 'text-[#0ecb81]' : 'text-purple-400'
+                    indicators.oscillator.type === 'efficiency_ratio' ? 'text-[#0ecb81]' : 'text-accent'
                   }
                 >
                   {indicators.oscillator.label}:
@@ -3579,24 +3579,24 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
                 className="inline-flex items-center gap-1.5 text-[9px] font-mono bg-[#161a1e]/75 px-1.5 py-0.5 rounded border border-[#2b3139]/70 text-[#848e9c] whitespace-nowrap shrink-0"
                 title={`MACD PBC Histogram: Blue = Pullback, Cyan = LONG Entry (1–${indicators.oscillator.pbc.maxContinuation}b), Orange = SHORT Entry (1–${indicators.oscillator.pbc.maxContinuation}b), Purple = Late (>${indicators.oscillator.pbc.maxContinuation}b). Momentum bars shade bright/dim green & red.`}
               >
-                <span className="inline-flex items-center gap-0.5 text-blue-400">
-                  <span className="w-1.5 h-1.5 rounded-xs bg-blue-400/80" />
+                <span className="inline-flex items-center gap-0.5 text-accent">
+                  <span className="w-1.5 h-1.5 rounded-xs bg-accent/80" />
                   PB
                 </span>
                 {indicators.oscillator.pbc.entrySide !== 'SHORT' && (
-                  <span className="inline-flex items-center gap-0.5 text-cyan-300">
-                    <span className="w-1.5 h-1.5 rounded-xs bg-cyan-400" />
+                  <span className="inline-flex items-center gap-0.5 text-accent">
+                    <span className="w-1.5 h-1.5 rounded-xs bg-accent" />
                     L
                   </span>
                 )}
                 {indicators.oscillator.pbc.entrySide !== 'LONG' && (
-                  <span className="inline-flex items-center gap-0.5 text-orange-300">
-                    <span className="w-1.5 h-1.5 rounded-xs bg-orange-400" />
+                  <span className="inline-flex items-center gap-0.5 text-amber">
+                    <span className="w-1.5 h-1.5 rounded-xs bg-amber" />
                     S
                   </span>
                 )}
-                <span className="inline-flex items-center gap-0.5 text-purple-300">
-                  <span className="w-1.5 h-1.5 rounded-xs bg-purple-400/75" />
+                <span className="inline-flex items-center gap-0.5 text-accent">
+                  <span className="w-1.5 h-1.5 rounded-xs bg-accent/75" />
                   Late
                 </span>
               </span>
@@ -3609,7 +3609,7 @@ export const TradeCandlestickChart = memo(function TradeCandlestickChart({
                   className={cn(
                     'inline-flex items-center gap-1.5 text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-[#161a1e]/85 border whitespace-nowrap shrink-0',
                     activeDivConvPattern.category === 'convergence'
-                      ? 'border-purple-400/40 text-purple-300'
+                      ? 'border-accent/40 text-accent'
                       : activeDivConvPattern.direction === 'LONG'
                         ? 'border-[#0ecb81]/40 text-[#0ecb81]'
                         : 'border-[#f6465d]/40 text-[#f6465d]'

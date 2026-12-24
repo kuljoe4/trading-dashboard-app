@@ -442,7 +442,7 @@ const TimelineWhatIfLab = React.memo(({
             <label className="flex flex-col gap-1">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-medium text-text">Stop-Loss Width</span>
-                <span className="font-mono tabular-nums font-bold text-cyan-300">
+                <span className="font-mono tabular-nums font-bold text-accent">
                   {slScale.toFixed(2)}×
                   {sim.savedStops > 0 ? ` · ${sim.savedStops} saved` : sim.earlyStops > 0 ? ` · ${sim.earlyStops} cut` : ''}
                 </span>
@@ -1428,7 +1428,7 @@ export const PromotionTimelinePanel = ({
             const rateDir = deltas.tradeRateDirection;
             const rateToneCls =
               rateDir === 'increased'
-                ? 'text-cyan-300'
+                ? 'text-accent'
                 : rateDir === 'reduced'
                   ? 'text-amber'
                   : 'text-dim';

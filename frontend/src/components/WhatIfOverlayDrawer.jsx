@@ -330,7 +330,7 @@ const WhatIfOverlayDrawer = React.memo(({
       {/* Header Row: Title + Segmented Mode Switch + Reset/Close */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/30">
         <div className="flex items-center gap-2 min-w-0">
-          <FlaskConical size={14} className="text-purple-400 shrink-0" />
+          <FlaskConical size={14} className="text-accent shrink-0" />
           <span className="font-bold text-[11px] uppercase tracking-wider text-text truncate">
             What-If Timelines
           </span>
@@ -353,7 +353,7 @@ const WhatIfOverlayDrawer = React.memo(({
               className={cn(
                 'px-2.5 py-1 min-h-[30px] rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                 mode === 'filter'
-                  ? 'bg-purple/20 text-purple-300 border border-purple/40'
+                  ? 'bg-purple/20 text-accent border border-purple/40'
                   : 'text-dim hover:text-text border border-transparent'
               )}
             >
@@ -368,7 +368,7 @@ const WhatIfOverlayDrawer = React.memo(({
               className={cn(
                 'px-2.5 py-1 min-h-[30px] rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                 mode === 'market'
-                  ? 'bg-purple/20 text-purple-300 border border-purple/40'
+                  ? 'bg-purple/20 text-accent border border-purple/40'
                   : 'text-dim hover:text-text border border-transparent'
               )}
             >
@@ -416,7 +416,7 @@ const WhatIfOverlayDrawer = React.memo(({
         className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/25"
       >
         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-          <GitBranch size={12} className="text-purple-400 shrink-0" />
+          <GitBranch size={12} className="text-accent shrink-0" />
           <span className="font-semibold text-dim">Branch Point:</span>
           <span className="font-mono tabular-nums text-text font-semibold">
             {forkPoint
@@ -470,7 +470,7 @@ const WhatIfOverlayDrawer = React.memo(({
             className={cn(
               'min-h-[28px] px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap',
               pickForkOnChart
-                ? 'bg-purple/25 border-purple text-purple-100'
+                ? 'bg-purple/25 border-purple text-text'
                 : 'bg-background/50 border-border/40 text-dim hover:text-text'
             )}
           >
@@ -498,7 +498,7 @@ const WhatIfOverlayDrawer = React.memo(({
                   onClick={onPinCurrentTimeline}
                   className="min-h-[28px] px-2 py-0.5 rounded-md border border-border/50 bg-background/60 hover:border-purple/50 text-text text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <Pin size={10} className="text-purple-300" />
+                  <Pin size={10} className="text-accent" />
                   Pin Timeline ({pinnedTimelines.length}/3)
                 </button>
               )}
@@ -507,7 +507,7 @@ const WhatIfOverlayDrawer = React.memo(({
                   type="button"
                   data-testid="whatif-apply-draft"
                   onClick={() => onApplyPatch(stageable.patch, stageable.scenario, strategyLabel)}
-                  className="min-h-[28px] px-2.5 py-0.5 rounded-md bg-purple/20 hover:bg-purple/30 border border-purple/50 text-purple-200 text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[28px] px-2.5 py-0.5 rounded-md bg-purple/20 hover:bg-purple/30 border border-purple/50 text-text text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Check size={11} />
                   Stage Draft
@@ -549,14 +549,14 @@ const WhatIfOverlayDrawer = React.memo(({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-sans font-semibold text-text min-w-0 truncate">
-                    <span className="w-3 border-t-2 border-dashed border-purple-400 shrink-0" />
+                    <span className="w-3 border-t-2 border-dashed border-accent shrink-0" />
                     <span className="truncate">{mode === 'market' ? 'Live Replay' : 'Live Filter'}</span>
                     <span className="text-[9.5px] text-dim font-mono shrink-0">
                       · {forkPoint ? `#${(forkPoint.rawIndex ?? 0) + 1}` : 'full'}
                     </span>
                   </span>
                   <span className="shrink-0 text-right">
-                    <span className="font-bold text-purple-300">{fmtUSD(activeSummary.totalPnl)}</span>{' '}
+                    <span className="font-bold text-accent">{fmtUSD(activeSummary.totalPnl)}</span>{' '}
                     <span className={cn('text-[9.5px]', activeSummary.deltaPnl >= 0 ? 'text-green' : 'text-red')}>
                       ({fmtSignedUsd(activeSummary.deltaPnl)})
                     </span>
@@ -576,7 +576,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       {mode === 'filter' ? `${activeSummary.keptTrades}/${activeSummary.totalTrades}` : activeSummary.totalTrades}t
                     </span>
                   </div>
-                  <span className="text-[9.5px] font-sans font-semibold text-purple-300 shrink-0">
+                  <span className="text-[9.5px] font-sans font-semibold text-accent shrink-0">
                     {focusedTimelineId === 'live' ? 'Viewing' : 'Inspect'}
                   </span>
                 </div>
@@ -690,7 +690,7 @@ const WhatIfOverlayDrawer = React.memo(({
                   >
                     <td className="py-1.5 pr-2 font-sans whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
-                        <span className="w-3 border-t-2 border-dashed border-purple-400 inline-block" />
+                        <span className="w-3 border-t-2 border-dashed border-accent inline-block" />
                         <span className="font-semibold text-text">
                           {mode === 'market' ? 'Live Replay' : 'Live Filter'}
                         </span>
@@ -700,7 +700,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       </div>
                     </td>
                     <td className="py-1.5 px-2 text-right whitespace-nowrap">
-                      <span className="font-bold text-purple-300">{fmtUSD(activeSummary.totalPnl)}</span>{' '}
+                      <span className="font-bold text-accent">{fmtUSD(activeSummary.totalPnl)}</span>{' '}
                       <span className={cn('text-[9.5px]', activeSummary.deltaPnl >= 0 ? 'text-green' : 'text-red')}>
                         ({fmtSignedUsd(activeSummary.deltaPnl)})
                       </span>
@@ -716,7 +716,7 @@ const WhatIfOverlayDrawer = React.memo(({
                     <td className="py-1.5 px-2 text-right">
                       {mode === 'filter' ? `${activeSummary.keptTrades}/${activeSummary.totalTrades}` : activeSummary.totalTrades}
                     </td>
-                    <td className="py-1.5 pl-1 text-right text-[9.5px] font-sans text-purple-300">
+                    <td className="py-1.5 pl-1 text-right text-[9.5px] font-sans text-accent">
                       {focusedTimelineId === 'live' ? 'Viewing' : 'Inspect'}
                     </td>
                   </tr>
@@ -856,7 +856,7 @@ const WhatIfOverlayDrawer = React.memo(({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-border/30">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
-              <CandlestickChart size={13} className="text-purple-400 shrink-0" />
+              <CandlestickChart size={13} className="text-accent shrink-0" />
               <span className="font-bold text-text font-mono">{inspectedDiff.symbol}</span>
               <span className="text-dim font-mono">{inspectedDiff.direction}</span>
               <span aria-hidden="true" className="text-dim">·</span>
@@ -868,7 +868,7 @@ const WhatIfOverlayDrawer = React.memo(({
                   inspectedDiff.status === 'skipped'
                     ? 'text-amber'
                     : inspectedDiff.status === 'new'
-                      ? 'text-purple-300'
+                      ? 'text-accent'
                       : 'text-accent'
                 )}
               >
@@ -940,7 +940,7 @@ const WhatIfOverlayDrawer = React.memo(({
 
             <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-purple/10 border border-purple/35">
               <div className="flex flex-col">
-                <span className="text-[9.5px] font-sans uppercase tracking-wider text-purple-300">
+                <span className="text-[9.5px] font-sans uppercase tracking-wider text-accent">
                   What-If Alternate (Dashed Violet)
                 </span>
                 <span className="text-text">
@@ -950,14 +950,14 @@ const WhatIfOverlayDrawer = React.memo(({
                 </span>
               </div>
               <div className="text-right">
-                <div className="font-bold text-purple-200">
+                <div className="font-bold text-text">
                   {fmtUSD(inspectedDiff.altPnl)}{' '}
                   <span className={cn('text-[9.5px]', inspectedDiff.deltaPnl >= 0 ? 'text-green' : 'text-red')}>
                     ({fmtSignedUsd(inspectedDiff.deltaPnl)})
                   </span>
                 </div>
                 {inspectedDiff.altR !== null && (
-                  <div className="text-[9.5px] text-purple-300">{fmtR(inspectedDiff.altR, 2)}</div>
+                  <div className="text-[9.5px] text-accent">{fmtR(inspectedDiff.altR, 2)}</div>
                 )}
               </div>
             </div>
@@ -966,7 +966,7 @@ const WhatIfOverlayDrawer = React.memo(({
           <Suspense
             fallback={
               <div className="h-[260px] rounded-lg border border-border/30 bg-surface/30 flex items-center justify-center gap-2 text-xs text-dim">
-                <Loader2 size={14} className="animate-spin text-purple-400" />
+                <Loader2 size={14} className="animate-spin text-accent" />
                 <span>Loading candlestick diff...</span>
               </div>
             }
@@ -1015,7 +1015,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       className={cn(
                         'px-2 py-0.5 min-h-[28px] rounded text-[10.5px] font-mono font-semibold transition-colors cursor-pointer',
                         filterParams.signalLogic === opt.id
-                          ? 'bg-purple/25 text-purple-200'
+                          ? 'bg-purple/25 text-text'
                           : 'text-dim hover:text-text'
                       )}
                     >
@@ -1040,7 +1040,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       className={cn(
                         'px-2 py-0.5 min-h-[28px] rounded text-[10.5px] font-mono font-semibold transition-colors cursor-pointer',
                         filterParams.entrySide === opt.id
-                          ? 'bg-purple/25 text-purple-200'
+                          ? 'bg-purple/25 text-text'
                           : 'text-dim hover:text-text'
                       )}
                     >
@@ -1063,7 +1063,7 @@ const WhatIfOverlayDrawer = React.memo(({
                   className={cn(
                     'min-h-[30px] px-2.5 py-1 rounded-lg border text-[10.5px] font-semibold transition-colors cursor-pointer',
                     filterParams.requireCapRespected
-                      ? 'bg-purple/20 border-purple/50 text-purple-200'
+                      ? 'bg-purple/20 border-purple/50 text-text'
                       : 'bg-background/60 border-border/40 text-dim hover:text-text'
                   )}
                 >
@@ -1083,7 +1083,7 @@ const WhatIfOverlayDrawer = React.memo(({
                         className={cn(
                           'px-2 py-0.5 min-h-[28px] rounded text-[10.5px] font-mono font-semibold transition-colors cursor-pointer',
                           Number(filterParams.minScore || 0) === sc
-                            ? 'bg-purple/25 text-purple-200'
+                            ? 'bg-purple/25 text-text'
                             : 'text-dim hover:text-text'
                         )}
                       >
@@ -1148,7 +1148,7 @@ const WhatIfOverlayDrawer = React.memo(({
                         className={cn(
                           'px-1.5 py-0.5 min-h-[28px] rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
                           filterParams.tpCapR === opt.value
-                            ? 'bg-purple/25 text-purple-200'
+                            ? 'bg-purple/25 text-text'
                             : 'text-dim hover:text-text'
                         )}
                       >
@@ -1169,7 +1169,7 @@ const WhatIfOverlayDrawer = React.memo(({
                         className={cn(
                           'px-1.5 py-0.5 min-h-[28px] rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
                           filterParams.slCapR === opt.value
-                            ? 'bg-purple/25 text-purple-200'
+                            ? 'bg-purple/25 text-text'
                             : 'text-dim hover:text-text'
                         )}
                       >
@@ -1190,7 +1190,7 @@ const WhatIfOverlayDrawer = React.memo(({
                         className={cn(
                           'px-1.5 py-0.5 min-h-[28px] rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
                           filterParams.breakevenTriggerR === opt.value
-                            ? 'bg-purple/25 text-purple-200'
+                            ? 'bg-purple/25 text-text'
                             : 'text-dim hover:text-text'
                         )}
                       >
@@ -1211,7 +1211,7 @@ const WhatIfOverlayDrawer = React.memo(({
                         className={cn(
                           'px-1.5 py-0.5 min-h-[28px] rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
                           Math.abs(Number(filterParams.riskMultiplier || 1) - m) < 0.01
-                            ? 'bg-purple/25 text-purple-200'
+                            ? 'bg-purple/25 text-text'
                             : 'text-dim hover:text-text'
                         )}
                       >
@@ -1230,7 +1230,7 @@ const WhatIfOverlayDrawer = React.memo(({
               <button
                 type="button"
                 onClick={() => onModeChange('market')}
-                className="text-purple-300 hover:text-purple-200 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="text-accent hover:text-text font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 Market Replay <ArrowRight size={11} />
               </button>
@@ -1250,7 +1250,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       className={cn(
                         'px-2 py-0.5 min-h-[28px] rounded text-[10.5px] font-mono uppercase font-semibold transition-colors cursor-pointer',
                         (draftConfig.signal_logic || 'all') === logic
-                          ? 'bg-purple/25 text-purple-200'
+                          ? 'bg-purple/25 text-text'
                           : 'text-dim hover:text-text'
                       )}
                     >
@@ -1275,7 +1275,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       className={cn(
                         'px-2 py-0.5 min-h-[28px] rounded text-[10.5px] font-mono font-semibold transition-colors cursor-pointer',
                         (draftConfig.entry_side || 'both') === opt.id
-                          ? 'bg-purple/25 text-purple-200'
+                          ? 'bg-purple/25 text-text'
                           : 'text-dim hover:text-text'
                       )}
                     >
@@ -1299,7 +1299,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       className={cn(
                         'px-1.5 py-0.5 min-h-[28px] rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
                         (draftConfig.scan_interval || '15m') === tf
-                          ? 'bg-purple/25 text-purple-200'
+                          ? 'bg-purple/25 text-text'
                           : 'text-dim hover:text-text'
                       )}
                     >
@@ -1321,7 +1321,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       className={cn(
                         'px-1.5 py-0.5 min-h-[28px] rounded text-[10px] font-mono font-semibold transition-colors cursor-pointer',
                         symbolLimit === lim
-                          ? 'bg-purple/25 text-purple-200'
+                          ? 'bg-purple/25 text-text'
                           : 'text-dim hover:text-text'
                       )}
                     >
@@ -1626,7 +1626,7 @@ const WhatIfOverlayDrawer = React.memo(({
                   className={cn(
                     'min-h-[28px] px-2 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer',
                     draftConfig.trailing_stop_enabled
-                      ? 'bg-purple/20 border-purple/50 text-purple-200'
+                      ? 'bg-purple/20 border-purple/50 text-text'
                       : 'bg-background/50 border-border/40 text-dim hover:text-text'
                   )}
                 >
@@ -1644,7 +1644,7 @@ const WhatIfOverlayDrawer = React.memo(({
                           className={cn(
                             'px-1.5 py-0.5 min-h-[24px] rounded text-[10px] font-mono uppercase font-semibold cursor-pointer',
                             (draftConfig.trailing_stop_type || 'pct') === t
-                              ? 'bg-purple/25 text-purple-200'
+                              ? 'bg-purple/25 text-text'
                               : 'text-dim hover:text-text'
                           )}
                         >
@@ -1704,7 +1704,7 @@ const WhatIfOverlayDrawer = React.memo(({
                   className={cn(
                     'min-h-[28px] px-2 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer',
                     draftConfig.time_stop_enabled
-                      ? 'bg-purple/20 border-purple/50 text-purple-200'
+                      ? 'bg-purple/20 border-purple/50 text-text'
                       : 'bg-background/50 border-border/40 text-dim hover:text-text'
                   )}
                 >
@@ -1760,7 +1760,7 @@ const WhatIfOverlayDrawer = React.memo(({
                   className={cn(
                     'min-h-[28px] px-2 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer',
                     draftConfig.trigger_candle_exit_enabled
-                      ? 'bg-purple/20 border-purple/50 text-purple-200'
+                      ? 'bg-purple/20 border-purple/50 text-text'
                       : 'bg-background/50 border-border/40 text-dim hover:text-text'
                   )}
                 >
@@ -1778,7 +1778,7 @@ const WhatIfOverlayDrawer = React.memo(({
                           className={cn(
                             'px-1.5 py-0.5 min-h-[24px] rounded text-[10px] font-mono capitalize font-semibold cursor-pointer',
                             (draftConfig.trigger_candle_exit_mode || 'close') === m
-                              ? 'bg-purple/25 text-purple-200'
+                              ? 'bg-purple/25 text-text'
                               : 'text-dim hover:text-text'
                           )}
                         >
@@ -1799,7 +1799,7 @@ const WhatIfOverlayDrawer = React.memo(({
                 className="w-full flex items-center justify-between gap-2 text-left py-0.5 cursor-pointer"
               >
                 <div className="flex items-center gap-2 text-[10.5px]">
-                  <SlidersHorizontal size={11} className="text-purple-400" />
+                  <SlidersHorizontal size={11} className="text-accent" />
                   <span className="font-semibold uppercase tracking-wider text-text">
                     Entry Signals ({draftSignals.length})
                   </span>
@@ -1841,7 +1841,7 @@ const WhatIfOverlayDrawer = React.memo(({
                                 isAdded
                                   ? 'bg-green/15 border-green/50 text-green font-semibold'
                                   : isActive
-                                    ? 'bg-purple/20 border-purple/50 text-purple-200 font-semibold'
+                                    ? 'bg-purple/20 border-purple/50 text-text font-semibold'
                                     : isRemoved
                                       ? 'bg-red/10 border-red/35 text-red/85 line-through'
                                       : 'bg-background/45 border-border/35 text-dim hover:text-text'
@@ -1867,7 +1867,7 @@ const WhatIfOverlayDrawer = React.memo(({
                 {marketReplayState?.fromCache && marketReplayState?.status === 'done' && (
                   <>
                     <span>·</span>
-                    <span className="text-purple-300 font-sans">Cached</span>
+                    <span className="text-accent font-sans">Cached</span>
                   </>
                 )}
               </div>
@@ -1899,7 +1899,7 @@ const WhatIfOverlayDrawer = React.memo(({
                     data-testid="whatif-run-replay"
                     disabled={draftSignals.length === 0}
                     onClick={onRunMarketReplay}
-                    className="min-h-[34px] px-3 rounded-lg bg-purple/25 hover:bg-purple/35 border border-purple/55 text-purple-100 disabled:opacity-40 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                    className="min-h-[34px] px-3 rounded-lg bg-purple/25 hover:bg-purple/35 border border-purple/55 text-text disabled:opacity-40 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                   >
                     <Play size={11} />
                     {forkPoint ? 'Replay from Branch' : 'Run Market Replay'}
@@ -1962,7 +1962,7 @@ const WhatIfOverlayDrawer = React.memo(({
                         {fmtUSD(row.actualPnl)}
                       </span>
                       <span className="text-dim">→</span>
-                      <span className="text-purple-300 font-semibold">{fmtUSD(row.altPnl)}</span>
+                      <span className="text-accent font-semibold">{fmtUSD(row.altPnl)}</span>
                       <span
                         className={cn(
                           'font-bold text-[10px]',
@@ -2011,7 +2011,7 @@ const WhatIfOverlayDrawer = React.memo(({
                       <td className={cn('py-1.5 px-2 text-right', row.actualPnl >= 0 ? 'text-green' : 'text-red')}>
                         {fmtUSD(row.actualPnl)}
                       </td>
-                      <td className="py-1.5 px-2 text-right text-purple-300 font-semibold">
+                      <td className="py-1.5 px-2 text-right text-accent font-semibold">
                         {fmtUSD(row.altPnl)}
                       </td>
                       <td
@@ -2064,7 +2064,7 @@ const WhatIfOverlayDrawer = React.memo(({
                     }}
                     className={cn(
                       'px-2 py-0.5 min-h-[26px] rounded text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
-                      diffStatusFilter === opt.id ? 'bg-purple/20 text-purple-200' : 'text-dim hover:text-text'
+                      diffStatusFilter === opt.id ? 'bg-purple/20 text-text' : 'text-dim hover:text-text'
                     )}
                   >
                     {opt.label}
@@ -2076,7 +2076,7 @@ const WhatIfOverlayDrawer = React.memo(({
                 <button
                   type="button"
                   onClick={() => setSymbolFilter('ALL')}
-                  className="text-[10.5px] font-mono text-purple-300 hover:text-purple-200 inline-flex items-center gap-1 cursor-pointer"
+                  className="text-[10.5px] font-mono text-accent hover:text-text inline-flex items-center gap-1 cursor-pointer"
                 >
                   Symbol: {symbolFilter} <X size={11} />
                 </button>
@@ -2112,7 +2112,7 @@ const WhatIfOverlayDrawer = React.memo(({
                             item.status === 'skipped'
                               ? 'text-amber'
                               : item.status === 'new'
-                                ? 'text-purple-300'
+                                ? 'text-accent'
                                 : item.status === 'modified'
                                   ? 'text-accent'
                                   : 'text-dim'
@@ -2128,7 +2128,7 @@ const WhatIfOverlayDrawer = React.memo(({
                             {item.status === 'new' ? '$0' : fmtUSD(item.actualPnl)}
                           </span>
                           <span className="text-dim mx-1">→</span>
-                          <span className="text-purple-300 font-semibold">{fmtUSD(item.altPnl)}</span>
+                          <span className="text-accent font-semibold">{fmtUSD(item.altPnl)}</span>
                           {Math.abs(item.deltaPnl) > 0.01 && (
                             <span className={cn('ml-1 text-[10px] font-bold', item.deltaPnl > 0 ? 'text-green' : 'text-red')}>
                               ({fmtSignedUsd(item.deltaPnl)})
@@ -2143,7 +2143,7 @@ const WhatIfOverlayDrawer = React.memo(({
                           className={cn(
                             'min-h-[28px] px-2 py-0.5 rounded-md border text-[10px] font-sans font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap',
                             isInspected
-                              ? 'bg-purple/25 border-purple text-purple-100'
+                              ? 'bg-purple/25 border-purple text-text'
                               : 'bg-background/60 border-border/45 text-dim hover:text-text hover:border-purple/45'
                           )}
                         >

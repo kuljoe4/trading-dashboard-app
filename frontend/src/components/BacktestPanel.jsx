@@ -23,10 +23,16 @@ import {
   formatEtaDuration,
   selectAdaptiveTickerMessage,
 } from '../utils/streamProgress'
+import {
+  loadBacktestHistory,
+  saveBacktestRun,
+  deleteBacktestRun,
+  clearBacktestHistory,
+} from '../utils/backtestHistory.js'
 import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, Search,
-  Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info
+  Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info, History, Trash2
 } from 'lucide-react'
 
 const AdaptiveRiskVisualizer = lazyWithRetry(() => import('./AdaptiveRiskVisualizer'))
@@ -110,7 +116,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const [selectedSymbols, setSelectedSymbols] = useState(() => resolveStrategySymbols(config))
   const [useGlobalScanner, setUseGlobalScanner] = useState(() => config?.global_scanner_enabled !== false)
 
-  // Execution & Output State
+  // Execution & Output State + Saved Backtest History
+  const [savedRuns, setSavedRuns] = useState(() => loadBacktestHistory())
+  const [activeSavedRunId, setActiveSavedRunId] = useState(null)
   const [isExecuting, setIsExecuting] = useState(false)
   const [liveProgress, setLiveProgress] = useState(null)
   const [results, setResults] = useState(null)
@@ -493,10 +501,23 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       setResults(data)
       setSelectedTradeForChart(null)
 
+      const updatedHistory = saveBacktestRun({
+        strategyLabel: effectiveConfig?.strategy_label || selectedPresetName || 'Strategy',
+        sourceType: strategyType,
+        symbols: selectedSymbols,
+        days: Number(days) || 14,
+        scanInterval,
+        startingBalance: Number(startingBalance) || 10000,
+        config: effectiveConfig,
+        result: data,
+      })
+      setSavedRuns(updatedHistory)
+      setActiveSavedRunId(updatedHistory[0]?.id || null)
+
       addAlert({
         level: 'success',
         title: 'Backtest Complete',
-        message: `Simulated ${data.totalTrades} trades across ${selectedSymbols.length} pair${selectedSymbols.length === 1 ? '' : 's'} over ${formatDurationLabel(days)}.`
+        message: `Simulated ${data.totalTrades} trades across ${selectedSymbols.length} pair${selectedSymbols.length === 1 ? '' : 's'} over ${formatDurationLabel(days)} (saved to Backtest History).`
       })
     } catch (err) {
       if (controller.signal.aborted || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
@@ -696,6 +717,33 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       .filter((s) => s.isRecommended && !activeWatchlistSet.has(s.symbol))
       .map((s) => s.symbol)
   }, [results?.symbolPerformance, activeWatchlistSet])
+
+  const handleLoadSavedRun = useCallback((run) => {
+    if (!run || !run.result) return
+    setResults(run.result)
+    setActiveSavedRunId(run.id)
+    setSelectedTradeForChart(null)
+    setTradeFilter('all')
+    setSearchQuery('')
+    setVisibleTradeCount(TRADE_PAGE_SIZE)
+    if (Array.isArray(run.symbols) && run.symbols.length > 0) setSelectedSymbols(run.symbols)
+    if (run.days) setDays(run.days)
+    if (run.scanInterval) setScanInterval(run.scanInterval)
+    if (run.startingBalance) setStartingBalance(run.startingBalance)
+  }, [])
+
+  const handleDeleteSavedRun = useCallback((id) => {
+    const next = deleteBacktestRun(id)
+    setSavedRuns(next)
+    if (activeSavedRunId === id) {
+      setActiveSavedRunId(null)
+    }
+  }, [activeSavedRunId])
+
+  const handleClearSavedRuns = useCallback(() => {
+    setSavedRuns(clearBacktestHistory())
+    setActiveSavedRunId(null)
+  }, [])
 
   return (
     <div className="flex flex-col gap-5 w-full max-w-[1200px] min-w-0 mx-auto">
@@ -1186,6 +1234,76 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         </div>
       )}
 
+      {/* Saved Backtest History (persisted locally across tab switches & reloads) */}
+      {savedRuns.length > 0 && (
+        <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 flex flex-col gap-3 min-w-0">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <History size={15} className="text-dim shrink-0" />
+              <h3 className="text-sm font-semibold text-text truncate">Saved Backtests</h3>
+              <span className="text-xs text-dim font-mono tabular-nums">· {savedRuns.length}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleClearSavedRuns}
+              className="text-xs font-medium text-dim hover:text-red transition-colors cursor-pointer px-2 py-1 rounded-md hover:bg-surface-elevated/60"
+            >
+              Clear all
+            </button>
+          </div>
+
+          <div className="divide-y divide-border/50 max-h-[240px] overflow-y-auto -mx-1 px-1">
+            {savedRuns.map((run) => {
+              const isSelected = activeSavedRunId === run.id
+              const pnl = Number(run.summary?.totalPnl || 0)
+              const pnlPct = Number(run.summary?.pnlPct || 0)
+              const wr = Number(run.summary?.winRate || 0)
+              const count = Number(run.summary?.totalTrades || 0)
+              return (
+                <div
+                  key={run.id}
+                  className={cn(
+                    'flex items-center justify-between gap-3 py-2.5 px-2.5 rounded-lg transition-colors min-w-0',
+                    isSelected ? 'bg-accent/10' : 'hover:bg-surface-elevated/50'
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleLoadSavedRun(run)}
+                    className="flex-1 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4 text-left min-w-0 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-text truncate">
+                        {run.strategyLabel}
+                      </div>
+                      <div className="text-[11px] text-dim font-mono tabular-nums truncate mt-0.5">
+                        {formatDurationLabel(run.days)} · {run.scanInterval} · {run.symbols?.length || 0} pairs · {fmtDateTime(run.savedAt)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums text-xs">
+                      <span className={cn('font-semibold', pnlClass(pnl))}>
+                        {fmtUSD(pnl)} ({pnlPct >= 0 ? '+' : ''}{pnlPct}%)
+                      </span>
+                      <span className="text-[11px] text-dim">
+                        {wr}% WR · {count}T
+                      </span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSavedRun(run.id)}
+                    aria-label={`Delete saved backtest ${run.strategyLabel}`}
+                    className="p-1.5 rounded-md text-dim hover:text-red hover:bg-red/10 transition-colors shrink-0 cursor-pointer"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Pre-Run Empty State — explains what the user will see after clicking Run Backtest */}
       {!isExecuting && !results && !executionErr && (
         <div className="bg-surface/60 border border-border/60 rounded-2xl p-5 sm:p-6 flex flex-col gap-3 min-w-0">
@@ -1259,7 +1377,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               {/* Compositor-only Progress Bar (zero layout reflows + smooth active shimmer) */}
               <div className="w-full h-2 rounded-full bg-background/80 border border-border/40 overflow-hidden">
                 <div
-                  className="h-full w-full bg-gradient-to-r from-accent via-accent to-blue-400 origin-left will-change-transform transition-transform duration-300 ease-out live-progress-shimmer"
+                  className="h-full w-full bg-gradient-to-r from-accent via-accent to-accent origin-left will-change-transform transition-transform duration-300 ease-out live-progress-shimmer"
                   style={{ transform: `scaleX(${Math.max(0.03, Math.min(1, backtestDisplayPct / 100))})` }}
                 />
               </div>
@@ -1310,9 +1428,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               <div className="h-full">
                 <StatCard
                   label="Net P&L"
-                  value={`${fmtUSD(results.totalPnl)} (${results.pnlPct >= 0 ? '+' : ''}${results.pnlPct}%)`}
+                  value={fmtUSD(results.totalPnl)}
                   color={pnlClass(results.totalPnl)}
-                  subValue={`Started ${fmtUSD(results.startingBalance)}`}
+                  subValue={`${results.pnlPct >= 0 ? '+' : ''}${results.pnlPct}% · From ${fmtUSD(results.startingBalance)}`}
                 />
               </div>
             </Tooltip>
@@ -1332,7 +1450,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   label="Profit Factor"
                   value={`${results.profitFactor} PF`}
                   color={results.profitFactor >= 1.2 ? 'text-green' : 'text-red'}
-                  subValue={`Avg win ${fmtUSD(results.avgWin)} / loss ${fmtUSD(results.avgLoss)}`}
+                  subValue={`W ${fmtUSD(results.avgWin)} · L ${fmtUSD(results.avgLoss)}`}
                 />
               </div>
             </Tooltip>
@@ -1346,13 +1464,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 />
               </div>
             </Tooltip>
-            <Tooltip content="Risk-adjusted return ratio. Higher values mean smoother equity growth per unit of volatility.">
+            <Tooltip content="Per-trade risk-adjusted return ratio (mean return / std dev), matching live History analytics.">
               <div className="h-full">
                 <StatCard
                   label="Sharpe Ratio"
                   value={`${results.sharpeRatio}`}
-                  color={results.sharpeRatio >= 1.0 ? 'text-accent' : 'text-dim'}
-                  subValue="Risk-Adjusted"
+                  color={results.sharpeRatio >= 0.5 ? 'text-accent' : 'text-dim'}
+                  subValue="Per-trade"
                 />
               </div>
             </Tooltip>

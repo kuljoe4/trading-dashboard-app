@@ -498,7 +498,7 @@ export const ActiveSummaryPanel = React.memo(({
         {activeVariants.length > 0 && editingVariantIdx === null && (
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/40 text-xs">
             <div className="flex items-center gap-2 text-dim min-w-0">
-              <Layers size={13} className="text-violet-400 shrink-0" />
+              <Layers size={13} className="text-accent shrink-0" />
               <span className="truncate">
                 Staged variants: <strong className="text-text font-mono tabular-nums">{activeVariants.length}</strong>
                 {' · '}Variants risk <strong className="text-text font-mono tabular-nums">{combinedVariantRisk.toFixed(1)}%</strong>

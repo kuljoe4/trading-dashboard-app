@@ -805,14 +805,14 @@ const ExitMonitor = memo(({ status, logic, trade, interactiveEnabled, setInterac
             : `${cfg.trailing_stop_distance_pct || 1.0}%`;
 
           return (
-            <div className="bg-background/60 border border-purple-500/25 rounded-xl p-2.5 md:p-3 shadow-sm flex flex-col gap-2 min-w-0">
+            <div className="bg-background/60 border border-accent/25 rounded-xl p-2.5 md:p-3 shadow-sm flex flex-col gap-2 min-w-0">
               <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <RefreshCw size={12} className="text-purple-400 animate-spin shrink-0" />
-                  <span className="text-xs font-black uppercase tracking-tight text-purple-300 font-mono truncate">
+                  <RefreshCw size={12} className="text-accent animate-spin shrink-0" />
+                  <span className="text-xs font-black uppercase tracking-tight text-accent font-mono truncate">
                     Trailing Stop Guard
                   </span>
-                  <span className="text-[7.5px] font-mono font-bold bg-purple-500/15 border border-purple-500/30 text-purple-300 px-1.5 py-0.2 rounded uppercase shrink-0">
+                  <span className="text-[7.5px] font-mono font-bold bg-accent/15 border border-accent/30 text-accent px-1.5 py-0.2 rounded uppercase shrink-0">
                     {trailingDistLabel}
                   </span>
                 </div>
@@ -1019,7 +1019,7 @@ const ExitMonitor = memo(({ status, logic, trade, interactiveEnabled, setInterac
                             <button
                               type="button"
                               onClick={() => handleUpdateParam(key, p.key, tempParamVal)}
-                              className="text-green hover:text-green-400 p-0.5 focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
+                              className="text-green hover:text-green p-0.5 focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
                               aria-label="Save parameter"
                             >
                               <CheckCircle2 size={10} />
@@ -1027,7 +1027,7 @@ const ExitMonitor = memo(({ status, logic, trade, interactiveEnabled, setInterac
                             <button
                               type="button"
                               onClick={() => setEditingParam(null)}
-                              className="text-red hover:text-red-400 p-0.5 focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
+                              className="text-red hover:text-red p-0.5 focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none"
                               aria-label="Cancel editing"
                             >
                               <XCircle size={10} />
@@ -2117,8 +2117,8 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                 key={idx}
                 className={cn(
                   "p-2 rounded-lg border flex items-start gap-2 text-[10px] md:text-[11px] min-w-0",
-                  issue.type === 'error' ? "bg-red/10 border-red/30 text-red-200" :
-                  issue.type === 'warning' ? "bg-amber/10 border-amber/30 text-amber-200" :
+                  issue.type === 'error' ? "bg-red/10 border-red/30 text-red" :
+                  issue.type === 'warning' ? "bg-amber/10 border-amber/30 text-amber" :
                   "bg-surface border-border/60 text-dim"
                 )}
               >
@@ -2190,7 +2190,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
             <span className={cn(
               "text-[8px] md:text-[9px] font-black uppercase tracking-widest flex items-center gap-1",
               trade.strategy_config?.trailing_stop_enabled
-                ? (trade.pnl < 0 ? "text-red font-extrabold" : "text-purple-400 font-extrabold")
+                ? (trade.pnl < 0 ? "text-red font-extrabold" : "text-accent font-extrabold")
                 : "text-red"
             )}>
               <ShieldAlert data-micro="25" size={8} className={cn(trade.strategy_config?.trailing_stop_enabled && trade.pnl >= 0 && "animate-pulse")} />
@@ -2199,8 +2199,8 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                 <span data-micro="50" className={cn(
                   "text-[7.5px] font-mono font-semibold lowercase px-1 py-0.2 rounded border ml-0.5",
                   trade.pnl < 0
-                    ? "text-red-400/90 bg-red-400/10 border-red-400/20"
-                    : "text-purple-300/90 bg-purple-400/10 border-purple-400/20"
+                    ? "text-red/90 bg-red/10 border-red/20"
+                    : "text-accent/90 bg-accent/10 border-accent/20"
                 )}>
                   {trade.strategy_config.trailing_stop_type === 'rr'
                     ? `${trade.strategy_config.trailing_stop_rr || 1.0}R`
@@ -2377,12 +2377,12 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                 content={
                   <div className="flex flex-col gap-1 text-[11px] p-1 font-sans text-left">
                     <div className="font-bold flex items-center justify-between border-b border-white/5 pb-1 mb-1">
-                      <span className={isFired ? "text-rose-400 font-black" : "text-amber-400 font-bold"}>
+                      <span className={isFired ? "text-red font-black" : "text-amber font-bold"}>
                         ⚡ {sig.label || key}
                       </span>
                       <span className={cn(
                         "px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider",
-                        isFired ? "bg-rose-500/20 text-rose-400 border border-rose-500/30" : "bg-amber-400/10 text-amber-400 border border-amber-400/20"
+                        isFired ? "bg-red/20 text-red border border-red/30" : "bg-amber/10 text-amber border border-amber/20"
                       )}>
                         {isFired ? 'FIRED' : `${Math.round(sig.distPct || 0)}% PROXIMITY`}
                       </span>
@@ -2402,16 +2402,16 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                   <div className={cn(
                     "px-1 py-0.2 text-[6.5px] font-black uppercase rounded tracking-tighter shadow-sm mb-0.5 leading-none transition-all duration-300 flex items-center gap-0.5 whitespace-nowrap max-w-full truncate",
                     isFired
-                      ? "bg-rose-600 text-white shadow-[0_0_8px_rgba(244,63,94,0.9)] animate-pulse"
+                      ? "bg-red text-white shadow-[0_0_8px_rgba(244,63,94,0.9)] animate-pulse"
                       : isHighProx
-                        ? "bg-amber-500/90 text-black font-extrabold shadow-[0_0_6px_rgba(245,158,11,0.6)]"
+                        ? "bg-amber/90 text-black font-extrabold shadow-[0_0_6px_rgba(245,158,11,0.6)]"
                         : "bg-surface/90 border border-amber/40 text-amber/90"
                   )}>
                     ⚡ {sig.label || key}
                   </div>
                   <div className={cn(
                     "flex-1 w-px",
-                    isFired ? "bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.9)]" : "border-l border-dashed border-amber/40"
+                    isFired ? "bg-red shadow-[0_0_6px_rgba(244,63,94,0.9)]" : "border-l border-dashed border-amber/40"
                   )} />
                 </div>
               </Tooltip>
@@ -2441,8 +2441,8 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
               <Tooltip content={
                 <div className="flex flex-col gap-1 text-[11px] p-1 font-sans text-left">
                   <div className="font-bold border-b border-white/5 pb-1 mb-1">Active Trailing Stop Loss</div>
-                  <div className="text-dim">Trailing SL Price: <span className="text-purple-300 font-mono font-semibold">{fmtUSD(sl)}</span></div>
-                  <div className="text-dim">Trailing Distance: <span className="text-purple-300 font-mono font-semibold">{distanceLabel}</span></div>
+                  <div className="text-dim">Trailing SL Price: <span className="text-accent font-mono font-semibold">{fmtUSD(sl)}</span></div>
+                  <div className="text-dim">Trailing Distance: <span className="text-accent font-mono font-semibold">{distanceLabel}</span></div>
                   <div className="text-dim">Status: <span className="text-green font-mono font-semibold">ACTIVE (Dynamic Ratchet Engaged)</span></div>
                 </div>
               }>
@@ -2497,7 +2497,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
               <Tooltip content={
                 <div className="flex flex-col gap-1 text-[11px] p-1 font-sans text-left">
                   <div className="font-bold border-b border-white/5 pb-1 mb-1">Trailing Activation Threshold</div>
-                  <div className="text-dim">Required RR: <span className="text-purple-300 font-mono font-semibold">+{activationRr.toFixed(2)}R</span></div>
+                  <div className="text-dim">Required RR: <span className="text-accent font-mono font-semibold">+{activationRr.toFixed(2)}R</span></div>
                   <div className="text-dim">Activation Price: <span className="text-text font-mono font-semibold">{fmtUSD(activationPrice)}</span></div>
                   <div className="text-dim">Status: <span className={cn("font-mono font-semibold", isActivated ? "text-green" : "text-amber")}>{isActivated ? "ACTIVE (Trailing engaged)" : "PENDING (Awaiting R:R target)"}</span></div>
                 </div>
@@ -2513,13 +2513,13 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                     "px-1 py-0.2 text-[6.5px] font-black uppercase rounded tracking-tighter shadow-sm mb-0.5 leading-none transition-all duration-300 flex items-center gap-0.5 whitespace-nowrap",
                     isActivated
                       ? "bg-purple text-white shadow-[0_0_8px_rgba(168,85,247,0.8)] animate-pulse"
-                      : "bg-surface/90 border border-purple-400/40 text-purple-300/80"
+                      : "bg-surface/90 border border-accent/40 text-accent/80"
                   )}>
                     🎯 {activationRr}R
                   </div>
                   <div className={cn(
                     "flex-1 w-px border-l border-dashed",
-                    isActivated ? "border-purple" : "border-purple-400/40"
+                    isActivated ? "border-purple" : "border-accent/40"
                   )} />
                 </div>
               </Tooltip>
@@ -2808,7 +2808,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                      value: trade.strategy_config.trailing_stop_type === 'rr'
                        ? `${trade.strategy_config.trailing_stop_rr || 1.0} R`
                        : `${trade.strategy_config.trailing_stop_distance_pct || 1.0}%`,
-                     color: 'text-purple-400',
+                     color: 'text-accent',
                      tooltip: trade.strategy_config.trailing_stop_type === 'rr'
                        ? 'Trailing stop-loss distance expressed as initial R multiple.'
                        : 'Trailing stop-loss distance percentage.'
@@ -2884,7 +2884,7 @@ export const TradeDetailContent = memo(({ trade, isSyncing, onTradeClose, isClos
                            "px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-widest truncate max-w-full",
                            evt.level === 'error' ? "bg-red/10 text-red" :
                            evt.level === 'warn' ? "bg-amber/10 text-amber" :
-                           "bg-blue-500/10 text-blue-400"
+                           "bg-accent/10 text-accent"
                         )}>
                            {evt.type}
                         </span>

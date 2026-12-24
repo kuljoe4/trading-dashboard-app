@@ -887,7 +887,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
             {config.htf_ema_cross_boost_enabled !== false && (
               <span data-micro="25" className="inline-flex items-center whitespace-nowrap">
                 <Tooltip content={`HTF EMA Cross Ranking Active: ${config.htf_ema_cross_interval || '4h'} timeframe (${config.htf_ema_fast_period || 9}/${config.htf_ema_slow_period || 21} EMAs, Boost Weight: ${config.htf_ema_cross_rr_weight || 1.5}x)`}>
-                  <span className="text-cyan-400 font-semibold cursor-help">
+                  <span className="text-accent font-semibold cursor-help">
                     {(config.htf_ema_cross_interval || '4h').toUpperCase()} HTF
                   </span>
                 </Tooltip>

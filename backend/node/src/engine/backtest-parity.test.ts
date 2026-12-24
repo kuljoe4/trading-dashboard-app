@@ -15,6 +15,14 @@ import {
   passesFeeDragGate,
   evaluateBacktestMtfGuards,
   ParityPositionState,
+  SupersetCandleCacheEntry,
+  ExtraTimeframeCursorState,
+  buildCandleCacheKey,
+  lookupSupersetCandleCache,
+  storeSupersetCandleCache,
+  advanceExtraTimeframeCursors,
+  materializeTimeAlignedMap,
+  computeScanMomentumPct,
 } from './backtest-parity.util';
 import { Candle } from './kline_store.service';
 import { SessionConfig } from '../models/SessionConfig';
@@ -438,5 +446,167 @@ describe('Backtest Engine Live-Strategy Parity Helpers', () => {
     );
     assert.equal(corrRes.allowed, false);
     assert.equal(corrRes.reason, 'mtf_corr_guard');
+  });
+
+  test('superset candle cache slices trailing history, preserves larger fresh supersets, and respects exhausted/TTL/budget', () => {
+    const cache = new Map<string, SupersetCandleCacheEntry>();
+    const limits = { maxCandles: 1000, maxEntries: 3, ttlMs: 600_000 };
+    const t0 = 1_700_000_000_000;
+    const key = buildCandleCacheKey('https://fapi.binance.com', 'BTCUSDT', '5m');
+
+    const candles500 = makeTrendCandles(500, t0, 300_000, 50_000, 1);
+    let total = storeSupersetCandleCache(cache, 0, key, candles500, 1000, false, limits);
+    assert.equal(total, 500);
+    assert.equal(cache.size, 1);
+
+    // Requesting fewer candles hits superset cache and slices exact tail
+    const slice200 = lookupSupersetCandleCache(cache, key, 200, 2000, limits.ttlMs);
+    assert.ok(slice200);
+    assert.equal(slice200.length, 200);
+    assert.equal(slice200[0].time, candles500[300].time);
+    assert.equal(slice200[199].time, candles500[499].time);
+
+    // Exact count returns cached array zero-copy
+    const exact500 = lookupSupersetCandleCache(cache, key, 500, 2000, limits.ttlMs);
+    assert.strictEqual(exact500, candles500);
+
+    // Requesting more candles than cached misses when not exhausted
+    assert.equal(lookupSupersetCandleCache(cache, key, 600, 2000, limits.ttlMs), null);
+
+    // Storing a smaller fresh array does NOT shrink the existing fresh superset
+    const smaller300 = candles500.slice(-300);
+    total = storeSupersetCandleCache(cache, total, key, smaller300, 3000, false, limits);
+    assert.equal(total, 500);
+    assert.equal(cache.get(key)?.candles.length, 500);
+
+    // Upgrading to a larger superset replaces in place without duplicate keys
+    const candles700 = makeTrendCandles(700, t0, 300_000, 50_000, 1);
+    total = storeSupersetCandleCache(cache, total, key, candles700, 4000, false, limits);
+    assert.equal(total, 700);
+    assert.equal(cache.size, 1);
+
+    // Exhausted history serves full available candles even when requesting more
+    const newCoinKey = buildCandleCacheKey('https://fapi.binance.com', 'NEWUSDT', '5m');
+    const candles150 = makeTrendCandles(150, t0, 300_000, 10, 0.1);
+    total = storeSupersetCandleCache(cache, total, newCoinKey, candles150, 4000, true, limits);
+    assert.equal(total, 850);
+    const exhaustedHit = lookupSupersetCandleCache(cache, newCoinKey, 500, 5000, limits.ttlMs);
+    assert.strictEqual(exhaustedHit, candles150);
+
+    // Expired entry misses
+    assert.equal(lookupSupersetCandleCache(cache, key, 200, 4000 + limits.ttlMs, limits.ttlMs), null);
+
+    // FIFO eviction enforces maxCandles budget cleanly
+    const ethKey = buildCandleCacheKey('https://fapi.binance.com', 'ETHUSDT', '5m');
+    const candles400 = makeTrendCandles(400, t0, 300_000, 3000, 1);
+    total = storeSupersetCandleCache(cache, total, ethKey, candles400, 5000, false, limits);
+    assert.equal(cache.has(key), false); // 700 evicted to fit 150 + 400 = 550 <= 1000
+    assert.equal(total, 550);
+  });
+
+  test('O(1) cursor pre-advancement + lazy materialization & O(1) scanner momentum match eager slicing bit-for-bit', () => {
+    const t0 = 1_700_000_400_000; // aligned on an exact 1h boundary
+    const baseMs = 300_000; // 5m
+    const tf15mMs = 900_000; // 15m
+    const tf1hMs = 3_600_000; // 1h
+
+    // 36 x 5m candles = 3 full hours (12 x 15m, 3 x 1h)
+    const baseCandles: Candle[] = [];
+    for (let i = 0; i < 36; i++) {
+      const wave = Math.sin(i * 0.45) * 4 + i * 0.6;
+      const open = 100 + wave;
+      const close = open + (i % 3 === 0 ? 1.8 : -0.7);
+      baseCandles.push({
+        time: t0 + i * baseMs,
+        open,
+        high: Math.max(open, close) + 1.2 + (i % 4) * 0.3,
+        low: Math.min(open, close) - 0.9 - (i % 5) * 0.2,
+        close,
+        volume: 100 + i * 7,
+        isFinal: true,
+      });
+    }
+
+    // Aggregate ground-truth 15m and 1h candles from the 5m candles
+    const aggregate = (factor: number, stepMs: number): Candle[] => {
+      const out: Candle[] = [];
+      for (let g = 0; g < baseCandles.length; g += factor) {
+        const chunk = baseCandles.slice(g, g + factor);
+        out.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map((c) => c.high)),
+          low: Math.min(...chunk.map((c) => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: chunk.reduce((s, c) => s + c.volume, 0),
+          isFinal: true,
+        });
+      }
+      assert.equal(out[1].time - out[0].time, stepMs);
+      return out;
+    };
+
+    const candles15m = aggregate(3, tf15mMs);
+    const candles1h = aggregate(12, tf1hMs);
+
+    const makeExtraStates = () =>
+      new Map<string, ExtraTimeframeCursorState>([
+        ['15m', { candles: candles15m, intervalMs: tf15mMs, cursor: 0, warmup: 5, formingBar: null }],
+        ['1h', { candles: candles1h, intervalMs: tf1hMs, cursor: 0, warmup: 5, formingBar: null }],
+      ]);
+
+    const eagerStates = makeExtraStates();
+    const lazyStates = makeExtraStates();
+
+    for (let i = 0; i < baseCandles.length; i++) {
+      // Eager path: advance + materialize on every bar
+      advanceExtraTimeframeCursors(baseMs, baseCandles[i], eagerStates);
+      const eagerMap = materializeTimeAlignedMap('5m', baseCandles, i, 5, eagerStates);
+
+      // Lazy path: advance in O(1) every bar, only materialize on selected bars (mid-bucket & boundaries)
+      advanceExtraTimeframeCursors(baseMs, baseCandles[i], lazyStates);
+      if (i === 1 || i === 2 || i === 7 || i === 11 || i === 14 || i === 23 || i === 35) {
+        const lazyMap = materializeTimeAlignedMap('5m', baseCandles, i, 5, lazyStates);
+        assert.deepEqual(lazyMap.get('5m'), eagerMap.get('5m'));
+        assert.deepEqual(lazyMap.get('15m'), eagerMap.get('15m'));
+        assert.deepEqual(lazyMap.get('1h'), eagerMap.get('1h'));
+      }
+
+      // Verify forming 1h bar has zero lookahead on mid-hour bar i=14 (3rd 5m candle of 2nd hour: indices 12,13,14)
+      if (i === 14) {
+        const slice1h = eagerMap.get('1h')!;
+        assert.equal(slice1h.length, 2); // 1 completed + 1 forming
+        const forming = slice1h[1];
+        assert.equal(forming.time, candles1h[1].time);
+        assert.equal(forming.open, baseCandles[12].open);
+        assert.equal(forming.high, Math.max(baseCandles[12].high, baseCandles[13].high, baseCandles[14].high));
+        assert.equal(forming.low, Math.min(baseCandles[12].low, baseCandles[13].low, baseCandles[14].low));
+        assert.equal(forming.close, baseCandles[14].close);
+        assert.equal(forming.volume, baseCandles[12].volume + baseCandles[13].volume + baseCandles[14].volume);
+      }
+
+      // Verify O(1) computeScanMomentumPct matches naive sliced calculation across 5m, 15m, and 1h for every bar
+      for (const scanTf of ['5m', '15m', '1h']) {
+        for (const lookback of [1, 3]) {
+          const fastMom = computeScanMomentumPct(baseCandles, i, '5m', scanTf, lookback, lazyStates);
+          const refSlice = eagerMap.get(scanTf)!;
+          let expectedMom: number | null = null;
+          if (refSlice.length > lookback) {
+            const firstClose = refSlice[refSlice.length - 1 - lookback].close;
+            const lastClose = refSlice[refSlice.length - 1].close;
+            expectedMom = firstClose > 0 ? Math.abs(((lastClose - firstClose) / firstClose) * 100) : 0;
+          }
+          if (expectedMom === null) {
+            assert.equal(fastMom, null, `expected null at bar=${i} tf=${scanTf} lb=${lookback}`);
+          } else {
+            assert.ok(fastMom !== null);
+            assert.ok(
+              Math.abs(fastMom - expectedMom) < 1e-12,
+              `mismatch at bar=${i} tf=${scanTf} lb=${lookback}: ${fastMom} vs ${expectedMom}`,
+            );
+          }
+        }
+      }
+    }
   });
 });

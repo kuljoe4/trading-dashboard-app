@@ -170,6 +170,63 @@ describe('Backtest API & UI Integration', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('persists, loads, deletes, and clears completed backtest runs via backtestHistory', async () => {
+    const store = new Map();
+    const origStorage = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+      removeItem: (k) => { store.delete(k); },
+    };
+
+    try {
+      const {
+        saveBacktestRun,
+        loadBacktestHistory,
+        deleteBacktestRun,
+        clearBacktestHistory,
+      } = await import('../utils/backtestHistory.js');
+
+      const saved = saveBacktestRun({
+        strategyLabel: '14 50 EMA 5m',
+        sourceType: 'variant',
+        symbols: ['BTCUSDT', 'ETHUSDT'],
+        days: 14,
+        scanInterval: '1h',
+        startingBalance: 10000,
+        result: {
+          totalTrades: 18,
+          wins: 11,
+          losses: 7,
+          winRate: 61.11,
+          totalPnl: 331.63,
+          pnlPct: 3.32,
+          profitFactor: 4.62,
+          maxDrawdownPct: 1.45,
+          sharpeRatio: 0.71,
+          trades: [{ symbol: 'BTCUSDT', pnl: 22.4, candles: [{ t: 1 }] }],
+          equityCurve: [{ time: 1, balance: 10000 }],
+        },
+      });
+
+      assert.equal(saved.length, 1);
+      const loaded = loadBacktestHistory();
+      assert.equal(loaded.length, 1);
+      assert.equal(loaded[0].strategyLabel, '14 50 EMA 5m');
+      assert.equal(loaded[0].summary.totalPnl, 331.63);
+      assert.equal(loaded[0].result.trades[0].candles, undefined);
+
+      const afterDelete = deleteBacktestRun(loaded[0].id);
+      assert.equal(afterDelete.length, 0);
+
+      saveBacktestRun({ strategyLabel: 'Test 2', result: { totalTrades: 2, totalPnl: 10 } });
+      assert.equal(clearBacktestHistory().length, 0);
+    } finally {
+      globalThis.localStorage = origStorage;
+    }
+  });
 });
+
 
 

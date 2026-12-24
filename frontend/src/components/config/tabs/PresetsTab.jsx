@@ -250,7 +250,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                           variant="ghost"
                           onClick={handleExportSessionBundle}
                           title={`Export Base + ${activeVariants.length} staged variant(s) as a full session bundle`}
-                          className="min-h-[38px] sm:min-h-0 sm:h-8 border border-violet-500/35 text-violet-300 hover:border-violet-400 text-xs font-semibold"
+                          className="min-h-[38px] sm:min-h-0 sm:h-8 border border-accent/35 text-accent hover:border-accent text-xs font-semibold"
                         >
                           <Layers size={12} className="mr-1.5 shrink-0" /> Export bundle
                         </Btn>
@@ -301,7 +301,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                           <span aria-hidden="true" className="text-dim/45">·</span>
                           <span className={cn(
                             "font-medium whitespace-nowrap",
-                            activeMode === 'live' ? "text-green" : activeMode === 'testnet' ? "text-cyan-400" : "text-dim"
+                            activeMode === 'live' ? "text-green" : activeMode === 'testnet' ? "text-accent" : "text-dim"
                           )}>
                             {activeModeLabel}
                           </span>
@@ -368,9 +368,9 @@ export const PresetsTab = React.memo(function PresetsTab({
                     <div className="pt-1.5 border-t border-border/30 flex items-center justify-between gap-2 text-[10.5px] flex-wrap">
                       {!isCompactPresetsView ? (
                       <div className="flex items-center gap-1.5 text-dim min-w-0">
-                        <Layers size={11} className="text-violet-400 shrink-0" />
+                        <Layers size={11} className="text-accent shrink-0" />
                         <span className="whitespace-nowrap">
-                          Var <strong className="font-mono tabular-nums text-violet-300">{activeVariants.length}/{CONFIG_LIMITS.MAX_VARIANTS}</strong>
+                          Var <strong className="font-mono tabular-nums text-accent">{activeVariants.length}/{CONFIG_LIMITS.MAX_VARIANTS}</strong>
                         </span>
                         <span aria-hidden="true" className="text-dim/45">·</span>
                         <span
@@ -384,7 +384,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                           <div
                             className={cn(
                               "h-full rounded-full transition-all duration-300",
-                              combinedPortfolioRisk > maxTotalRisk ? "bg-amber" : "bg-violet-400"
+                              combinedPortfolioRisk > maxTotalRisk ? "bg-amber" : "bg-accent"
                             )}
                             style={{ width: `${riskFillPct}%` }}
                           />
@@ -410,7 +410,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                               type="button"
                               onClick={clearAllVariants}
                               title={protectedVariantsCount > 0 ? `Remove ${removableVariantsCount} paused/draft variant(s); ${protectedVariantsCount} running/protected variant(s) will stay` : 'Remove all variants from active orchestration'}
-                              className="text-[11px] font-semibold text-red hover:text-red-400 transition-colors cursor-pointer px-1.5 py-0.5 rounded hover:bg-red/10"
+                              className="text-[11px] font-semibold text-red hover:text-red transition-colors cursor-pointer px-1.5 py-0.5 rounded hover:bg-red/10"
                             >
                               {protectedVariantsCount > 0 ? `Clear removable (${removableVariantsCount})` : 'Clear variants'}
                             </button>
@@ -554,7 +554,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                             "min-h-[38px] sm:min-h-0 sm:h-8 px-2 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 shrink-0 cursor-pointer",
                             presetTabFilter === f.id
                               ? f.isVariantTab
-                                ? "bg-violet-500/20 text-violet-300 border border-violet-500/40"
+                                ? "bg-accent/20 text-accent border border-accent/40"
                                 : "bg-accent/15 text-accent border border-accent/35"
                               : "bg-background/45 sm:bg-transparent text-dim hover:text-text hover:bg-surface/50 border border-border/45 sm:border-transparent"
                           )}
@@ -564,7 +564,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                             <span className={cn(
                               "text-[10px] font-mono tabular-nums opacity-85",
                               presetTabFilter === f.id
-                                ? (f.isVariantTab ? "text-violet-200" : "text-accent")
+                                ? (f.isVariantTab ? "text-text" : "text-accent")
                                 : "text-dim"
                             )}>
                               ({f.count})

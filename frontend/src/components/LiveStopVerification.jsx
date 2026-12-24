@@ -56,8 +56,8 @@ export function LiveStopVerification() {
         </button>
       </div>
       <div aria-live="polite">
-        {report?.accountWarning && <p className="text-amber-500">{report.accountWarning}</p>}
-        {warning && <p className="text-amber-500">{warning}</p>}
+        {report?.accountWarning && <p className="text-amber">{report.accountWarning}</p>}
+        {warning && <p className="text-amber">{warning}</p>}
         <p className="text-xs text-dim my-1">{report
           ? 'Snapshot · ' + new Date(report.checkedAt).toLocaleString() + ' · 15s refresh limit'
           : 'Awaiting the first Live check'}</p>
@@ -65,7 +65,7 @@ export function LiveStopVerification() {
         {report?.positions?.map(row => (
           <div key={row.symbol} className="flex flex-wrap justify-between gap-2 border-t border-border py-2">
             <span>{row.symbol} · {row.amount > 0 ? 'Long' : 'Short'} · {Math.abs(row.amount)}</span>
-            <span className={row.status === 'verified' && !warning ? 'text-emerald-500' : 'text-amber-500'}>
+            <span className={row.status === 'verified' && !warning ? 'text-green' : 'text-amber'}>
               {warning ? 'Unverified' : labels[row.status]}{!warning && row.trigger ? ' @ ' + row.trigger : ''}
             </span>
           </div>

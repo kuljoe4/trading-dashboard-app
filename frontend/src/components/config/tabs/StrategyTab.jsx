@@ -196,7 +196,7 @@ export function StrategyTab({
                           <div className="flex items-center justify-between gap-2">
                             <span className={cn(
                               "text-[9.5px] sm:text-[9px] font-black uppercase tracking-[0.18em] sm:tracking-[0.2em]",
-                              card.isLayered ? "text-purple-400" : "text-accent"
+                              card.isLayered ? "text-accent" : "text-accent"
                             )}>
                               {card.label}
                             </span>

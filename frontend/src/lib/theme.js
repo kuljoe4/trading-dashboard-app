@@ -1,20 +1,20 @@
 export const THEMES = {
   default: {
     name: 'Default Dark',
-    desc: 'Deep midnight blue with vibrant accents (original style)',
+    desc: 'Calm dark slate canvas with restrained semantic accents',
     colors: {
-      '--color-background-theme': '#070a0f',
-      '--color-surface-theme': '#0f1520',
-      '--color-accent-theme': '#6b7eff',
-      '--color-green-theme': '#00e5a0',
-      '--color-red-theme': '#ff5272',
-      '--color-amber-theme': '#f5a623',
-      '--color-purple-theme': '#c084fc',
-      '--color-blue-theme': '#60a5fa',
-      '--color-text-theme': '#f0f3f8',
-      '--color-dim-theme': '#9ab2d6',
-      '--color-border-theme': '#24344d',
-      '--color-border-hover-theme': '#3b4e6b',
+      '--color-background-theme': '#090c11',
+      '--color-surface-theme': '#11161f',
+      '--color-accent-theme': '#5b7cfa',
+      '--color-green-theme': '#22c55e',
+      '--color-red-theme': '#ef4444',
+      '--color-amber-theme': '#e59a24',
+      '--color-purple-theme': '#8b9bb4',
+      '--color-blue-theme': '#6b8afd',
+      '--color-text-theme': '#eef2f7',
+      '--color-dim-theme': '#8c9bb3',
+      '--color-border-theme': '#1e2736',
+      '--color-border-hover-theme': '#313f55',
     }
   },
   slateDim: {
@@ -413,31 +413,31 @@ export const applyTheme = (themeName, appearanceInput = null) => {
 };
 
 export const C = {
-  bg: "var(--color-background-theme, #080b0f)",
-  surface: "var(--color-surface-theme, #0d1117)",
-  border: "var(--color-border-theme, #1e293b)",
-  borderHover: "var(--color-border-hover-theme, #334155)",
-  muted: "var(--color-dim-theme, #8ba1c1)",
-  text: "var(--color-text-theme, #f0f3f8)",
-  dim: "var(--color-dim-theme, #8ba1c1)",
-  green: "var(--color-green-theme, #00e5a0)",
-  greenDim: "rgba(0, 229, 160, 0.15)",
-  greenBorder: "rgba(0, 229, 160, 0.3)",
-  red: "var(--color-red-theme, #ff4466)",
-  redDim: "rgba(255, 68, 102, 0.15)",
-  redBorder: "rgba(255, 68, 102, 0.3)",
-  amber: "var(--color-amber-theme, #f5a623)",
-  amberDim: "rgba(245, 166, 35, 0.15)",
-  blue: "var(--color-accent-theme, #5b6fff)",
-  blueDim: "rgba(91, 111, 255, 0.15)",
-  accent: "var(--color-accent-theme, #5b6fff)",
-  accentDim: "rgba(91, 111, 255, 0.2)",
+  bg: "var(--color-background-theme, #090c11)",
+  surface: "var(--color-surface-theme, #11161f)",
+  border: "var(--color-border-theme, #1e2736)",
+  borderHover: "var(--color-border-hover-theme, #313f55)",
+  muted: "var(--color-dim-theme, #8c9bb3)",
+  text: "var(--color-text-theme, #eef2f7)",
+  dim: "var(--color-dim-theme, #8c9bb3)",
+  green: "var(--color-green-theme, #22c55e)",
+  greenDim: "rgba(34, 197, 94, 0.12)",
+  greenBorder: "rgba(34, 197, 94, 0.25)",
+  red: "var(--color-red-theme, #ef4444)",
+  redDim: "rgba(239, 68, 68, 0.12)",
+  redBorder: "rgba(239, 68, 68, 0.25)",
+  amber: "var(--color-amber-theme, #e59a24)",
+  amberDim: "rgba(229, 154, 36, 0.12)",
+  blue: "var(--color-accent-theme, #5b7cfa)",
+  blueDim: "rgba(91, 124, 250, 0.12)",
+  accent: "var(--color-accent-theme, #5b7cfa)",
+  accentDim: "rgba(91, 124, 250, 0.14)",
 };
 
 export const pnlColor = (pnl) => {
   const n = Number(pnl);
-  if (n === 0) return "var(--color-dim-theme, #8ba1c1)";
-  return n > 0 ? "var(--color-green-theme, #00e5a0)" : "var(--color-red-theme, #ff4466)";
+  if (n === 0) return "var(--color-dim-theme, #8c9bb3)";
+  return n > 0 ? "var(--color-green-theme, #22c55e)" : "var(--color-red-theme, #ef4444)";
 };
 
 export const pnlClass = (pnl) => {

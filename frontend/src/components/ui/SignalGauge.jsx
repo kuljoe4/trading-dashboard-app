@@ -38,7 +38,7 @@ const ZONE_TEXT_CLASS = {
   late: 'text-red',
   crossed_stale: 'text-amber',
   warming: 'text-amber',
-  blocked: 'text-purple-400',
+  blocked: 'text-accent',
 };
 
 const ZONE_DOT_CLASS = {
@@ -49,7 +49,7 @@ const ZONE_DOT_CLASS = {
   late: 'bg-red',
   crossed_stale: 'bg-amber',
   warming: 'bg-amber',
-  blocked: 'bg-purple-400',
+  blocked: 'bg-accent',
 };
 
 const ZONE_COLOR_MAP = {

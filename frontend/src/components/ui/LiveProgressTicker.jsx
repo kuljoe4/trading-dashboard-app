@@ -19,17 +19,17 @@ const DEFAULT_IDLE_HINTS = [
 const ACCENT_STYLES = {
   purple: {
     container: 'bg-purple/5 border-purple/25',
-    icon: 'text-purple-300',
-    message: 'text-purple-200',
-    pct: 'text-purple-300',
-    bar: 'bg-gradient-to-r from-purple-500 via-purple-400 to-fuchsia-400',
+    icon: 'text-accent',
+    message: 'text-text',
+    pct: 'text-accent',
+    bar: 'bg-gradient-to-r from-accent via-accent to-fuchsia-400',
   },
   accent: {
     container: 'bg-accent/5 border-accent/25',
     icon: 'text-accent',
     message: 'text-text',
     pct: 'text-accent',
-    bar: 'bg-gradient-to-r from-accent via-accent to-blue-400',
+    bar: 'bg-gradient-to-r from-accent via-accent to-accent',
   },
 };
 

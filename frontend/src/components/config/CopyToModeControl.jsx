@@ -10,9 +10,9 @@ const MODE_STYLE = {
     btn: 'border-green/35 text-green hover:bg-green/10 hover:border-green/60',
   },
   testnet: {
-    dot: 'bg-cyan-400',
-    text: 'text-cyan-400',
-    btn: 'border-cyan-400/35 text-cyan-300 hover:bg-cyan-400/10 hover:border-cyan-400/60',
+    dot: 'bg-accent',
+    text: 'text-accent',
+    btn: 'border-accent/35 text-accent hover:bg-accent/10 hover:border-accent/60',
   },
   paper: {
     dot: 'bg-dim',

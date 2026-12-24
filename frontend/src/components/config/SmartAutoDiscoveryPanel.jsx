@@ -374,7 +374,7 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
 
                     <div className="bg-surface/50 p-2 rounded-xl border border-border/30 text-center">
                       <span className="text-[8px] text-dim font-black uppercase block tracking-wider">Profit Factor</span>
-                      <span className="text-xs font-bold font-mono text-purple-400">{rec.metrics.profitFactor}</span>
+                      <span className="text-xs font-bold font-mono text-accent">{rec.metrics.profitFactor}</span>
                     </div>
 
                     <div className="bg-surface/50 p-2 rounded-xl border border-border/30 text-center">

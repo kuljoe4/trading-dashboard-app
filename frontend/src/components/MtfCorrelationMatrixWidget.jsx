@@ -80,17 +80,17 @@ function corrCellStyle(r, isDiag) {
 }
 
 function syncTextColor(syncState) {
-  if (syncState === 'bull_sync') return 'text-emerald-400';
-  if (syncState === 'bear_sync') return 'text-rose-400';
-  if (syncState === 'partial_bull' || syncState === 'weak_bull') return 'text-emerald-300/80';
-  if (syncState === 'partial_bear' || syncState === 'weak_bear') return 'text-rose-300/80';
-  if (syncState === 'divergent') return 'text-amber-400';
+  if (syncState === 'bull_sync') return 'text-green';
+  if (syncState === 'bear_sync') return 'text-red';
+  if (syncState === 'partial_bull' || syncState === 'weak_bull') return 'text-green/80';
+  if (syncState === 'partial_bear' || syncState === 'weak_bear') return 'text-red/80';
+  if (syncState === 'divergent') return 'text-amber';
   return 'text-dim';
 }
 
 function renderDirectionGlyph(direction) {
-  if (direction === 'bull') return <TrendingUp size={10} className="text-emerald-400 shrink-0" aria-hidden="true" />;
-  if (direction === 'bear') return <TrendingDown size={10} className="text-rose-400 shrink-0" aria-hidden="true" />;
+  if (direction === 'bull') return <TrendingUp size={10} className="text-green shrink-0" aria-hidden="true" />;
+  if (direction === 'bear') return <TrendingDown size={10} className="text-red shrink-0" aria-hidden="true" />;
   return <Minus size={10} className="text-dim shrink-0" aria-hidden="true" />;
 }
 
@@ -266,11 +266,11 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
               <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-dim truncate">
                 <span>{summary.totalSymbols} pairs</span>
                 <span aria-hidden="true">·</span>
-                <span className="text-emerald-400">{summary.bullSyncCount} bull sync</span>
+                <span className="text-green">{summary.bullSyncCount} bull sync</span>
                 <span aria-hidden="true">·</span>
-                <span className="text-rose-400">{summary.bearSyncCount} bear sync</span>
+                <span className="text-red">{summary.bearSyncCount} bear sync</span>
                 <span aria-hidden="true">·</span>
-                <span className="text-amber-400">{summary.divergentCount} divergent</span>
+                <span className="text-amber">{summary.divergentCount} divergent</span>
                 {summary.avgPairwiseCorr !== null && (
                   <>
                     <span aria-hidden="true" className="hidden md:inline">·</span>
@@ -414,7 +414,7 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
         <div className="flex items-center gap-2 text-[11px] text-dim font-mono tabular-nums">
           {summary && summary.highCorrPairsCount > 0 ? (
             <Tooltip content="Pairs with blended 15m/1h/4h return correlation |r| >= 0.70 move together closely. Stacking simultaneous positions in highly correlated pairs multiplies directional drawdown risk.">
-              <span className="inline-flex items-center gap-1 text-amber-400 cursor-help">
+              <span className="inline-flex items-center gap-1 text-amber cursor-help">
                 <AlertTriangle size={11} aria-hidden="true" />
                 <span>{summary.highCorrPairsCount} high-overlap pair{summary.highCorrPairsCount === 1 ? '' : 's'} (|r| &ge; 0.70)</span>
               </span>
@@ -438,7 +438,7 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
           </div>
         ) : error ? (
           <div className="py-6 px-4 flex flex-col items-center justify-center gap-2 text-center">
-            <AlertCircle size={18} className="text-rose-400" />
+            <AlertCircle size={18} className="text-red" />
             <p className="text-xs text-dim max-w-md">{error}</p>
             <button
               type="button"
@@ -547,9 +547,9 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
                                         !m.available
                                           ? 'text-dim'
                                           : m.direction === 'bull'
-                                            ? 'text-emerald-300'
+                                            ? 'text-green'
                                             : m.direction === 'bear'
-                                              ? 'text-rose-300'
+                                              ? 'text-red'
                                               : 'text-text/80'
                                       )}
                                     >
@@ -723,7 +723,7 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
                                   isPicked
                                     ? 'border-accent ring-1 ring-accent text-text'
                                     : isHigh
-                                      ? 'border-amber-400/40 text-text'
+                                      ? 'border-amber/40 text-text'
                                       : 'border-border/20 text-text/90'
                                 )}
                               >
@@ -754,9 +754,9 @@ export const MtfCorrelationMatrixWidget = memo(function MtfCorrelationMatrixWidg
                   </div>
                   <div className="text-[11px] text-dim">
                     {selectedPair.blended !== null && Math.abs(selectedPair.blended) >= 0.7 ? (
-                      <span className="text-amber-400">High overlap — avoid doubling full-risk entries on both</span>
+                      <span className="text-amber">High overlap — avoid doubling full-risk entries on both</span>
                     ) : selectedPair.blended !== null && Math.abs(selectedPair.blended) <= 0.3 ? (
-                      <span className="text-emerald-400">Low correlation — stronger portfolio diversification</span>
+                      <span className="text-green">Low correlation — stronger portfolio diversification</span>
                     ) : (
                       <span>Moderate co-movement across timeframes</span>
                     )}

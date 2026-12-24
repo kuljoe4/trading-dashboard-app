@@ -28,7 +28,7 @@ const CATEGORY_TABS = [
 const CATEGORY_ACCENT = {
   risk: 'text-amber',
   exit: 'text-accent',
-  signals: 'text-cyan-400',
+  signals: 'text-accent',
   scope: 'text-dim',
 };
 

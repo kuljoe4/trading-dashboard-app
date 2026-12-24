@@ -22,7 +22,7 @@ import {
 import { SectionLabel, StatCard, cn, PaperBadge, Tooltip, CopyButton, ViewHeader, Btn } from '../components/ui/primitives'
 import { PaginationBar, paginateItems } from '../components/ui/PaginationBar'
 import { SmoothHeightContainer, SmoothSwap, SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion'
-import { ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawerSkeleton } from '../components/ui/Skeletons'
+import { AdaptiveRiskSkeleton, ChartPanelSkeleton, HistorySessionsSkeleton, SkeletonBlock, ModalDrawerSkeleton } from '../components/ui/Skeletons'
 import { ConfirmationModal } from '../components/ConfirmationModal'
 import { MultiRVerdictCard } from '../components/MultiRVerdictCard'
 import { TradeSelectivityCard } from '../components/TradeSelectivityCard'
@@ -2275,7 +2275,7 @@ export const HistoryView = () => {
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4">
                   <div
                     ref={equityChartRef}
-                    className="lg:col-span-2 bg-surface border border-border rounded-2xl p-3 sm:p-5 shadow-sm overflow-hidden relative"
+                    className="lg:col-span-2 bg-surface border border-border rounded-2xl p-3 sm:p-5 shadow-sm overflow-hidden relative [contain:layout_style]"
                   >
                     {(loading || analyticsLoading) ? (
                       <ChartSkeleton height={340} />
@@ -2283,9 +2283,11 @@ export const HistoryView = () => {
                       <React.Suspense fallback={<ChartSkeleton height={340} />}>
                         <EquityCurve
                           data={lifetimeEquityCurveData}
+                          height={240}
                           avgR={lifetimeAvgR}
                           totalR={lifetimeTotalR}
                           rCount={lifetimeRCount}
+                          totalTrades={totalTrades}
                           promotionEvents={promotionEvents}
                           activePromotionEventId={selectedPromotionEventId}
                           onSelectPromotionEvent={setSelectedPromotionEventId}
@@ -2476,7 +2478,7 @@ export const HistoryView = () => {
                       </button>
                       {showAdaptiveRiskDrawer && (
                         <div className="p-3 border-t border-border/30">
-                          <React.Suspense fallback={<ChartSkeleton height={300} />}>
+                          <React.Suspense fallback={<AdaptiveRiskSkeleton />}>
                             <AdaptiveRiskVisualizer
                               trades={modeTrades}
                               startingBalance={

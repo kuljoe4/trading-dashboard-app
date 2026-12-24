@@ -921,33 +921,102 @@ export const SettingsSkeleton = () => (
 )
 
 /**
- * Matches BacktestPanel results area while historical simulation is running (keeps KPI labels static).
+ * Matches AdaptiveRiskVisualizer card geometry (~580px+) so lazy-mounting never shifts
+ * Performance by Pair or Trade Log below it.
+ */
+export const AdaptiveRiskSkeleton = () => (
+  <div
+    className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-h-[580px] [contain:layout_style]"
+    role="status"
+    aria-busy="true"
+    aria-label="Loading adaptive risk sizing visualizer"
+  >
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="space-y-1.5">
+        <span className="text-sm font-semibold text-text block">Adaptive Risk Sizing &amp; Rolling Regime</span>
+        <SkeletonBlock className="w-52 h-3 rounded opacity-65" />
+      </div>
+      <div className="flex items-center gap-2">
+        <SkeletonBlock className="w-20 h-8 rounded-lg" />
+        <SkeletonBlock className="w-20 h-8 rounded-lg opacity-75" />
+      </div>
+    </div>
+    <div className="h-[40px] rounded-xl bg-background/50 border border-border/40 p-1 grid grid-cols-5 gap-1">
+      {[0, 1, 2, 3, 4].map((i) => (
+        <SkeletonBlock key={i} className="h-full rounded-lg opacity-65" />
+      ))}
+    </div>
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <StaticMetricSkeletonCard label="Net P&L (Adaptive)" hasSubValue valueWidth="w-20" subWidth="w-24" />
+      <StaticMetricSkeletonCard label="Max Drawdown Delta" hasSubValue valueWidth="w-14" subWidth="w-20" />
+      <StaticMetricSkeletonCard label="Overall Profit Factor" hasSubValue valueWidth="w-12" subWidth="w-20" />
+      <StaticMetricSkeletonCard label="Exposure & Risk Cap" hasSubValue valueWidth="w-20" subWidth="w-20" />
+    </div>
+    <div className="flex flex-col gap-3">
+      <ChartPanelSkeleton height={132} label="Loading flat vs adaptive equity" />
+      <ChartPanelSkeleton height={108} label="Loading rolling regime chart" />
+      <ChartPanelSkeleton height={76} label="Loading exposure multiplier strip" />
+    </div>
+  </div>
+)
+
+/**
+ * Matches BacktestPanel results area while historical simulation is running (keeps KPI labels static
+ * and matches exact rendered geometry to prevent CLS on Running -> Results swap).
  */
 export const BacktestResultsSkeleton = () => (
   <div
-    className="flex flex-col gap-5"
+    className="flex flex-col gap-4 [contain:layout_style]"
     role="status"
     aria-busy="true"
     aria-label="Running backtest simulation"
   >
+    {/* Results action toolbar geometry */}
+    <div className="bg-surface border border-border rounded-2xl px-3.5 py-2.5 min-h-[54px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <SkeletonBlock className="w-48 h-3.5 rounded" />
+      <div className="flex items-center gap-1.5">
+        <SkeletonBlock className="w-[172px] h-8 rounded-lg" />
+        <SkeletonBlock className="w-[116px] h-8 rounded-lg opacity-75" />
+      </div>
+    </div>
+
+    {/* 7-card KPI strip matching exact responsive grid spans */}
     <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-3">
       {[
-        'Net Return',
+        'Net P&L',
         'Win Rate',
         'Profit Factor',
         'Max Drawdown',
-        'Sharpe',
-        'Total Trades',
+        'Sharpe Ratio',
         'Expectancy',
-      ].map((kpiLabel) => (
-        <StaticMetricSkeletonCard key={kpiLabel} label={kpiLabel} hasSubValue valueWidth="w-16" subWidth="w-20" />
+        'Fees & Speed',
+      ].map((kpiLabel, idx) => (
+        <div key={kpiLabel} className={idx === 6 ? 'h-full col-span-2 md:col-span-2 lg:col-span-1' : 'h-full'}>
+          <StaticMetricSkeletonCard label={kpiLabel} hasSubValue valueWidth="w-16" subWidth="w-20" />
+        </div>
       ))}
     </div>
-    <ChartPanelSkeleton height={240} label="Simulating equity curve" />
+
+    {/* Equity Curve card geometry (header + 100px EquityCurve header + 220px plot = 320px chart body) */}
+    <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <span className="text-sm font-semibold text-text">Equity Curve</span>
+          <SkeletonBlock className="w-56 h-3 rounded opacity-65" />
+        </div>
+        <SkeletonBlock className="w-44 h-9 sm:h-8 rounded-xl opacity-75" />
+      </div>
+      <ChartPanelSkeleton height={320} label="Simulating equity curve" />
+    </div>
+
+    {/* Adaptive Risk Visualizer geometry */}
+    <AdaptiveRiskSkeleton />
+
+    {/* Performance by Pair geometry */}
     <div className="rounded-2xl bg-surface/45 border border-border/45 p-4 space-y-2.5">
-      <span className="text-xs font-bold uppercase tracking-wider text-text block">Symbol Performance</span>
+      <span className="text-xs font-bold uppercase tracking-wider text-text block">Performance by Pair</span>
       {[0, 1, 2].map((i) => (
-        <div key={i} className="h-[46px] rounded-xl bg-background/40 border border-border/25 px-3 flex items-center justify-between">
+        <div key={i} className="h-[52px] rounded-xl bg-background/40 border border-border/25 px-3 flex items-center justify-between">
           <SkeletonBlock className="w-28 h-3.5 rounded" />
           <SkeletonBlock className="w-20 h-3.5 rounded opacity-75" />
         </div>

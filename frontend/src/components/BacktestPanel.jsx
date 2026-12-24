@@ -10,7 +10,7 @@ import { SymbolCatalogPicker } from './SymbolCatalogPicker'
 import {
   StatCard, cn, Tooltip, CandlestickChart, BrandedSelect
 } from './ui/primitives'
-import { SkeletonBlock, BacktestResultsSkeleton } from './ui/Skeletons'
+import { AdaptiveRiskSkeleton, BacktestResultsSkeleton } from './ui/Skeletons'
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { formatSignalLabel } from '../utils/strategyDiagnostics.js'
 import { resolveStrategyConfig } from '../utils/strategyConfig.js'
@@ -964,8 +964,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     [filteredTrades, visibleTradeCount]
   )
 
-  // Compute mark-to-market equity curve series & reconcile terminal P&L + Avg/Cumulative R
-  const { equityCurveData, btAvgR, btTotalR, btRCount, usesMarkToMarket } = useMemo(
+  // Compute mark-to-market equity curve series & reconcile terminal P&L + Avg/Cumulative R + Cum Trades
+  const { equityCurveData, btAvgR, btTotalR, btRCount, btTotalTrades, usesMarkToMarket } = useMemo(
     () => buildBacktestEquityCurveSeries(results),
     [results]
   )
@@ -1993,9 +1993,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         </div>
       ) : results && (
         <motion.div
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22, ease: MOTION_EASE.outExpo }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
           className="flex flex-col gap-4 min-w-0 [contain:layout_style]"
         >
           {/* Compact Results Action Bar: Copy for Analysis & Before/After Diff */}
@@ -2018,7 +2018,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 data-testid="bt-copy-results-btn"
                 onClick={handleCopyFullResults}
                 title="Copy full Markdown backtest report + strategy config JSON to paste for analysis"
-                className="min-h-[32px] px-2.5 rounded-lg bg-accent/15 border border-accent/40 text-accent hover:bg-accent/20 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                className="min-h-[32px] min-w-[172px] px-2.5 rounded-lg bg-accent/15 border border-accent/40 text-accent hover:bg-accent/20 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
               >
                 {copiedTarget === 'results' ? <Check size={12} className="text-green" /> : <Copy size={12} />}
                 <span>{copiedTarget === 'results' ? 'Copied Report' : 'Copy Results & Snapshot'}</span>
@@ -2030,7 +2030,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 onClick={handlePinCurrentAsBaseline}
                 title="Pin this result as Baseline A so your next backtest run shows an automatic Before → After diff"
                 className={cn(
-                  'min-h-[32px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors',
+                  'min-h-[32px] min-w-[116px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors',
                   baselineRun?.id && baselineRun.id === activeSavedRunId
                     ? 'border-green/40 bg-green/12 text-green'
                     : 'border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover'
@@ -2253,13 +2253,20 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </div>
 
             <div className="w-full pt-1 min-w-0">
-              <EquityCurve data={equityCurveData} height={220} avgR={btAvgR} totalR={btTotalR} rCount={btRCount} />
+              <EquityCurve
+                data={equityCurveData}
+                height={220}
+                avgR={btAvgR}
+                totalR={btTotalR}
+                rCount={btRCount}
+                totalTrades={btTotalTrades}
+              />
             </div>
           </div>
 
           {/* Synced 3-Panel Adaptive Risk Sizing & Rolling Regime Visualizer (Lazy-Loaded) */}
           {Array.isArray(results.trades) && results.trades.length >= 2 && (
-            <React.Suspense fallback={<SkeletonBlock height={340} className="rounded-2xl" />}>
+            <React.Suspense fallback={<AdaptiveRiskSkeleton />}>
               <AdaptiveRiskVisualizer
                 trades={results.trades}
                 startingBalance={results.startingBalance || 10000}
@@ -2345,6 +2352,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               <div className="flex flex-col gap-1.5 sm:hidden">
                 {(showAllPerfPairs ? results.symbolPerformance : results.symbolPerformance.slice(0, 6)).map((sym) => {
                   const alreadyPinned = activeWatchlistSet.has(sym.symbol)
+                  const isForceCloseSkewed = !sym.isRecommended && sym.forceClosedTrades > 0 && Number.isFinite(Number(sym.closedOnlyPnl)) && Number(sym.closedOnlyPnl) <= 0
                   return (
                     <div
                       key={sym.symbol}
@@ -2354,26 +2362,25 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="text-xs font-mono font-bold text-text truncate">{sym.symbol}</span>
                           {sym.isRecommended ? (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-green shrink-0">
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-green shrink-0 whitespace-nowrap">
                               <CheckCircle2 size={11} /> Top Pick
                             </span>
+                          ) : isForceCloseSkewed ? (
+                            <span className="text-[10.5px] font-medium text-amber shrink-0 whitespace-nowrap">Force-close skewed</span>
                           ) : (
-                            <span className="text-[10.5px] text-dim shrink-0">Weak</span>
+                            <span className="text-[10.5px] text-dim shrink-0 whitespace-nowrap">Weak</span>
                           )}
                         </div>
                         <span className={cn('text-xs font-mono font-bold tabular-nums shrink-0', pnlClass(sym.totalPnl))}>
                           {fmtUSD(sym.totalPnl)}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-dim">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-dim min-w-0">
                         <span className="truncate">
                           {sym.totalTrades}T · {sym.winRate}% WR · {sym.profitFactor} PF
-                          {sym.forceClosedTrades > 0 && Number.isFinite(Number(sym.closedOnlyPnl)) && Number(sym.closedOnlyPnl) <= 0
-                            ? ` · Closed ${fmtUSD(sym.closedOnlyPnl)}`
-                            : ''}
                         </span>
                         {alreadyPinned ? (
-                          <div className="inline-flex items-center gap-1 font-sans">
+                          <div className="inline-flex items-center gap-1 font-sans shrink-0 whitespace-nowrap">
                             <span className="text-[10.5px] font-semibold text-green inline-flex items-center gap-0.5">
                               <Check size={10} /> Pinned
                             </span>
@@ -2392,12 +2399,20 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                             type="button"
                             disabled={pinningSymbol !== null}
                             onClick={() => handlePinSymbolsToWatchlist([sym.symbol])}
-                            className="font-sans px-2 py-0.5 rounded-md border border-border/70 bg-surface text-text text-[10.5px] font-medium cursor-pointer disabled:opacity-50"
+                            className="font-sans px-2 py-0.5 rounded-md border border-border/70 bg-surface text-text text-[10.5px] font-medium cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
                           >
                             {pinningSymbol === sym.symbol ? 'Pinning…' : '+ Pin'}
                           </button>
                         )}
                       </div>
+                      {isForceCloseSkewed && (
+                        <div className="text-[10.5px] font-mono tabular-nums text-dim">
+                          Closed-only:{' '}
+                          <span className={cn('font-semibold', pnlClass(sym.closedOnlyPnl))}>
+                            {fmtUSD(sym.closedOnlyPnl)}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )
                 })}

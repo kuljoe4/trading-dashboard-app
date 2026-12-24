@@ -1072,9 +1072,16 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
 
               {/* Collapsible Session Equity Curve */}
               {showSessionEquity && curve.length >= 2 && (
-                <div className="bg-surface/40 border border-border/30 rounded-xl p-3 sm:p-4 overflow-hidden">
-                  <React.Suspense fallback={<ChartPanelSkeleton height={160} />}>
-                    <EquityCurve data={curve} height={160} avgR={avgR} totalR={totalR} rCount={rCount} />
+                <div className="bg-surface/40 border border-border/30 rounded-xl p-3 sm:p-4 overflow-hidden [contain:layout_style]">
+                  <React.Suspense fallback={<ChartPanelSkeleton height={260} />}>
+                    <EquityCurve
+                      data={curve}
+                      height={160}
+                      avgR={avgR}
+                      totalR={totalR}
+                      rCount={rCount}
+                      totalTrades={filteredTrades.length}
+                    />
                   </React.Suspense>
                 </div>
               )}

@@ -220,3 +220,78 @@ describe('Backend Backtest Engine Parity & Wiring Regression Guards', () => {
     assert.ok(serviceSrc.includes('let slDistPct = config.sl_distance_pct ?? 0.8;'));
   });
 });
+
+describe('EquityCurve Cumulative Trades & Zero-CLS Regression Guards', () => {
+  it('computes monotonic cumTrades on every equity curve point and reconciles terminal trade count', () => {
+    const out = buildBacktestEquityCurveSeries({
+      startingBalance: 10000,
+      totalPnl: 1200,
+      totalTrades: 4,
+      equityCurve: [
+        { timestamp: 1000, balance: 10000, equity: 10000 },
+        { timestamp: 2000, balance: 9900, equity: 9950 },
+        { timestamp: 3000, balance: 10200, equity: 10500 },
+        { timestamp: 4000, balance: 10200, equity: 10800 },
+      ],
+      trades: [
+        { exit_ts: 1500, pnl: -100, rr: -1.0, exit_reason: 'STOP_LOSS' },
+        { exit_ts: 2500, pnl: 300, rr: 3.0, exit_reason: 'TAKE_PROFIT' },
+        { exit_ts: 4500, pnl: 500, rr: 5.0, exit_reason: 'BACKTEST_END_FORCE_CLOSE' },
+        { exit_ts: 4500, pnl: 500, rr: 5.0, exit_reason: 'BACKTEST_END_FORCE_CLOSE' },
+      ],
+    });
+
+    assert.equal(out.btTotalTrades, 4);
+    assert.equal(out.equityCurveData[0].cumTrades, 0);
+    assert.equal(out.equityCurveData[1].cumTrades, 1);
+    assert.equal(out.equityCurveData[2].cumTrades, 2);
+    assert.equal(out.equityCurveData[3].cumTrades, 2);
+    const last = out.equityCurveData[out.equityCurveData.length - 1];
+    assert.equal(last.cumTrades, 4, 'terminal point should reconcile cumulative trades to total closed trades');
+    assert.equal(last.pnl, 1200);
+  });
+
+  it('enforces zero-CLS geometry and cumulative trades overlay in EquityCurve and host views', () => {
+    const analyticsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'frontend', 'src', 'components', 'Analytics.jsx'),
+      'utf8',
+    );
+    const backtestSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'frontend', 'src', 'components', 'BacktestPanel.jsx'),
+      'utf8',
+    );
+    const historySrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'frontend', 'src', 'views', 'HistoryView.jsx'),
+      'utf8',
+    );
+    const sessionSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'frontend', 'src', 'views', 'history', 'SessionGroup.jsx'),
+      'utf8',
+    );
+    const skeletonsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'frontend', 'src', 'components', 'ui', 'Skeletons.jsx'),
+      'utf8',
+    );
+
+    // EquityCurve cumulative trades visuals & header readout
+    assert.ok(analyticsSrc.includes('data-testid="equity-cum-trades-layer"'), 'EquityCurve must render cumulative trades SVG overlay');
+    assert.ok(analyticsSrc.includes('data-testid="equity-cum-trades-path"'), 'EquityCurve must render cumulative trades path');
+    assert.ok(analyticsSrc.includes('data-testid="equity-cum-trades-badge"'), 'EquityCurve must render in-chart cumulative trades badge');
+    assert.ok(analyticsSrc.includes('data-testid="equity-header-cum-trades"'), 'EquityCurve must render cumulative trades in header');
+
+    // EquityCurve zero-CLS guarantees
+    assert.ok(analyticsSrc.includes('reservedTotalHeight'), 'Insufficient-data fallback must reserve exact header + plot height');
+    assert.ok(analyticsSrc.includes('[contain:layout_style]'), 'EquityCurve root must isolate layout containment');
+    assert.ok(!analyticsSrc.includes('clipPath={`url(#${gradientId}-clip-above)`} className="transition-all duration-700"'), 'EquityCurve SVG paths must not run layout-churning transition-all');
+    assert.ok(analyticsSrc.includes('h-[28px] leading-[28px] flex items-baseline overflow-hidden'), 'Primary value row must have fixed height to prevent hover CLS');
+
+    // Host views zero-CLS fallback matching & totalTrades wiring
+    assert.ok(skeletonsSrc.includes('export const AdaptiveRiskSkeleton'), 'Skeletons must export geometry-matched AdaptiveRiskSkeleton');
+    assert.ok(backtestSrc.includes('<AdaptiveRiskSkeleton />'), 'BacktestPanel must use AdaptiveRiskSkeleton for Suspense fallback');
+    assert.ok(backtestSrc.includes('totalTrades={btTotalTrades}'), 'BacktestPanel must pass btTotalTrades to EquityCurve');
+    assert.ok(!backtestSrc.includes('initial={{ opacity: 0, y: 6 }}'), 'BacktestPanel results mount must not apply vertical y-shift');
+    assert.ok(historySrc.includes('height={240}') && historySrc.includes('totalTrades={totalTrades}'), 'HistoryView EquityCurve must match ChartSkeleton 340px height (100px header + 240px plot) and pass totalTrades');
+    assert.ok(sessionSrc.includes('ChartPanelSkeleton height={260}') && sessionSrc.includes('totalTrades={filteredTrades.length}'), 'SessionGroup must match EquityCurve 260px total height and pass totalTrades');
+  });
+});
+

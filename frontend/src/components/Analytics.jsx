@@ -111,6 +111,8 @@ export const EquityCurve = ({
   avgR = null,
   totalR = null,
   rCount = 0,
+  totalTrades = null,
+  showTradeCount = true,
 }) => {
   const gradientId = useId().replace(/:/g, '')
   const glowId = `${gradientId}-glow`
@@ -136,30 +138,58 @@ export const EquityCurve = ({
   const effectiveMode = metricMode === 'r' && hasRData ? 'r' : 'pnl';
 
   // BOLT OPTIMIZATION: Fused Single-Pass Downsampling, Extreme Tracking & Peak Path Generation
-  // Consolidates downsampling, valid PnL filtering, scalar min/max tracking, and SVG peak/drawdown path construction
-  // into fused single-pass loops, eliminating downsample(data).filter(...) intermediate arrays, Math.min(...values)
-  // spread allocations, and redundant peak array iterations.
-  const { points, viewMin, viewMax, viewRange, peakPathD, drawdownPathD } = useMemo(() => {
+  // Consolidates downsampling, valid PnL filtering, scalar min/max tracking, cumulative trade count mapping,
+  // and SVG peak/drawdown/trades path construction into fused single-pass loops, eliminating intermediate arrays
+  // and redundant peak array iterations.
+  const { points, viewMin, viewMax, viewRange, maxCumTrades, tradesPathD, tradesAreaD, peakPathD, drawdownPathD } = useMemo(() => {
     const safeData = Array.isArray(data) ? data : [];
     const len = safeData.length;
-    if (len < 2) return { points: [], viewMin: 0, viewMax: 0.1, viewRange: 0.1, peakPathD: '', drawdownPathD: '' };
+    if (len < 2) {
+      return {
+        points: [],
+        viewMin: 0,
+        viewMax: 0.1,
+        viewRange: 0.1,
+        maxCumTrades: 0,
+        tradesPathD: '',
+        tradesAreaD: '',
+        peakPathD: '',
+        drawdownPathD: '',
+      };
+    }
 
     const isRMode = effectiveMode === 'r';
     const getVal = (pt) => (isRMode ? (typeof pt.cumR === 'number' && Number.isFinite(pt.cumR) ? pt.cumR : 0) : pt.pnl);
+    const hasExplicitTotalTrades = typeof totalTrades === 'number' && Number.isFinite(totalTrades) && totalTrades > 0;
+    const resolveCumTrades = (pt, origIdx) => {
+      if (typeof pt.cumTrades === 'number' && Number.isFinite(pt.cumTrades)) return Math.max(0, Math.round(pt.cumTrades));
+      if (typeof pt.tradesCount === 'number' && Number.isFinite(pt.tradesCount)) return Math.max(0, Math.round(pt.tradesCount));
+      if (typeof pt.tradeCount === 'number' && Number.isFinite(pt.tradeCount)) return Math.max(0, Math.round(pt.tradeCount));
+      if (hasExplicitTotalTrades) {
+        if (totalTrades === len) return origIdx + 1;
+        return Math.max(1, Math.round(((origIdx + 1) / len) * totalTrades));
+      }
+      return origIdx + 1;
+    };
 
     const threshold = 100;
     const factor = len > threshold ? Math.floor(len / threshold) : 1;
     const downsampled = [];
+    const downsampledCumTrades = [];
     let min = 0;
     let max = 0.1;
+    let maxTradesSeen = hasExplicitTotalTrades ? Math.round(totalTrades) : 0;
 
     for (let i = 0; i < len; i += factor) {
       const d = safeData[i];
       if (d && typeof d.pnl === 'number' && !Number.isNaN(d.pnl)) {
         const val = getVal(d);
+        const ct = resolveCumTrades(d, i);
         downsampled.push(d);
+        downsampledCumTrades.push(ct);
         if (val < min) min = val;
         if (val > max) max = val;
+        if (ct > maxTradesSeen) maxTradesSeen = ct;
       }
     }
 
@@ -168,25 +198,42 @@ export const EquityCurve = ({
     if (lastPoint && typeof lastPoint.pnl === 'number' && !Number.isNaN(lastPoint.pnl)) {
       if (downsampled.length === 0 || downsampled[downsampled.length - 1] !== lastPoint) {
         const val = getVal(lastPoint);
+        const ct = resolveCumTrades(lastPoint, len - 1);
         downsampled.push(lastPoint);
+        downsampledCumTrades.push(ct);
         if (val < min) min = val;
         if (val > max) max = val;
+        if (ct > maxTradesSeen) maxTradesSeen = ct;
       }
     }
 
     const dsLen = downsampled.length;
-    if (dsLen < 2) return { points: [], viewMin: 0, viewMax: 0.1, viewRange: 0.1, peakPathD: '', drawdownPathD: '' };
+    if (dsLen < 2) {
+      return {
+        points: [],
+        viewMin: 0,
+        viewMax: 0.1,
+        viewRange: 0.1,
+        maxCumTrades: 0,
+        tradesPathD: '',
+        tradesAreaD: '',
+        peakPathD: '',
+        drawdownPathD: '',
+      };
+    }
 
     const range = max - min;
     const padding = range * 0.15; // Slightly more padding
     const vMin = min - padding;
     const vMax = max + padding;
     const vRange = vMax - vMin;
+    const safeMaxTrades = Math.max(1, maxTradesSeen);
 
     const pts = new Array(dsLen);
     let peakD = '';
     let peakRevD = '';
     let eqD = '';
+    let tPathD = '';
     let currentMinY = Infinity;
 
     for (let i = 0; i < dsLen; i++) {
@@ -194,9 +241,23 @@ export const EquityCurve = ({
       const val = getVal(d);
       const x = (i / (dsLen - 1)) * 100;
       const y = 100 - ((val - vMin) / vRange) * 100;
+      const cumTrades = downsampledCumTrades[i];
+      // Map cumulative trades cleanly from y=97 (0 trades) to y=20 (max trades)
+      const tradesY = 97 - (Math.min(cumTrades, safeMaxTrades) / safeMaxTrades) * 77;
       const cumRVal = typeof d.cumR === 'number' && Number.isFinite(d.cumR) ? d.cumR : null;
       const tradeRVal = typeof d.r === 'number' && Number.isFinite(d.r) ? d.r : null;
-      pts[i] = { x, y, pnl: d.pnl, cumR: cumRVal, r: tradeRVal, val, ts: d.ts, configChange: d.configChange };
+      pts[i] = {
+        x,
+        y,
+        tradesY,
+        cumTrades,
+        pnl: d.pnl,
+        cumR: cumRVal,
+        r: tradeRVal,
+        val,
+        ts: d.ts,
+        configChange: d.configChange,
+      };
 
       // Inverted Y: max value corresponds to minimum Y coordinate
       if (y < currentMinY) {
@@ -207,24 +268,30 @@ export const EquityCurve = ({
         peakD = `M ${x} ${currentMinY}`;
         peakRevD = ` L ${x} ${currentMinY}`;
         eqD = `M ${x} ${y}`;
+        tPathD = `M ${x} ${tradesY}`;
       } else {
         peakD += ` L ${x} ${currentMinY}`;
         peakRevD = ` L ${x} ${currentMinY}` + peakRevD;
         eqD += ` L ${x} ${y}`;
+        tPathD += ` L ${x} ${tradesY}`;
       }
     }
 
     const ddPathD = `${eqD}${peakRevD} Z`;
+    const tAreaD = maxTradesSeen > 0 ? `${tPathD} L 100 97 L 0 97 Z` : '';
 
     return {
       points: pts,
       viewMin: vMin,
       viewMax: vMax,
       viewRange: vRange,
+      maxCumTrades: maxTradesSeen,
+      tradesPathD: maxTradesSeen > 0 ? tPathD : '',
+      tradesAreaD: tAreaD,
       peakPathD: peakD,
       drawdownPathD: ddPathD
     };
-  }, [data, effectiveMode]);
+  }, [data, effectiveMode, totalTrades]);
 
   // Derived list of config change markers on timeline
   const changeMarkers = useMemo(() => {
@@ -373,10 +440,36 @@ export const EquityCurve = ({
     ? (hoverData ? (hoverData.cumR ?? 0) : (currentCumR ?? 0))
     : (hoverData ? hoverData.pnl : currentPnl);
   const fmtPrimary = (v) => (effectiveMode === 'r' ? fmtR(v, 2) : fmtUSD(v));
+  const showTradesOverlay = !hideAxes && showTradeCount && maxCumTrades > 0 && Boolean(tradesPathD);
+  const activeCumTrades = hoverData ? (hoverData.cumTrades ?? 0) : maxCumTrades;
+
+  const dateRangeLabel = useMemo(() => {
+    if (points.length < 2) return '';
+    const firstTs = points[0]?.ts;
+    const lastTs = points[points.length - 1]?.ts;
+    if (!firstTs || !lastTs) return '';
+    const fmt = (ts) => {
+      const d = new Date(ts);
+      return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    };
+    const startStr = fmt(firstTs);
+    const endStr = fmt(lastTs);
+    if (!startStr || !endStr) return '';
+    return startStr === endStr ? startStr : `${startStr} – ${endStr}`;
+  }, [points]);
+
+  // Fixed overhead when header is visible: 80px header + 12px mb-3 + 8px mt-2 = 100px
+  const reservedTotalHeight = hideAxes ? undefined : `${height + 100}px`;
 
   if (safeData.length < 2) {
     return (
-      <div className={cn("flex flex-col items-center justify-center bg-surface/20 border border-border/40 rounded-2xl border-dashed", hideAxes ? "h-full" : "h-[180px]")}>
+      <div
+        className={cn(
+          "flex flex-col items-center justify-center bg-surface/20 border border-border/40 rounded-2xl border-dashed w-full [contain:layout_style]",
+          hideAxes ? "h-full" : ""
+        )}
+        style={hideAxes ? undefined : { height: reservedTotalHeight }}
+      >
         <span className="text-[10px] text-dim font-bold uppercase tracking-widest">Insufficient Trade Data</span>
       </div>
     );
@@ -385,34 +478,36 @@ export const EquityCurve = ({
   return (
     <div
       ref={containerRef}
-      className={cn("relative group cursor-crosshair select-none touch-pan-y w-full", hideAxes ? "h-full" : "h-auto")}
+      className={cn("relative group cursor-crosshair select-none touch-pan-y w-full [contain:layout_style]", hideAxes ? "h-full" : "h-auto")}
       role="img"
-      aria-label={`${effectiveMode === 'r' ? 'Cumulative R-multiple' : 'Cumulative profit and loss'} chart, latest value ${fmtPrimary(activePrimaryVal)}.`}
+      aria-label={`${effectiveMode === 'r' ? 'Cumulative R-multiple' : 'Cumulative profit and loss'} chart, latest value ${fmtPrimary(activePrimaryVal)}${maxCumTrades > 0 ? `, ${maxCumTrades} cumulative trades` : ''}.`}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onTouchMove={handleTouchMove}
       onTouchStart={handleTouchMove}
       onTouchEnd={handleMouseLeave}
     >
-      {/* Header Info - Moved above chart plot to prevent overlap */}
+      {/* Header Info - Strictly fixed-height non-wrapping rows to guarantee 0px CLS during hover/scrub or mode switch */}
       {!hideAxes && (
-        <div className="flex items-start justify-between gap-3 mb-6 min-h-[64px]">
-          <div className="flex flex-col gap-0.5 min-w-0">
-            <span className="text-[10px] text-dim font-bold uppercase tracking-widest">
+        <div className="flex items-start justify-between gap-3 mb-3 min-h-[80px]">
+          <div className="flex flex-col flex-1 min-w-0">
+            <span className="h-[16px] leading-[16px] text-[10px] text-dim font-bold uppercase tracking-widest truncate">
               {effectiveMode === 'r' ? 'Cumulative R' : 'Cumulative P&L'}
             </span>
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <span className={cn("text-xl sm:text-2xl font-bold font-mono tracking-tighter tabular-nums truncate", activePrimaryVal >= 0 ? "text-green" : "text-red")}>
+            <div className="h-[28px] leading-[28px] flex items-baseline overflow-hidden">
+              <span className={cn("text-xl sm:text-2xl font-bold font-mono tracking-tighter tabular-nums whitespace-nowrap truncate", activePrimaryVal >= 0 ? "text-green" : "text-red")}>
                 {fmtPrimary(activePrimaryVal)}
               </span>
+            </div>
+            <div className="h-[18px] leading-[18px] flex items-center gap-1.5 overflow-hidden text-[11px] font-mono tabular-nums font-semibold whitespace-nowrap">
               {hasRData && (
-                <span className="text-[11px] font-mono tabular-nums text-dim font-semibold whitespace-nowrap">
+                <span className="text-dim truncate">
                   {hoverData ? (
                     effectiveMode === 'r' ? (
                       <>
                         {fmtUSD(hoverData.pnl)}
                         {hoverData.r !== null && (
-                          <span className={cn("ml-1.5", hoverData.r >= 0 ? "text-green/90" : "text-red/90")}>
+                          <span className={cn("ml-1", hoverData.r >= 0 ? "text-green/90" : "text-red/90")}>
                             ({fmtR(hoverData.r, 2)})
                           </span>
                         )}
@@ -435,31 +530,42 @@ export const EquityCurve = ({
                         </span>
                       )}
                       {effectiveMode === 'r' ? (
-                        <span className="ml-1.5 text-dim">· {fmtUSD(currentPnl)}</span>
+                        <span className="ml-1 text-dim">· {fmtUSD(currentPnl)}</span>
                       ) : (
                         currentCumR !== null && (
-                          <span className="ml-1.5 text-dim">· {fmtR(currentCumR, 1)}</span>
+                          <span className="ml-1 text-dim">· {fmtR(currentCumR, 1)}</span>
                         )
                       )}
                     </>
                   )}
                 </span>
               )}
-            </div>
-            <div className="h-4"> {/* Fix CLS by pre-allocating space for date */}
-              {hoverData?.ts && (
-                <span className="text-[9px] text-dim font-mono uppercase mt-1 truncate block">
-                  {new Date(hoverData.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+              {showTradesOverlay && (
+                <span
+                  data-testid="equity-header-cum-trades"
+                  className="inline-flex items-center gap-1 text-accent shrink-0"
+                >
+                  {hasRData && <span className="text-dim/50" aria-hidden="true">·</span>}
+                  <span>
+                    {hoverData ? `${activeCumTrades} / ${maxCumTrades}T` : `${maxCumTrades} trades`}
+                  </span>
                 </span>
               )}
+            </div>
+            <div className="h-[16px] leading-[16px] mt-0.5 overflow-hidden">
+              <span className="text-[9.5px] text-dim font-mono uppercase tabular-nums truncate block">
+                {hoverData?.ts
+                  ? new Date(hoverData.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+                  : (dateRangeLabel || '\u00A0')}
+              </span>
             </div>
           </div>
 
           {/* High/Low Markers + Metric Mode Switch ($ / R) + Optional Promotion Markers Toggle */}
-          <div className="flex flex-col items-end gap-1.5 pt-1 shrink-0">
+          <div className="flex flex-col items-end justify-start gap-1 shrink-0 min-h-[80px]">
             {hasRData && (
               <div
-                className="inline-flex items-center bg-surface/60 border border-border/40 rounded-lg p-0.5 text-[10px] font-mono"
+                className="h-[24px] inline-flex items-center bg-surface/60 border border-border/40 rounded-lg p-0.5 text-[10px] font-mono"
                 onClick={(e) => e.stopPropagation()}
                 onMouseMove={(e) => e.stopPropagation()}
               >
@@ -469,7 +575,7 @@ export const EquityCurve = ({
                   aria-pressed={effectiveMode === 'pnl'}
                   onClick={(e) => { e.stopPropagation(); setMetricMode('pnl'); }}
                   className={cn(
-                    "px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer",
+                    "px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer leading-none",
                     effectiveMode === 'pnl' ? "bg-accent/20 text-accent" : "text-dim hover:text-text"
                   )}
                 >
@@ -481,7 +587,7 @@ export const EquityCurve = ({
                   aria-pressed={effectiveMode === 'r'}
                   onClick={(e) => { e.stopPropagation(); setMetricMode('r'); }}
                   className={cn(
-                    "px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer",
+                    "px-1.5 py-0.5 rounded font-bold transition-colors cursor-pointer leading-none",
                     effectiveMode === 'r' ? "bg-accent/20 text-accent" : "text-dim hover:text-text"
                   )}
                 >
@@ -489,13 +595,13 @@ export const EquityCurve = ({
                 </button>
               </div>
             )}
-            <div className="flex items-center gap-2">
-               <span className="text-[9px] text-dim font-bold uppercase tracking-tight">High</span>
-               <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtPrimary(viewMax)}</span>
+            <div className="h-[18px] leading-[18px] flex items-center gap-1.5 whitespace-nowrap">
+              <span className="text-[9px] text-dim font-bold uppercase tracking-tight">High</span>
+              <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtPrimary(viewMax)}</span>
             </div>
-            <div className="flex items-center gap-2">
-               <span className="text-[9px] text-dim font-bold uppercase tracking-tight">Low</span>
-               <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtPrimary(viewMin)}</span>
+            <div className="h-[18px] leading-[18px] flex items-center gap-1.5 whitespace-nowrap">
+              <span className="text-[9px] text-dim font-bold uppercase tracking-tight">Low</span>
+              <span className="text-[11px] text-text font-bold font-mono tabular-nums">{fmtPrimary(viewMin)}</span>
             </div>
             {promotionMarkerCounts.total > 0 && (
               <div className="flex items-center gap-1 mt-0.5 flex-wrap justify-end">
@@ -549,7 +655,7 @@ export const EquityCurve = ({
 
       <div
         ref={plotRef}
-        className={cn("relative w-full", hideAxes ? "h-full mt-0" : "mt-2")}
+        className={cn("relative w-full [contain:layout_paint]", hideAxes ? "h-full mt-0" : "mt-2")}
         style={hideAxes ? undefined : { height: `${height}px` }}
       >
       <svg
@@ -565,6 +671,10 @@ export const EquityCurve = ({
           <linearGradient id={`${gradientId}-area-below`} x1="0" y1="1" x2="0" y2="0">
             <stop offset="0%" stopColor="var(--color-red)" stopOpacity="0.08" />
             <stop offset="100%" stopColor="var(--color-red)" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id={`${gradientId}-trades-area`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.08" />
+            <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
           </linearGradient>
 
           <clipPath id={`${gradientId}-clip-above`}>
@@ -598,9 +708,28 @@ export const EquityCurve = ({
            <path d={peakPathD} fill="none" stroke="var(--color-accent)" strokeWidth="0.1" strokeDasharray="1,2" opacity="0.2" />
         )}
 
+        {/* Cumulative Number of Trades Secondary Overlay (0 -> maxCumTrades) */}
+        {showTradesOverlay && (
+          <g data-testid="equity-cum-trades-layer">
+            <path d={tradesAreaD} fill={`url(#${gradientId}-trades-area)`} />
+            <path
+              data-testid="equity-cum-trades-path"
+              d={tradesPathD}
+              fill="none"
+              stroke="var(--color-accent)"
+              strokeWidth="1.25"
+              strokeDasharray="3 3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity="0.72"
+              vectorEffect="non-scaling-stroke"
+            />
+          </g>
+        )}
+
         {/* Areas */}
-        <path d={areaAboveD} fill={`url(#${gradientId}-area-above)`} clipPath={`url(#${gradientId}-clip-above)`} className="transition-all duration-700" />
-        <path d={areaBelowD} fill={`url(#${gradientId}-area-below)`} clipPath={`url(#${gradientId}-clip-below)`} className="transition-all duration-700" />
+        <path d={areaAboveD} fill={`url(#${gradientId}-area-above)`} clipPath={`url(#${gradientId}-clip-above)`} />
+        <path d={areaBelowD} fill={`url(#${gradientId}-area-below)`} clipPath={`url(#${gradientId}-clip-below)`} />
 
         {/* Main Line - Positive */}
         <path
@@ -612,7 +741,6 @@ export const EquityCurve = ({
           strokeLinejoin="round"
           clipPath={`url(#${gradientId}-clip-above)`}
           filter={`url(#${glowId})`}
-          className="transition-all duration-700"
         />
 
         {/* Main Line - Negative */}
@@ -625,7 +753,6 @@ export const EquityCurve = ({
           strokeLinejoin="round"
           clipPath={`url(#${gradientId}-clip-below)`}
           filter={`url(#${glowId})`}
-          className="transition-all duration-700"
         />
 
         {/* Active Epoch Highlight Band (exact start -> next change span) */}
@@ -695,8 +822,8 @@ export const EquityCurve = ({
               r="1.2"
               fill="var(--color-accent)"
               filter={`url(#${glowId})`}
-              className="animate-pulse"
-             vectorEffect="non-scaling-stroke" />
+              vectorEffect="non-scaling-stroke"
+            />
           </g>
         )}
 
@@ -711,6 +838,42 @@ export const EquityCurve = ({
           />
         )}
       </svg>
+
+      {/* Non-distorted HTML overlay for Cumulative Trades dot & in-chart readout (0px CLS) */}
+      {showTradesOverlay && (
+        <div className="absolute inset-0 pointer-events-none overflow-hidden">
+          {/* Active or Terminal Dot on the Cumulative Trades Trace */}
+          {(() => {
+            const activePt = hoverData || points[points.length - 1];
+            if (!activePt || typeof activePt.tradesY !== 'number') return null;
+            return (
+              <span
+                style={{
+                  left: `${activePt.x}%`,
+                  top: `${activePt.tradesY}%`,
+                  transform: 'translate(-50%, -50%)',
+                }}
+                className={cn(
+                  "absolute rounded-full border border-background bg-accent",
+                  hoverData ? "w-2 h-2" : "w-1.5 h-1.5 opacity-85"
+                )}
+              />
+            );
+          })()}
+
+          {/* Compact In-Chart Cumulative Trades Legend / Live Counter */}
+          <div
+            data-testid="equity-cum-trades-badge"
+            className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-surface/85 border border-border/50 text-[10px] font-mono tabular-nums text-dim"
+          >
+            <span className="w-3 border-t border-dashed border-accent shrink-0" aria-hidden="true" />
+            <span className="font-sans text-[9.5px] font-medium text-dim">Cum Trades</span>
+            <strong className="text-accent font-semibold">
+              {hoverData ? `${activeCumTrades} / ${maxCumTrades}` : maxCumTrades}
+            </strong>
+          </div>
+        </div>
+      )}
 
       {/* Non-distorted HTML interactive pin markers (compositor-only, clustered to prevent overlap) */}
       {clusteredMarkers.length > 0 && (

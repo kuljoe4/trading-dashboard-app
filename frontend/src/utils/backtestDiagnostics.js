@@ -31,16 +31,22 @@ export function buildBacktestEquityCurveSeries(results) {
     ? [...trades].sort((a, b) => Number(a.exit_ts || a.exitTime || 0) - Number(b.exit_ts || b.exitTime || 0))
     : [];
 
+  const reportedTotalTrades = Number.isFinite(Number(results?.totalTrades)) && Number(results.totalTrades) > 0
+    ? Number(results.totalTrades)
+    : sortedTrades.length;
+
   let totalR = 0;
   let rCount = 0;
   const tradeRSteps = [];
+  const tradeExitTimestamps = new Array(sortedTrades.length);
   for (let i = 0; i < sortedTrades.length; i++) {
     const t = sortedTrades[i];
+    const ts = Number(t.exit_ts || t.exitTime || t.timestamp || 0);
+    tradeExitTimestamps[i] = ts;
     const rVal = extractTradeR(t);
     if (rVal !== null) {
       totalR += rVal;
       rCount += 1;
-      const ts = Number(t.exit_ts || t.exitTime || t.timestamp || 0);
       tradeRSteps.push({ ts, r: rVal, cumR: totalR });
     }
   }
@@ -52,6 +58,7 @@ export function buildBacktestEquityCurveSeries(results) {
       btAvgR: avgR,
       btTotalR: rCount > 0 ? totalR : null,
       btRCount: rCount,
+      btTotalTrades: reportedTotalTrades,
       usesMarkToMarket: false,
       reconciledTerminalPoint: false,
     };
@@ -59,10 +66,14 @@ export function buildBacktestEquityCurveSeries(results) {
 
   const startBal = Number(results.startingBalance) || 0;
   let rIdx = 0;
+  let tradeIdx = 0;
   let runningCumR = 0;
   let usesMarkToMarket = false;
 
-  const curve = results.equityCurve.map((p) => {
+  const curveLen = results.equityCurve.length;
+  const hasTradeArray = sortedTrades.length > 0;
+
+  const curve = results.equityCurve.map((p, idx) => {
     const ts = Number(p.timestamp || 0);
     let stepR = null;
     while (rIdx < tradeRSteps.length && (tradeRSteps[rIdx].ts <= ts || tradeRSteps[rIdx].ts === 0)) {
@@ -70,6 +81,20 @@ export function buildBacktestEquityCurveSeries(results) {
       stepR = tradeRSteps[rIdx].r;
       rIdx += 1;
     }
+    let cumTrades;
+    if (typeof p.cumTrades === 'number' && Number.isFinite(p.cumTrades)) {
+      cumTrades = p.cumTrades;
+    } else if (hasTradeArray) {
+      while (tradeIdx < tradeExitTimestamps.length && (tradeExitTimestamps[tradeIdx] <= ts || tradeExitTimestamps[tradeIdx] === 0)) {
+        tradeIdx += 1;
+      }
+      cumTrades = tradeIdx;
+    } else if (reportedTotalTrades > 0 && curveLen > 1) {
+      cumTrades = Math.round((idx / (curveLen - 1)) * reportedTotalTrades);
+    } else {
+      cumTrades = reportedTotalTrades;
+    }
+
     const hasEquity = Number.isFinite(Number(p.equity));
     if (hasEquity) usesMarkToMarket = true;
     const rawValue = hasEquity ? Number(p.equity) : Number(p.balance ?? startBal);
@@ -77,18 +102,21 @@ export function buildBacktestEquityCurveSeries(results) {
     const pnl = Number((rawValue - startBal).toFixed(2));
     const realizedPnl = Number((realizedBal - startBal).toFixed(2));
     return rCount > 0
-      ? { ts: p.timestamp, pnl, realizedPnl, cumR: runningCumR, r: stepR }
-      : { ts: p.timestamp, pnl, realizedPnl };
+      ? { ts: p.timestamp, pnl, realizedPnl, cumR: runningCumR, r: stepR, cumTrades }
+      : { ts: p.timestamp, pnl, realizedPnl, cumTrades };
   });
 
-  // Reconcile terminal point against results.totalPnl (covers legacy saved runs where force-close happened after the last curve snapshot)
+  // Reconcile terminal point against results.totalPnl and total closed trades
+  // (covers legacy saved runs where force-close happened after the last curve snapshot)
   let reconciledTerminalPoint = false;
   const reportedTotalPnl = Number(results.totalPnl);
+  const finalCumTrades = Math.max(reportedTotalTrades, sortedTrades.length);
   if (curve.length > 0 && Number.isFinite(reportedTotalPnl)) {
     const lastPt = curve[curve.length - 1];
     const diff = Math.abs(reportedTotalPnl - Number(lastPt.pnl || 0));
     const hasRemainingR = rIdx < tradeRSteps.length;
-    if (diff > 1.0 || hasRemainingR) {
+    const hasRemainingTrades = hasTradeArray && (Number(lastPt.cumTrades || 0) < finalCumTrades);
+    if (diff > 1.0 || hasRemainingR || hasRemainingTrades) {
       while (rIdx < tradeRSteps.length) {
         runningCumR = tradeRSteps[rIdx].cumR;
         rIdx += 1;
@@ -104,11 +132,13 @@ export function buildBacktestEquityCurveSeries(results) {
             realizedPnl: Number(reportedTotalPnl.toFixed(2)),
             cumR: runningCumR,
             r: null,
+            cumTrades: finalCumTrades,
           }
         : {
             ts: terminalTs,
             pnl: Number(reportedTotalPnl.toFixed(2)),
             realizedPnl: Number(reportedTotalPnl.toFixed(2)),
+            cumTrades: finalCumTrades,
           };
       if (terminalTs === Number(lastPt.ts || 0)) {
         curve[curve.length - 1] = terminalPoint;
@@ -124,6 +154,7 @@ export function buildBacktestEquityCurveSeries(results) {
     btAvgR: avgR,
     btTotalR: rCount > 0 ? totalR : null,
     btRCount: rCount,
+    btTotalTrades: finalCumTrades,
     usesMarkToMarket,
     reconciledTerminalPoint,
   };

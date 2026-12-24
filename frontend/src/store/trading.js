@@ -295,7 +295,7 @@ export const mergeTradeWithCachedPnl = (trade, cachedTradesMap = {}, holdZero = 
   const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]) || null;
   if (!cached) return trade;
 
-  const shouldRestorePnl = toNumber(cached.pnl, 0) !== 0 && (holdZero || isTradeUnpricedZero(trade)) && toNumber(trade.pnl, 0) === 0;
+  const shouldRestorePnl = toNumber(cached.pnl, 0) !== 0 && (holdZero || isTradeUnpricedZero(trade, cached)) && toNumber(trade.pnl, 0) === 0;
   const shouldRestoreEstOnly = !shouldRestorePnl && holdZero && toNumber(trade.est_pnl_to_realize, 0) === 0 && toNumber(cached.est_pnl_to_realize, 0) !== 0;
 
   if (!shouldRestorePnl && !shouldRestoreEstOnly) return trade;
@@ -344,6 +344,7 @@ export const reconcileLastKnownPnl = ({
   maxRr,
   holdZero = false,
   isAuthoritativeTradeList = false,
+  baseLabel = 'Momentum Strategy',
 }) => {
   const prev = prevCache && typeof prevCache === 'object' ? prevCache : createEmptyLastKnownPnl(sessionId);
   const normalizedSid = sessionId || prev.sessionId || null;
@@ -369,6 +370,7 @@ export const reconcileLastKnownPnl = ({
       maxRr,
       holdZero: false,
       isAuthoritativeTradeList,
+      baseLabel,
     });
   }
 
@@ -392,9 +394,14 @@ export const reconcileLastKnownPnl = ({
         if (!key) continue;
         const prevEntry = prev.trades?.[key] || (t.symbol ? prev.trades?.[t.symbol] : null);
         const tPnl = toNumber(t.pnl, 0);
-        const usePrev = Boolean(prevEntry && toNumber(prevEntry.pnl, 0) !== 0 && tPnl === 0 && (holdZero || isTradeUnpricedZero(t)));
+        const isUnpriced = isTradeUnpricedZero(t, prevEntry);
+        const usePrev = Boolean(prevEntry && toNumber(prevEntry.pnl, 0) !== 0 && tPnl === 0 && (holdZero || isUnpriced));
         const entry = usePrev
-          ? { ...prevEntry, updatedAt: prevEntry.updatedAt || now }
+          ? {
+              ...prevEntry,
+              entry_price: toNumber(t.entry_price, 0) || toNumber(prevEntry.entry_price, 0),
+              updatedAt: prevEntry.updatedAt || now,
+            }
           : {
               pnl: tPnl,
               pnl_pct: toNumber(t.pnl_pct, 0),
@@ -403,6 +410,7 @@ export const reconcileLastKnownPnl = ({
               min_rr_achieved: toNumber(t.min_rr_achieved ?? t.min_rr, 0),
               est_pnl_to_realize: toNumber(t.est_pnl_to_realize, 0),
               exit_rr: toNumber(t.exit_rr, 0),
+              entry_price: toNumber(t.entry_price, 0) || toNumber(prevEntry?.entry_price, 0),
               current_price: toNumber(t.current_price, 0),
               updatedAt: now,
             };
@@ -416,12 +424,12 @@ export const reconcileLastKnownPnl = ({
         const entryPeakRr = toNumber(entry.max_rr ?? entry.rr, 0);
         if (entryPeakRr > computedMaxRrFromTrades) computedMaxRrFromTrades = entryPeakRr;
 
-        const lbl = t.strategy_label || 'Momentum Strategy';
+        const lbl = t.strategy_label || baseLabel || 'Momentum Strategy';
         openActiveByLabel[lbl] = (openActiveByLabel[lbl] || 0) + effectivePnl;
         openRiskByLabel[lbl] = (openRiskByLabel[lbl] || 0) + toNumber(t.risk_usdt, 0);
         openEstByLabel[lbl] = (openEstByLabel[lbl] || 0) + effectiveEst;
         openCountByLabel[lbl] = (openCountByLabel[lbl] || 0) + 1;
-        if (usePrev || isTradeUnpricedZero(t)) {
+        if (usePrev || isUnpriced) {
           unpricedLabels[lbl] = true;
         }
       }
@@ -449,7 +457,11 @@ export const reconcileLastKnownPnl = ({
       nextActivePnl = candidate;
     } else if (resolvedActiveFromTrades !== 0) {
       nextActivePnl = resolvedActiveFromTrades;
-    } else if (prevActive !== 0 && (holdZero || (openList.length > 0 && openList.every(isTradeUnpricedZero)))) {
+    } else if (prevActive !== 0 && (holdZero || (openList.length > 0 && openList.every((t) => {
+      const k = getTradeCacheKey(t);
+      const pe = (k && prev.trades?.[k]) || (t?.symbol && prev.trades?.[t.symbol]) || null;
+      return isTradeUnpricedZero(t, pe);
+    })))) {
       nextActivePnl = prevActive;
     } else {
       nextActivePnl = candidate;
@@ -574,13 +586,16 @@ export const resolveVariantStats = (nextStats, currentStats, isResuming = false,
   const activeTradesList = Array.isArray(options?.activeTrades) ? options.activeTrades : null;
   const openCountByLabel = activeTradesList ? {} : null;
   const unpricedByLabel = activeTradesList ? {} : null;
+  const cachedTradesMap = options?.cachedTrades && typeof options.cachedTrades === 'object' ? options.cachedTrades : null;
   if (activeTradesList) {
     for (let i = 0; i < activeTradesList.length; i++) {
       const t = activeTradesList[i];
       if (!t || (t.status && t.status !== 'OPEN')) continue;
       const lbl = t.strategy_label || options?.baseLabel || 'Momentum Strategy';
       openCountByLabel[lbl] = (openCountByLabel[lbl] || 0) + 1;
-      if (isTradeUnpricedZero(t)) unpricedByLabel[lbl] = true;
+      const key = getTradeCacheKey(t);
+      const fb = cachedTradesMap ? ((key && cachedTradesMap[key]) || (t.symbol && cachedTradesMap[t.symbol]) || null) : null;
+      if (isTradeUnpricedZero(t, fb)) unpricedByLabel[lbl] = true;
     }
   }
   for (const [label, next] of Object.entries(nextStats)) {
@@ -1606,6 +1621,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           const d = statusRes.value.data;
           const running = !!d.running;
           const sid = running ? (d.strategyId || d.strategy_id || null) : null;
+          const prevPrewarmStrategyId = base.strategyId;
           base.sessionActive = running;
           base.strategyId = sid;
           base.sessionPaused = Boolean(d.paused);
@@ -1616,8 +1632,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             const prevTrades = Array.isArray(base.activeTrades) ? base.activeTrades : [];
             const prevTradeMap = new Map(prevTrades.map((t) => [t.id || t.symbol, t]));
             const prewarmCache = base.lastKnownPnl?.trades || {};
-            const isSamePrewarmSession = Boolean(sid && base.strategyId && sid === base.strategyId);
-            const prewarmUnpriced = Array.isArray(d.activeTrades) && d.activeTrades.length > 0 && d.activeTrades.every((t) => isTradeUnpricedZero(t, prevTradeMap.get(t.id || t.symbol)));
+            const isSamePrewarmSession = Boolean(sid && prevPrewarmStrategyId && sid === prevPrewarmStrategyId);
+            const prewarmUnpriced = Array.isArray(d.activeTrades) && d.activeTrades.length > 0 && d.activeTrades.every((t) => {
+              const idKey = t?.id ? String(t.id) : null;
+              const symKey = t?.symbol ? String(t.symbol) : null;
+              const cached = (idKey && prewarmCache[idKey]) || (symKey && prewarmCache[symKey]);
+              return isTradeUnpricedZero(t, prevTradeMap.get(t.id || t.symbol) || cached);
+            });
             if (Array.isArray(d.activeTrades)) {
               base.activeTrades = d.activeTrades
                 .map((t) => normalizeTrade(t, isSamePrewarmSession ? prevTradeMap.get(t.id || t.symbol) : null, isSamePrewarmSession && prewarmUnpriced))
@@ -1633,7 +1654,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             base.totalEstPnlToRealize = resolveNonZeroMetric(d.totalEstPnlToRealize ?? d.total_est_pnl_to_realize, isSamePrewarmSession ? base.totalEstPnlToRealize : 0, prewarmGuard);
             base.entryCount = d.stats?.entryCount !== undefined ? (isSamePrewarmSession ? Math.max(toNumber(d.stats.entryCount, 0), toNumber(base.entryCount, 0)) : toNumber(d.stats.entryCount, 0)) : base.entryCount;
             base.hitCount = d.stats?.hitCount !== undefined ? (isSamePrewarmSession ? Math.max(toNumber(d.stats.hitCount, 0), toNumber(base.hitCount, 0)) : toNumber(d.stats.hitCount, 0)) : base.hitCount;
-            if (d.variant_stats) base.variantStats = resolveVariantStats(d.variant_stats, isSamePrewarmSession ? base.variantStats : {}, prewarmGuard);
+            if (d.variant_stats) {
+              base.variantStats = resolveVariantStats(d.variant_stats, isSamePrewarmSession ? base.variantStats : {}, prewarmGuard, {
+                activeTrades: base.activeTrades,
+                baseLabel: base.config?.strategy_label,
+                cachedTrades: isSamePrewarmSession ? prewarmCache : null,
+              });
+            }
             if (Array.isArray(d.scannerResults)) {
               base.scannerResults = d.scannerResults.map((o) => normalizeOpportunity(o, null)).filter(Boolean);
             }
@@ -2063,7 +2090,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const state = get();
         if (state.isThrottled) return;
         const timeSinceUpdate = Date.now() - (state.lastAuthoritativeUpdateTs || 0);
-        if (timeSinceUpdate > 3000 || state.wsStatus !== 'live') {
+        if (timeSinceUpdate > 3000 || state.wsStatus !== 'live' || state.isSyncingOnResume) {
           console.log('[Store] WS update delayed on resume, invoking safety REST sync');
           get().sync();
         }
@@ -2496,11 +2523,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       incomingActiveList &&
       incomingActiveList.length > 0 &&
       incomingActiveList.some((t) => {
-        const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
-        if (!isTradeUnpricedZero(t, existing)) return false;
         const idKey = t.id ? String(t.id) : null;
         const symKey = t.symbol ? String(t.symbol) : null;
         const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
+        const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+        if (!isTradeUnpricedZero(t, existing || cached)) return false;
         return (cached && toNumber(cached.pnl, 0) !== 0) || (existing && toNumber(existing.pnl, 0) !== 0);
       })
     );
@@ -2511,8 +2538,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         hasUnpricedCachedTrade ||
         (
           incomingActiveList.every((t) => {
+            const idKey = t.id ? String(t.id) : null;
+            const symKey = t.symbol ? String(t.symbol) : null;
+            const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
             const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
-            return isTradeUnpricedZero(t, existing);
+            return isTradeUnpricedZero(t, existing || cached);
           }) &&
           (
             st.isEngineSwitching ||
@@ -2670,6 +2700,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
            : resolveVariantStats(updates.variantStats, prevVariantStats, guardZero, {
                activeTrades: merged.activeTrades,
                baseLabel: merged.config?.strategy_label || st.config?.strategy_label,
+               cachedTrades: cachedTradesMap,
              });
        } else if (resetBaseline) {
          merged.variantStats = {};
@@ -2693,6 +2724,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       totalEstPnlToRealize: merged.totalEstPnlToRealize,
       holdZero: guardZero,
       isAuthoritativeTradeList: Array.isArray(updates.activeTrades),
+      baseLabel: merged.config?.strategy_label || st.config?.strategy_label,
     });
 
     if (updates.config && !st.configSyncing) {
@@ -3412,16 +3444,19 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const isAuthoritativeEmptyHeartbeat = Boolean(d._heartbeat && !isResuming && !hasTargetedFocus && Array.isArray(d.trades) && d.trades.length === 0);
         const hasUnpricedCachedTickTrade = Array.isArray(d.trades) && d.trades.length > 0 &&
           d.trades.some((t) => {
-            const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
-            if (!isTradeUnpricedZero(t, existing)) return false;
             const idKey = t.id ? String(t.id) : null;
             const symKey = t.symbol ? String(t.symbol) : null;
             const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
+            const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+            if (!isTradeUnpricedZero(t, existing || cached)) return false;
             return (cached && toNumber(cached.pnl, 0) !== 0) || (existing && toNumber(existing.pnl, 0) !== 0);
           });
         const incomingTradesUnpriced = Array.isArray(d.trades) && d.trades.length > 0 && d.trades.every((t) => {
+          const idKey = t.id ? String(t.id) : null;
+          const symKey = t.symbol ? String(t.symbol) : null;
+          const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
           const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
-          return isTradeUnpricedZero(t, existing);
+          return isTradeUnpricedZero(t, existing || cached);
         });
         const emptyOrUnpricedTrades = !Array.isArray(d.trades) || d.trades.length === 0 || incomingTradesUnpriced || hasUnpricedCachedTickTrade;
         const hasCachedActive = toNumber(st.activePnl, 0) !== 0 || toNumber(st.lastKnownPnl?.activePnl, 0) !== 0 || currentActiveTrades.some(t => toNumber(t.pnl, 0) !== 0);
@@ -3504,6 +3539,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const nextVariantStats = resolveVariantStats(d.variant_stats, st.variantStats, guardZero || transientRealizedZero, {
           activeTrades: nt,
           baseLabel: nextConfig?.strategy_label || st.config?.strategy_label,
+          cachedTrades: cachedTradesMap,
         });
         const nextTotalRiskPct = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_risk_pct, st.totalRiskPct, guardZero);
         const nextTotalSlUsed = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_sl_used, st.totalSlUsed, guardZero);
@@ -3532,6 +3568,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           totalEstPnlToRealize: nextTotalEstPnlToRealize,
           holdZero: guardZero,
           isAuthoritativeTradeList: isAuthoritativeEmptyHeartbeat || (Boolean(d._heartbeat) && !hasTargetedFocus),
+          baseLabel: nextConfig?.strategy_label || st.config?.strategy_label,
         });
 
         const isControlOnlyTick =
@@ -3663,17 +3700,44 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           const currentTradeHistory = Array.isArray(st.tradeHistory) ? st.tradeHistory : [];
           const cachedTradesMap = st.lastKnownPnl?.trades || {};
 
+          const hasStatusTradesArray = Array.isArray(d.activeTrades);
+          const rawRealizedForEmptyCheck = d.realizedPnl ?? d.realized_pnl;
+          const prevRealizedForEmptyCheck = toNumber(st.realizedPnl, 0) !== 0 ? toNumber(st.realizedPnl, 0) : toNumber(st.lastKnownPnl?.realizedPnl, 0);
+          const hasEmptyResumeClosureEvidence = Boolean(
+            (d.stats?.entryCount !== undefined && toNumber(d.stats.entryCount, 0) > toNumber(st.entryCount, 0)) ||
+            (rawRealizedForEmptyCheck !== undefined && rawRealizedForEmptyCheck !== null && Math.abs(toNumber(rawRealizedForEmptyCheck, 0) - prevRealizedForEmptyCheck) > 1e-6) ||
+            (Array.isArray(d.history) && d.history.some((h) => h?.id && currentActiveTrades.some((t) => t?.id === h.id))) ||
+            (d.variant_stats && typeof d.variant_stats === 'object' && Object.entries(d.variant_stats).some(([lbl, v]) => {
+              if (!v || typeof v !== 'object') return false;
+              const prevV = st.variantStats?.[lbl] || st.lastKnownPnl?.variants?.[lbl];
+              if (!prevV) return false;
+              return toNumber(v.activeTradeCount, 0) === 0 &&
+                v.realizedPnl !== undefined && v.realizedPnl !== null &&
+                Math.abs(toNumber(v.realizedPnl, 0) - toNumber(prevV.realizedPnl, 0)) > 1e-6;
+            }))
+          );
+          const isNewStatusSession = Boolean(!stop && d.strategyId && st.strategyId && d.strategyId !== st.strategyId);
+          const isUnconfirmedEmptyResumeStatus = Boolean(
+            !stop &&
+            !isNewStatusSession &&
+            isResuming &&
+            hasStatusTradesArray &&
+            d.activeTrades.length === 0 &&
+            currentActiveTrades.length > 0 &&
+            (d._resumeSeq === undefined || !hasEmptyResumeClosureEvidence)
+          );
+
           let nt = currentActiveTrades;
           if (stop) nt = [];
-          else if (Array.isArray(d.activeTrades)) {
+          else if (hasStatusTradesArray) {
             if (d.activeTrades.length > 0) {
               const m = new Map(currentActiveTrades.map(t => [t.id || t.symbol, t]));
               nt = d.activeTrades
                 .map(t => normalizeTrade(t, m.get(t.id || t.symbol), isResuming))
                 .filter(Boolean)
                 .map(t => mergeTradeWithCachedPnl(t, cachedTradesMap, isResuming));
-            } else if (isResuming && d._resumeSeq === undefined && currentActiveTrades.length > 0) {
-              // Hold existing trades on unconfirmed empty status frames during resume/transition
+            } else if (isUnconfirmedEmptyResumeStatus) {
+              // Hold existing trades on unconfirmed empty status frames (including _resumeSeq echoes without closure evidence)
               nt = currentActiveTrades;
             } else {
               // Confirmed WS 'status' / 'session' empty snapshot
@@ -3789,17 +3853,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             )
           );
           const isEngineSwitchStatus = Boolean(st.isEngineSwitching && !rawIncomingUnpriced);
-          const hasStatusTradesArray = Array.isArray(d.activeTrades);
-          const isUnconfirmedEmptyResumeStatus = Boolean(
-            !stop &&
-            isResuming &&
-            d._resumeSeq === undefined &&
-            hasStatusTradesArray &&
-            d.activeTrades.length === 0 &&
-            currentActiveTrades.length > 0
-          );
           const isStatusEmptyTrades = !stop && hasStatusTradesArray && d.activeTrades.length === 0 && !isUnconfirmedEmptyResumeStatus;
-          const isNewStatusSession = Boolean(!stop && d.strategyId && st.strategyId && d.strategyId !== st.strategyId);
           const guardZero = !stop && !isEngineSwitchStatus && !isNewStatusSession && (rawIncomingUnpriced || isUnconfirmedEmptyResumeStatus || (isResuming && !isStatusEmptyTrades));
           const prevTotalPnl = (isEngineSwitchStatus || isNewStatusSession) ? 0 : (toNumber(st.totalPnl, 0) !== 0 ? st.totalPnl : toNumber(st.lastKnownPnl?.totalPnl, 0));
           const prevRealizedPnl = (isEngineSwitchStatus || isNewStatusSession) ? 0 : (toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0));
@@ -3845,6 +3899,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
                 : resolveVariantStats(d.variant_stats, (isEngineSwitchStatus || isNewStatusSession) ? {} : st.variantStats, guardZero, {
                     activeTrades: nt,
                     baseLabel: nextConfig?.strategy_label || st.config?.strategy_label,
+                    cachedTrades: cachedTradesMap,
                   }));
           const nextTotalRiskPct = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalRiskPct, (isEngineSwitchStatus || isNewStatusSession) ? 0 : st.totalRiskPct, guardZero);
           const nextTotalSlUsed = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalSlUsed, (isEngineSwitchStatus || isNewStatusSession) ? 0 : st.totalSlUsed, guardZero);
@@ -3873,12 +3928,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             totalSlUsed: nextTotalSlUsed,
             totalEstPnlToRealize: nextTotalEstPnlToRealize,
             holdZero: guardZero,
-            isAuthoritativeTradeList: stop || hasStatusTradesArray,
+            isAuthoritativeTradeList: stop || (hasStatusTradesArray && !isUnconfirmedEmptyResumeStatus),
+            baseLabel: nextConfig?.strategy_label || st.config?.strategy_label,
           });
 
+          const stillAwaitingResumePrice = rawIncomingUnpriced || isUnconfirmedEmptyResumeStatus;
           return {
-            lastAuthoritativeUpdateTs: nowTs,
-            _lastFocusChangeTs: rawIncomingUnpriced && inFocusTransition ? st._lastFocusChangeTs : 0,
+            lastAuthoritativeUpdateTs: isUnconfirmedEmptyResumeStatus ? st.lastAuthoritativeUpdateTs : nowTs,
+            _lastFocusChangeTs: stillAwaitingResumePrice && inFocusTransition ? st._lastFocusChangeTs : 0,
             sessionActive: nextActiveSession,
             sessionPaused: d.paused ?? st.sessionPaused,
             pausedStrategies: d.paused_strategies ?? st.pausedStrategies ?? [],
@@ -3943,7 +4000,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             initialStatusLoaded: true,
             isSyncing: false,
             isEngineSwitching: false,
-            isSyncingOnResume: rawIncomingUnpriced
+            isSyncingOnResume: stillAwaitingResumePrice
           };
         });
       } else if (d.type === 'tick') {

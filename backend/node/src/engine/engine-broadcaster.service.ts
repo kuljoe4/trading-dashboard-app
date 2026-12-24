@@ -599,12 +599,15 @@ export class EngineBroadcasterService {
         priceCache.set(trade.symbol, currentPrice);
       }
 
-      if (currentPrice === null && prevTrade) currentPrice = prevTrade.current_price;
+      if ((currentPrice === null || !Number.isFinite(currentPrice) || currentPrice <= 0) && prevTrade && prevTrade.current_price > 0) {
+        currentPrice = prevTrade.current_price;
+      }
 
-      const current = currentPrice ?? trade.exit_price ?? trade.last_price ?? trade.entry_price;
-      if (currentPrice !== null) {
-        trade.last_price = currentPrice;
-        trade.mark_price = currentPrice;
+      const validCurrentPrice = currentPrice !== null && Number.isFinite(currentPrice) && currentPrice > 0 ? currentPrice : null;
+      const current = validCurrentPrice ?? (Number(trade.exit_price) > 0 ? trade.exit_price : undefined) ?? (Number(trade.last_price) > 0 ? trade.last_price : undefined) ?? trade.entry_price;
+      if (validCurrentPrice !== null) {
+        trade.last_price = validCurrentPrice;
+        trade.mark_price = validCurrentPrice;
       }
 
       const direction = trade.direction || 'LONG';

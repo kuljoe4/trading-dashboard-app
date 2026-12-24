@@ -159,9 +159,13 @@ export class TickerCacheService {
 
   getPrice(symbol: string): number | null {
     const ticker = this.tickers.get(symbol);
+    if (!ticker) return null;
     // BOLT: For Futures PnL, mark_price is more relevant and usually higher frequency (1s).
-    // Prioritize mark_price if available, falling back to last price.
-    return ticker ? (ticker.mark_price ?? ticker.price) : null;
+    // Prioritize mark_price if available, falling back to last price. Ignore 0/non-finite placeholders.
+    const mp = ticker.mark_price;
+    if (mp !== undefined && mp !== null && Number.isFinite(mp) && mp > 0) return mp;
+    const p = ticker.price;
+    return p !== undefined && p !== null && Number.isFinite(p) && p > 0 ? p : null;
   }
 
   /**

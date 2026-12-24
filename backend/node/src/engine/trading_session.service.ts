@@ -1719,9 +1719,12 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
     const serializedActiveTrades = this.positionTracker
       .activeList()
       .map((t) => {
-        const livePrice = (typeof (this.tickerCache as any)?.getPrice === 'function'
+        const cachedPrice = typeof (this.tickerCache as any)?.getPrice === 'function'
           ? (this.tickerCache as any).getPrice(t.symbol)
-          : undefined) ?? (t as any).last_price ?? (t as any).mark_price ?? undefined;
+          : undefined;
+        const livePrice = (Number.isFinite(Number(cachedPrice)) && Number(cachedPrice) > 0 ? Number(cachedPrice) : undefined)
+          ?? (Number.isFinite(Number((t as any).last_price)) && Number((t as any).last_price) > 0 ? Number((t as any).last_price) : undefined)
+          ?? (Number.isFinite(Number((t as any).mark_price)) && Number((t as any).mark_price) > 0 ? Number((t as any).mark_price) : undefined);
         return this.engineBroadcaster.serializeTrade(t, this.config!, livePrice);
       });
     const activePnl = serializedActiveTrades.reduce(
@@ -2022,9 +2025,12 @@ export class TradingSessionService implements OnModuleDestroy, OnApplicationShut
     const serializedActiveTrades = this.positionTracker
       .activeList()
       .map((t) => {
-        const livePrice = (typeof (this.tickerCache as any)?.getPrice === 'function'
+        const cachedPrice = typeof (this.tickerCache as any)?.getPrice === 'function'
           ? (this.tickerCache as any).getPrice(t.symbol)
-          : undefined) ?? (t as any).last_price ?? (t as any).mark_price ?? undefined;
+          : undefined;
+        const livePrice = (Number.isFinite(Number(cachedPrice)) && Number(cachedPrice) > 0 ? Number(cachedPrice) : undefined)
+          ?? (Number.isFinite(Number((t as any).last_price)) && Number((t as any).last_price) > 0 ? Number((t as any).last_price) : undefined)
+          ?? (Number.isFinite(Number((t as any).mark_price)) && Number((t as any).mark_price) > 0 ? Number((t as any).mark_price) : undefined);
         return this.engineBroadcaster.serializeTrade(t, this.config!, livePrice);
       });
     const activePnl = serializedActiveTrades.reduce(

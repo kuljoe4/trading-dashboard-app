@@ -179,10 +179,12 @@ export const PastWeekPromotionPanel = React.memo(({
   timelineFocusRequest = null,
   compact = false,
   defaultExpanded = false,
+  standalone = false,
   storageKey = 'past_week_promotion_expanded',
   className = '',
 }) => {
   const [isExpanded, setIsExpanded] = usePersistedFilter(storageKey, defaultExpanded);
+  const effectiveExpanded = standalone ? true : isExpanded;
   const [reviewWindowDays, setReviewWindowDays] = usePersistedFilter(
     `${storageKey}_window_days`,
     PAST_WEEK_WINDOW_DAYS
@@ -2178,7 +2180,9 @@ export const PastWeekPromotionPanel = React.memo(({
 
   // Empty review window state: quiet summary bar with quick cycle switcher + Timeline access
   if (strategies.length === 0) {
-    const showEmptyTimeline = isExpanded && activeTab === 'timeline';
+    const showEmptyTimeline = standalone
+      ? (activeTab === 'timeline' || timelineCue.count > 0)
+      : (isExpanded && activeTab === 'timeline');
     return (
       <section
         data-testid="past-week-promotion-panel"
@@ -2188,24 +2192,26 @@ export const PastWeekPromotionPanel = React.memo(({
           className
         )}
       >
-        <div className="px-3 py-3 sm:py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-2 text-xs">
-          <div className="flex items-start sm:items-center gap-2 min-w-0">
+        <div className={cn(
+          'flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs',
+          standalone ? 'px-4 sm:px-5 py-4 sm:py-5' : 'px-3 py-3 sm:py-2.5 sm:gap-2'
+        )}>
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
             <TrendingUp size={15} className="text-dim shrink-0 mt-0.5 sm:mt-0" />
-            <div className="min-w-0 flex flex-col sm:flex-row sm:items-center sm:flex-wrap gap-x-1.5 gap-y-0.5">
-              <span className="font-semibold text-text">
-                Past {safeWindowDays} Days Risk Review
-              </span>
-              <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
-              <span className="text-[11px] text-dim leading-snug">
-                No closed {modeLabel.toLowerCase()} trades in the last {safeWindowDays} days
-              </span>
+            <div className="min-w-0 flex flex-col gap-1">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:flex-wrap gap-x-1.5 gap-y-0.5">
+                <span className="font-semibold text-text">
+                  Past {safeWindowDays} Days Risk Review
+                </span>
+                <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
+                <span className="text-[11px] text-dim leading-snug">
+                  No closed {modeLabel.toLowerCase()} trades in the last {safeWindowDays} days
+                </span>
+              </div>
               {timelineCue.count > 0 && timelineCue.lastAgeLabel && (
-                <>
-                  <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
-                  <span className="text-[11px] font-mono tabular-nums text-dim">
-                    Last change {timelineCue.lastAgeLabel} ({timelineCue.promotes}↑ {timelineCue.demotes}↓{timelineCue.configs > 0 ? ` ${timelineCue.configs} cfg` : ''})
-                  </span>
-                </>
+                <span className="text-[11px] font-mono tabular-nums text-dim">
+                  Last change {timelineCue.lastAgeLabel} ({timelineCue.promotes}↑ {timelineCue.demotes}↓{timelineCue.configs > 0 ? ` ${timelineCue.configs} cfg` : ''})
+                </span>
               )}
             </div>
           </div>
@@ -2232,33 +2238,38 @@ export const PastWeekPromotionPanel = React.memo(({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              data-testid="toggle-promotion-timeline-btn"
-              aria-expanded={showEmptyTimeline}
-              onClick={() => {
-                if (showEmptyTimeline) {
-                  setIsExpanded(false);
-                } else {
-                  openTimelineTab();
-                }
-              }}
-              className={cn(
-                'min-h-[38px] sm:min-h-[28px] px-3 sm:px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-                showEmptyTimeline
-                  ? 'bg-accent/15 border-accent/40 text-accent'
-                  : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
-              )}
-            >
-              <History size={12} className="shrink-0" />
-              <span>Timeline{timelineCue.count > 0 ? ` (${timelineCue.count})` : ''}</span>
-            </button>
+            {!standalone && (
+              <button
+                type="button"
+                data-testid="toggle-promotion-timeline-btn"
+                aria-expanded={showEmptyTimeline}
+                onClick={() => {
+                  if (showEmptyTimeline) {
+                    setIsExpanded(false);
+                  } else {
+                    openTimelineTab();
+                  }
+                }}
+                className={cn(
+                  'min-h-[38px] sm:min-h-[28px] px-3 sm:px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                  showEmptyTimeline
+                    ? 'bg-accent/15 border-accent/40 text-accent'
+                    : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
+                )}
+              >
+                <History size={12} className="shrink-0" />
+                <span>Timeline{timelineCue.count > 0 ? ` (${timelineCue.count})` : ''}</span>
+              </button>
+            )}
           </div>
         </div>
 
         <SmoothCollapse isOpen={showEmptyTimeline}>
           {showEmptyTimeline && (
-            <div className="px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2 border-t border-border/35 bg-background/20">
+            <div className={cn(
+              'border-t border-border/35 bg-background/20',
+              standalone ? 'px-4 sm:px-5 pb-5 pt-4' : 'px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2'
+            )}>
               <PromotionTimelinePanel
                 events={promotionEvents}
                 trades={trades}
@@ -2338,9 +2349,12 @@ export const PastWeekPromotionPanel = React.memo(({
       )}
     >
       {/* Compact Header & Featured Leader/Drag Inline Summary (clean vertical hierarchy on mobile) */}
-      <div className={cn('px-3 flex flex-col gap-2.5 sm:gap-2', compact ? 'py-2.5 sm:py-2' : 'py-3 sm:px-4 sm:py-3')}>
+      <div className={cn(
+        'flex flex-col gap-2.5 sm:gap-2',
+        standalone ? 'px-4 sm:px-5 py-3.5 sm:py-4' : compact ? 'px-3 py-2.5 sm:py-2' : 'px-3 py-3 sm:px-4 sm:py-3'
+      )}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-2">
-          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
             {featuredIsDemote
               ? <TrendingDown size={15} className="text-amber shrink-0 mt-0.5 sm:mt-0" />
               : featuredUnsustainable
@@ -2375,7 +2389,7 @@ export const PastWeekPromotionPanel = React.memo(({
                 </div>
               </div>
 
-              {!isExpanded && featuredItem && featuredPlan && (
+              {!effectiveExpanded && featuredItem && featuredPlan && (
                 <div className="text-[11px] font-mono tabular-nums text-dim flex flex-col gap-1 sm:gap-0.5 mt-0.5">
                   <div className="flex items-baseline justify-between sm:justify-start gap-x-1.5 gap-y-0.5 flex-wrap">
                     <span className="text-text font-semibold truncate max-w-[210px] sm:max-w-[260px]">
@@ -2473,8 +2487,9 @@ export const PastWeekPromotionPanel = React.memo(({
             </div>
           </div>
 
+          {!standalone && (
           <div className="flex items-center gap-1.5 w-full sm:w-auto shrink-0 sm:self-center">
-            {!isExpanded && featuredItem && (
+            {!effectiveExpanded && featuredItem && (
               <button
                 type="button"
                 data-testid={featuredIsDemote ? 'demote-featured-strategy-btn' : 'promote-top-strategy-btn'}
@@ -2520,7 +2535,7 @@ export const PastWeekPromotionPanel = React.memo(({
               </button>
             )}
 
-            {!isExpanded && worstUnderperformer && topStrategy?.qualifiesForPromotion && worstUnderperformer.strategyLabel !== featuredItem?.strategyLabel && (
+            {!effectiveExpanded && worstUnderperformer && topStrategy?.qualifiesForPromotion && worstUnderperformer.strategyLabel !== featuredItem?.strategyLabel && (
               <button
                 type="button"
                 data-testid="demote-drag-strategy-btn"
@@ -2542,7 +2557,7 @@ export const PastWeekPromotionPanel = React.memo(({
               </button>
             )}
 
-            {!isExpanded && (
+            {!effectiveExpanded && (
               <button
                 type="button"
                 data-testid="toggle-promotion-timeline-btn"
@@ -2561,28 +2576,32 @@ export const PastWeekPromotionPanel = React.memo(({
             <button
               type="button"
               data-testid="toggle-past-week-promotion"
-              aria-expanded={isExpanded}
+              aria-expanded={effectiveExpanded}
               onClick={() => setIsExpanded((prev) => !prev)}
               className={cn(
                 'min-h-[42px] sm:min-h-[32px] px-3 sm:px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-                isExpanded
+                effectiveExpanded
                   ? 'w-full sm:w-auto bg-accent/15 border-accent/40 text-accent'
                   : 'bg-background/60 border-border/60 text-dim hover:text-text hover:border-border'
               )}
             >
-              <span>{isExpanded ? 'Hide' : `All (${strategies.length})`}</span>
+              <span>{effectiveExpanded ? 'Hide' : `All (${strategies.length})`}</span>
               <ChevronDown
                 size={13}
-                className={cn('transition-transform duration-200', isExpanded && 'rotate-180')}
+                className={cn('transition-transform duration-200', effectiveExpanded && 'rotate-180')}
               />
             </button>
           </div>
+          )}
         </div>
       </div>
 
       {/* Expanded Content: Segmented Review vs Promotion & Demotion Timeline */}
-      <SmoothCollapse isOpen={isExpanded}>
-        <div className="px-3 pb-3 sm:px-4 sm:pb-3.5 pt-2.5 sm:pt-2 border-t border-border/35 flex flex-col gap-3 sm:gap-2.5 bg-background/20">
+      <SmoothCollapse isOpen={effectiveExpanded}>
+        <div className={cn(
+          'border-t border-border/35 flex flex-col bg-background/20',
+          standalone ? 'px-4 pb-5 sm:px-5 sm:pb-6 pt-4 gap-4 sm:gap-5' : 'px-3 pb-4 sm:px-4 sm:pb-4 pt-3 gap-3.5 sm:gap-4'
+        )}>
           {/* Primary Section Tabs + Review Category Filter (full-width balanced grids on mobile) */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div
@@ -2655,7 +2674,7 @@ export const PastWeekPromotionPanel = React.memo(({
 
           {/* Review Cycle, Sort & Wait-Full-Cycle Controls (clean structured rows on mobile) */}
           {activeTab === 'review' && (
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 sm:gap-2 pt-0.5 text-[11px]">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-1 pb-3.5 border-b border-border/30 text-[11px]">
               {/* Review cycle selector */}
               <div className="flex items-center justify-between sm:justify-start gap-2 flex-wrap">
                 <span className="text-dim font-medium whitespace-nowrap">Review cycle</span>
@@ -2785,7 +2804,7 @@ export const PastWeekPromotionPanel = React.memo(({
           )}
 
           {activeTab === 'timeline' ? (
-            isExpanded && (
+            effectiveExpanded && (
               <PromotionTimelinePanel
                 events={promotionEvents}
                 trades={trades}
@@ -2808,7 +2827,10 @@ export const PastWeekPromotionPanel = React.memo(({
             )
           ) : (
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div className={cn(
+            'grid grid-cols-1 md:grid-cols-2',
+            standalone ? 'gap-3.5 sm:gap-4' : 'gap-3'
+          )}>
             {filteredStrategies.map((item) => {
               const role = getRoleDescriptor(item);
               const primaryIsDemote = item.qualifiesForDemotion;
@@ -2859,7 +2881,8 @@ export const PastWeekPromotionPanel = React.memo(({
                   key={item.strategyLabel}
                   data-testid={`promotion-strategy-card-${item.rank}`}
                   className={cn(
-                    'rounded-xl border p-3 sm:p-3 flex flex-col gap-2.5 sm:gap-2 transition-colors',
+                    'rounded-xl border flex flex-col transition-colors',
+                    standalone ? 'p-4 sm:p-4 gap-3' : 'p-3.5 gap-3',
                     item.qualifiesForPromotion && !isUnsustainable && item.rank === 1
                       ? 'border-green/35 bg-green/[0.03]'
                       : isUnsustainable
@@ -2908,7 +2931,7 @@ export const PastWeekPromotionPanel = React.memo(({
                   </div>
 
                   {/* Metrics + Scaled Risk Preview Row (unclipped 2-row grid on mobile, 3-col on sm+) */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 sm:pt-1.5 border-t border-border/30 text-[11px] font-mono tabular-nums">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-border/30 text-[11px] font-mono tabular-nums">
                     <div className="col-span-2 sm:col-span-1 flex flex-row sm:flex-col items-center sm:items-start justify-between gap-2 min-w-0 pb-1.5 sm:pb-0 border-b border-border/20 sm:border-b-0">
                       <span className="text-[10px] sm:text-[9.5px] font-sans text-dim leading-none sm:mb-0.5">Win / PF / Sh</span>
                       <span className="text-text font-semibold">
@@ -3126,7 +3149,7 @@ export const PastWeekPromotionPanel = React.memo(({
                   )}
 
                   {/* Action Footer (clean stacked mobile bar with full-width primary thumb button) */}
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 sm:pt-1.5 border-t border-border/30">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-3 border-t border-border/30">
                     <span className="text-[10.5px] text-dim leading-snug">
                       {item.avgR !== null ? (
                         <span className="font-mono tabular-nums">

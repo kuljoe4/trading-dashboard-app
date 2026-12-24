@@ -1,7 +1,7 @@
-import React, { useMemo } from 'react'
-import { AlertTriangle, Check, ChevronDown, ClipboardPaste, Copy, Download, Edit3, Filter, GitCompareArrows, GitMerge, Layers, Lock, Plus, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
+import React, { useMemo, useState } from 'react'
+import { AlertTriangle, Check, ChevronDown, ClipboardPaste, Copy, Download, Edit3, Filter, GitCompareArrows, GitMerge, Layers, Lock, Plus, RefreshCw, SlidersHorizontal, TrendingUp, Upload } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../../ui/primitives'
-import { SmoothCollapse } from '../../ui/SmoothMotion'
+import { MotionSegmentedPill, SmoothCollapse } from '../../ui/SmoothMotion'
 import { lazyWithRetry } from '../../../lib/lazy'
 import { InlineSearchBar, InlineSearchTrigger } from '../../InlineExpandableSearch'
 import { CONFIG_LIMITS } from '../../../constants/configLimits'
@@ -102,7 +102,10 @@ export const PresetsTab = React.memo(function PresetsTab({
   updateVariantsList,
   viewMode = 'full',
 }) {
+  const [presetsSubTab, setPresetsSubTab] = useState('library'); // 'library' | 'reviews'
   const isCompactPresetsView = getViewReductionPct(viewMode) >= 50;
+  const presetsTotalCount = Array.isArray(presets) ? presets.length : 0;
+  const reviewEventsCount = Array.isArray(promotionEvents) ? promotionEvents.length : 0;
   const currentActiveMode = normalizeTradingMode(cfg);
   const copyTargetModesByMode = useMemo(() => ({
     live: getAvailableCopyTargetModes({ currentMode: 'live', isDualEngine: dualEngineEnabled, activeEngine: selectedEngine }),
@@ -138,9 +141,55 @@ export const PresetsTab = React.memo(function PresetsTab({
             aria-labelledby="config-tab-presets"
             className="flex flex-col gap-0"
           >
-            {/* Compact Single-Row Sticky Toolbar flush against Config header (standard expandable inline search) */}
-            <div className="sticky top-0 z-20 bg-surface flex flex-col gap-1 px-2.5 sm:px-4 py-1 border-b border-border/45">
-              {presetSearchOpen ? (
+            {/* Sticky Presets Workspace Header: Dedicated Library vs Risk Reviews Sub-Tabs */}
+            <div className="sticky top-0 z-20 bg-surface flex flex-col gap-2 px-2.5 sm:px-4 py-2 border-b border-border/45">
+              <div
+                role="tablist"
+                aria-label="Presets workspace views"
+                data-testid="presets-subtab-switcher"
+                className="grid grid-cols-2 sm:inline-flex sm:self-start items-center gap-1 p-0.5 rounded-xl bg-background/65 border border-border/50"
+              >
+                {[
+                  { id: 'library', label: 'Presets Library', mobileLabel: 'Library', count: presetsTotalCount, icon: Layers },
+                  { id: 'reviews', label: 'Risk Reviews', mobileLabel: 'Reviews', count: reviewEventsCount > 0 ? reviewEventsCount : null, icon: TrendingUp },
+                ].map((sub) => {
+                  const IconComp = sub.icon;
+                  const isActiveSub = presetsSubTab === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveSub}
+                      data-testid={`presets-subtab-${sub.id}`}
+                      onClick={() => setPresetsSubTab(sub.id)}
+                      className={cn(
+                        "relative overflow-hidden min-h-[34px] sm:min-h-[28px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        isActiveSub ? "text-accent" : "text-dim hover:text-text"
+                      )}
+                    >
+                      {isActiveSub && (
+                        <MotionSegmentedPill
+                          layoutId="presets-workspace-subtab"
+                          className="rounded-lg bg-accent/15 border border-accent/35 z-0"
+                        />
+                      )}
+                      <span className="relative z-10 inline-flex items-center gap-1.5">
+                        <IconComp size={12} className="shrink-0" />
+                        <span className="sm:hidden">{sub.mobileLabel}</span>
+                        <span className="hidden sm:inline">{sub.label}</span>
+                        {sub.count !== null && (
+                          <span className="font-mono tabular-nums text-[10.5px] opacity-80">
+                            {sub.count}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {presetsSubTab === 'library' && (presetSearchOpen ? (
                 <InlineSearchBar
                   size="sm"
                   inputRef={presetSearchInputRef}
@@ -211,9 +260,10 @@ export const PresetsTab = React.memo(function PresetsTab({
                     <span className="hidden sm:inline">Tools</span>
                   </button>
                 </div>
-              )}
+              ))}
 
               {/* Collapsible Import / Export / Clipboard Tools */}
+              {presetsSubTab === 'library' && (
               <SmoothCollapse isOpen={openSectionId === 'presets_tools'} duration={0.2} innerClassName="pt-1 pb-0.5">
                 <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5">
                       <Btn
@@ -271,10 +321,36 @@ export const PresetsTab = React.memo(function PresetsTab({
                       )}
                 </div>
               </SmoothCollapse>
+              )}
             </div>
 
-            {/* Scrollable Mobile-First Presets Workspace */}
-            <div className="px-3 sm:px-4 py-1.5 flex flex-col gap-1.5">
+            {presetsSubTab === 'reviews' ? (
+              /* Dedicated Spacious Risk Reviews & Promotion Timeline Tab */
+              <div
+                data-testid="presets-reviews-tab-panel"
+                className="px-3 sm:px-5 py-4 sm:py-5 flex flex-col gap-4"
+              >
+                <React.Suspense fallback={null}>
+                  <PastWeekPromotionPanel
+                    trades={tradeHistory}
+                    sessions={sessionList}
+                    activeConfig={canonicalModalConfig}
+                    presets={presets}
+                    mode={promotionPanelMode}
+                    sessionActive={sessionActive}
+                    promotingLabel={promotingStrategyLabel}
+                    onPromoteStrategy={handlePromotePastWeekFromModal}
+                    onRollbackEvent={handleRollbackTimelineFromModal}
+                    promotionEvents={promotionEvents}
+                    promotionEventsLoading={promotionEventsLoading}
+                    standalone
+                    storageKey="presets_past_week_promotion_expanded"
+                  />
+                </React.Suspense>
+              </div>
+            ) : (
+            /* Scrollable Mobile-First Presets Library Workspace */
+            <div className="px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col gap-3">
               {/* Compact Active Strategy & Variant Portfolio Bar */}
               {(() => {
                 const activeMode = cfg.trading_mode || (cfg.paper_mode ? 'paper' : 'live');
@@ -994,26 +1070,8 @@ export const PresetsTab = React.memo(function PresetsTab({
                 );
               })()}
 
-              {/* Past 7 Days Winner Promotion (2x Risk) & Lifecycle Timeline */}
-              <React.Suspense fallback={null}>
-                <PastWeekPromotionPanel
-                  trades={tradeHistory}
-                  sessions={sessionList}
-                  activeConfig={canonicalModalConfig}
-                  presets={presets}
-                  mode={promotionPanelMode}
-                  sessionActive={sessionActive}
-                  promotingLabel={promotingStrategyLabel}
-                  onPromoteStrategy={handlePromotePastWeekFromModal}
-                  onRollbackEvent={handleRollbackTimelineFromModal}
-                  promotionEvents={promotionEvents}
-                  promotionEventsLoading={promotionEventsLoading}
-                  compact
-                  storageKey="presets_past_week_promotion_expanded"
-                />
-              </React.Suspense>
-
             </div>
+            )}
           </div>
   );
 });

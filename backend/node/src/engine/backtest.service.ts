@@ -33,6 +33,7 @@ import {
   advanceExtraTimeframeCursors,
   materializeTimeAlignedMap,
   computeScanMomentumPct,
+  computeMinHistoryWindowBars,
 } from './backtest-parity.util';
 import { IsOptional, IsObject, ValidateNested, IsArray, IsString, IsNumber, Min, Max, IsBoolean, ArrayMaxSize, MaxLength, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -83,6 +84,8 @@ export interface BacktestSymbolPerformanceDto {
   totalPnl: number;
   profitFactor: number;
   isRecommended: boolean;
+  forceClosedTrades?: number;
+  closedOnlyPnl?: number;
 }
 
 export interface BacktestResultDto {
@@ -104,6 +107,9 @@ export interface BacktestResultDto {
   endingBalance: number;
   totalFees: number;
   executionTimeMs: number;
+  forceClosedTradesCount?: number;
+  forceClosedPnl?: number;
+  closedOnlyPnl?: number;
   config: SessionConfig;
   equityCurve: EquityCurvePoint[];
   symbolPerformance: BacktestSymbolPerformanceDto[];
@@ -206,6 +212,7 @@ interface ExtraTimeframeState {
   intervalMs: number;
   candles: Candle[];
   warmup: number;
+  minWindowBars?: number;
   cursor: number;
   formingBar: Candle | null;
 }
@@ -438,6 +445,8 @@ export class BacktestService {
         );
         if (dto.scanInterval && BacktestService.VALID_INTERVAL_RE.test(dto.scanInterval)) {
           merged.scan_interval = dto.scanInterval;
+        } else if (presetBt?.scan_interval && BacktestService.VALID_INTERVAL_RE.test(presetBt.scan_interval)) {
+          merged.scan_interval = presetBt.scan_interval;
         }
         symbolConfigMap.set(symbol, merged);
       } else {
@@ -459,6 +468,7 @@ export class BacktestService {
     const symbolCandlesMap = new Map<string, Candle[]>();
     const symbolExtraTfMap = new Map<string, Map<string, ExtraTimeframeState>>();
     const symbolWarmupMap = new Map<string, number>();
+    const symbolMinWindowMap = new Map<string, number>();
 
     let lastFetchHttpStatus: number | undefined;
     let lastFetchError: string | undefined;
@@ -505,6 +515,7 @@ export class BacktestService {
       }
       const symCfg = symbolConfigMap.get(symbol) || config;
       const baseWarmup = this.getWarmupForInterval(symCfg, stepInterval, true);
+      const baseMinWindow = computeMinHistoryWindowBars(symCfg, stepInterval, intervalMs, baseWarmup);
       const totalCandlesNeeded = Math.ceil((days * 24 * 60 * 60 * 1000) / intervalMs) + baseWarmup + 2;
 
       const baseRes = await this.fetchHistoricalCandles(symbol, stepInterval, totalCandlesNeeded, restBase);
@@ -514,6 +525,7 @@ export class BacktestService {
       if (baseRes.candles.length > baseWarmup) {
         symbolCandlesMap.set(symbol, baseRes.candles);
         symbolWarmupMap.set(symbol, baseWarmup);
+        symbolMinWindowMap.set(symbol, baseMinWindow);
 
         // Fetch any additional timeframes referenced by scan_interval, signal_timeframes, sl_lookback_timeframe, htf_breakout, MTF guards, etc.
         const extraIntervals = this.collectRequiredIntervals(symCfg, scanInterval);
@@ -552,6 +564,7 @@ export class BacktestService {
             });
             const tfMs = this.parseIntervalToMs(tf);
             const tfWarmup = this.getWarmupForInterval(symCfg, tf, false);
+            const tfMinWindow = computeMinHistoryWindowBars(symCfg, tf, tfMs, tfWarmup);
             const tfNeeded = Math.ceil(spanMs / tfMs) + tfWarmup + 5;
             const tfRes = await this.fetchHistoricalCandles(symbol, tf, tfNeeded, restBase);
             if (tfRes.candles.length > 0) {
@@ -560,6 +573,7 @@ export class BacktestService {
                 intervalMs: tfMs,
                 candles: tfRes.candles,
                 warmup: tfWarmup,
+                minWindowBars: tfMinWindow,
                 cursor: 0,
                 formingBar: null,
               });
@@ -570,7 +584,7 @@ export class BacktestService {
           }
         }
       } else if (baseRes.candles.length > 0) {
-        warmupFailures.push(`${symbol}: ${baseRes.candles.length}/${baseWarmup + 1} candles on ${scanInterval}`);
+        warmupFailures.push(`${symbol}: ${baseRes.candles.length}/${baseWarmup + 1} candles on ${stepInterval}`);
       }
       fetchedCount++;
       const elapsed = Date.now() - startMs;
@@ -662,6 +676,7 @@ export class BacktestService {
     const alignedMapBuiltAtTs = new Map<string, number>();
     const lastSeenIndexBySymbol = new Map<string, number>();
     const lastSeenTsBySymbol = new Map<string, number>();
+    const lastCloseBySymbol = new Map<string, number>();
     const getAlignedTfMap = (sym: string): Map<string, Candle[]> | undefined => {
       const extraTfStates = symbolExtraTfMap.get(sym);
       if (!extraTfStates || extraTfStates.size === 0) return undefined;
@@ -674,12 +689,14 @@ export class BacktestService {
       const symIdx = lastSeenIndexBySymbol.get(sym);
       if (!symCandles || symIdx === undefined) return undefined;
       const symWarmup = symbolWarmupMap.get(sym) || 1;
+      const symMinWindow = symbolMinWindowMap.get(sym);
       const built = this.materializeTimeAlignedMap(
         stepInterval,
         symCandles,
         symIdx,
         symWarmup,
         extraTfStates,
+        symMinWindow,
       );
       latestSymbolAlignedMaps.set(sym, built);
       alignedMapBuiltAtTs.set(sym, seenTs);
@@ -725,6 +742,7 @@ export class BacktestService {
           if (i === undefined) continue;
           lastSeenIndexBySymbol.set(symbol, i);
           lastSeenTsBySymbol.set(symbol, currentTs);
+          lastCloseBySymbol.set(symbol, candles[i].close);
           const extraTfStates = symbolExtraTfMap.get(symbol);
           if (extraTfStates && extraTfStates.size > 0) {
             this.advanceExtraTimeframeCursors(intervalMs, candles[i], extraTfStates);
@@ -923,6 +941,7 @@ export class BacktestService {
                 symWarmup,
                 alignedTfMap,
                 pos,
+                symbolMinWindowMap.get(symbol),
               );
               latestExitDetails = exitCheck.details;
               const exitOutcome = evaluateBacktestExitSignals(
@@ -1013,12 +1032,6 @@ export class BacktestService {
 
               getAdaptiveTracker(symCfg).recordClosedTrade(netPnl, rr, pos.martingale_threshold_reset);
               activePositions.delete(symbol);
-            } else {
-              // Track unrealized PnL for open trade
-              const unPnl = pos.direction === 'LONG'
-                ? (currentCandle.close - pos.entry_price) * pos.qty
-                : (pos.entry_price - currentCandle.close) * pos.qty;
-              unrealizedPnlTotal += unPnl;
             }
           }
 
@@ -1111,6 +1124,8 @@ export class BacktestService {
                   i,
                   symWarmup,
                   alignedTfMap,
+                  undefined,
+                  symbolMinWindowMap.get(symbol),
                 );
                 if (!check.allFired) return false;
 
@@ -1149,6 +1164,16 @@ export class BacktestService {
                   if (!scoreRes.passed) return false;
                 }
 
+                // Guard against opening zombie positions if account equity is depleted
+                let openUnrealizedNow = 0;
+                for (const [openSym, openPos] of activePositions) {
+                  const markPx = lastCloseBySymbol.get(openSym) ?? openPos.entry_price;
+                  openUnrealizedNow += openPos.direction === 'LONG'
+                    ? (markPx - openPos.entry_price) * openPos.qty
+                    : (openPos.entry_price - markPx) * openPos.qty;
+                }
+                if (balance + openUnrealizedNow <= 0) return false;
+
                 const opened = this.openSimulatedPosition(
                   side,
                   symbol,
@@ -1162,8 +1187,9 @@ export class BacktestService {
                   candles,
                   i,
                   alignedTfMap,
-                  stepInterval,
+                  symCfg.scan_interval || scanInterval,
                   adaptiveDecision,
+                  stepInterval,
                 );
                 if (opened) {
                   entryTimestamps.push(currentTs);
@@ -1184,7 +1210,15 @@ export class BacktestService {
           }
         }
 
-        // Equity tracking after timestamp processing
+        // Equity tracking after timestamp processing: mark-to-market ALL open positions using latest known close
+        // (prevents missing-bar gaps on one symbol from artificially dropping unrealized PnL to $0)
+        for (const [openSym, openPos] of activePositions) {
+          const markPrice = lastCloseBySymbol.get(openSym) ?? openPos.entry_price;
+          const unPnl = openPos.direction === 'LONG'
+            ? (markPrice - openPos.entry_price) * openPos.qty
+            : (openPos.entry_price - markPrice) * openPos.qty;
+          unrealizedPnlTotal += unPnl;
+        }
         const currentEquity = balance + unrealizedPnlTotal;
         if (currentEquity > peakBalance) peakBalance = currentEquity;
         const drawdown = Math.max(0, peakBalance - currentEquity);
@@ -1245,10 +1279,14 @@ export class BacktestService {
     }
 
     // Force close any remaining open positions at the end of simulation
+    let forceClosedTradesCount = 0;
+    let forceClosedPnlSum = 0;
+    let lastForceCloseTs = timelineTimestamps.length > 0 ? timelineTimestamps[timelineTimestamps.length - 1] : Date.now();
     for (const [symbol, pos] of activePositions) {
       const candles = symbolCandlesMap.get(symbol)!;
       const symCfg = symbolConfigMap.get(symbol) || config;
       const lastCandle = candles[candles.length - 1];
+      if (lastCandle.time > lastForceCloseTs) lastForceCloseTs = lastCandle.time;
       const grossPnl = pos.direction === 'LONG'
         ? (lastCandle.close - pos.entry_price) * pos.qty
         : (pos.entry_price - lastCandle.close) * pos.qty;
@@ -1260,6 +1298,8 @@ export class BacktestService {
 
       const netPnl = grossPnl - realizedFee;
       balance += netPnl;
+      forceClosedTradesCount++;
+      forceClosedPnlSum += netPnl;
 
       const pnlPct = (netPnl / (pos.entry_price * pos.qty)) * 100;
       const slDist = Math.abs(pos.entry_price - pos.initial_sl);
@@ -1302,6 +1342,28 @@ export class BacktestService {
         martingale_threshold_reset: pos.martingale_threshold_reset || undefined,
         candles: candleSlice,
       });
+    }
+
+    // Reconcile final realized balance & drawdown onto equityCurve after force-closing remaining positions
+    if (forceClosedTradesCount > 0) {
+      if (balance > peakBalance) peakBalance = balance;
+      const finalDrawdown = Math.max(0, peakBalance - balance);
+      const finalDrawdownPct = peakBalance > 0 ? (finalDrawdown / peakBalance) * 100 : 0;
+      if (finalDrawdown > maxDrawdown) maxDrawdown = finalDrawdown;
+      if (finalDrawdownPct > maxDrawdownPct) maxDrawdownPct = finalDrawdownPct;
+
+      const finalPoint: EquityCurvePoint = {
+        timestamp: lastForceCloseTs,
+        balance: roundTo(balance, 2),
+        equity: roundTo(balance, 2),
+        drawdown: roundTo(finalDrawdown, 2),
+        drawdownPct: roundTo(finalDrawdownPct, 2),
+      };
+      if (equityCurve.length > 0 && equityCurve[equityCurve.length - 1].timestamp === lastForceCloseTs) {
+        equityCurve[equityCurve.length - 1] = finalPoint;
+      } else {
+        equityCurve.push(finalPoint);
+      }
     }
 
     emitProgress({
@@ -1380,23 +1442,52 @@ export class BacktestService {
       grossWins: number;
       grossLosses: number;
       totalPnl: number;
+      forceClosedTrades: number;
+      closedOnlyTrades: number;
+      closedOnlyPnl: number;
     }>();
 
     // Initialize all candidate symbols to handle 0-trade symbols
     for (const sym of symbolCandlesMap.keys()) {
-      symbolPerformanceMap.set(sym, { trades: 0, wins: 0, losses: 0, grossWins: 0, grossLosses: 0, totalPnl: 0 });
+      symbolPerformanceMap.set(sym, {
+        trades: 0,
+        wins: 0,
+        losses: 0,
+        grossWins: 0,
+        grossLosses: 0,
+        totalPnl: 0,
+        forceClosedTrades: 0,
+        closedOnlyTrades: 0,
+        closedOnlyPnl: 0,
+      });
     }
 
     for (let k = 0; k < closedTrades.length; k++) {
       const t = closedTrades[k];
       let sp = symbolPerformanceMap.get(t.symbol);
       if (!sp) {
-        sp = { trades: 0, wins: 0, losses: 0, grossWins: 0, grossLosses: 0, totalPnl: 0 };
+        sp = {
+          trades: 0,
+          wins: 0,
+          losses: 0,
+          grossWins: 0,
+          grossLosses: 0,
+          totalPnl: 0,
+          forceClosedTrades: 0,
+          closedOnlyTrades: 0,
+          closedOnlyPnl: 0,
+        };
         symbolPerformanceMap.set(t.symbol, sp);
       }
 
       sp.trades++;
       sp.totalPnl += t.pnl;
+      if (t.exit_reason === 'BACKTEST_END_FORCE_CLOSE') {
+        sp.forceClosedTrades++;
+      } else {
+        sp.closedOnlyTrades++;
+        sp.closedOnlyPnl += t.pnl;
+      }
       if (t.pnl > 0) {
         sp.wins++;
         sp.grossWins += t.pnl;
@@ -1411,9 +1502,12 @@ export class BacktestService {
       const symWinRate = sp.trades > 0 ? roundTo((sp.wins / sp.trades) * 100, 2) : 0;
       const symPF = sp.grossLosses > 0 ? roundTo(sp.grossWins / sp.grossLosses, 2) : sp.grossWins > 0 ? 99.99 : 0;
       const symPnl = roundTo(sp.totalPnl, 2);
+      const symClosedOnlyPnl = roundTo(sp.closedOnlyPnl, 2);
 
-      // Symbol recommendation heuristic: positive PnL, win rate >= 40%, and at least 1 winning trade
-      const isRecommended = symPnl > 0 && symWinRate >= 40 && sp.wins >= 1;
+      // Symbol recommendation heuristic: positive PnL, win rate >= 40%, at least 1 winning trade,
+      // and realized (non-force-closed) trades are not masking a net loss via a single end-of-run liquidation.
+      const maskedByForceClose = sp.forceClosedTrades > 0 && sp.closedOnlyTrades > 0 && symClosedOnlyPnl <= 0;
+      const isRecommended = symPnl > 0 && symWinRate >= 40 && sp.wins >= 1 && !maskedByForceClose;
 
       symbolPerformance.push({
         symbol: sym,
@@ -1424,11 +1518,16 @@ export class BacktestService {
         totalPnl: symPnl,
         profitFactor: symPF,
         isRecommended,
+        forceClosedTrades: sp.forceClosedTrades,
+        closedOnlyPnl: symClosedOnlyPnl,
       });
     }
 
     // Sort symbol performance by total PnL descending
     symbolPerformance.sort((a, b) => b.totalPnl - a.totalPnl);
+
+    const forceClosedPnl = roundTo(forceClosedPnlSum, 2);
+    const closedOnlyPnl = roundTo(totalPnl - forceClosedPnl, 2);
 
     return {
       totalTrades,
@@ -1449,6 +1548,9 @@ export class BacktestService {
       endingBalance: roundTo(balance, 2),
       totalFees: roundTo(totalFees, 2),
       executionTimeMs,
+      forceClosedTradesCount,
+      forceClosedPnl,
+      closedOnlyPnl,
       config,
       equityCurve,
       symbolPerformance,
@@ -1464,6 +1566,7 @@ export class BacktestService {
         intervals.add(tf);
       }
     };
+    addIfValid(config.scan_interval);
 
     const allSignals = [
       ...(config.enabled_signals || []),
@@ -1539,8 +1642,9 @@ export class BacktestService {
     currentIndex: number,
     baseWarmup: number,
     extraTfStates: Map<string, ExtraTimeframeState>,
+    baseMinWindowBars?: number,
   ): Map<string, Candle[]> {
-    return materializeTimeAlignedMap(baseInterval, baseCandles, currentIndex, baseWarmup, extraTfStates);
+    return materializeTimeAlignedMap(baseInterval, baseCandles, currentIndex, baseWarmup, extraTfStates, baseMinWindowBars);
   }
 
   private computeScanMomentumPct(
@@ -1558,7 +1662,7 @@ export class BacktestService {
    * BOLT OPTIMIZATION: Bounded Historical Window Slicing for Backtest Simulation.
    * Instead of slicing the full historical array from index 0 on every simulation step (which allocates
    * O(N) array copies up to 4,000 candles per tick), computes a bounded slice window ending at `currentIndex`
-   * with size `Math.max(requiredWarmup * 2, 200)`.
+   * with size `Math.max(requiredWarmup * 2, 200, minWindowBars)`.
    * Uses a `__bt__:` symbol prefix so SignalEngine indicator caches never collide with live/paper state.
    */
   private evaluateSignalOnSlice(
@@ -1572,13 +1676,14 @@ export class BacktestService {
     requiredWarmup: number,
     alignedTfMap?: Map<string, Candle[]>,
     trade?: SimulatedPosition,
+    minWindowBars?: number,
   ) {
     const btSymbol = `__bt__:${symbol}`;
     if (alignedTfMap && alignedTfMap.size > 0) {
       const baseSlice = alignedTfMap.get(interval);
       return this.signalEngine.checkEntry(btSymbol, config, interval, side, purpose, false, baseSlice, trade, alignedTfMap);
     }
-    const maxWindow = Math.max(requiredWarmup * 2, 200);
+    const maxWindow = Math.max(requiredWarmup * 2, 200, minWindowBars ?? 0);
     const sliceStart = Math.max(0, currentIndex + 1 - maxWindow);
     const candleSlice = candles.slice(sliceStart, currentIndex + 1);
     return this.signalEngine.checkEntry(btSymbol, config, interval, side, purpose, false, candleSlice, trade);
@@ -1612,11 +1717,13 @@ export class BacktestService {
     alignedTfMap?: Map<string, Candle[]>,
     scanInterval?: string,
     adaptiveDecision?: AdaptiveRiskDecision,
+    baseStepInterval?: string,
   ): boolean {
     const entryPrice = currentCandle.close;
     if (!entryPrice || entryPrice <= 0) return false;
 
-    let slDistPct = config.sl_distance_pct ?? 2.0;
+    // Match RiskEngine.computeSl default fallback (0.8%)
+    let slDistPct = config.sl_distance_pct ?? 0.8;
 
     // Handle Switch Hit Overrides for SL Distance in backtest simulation
     if (config.tp_mode === 'exp_rr_seq_switch' && config.switched_sl_distance_pct && config.peak_rr_switch_threshold) {
@@ -1634,16 +1741,18 @@ export class BacktestService {
       || config.sl_type === 'streak_extreme'
       || config.sl_type === 'supertrend';
     const slOobAction = config.sl_out_of_bounds_action || 'clamp';
+    const effectiveScanTf = scanInterval || config.scan_interval || '5m';
+    const candlesTf = baseStepInterval || effectiveScanTf;
+    let structuralSlResolved = false;
 
     // Calculate SL strictly according to selected sl_type
     if (config.sl_type === 'lookback_low/high') {
       const rawPeriod = config.sl_lookback_period ?? 5;
       const slTf = (!config.sl_lookback_timeframe || config.sl_lookback_timeframe === 'default')
-        ? (scanInterval || config.scan_interval || '5m')
+        ? effectiveScanTf
         : config.sl_lookback_timeframe;
 
-      const effectiveScanTf = scanInterval || config.scan_interval || '5m';
-      const slCandles = slTf === effectiveScanTf
+      const slCandles = slTf === candlesTf
         ? candles
         : (alignedTfMap && alignedTfMap.get(slTf));
       const requiredBars = rawPeriod === 0 ? 1 : rawPeriod + 1;
@@ -1677,6 +1786,7 @@ export class BacktestService {
         }
         if (extreme > 0 && Number.isFinite(extreme)) {
           initialSl = extreme;
+          structuralSlResolved = true;
         }
       }
     } else if (config.sl_type === 'engulfing_boundary' || config.sl_type === 'streak_extreme') {
@@ -1702,6 +1812,7 @@ export class BacktestService {
       }
       if (boundary && boundary > 0) {
         initialSl = boundary;
+        structuralSlResolved = true;
       } else if (slOobAction === 'reject') {
         return false;
       }
@@ -1717,15 +1828,15 @@ export class BacktestService {
       }
       if (supertrendSl && supertrendSl > 0) {
         initialSl = supertrendSl;
+        structuralSlResolved = true;
       } else if (slOobAction === 'reject') {
         return false;
       }
     } else if (config.sl_type === 'atr_swing') {
       const slTf = (!config.sl_lookback_timeframe || config.sl_lookback_timeframe === 'default')
-        ? (scanInterval || config.scan_interval || '5m')
+        ? effectiveScanTf
         : config.sl_lookback_timeframe;
-      const effectiveScanTf = scanInterval || config.scan_interval || '5m';
-      const atrCandles = slTf === effectiveScanTf
+      const atrCandles = slTf === candlesTf
         ? (candles || [])
         : ((alignedTfMap && alignedTfMap.get(slTf)) || []);
       const atrStop = computeAtrSwingStop(entryPrice, direction, atrCandles, {
@@ -1749,7 +1860,8 @@ export class BacktestService {
     }
 
     // Apply SL floor/ceiling clamping or rejection AFTER structural SL computation (matching RiskEngine.computeSl)
-    if (isStructuralSl) {
+    // Skip clamping when structural data was unavailable and fell back to pct SL (matches RiskEngine fallback path).
+    if (isStructuralSl && structuralSlResolved) {
       const minPct = config.sl_min_pct ?? 0.3;
       const maxPct = config.sl_max_pct ?? 3.0;
       const action = config.sl_out_of_bounds_action || 'clamp';
@@ -1770,10 +1882,7 @@ export class BacktestService {
           ? entryPrice * (1 - minPct / 100)
           : entryPrice * (1 + minPct / 100);
       } else if (maxPct > 0 && distPct > maxPct) {
-        if (action === 'reject' || config.reject_entry_if_sl_exceeds_max === true) {
-          // Only reject on reject_entry_if_sl_exceeds_max when action is explicitly reject; preserve clamp default
-          if (action === 'reject') return false;
-        }
+        if (action === 'reject') return false;
         initialSl = direction === 'LONG'
           ? entryPrice * (1 - maxPct / 100)
           : entryPrice * (1 + maxPct / 100);

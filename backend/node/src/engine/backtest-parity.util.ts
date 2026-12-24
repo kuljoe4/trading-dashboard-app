@@ -661,7 +661,67 @@ export interface ExtraTimeframeCursorState {
   intervalMs: number;
   cursor: number;
   warmup: number;
+  minWindowBars?: number;
   formingBar: Candle | null;
+}
+
+/**
+ * Computes the minimum historical candle slice length needed for indicators running on `targetInterval`
+ * without truncating UTC-day anchors (`noise_band` day_open, `vwap_filter` utc_day) or long rolling
+ * lookbacks (`atr_percentile`, rolling VWAP) under the 200-bar fast-slice cap.
+ */
+export function computeMinHistoryWindowBars(
+  config: SessionConfig,
+  targetInterval: string,
+  intervalMs: number,
+  requiredWarmup: number,
+): number {
+  let minBars = Math.max(requiredWarmup * 2, 200);
+  const allSignals = [
+    ...(config.enabled_signals || []),
+    ...(config.exit_signals || []),
+  ];
+  if (allSignals.length === 0) return minBars;
+
+  const params: any = config.signal_params || {};
+  const fallbackTf = config.scan_interval || targetInterval;
+  const safeIntervalMs = Math.max(60_000, intervalMs || 300_000);
+  const utcDayBars = Math.min(1450, Math.ceil(86_400_000 / safeIntervalMs) + 6);
+
+  const resolveParam = (sig: string, base: string, key: string, def: any) => {
+    const layered = params?.by_signal?.[sig]?.[key] ?? params?.by_signal?.[base]?.[key];
+    if (layered !== undefined && layered !== null && layered !== '') return layered;
+    if (params?.[key] !== undefined && params?.[key] !== null && params?.[key] !== '') return params[key];
+    return def;
+  };
+
+  for (const sig of allSignals) {
+    const baseType = sig.replace(/_\d+$/, '');
+    let sigTf = config.signal_timeframes?.[sig] || config.signal_timeframes?.[baseType] || fallbackTf;
+    if (!sigTf || sigTf === 'default') sigTf = fallbackTf;
+    if (sigTf !== targetInterval) continue;
+
+    if (baseType === 'noise_band') {
+      const anchor = String(resolveParam(sig, baseType, 'noise_band_anchor', 'day_open'));
+      if (anchor === 'day_open') {
+        minBars = Math.max(minBars, utcDayBars);
+      }
+    } else if (baseType === 'vwap_filter') {
+      const anchor = String(resolveParam(sig, baseType, 'vwap_anchor', 'utc_day'));
+      if (anchor === 'utc_day') {
+        minBars = Math.max(minBars, utcDayBars);
+      } else {
+        const rollingPeriod = Math.max(5, parseInt(String(resolveParam(sig, baseType, 'vwap_rolling_period', 50)), 10) || 50);
+        minBars = Math.max(minBars, rollingPeriod + 6);
+      }
+    } else if (baseType === 'atr_percentile') {
+      const period = Math.max(2, parseInt(String(resolveParam(sig, baseType, 'atr_pct_period', 14)), 10) || 14);
+      const lookback = Math.max(10, parseInt(String(resolveParam(sig, baseType, 'atr_pct_lookback', 100)), 10) || 100);
+      minBars = Math.max(minBars, period + lookback + 6);
+    }
+  }
+
+  return minBars;
 }
 
 export interface SupersetCandleCacheEntry {
@@ -811,15 +871,16 @@ export function materializeTimeAlignedMap(
   currentIndex: number,
   baseWarmup: number,
   extraTfStates: Map<string, ExtraTimeframeCursorState>,
+  baseMinWindowBars?: number,
 ): Map<string, Candle[]> {
   const map = new Map<string, Candle[]>();
-  const baseMaxWindow = Math.max(baseWarmup * 2, 200);
+  const baseMaxWindow = Math.max(baseWarmup * 2, 200, baseMinWindowBars ?? 0);
   const baseSliceStart = Math.max(0, currentIndex + 1 - baseMaxWindow);
   map.set(baseInterval, baseCandles.slice(baseSliceStart, currentIndex + 1));
 
   for (const [tf, state] of extraTfStates) {
     const tfCandles = state.candles;
-    const maxWindow = Math.max(state.warmup * 2, 200);
+    const maxWindow = Math.max(state.warmup * 2, 200, state.minWindowBars ?? 0);
     const sliceStart = Math.max(0, state.cursor - maxWindow);
     const completedSlice = tfCandles.slice(sliceStart, state.cursor);
 

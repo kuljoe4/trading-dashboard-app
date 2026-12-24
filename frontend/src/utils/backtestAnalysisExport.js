@@ -2,6 +2,7 @@ import { sanitizeSessionConfig } from '../api/client.js';
 import { formatStopLossDescriptor, formatTakeProfitDescriptor } from './strategySummary.js';
 import { formatSignalLabel } from './strategyDiagnostics.js';
 import { extractTradeR } from '../lib/analytics.js';
+import { analyzeBacktestIntegrity } from './backtestDiagnostics.js';
 
 const DEFAULT_FALLBACK_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
 const VALID_INTERVAL_RE = /^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|3d|1w|1M)$/;
@@ -372,6 +373,8 @@ export function buildBacktestAnalysisReport({
       }).join(', ')
     : 'None';
 
+  const integrity = analyzeBacktestIntegrity(results, cfg);
+
   const lines = [
     `# Backtest Report — ${strategyTitle}`,
     `- **Setup**: ${strategySource} · ${days}d · ${interval} · Start ${fmtUsdPlain(capital)} · ${symbols.length} pairs · Scanner Gate: ${scannerOn ? `ON (${cfg.scan_pct_threshold ?? 2}%/${cfg.scan_lookback ?? 3}c)` : 'OFF'}`,
@@ -382,6 +385,15 @@ export function buildBacktestAnalysisReport({
     `| Metric | Value |`,
     `| --- | --- |`,
     `| Net P&L | ${fmtSignedUsd(totalPnl)} (${Number(results.pnlPct) >= 0 ? '+' : ''}${results.pnlPct ?? 0}%) |`,
+  ];
+
+  if (integrity.forceClosedTradesCount > 0) {
+    lines.push(
+      `| Realized Closed-Only P&L | ${fmtSignedUsd(integrity.closedOnlyPnl)} (${integrity.closedOnlyTradesCount} normally closed) · End-of-Run Force-Close: ${fmtSignedUsd(integrity.forceClosedPnl)} (${integrity.forceClosedTradesCount} open) |`,
+    );
+  }
+
+  lines.push(
     `| Win Rate | ${results.winRate ?? 0}% (${results.wins ?? 0}W / ${results.losses ?? 0}L · ${totalTrades} trades) |`,
     `| Turnover | ${tradesPerDay.toFixed(2)} trades/day (${totalTrades} over ${days}d) |`,
     `| Profit Factor | ${results.profitFactor ?? 0} PF (Avg Win ${fmtUsdPlain(results.avgWin)} · Avg Loss ${fmtUsdPlain(results.avgLoss)}) |`,
@@ -389,7 +401,15 @@ export function buildBacktestAnalysisReport({
     `| Max Drawdown | ${fmtUsdPlain(results.maxDrawdown)} (${results.maxDrawdownPct ?? 0}%) |`,
     `| Sharpe Ratio | ${results.sharpeRatio ?? 0} |`,
     `| Fees & Runtime | ${fmtUsdPlain(totalFees)}${feeDragPct !== null ? ` (${feeDragPct.toFixed(1)}% of gross profit)` : ''} · ${results.executionTimeMs ?? 0}ms |`,
-  ];
+  );
+
+  if (integrity.warnings.length > 0) {
+    lines.push('', '## Simulation Integrity Checks');
+    for (const w of integrity.warnings) {
+      const tag = w.severity === 'high' ? '[HIGH]' : w.severity === 'medium' ? '[WARN]' : '[INFO]';
+      lines.push(`- **${tag} ${w.title}**: ${w.detail}`);
+    }
+  }
 
   // Include active baseline comparison if present
   if (comparison && Array.isArray(comparison.metrics) && comparison.metrics.length > 0) {

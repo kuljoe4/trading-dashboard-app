@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { motion } from 'framer-motion'
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion'
 import { fmtUSD, pnlClass } from '../lib/theme'
-import { extractTradeR, fmtR } from '../lib/analytics'
+import { fmtR } from '../lib/analytics'
 import { useTradingStore } from '../store/trading'
 import { sessionAPI, presetsAPI } from '../api/client'
 import { EquityCurve } from './Analytics'
@@ -44,10 +44,11 @@ import {
   buildBacktestDiffReport,
 } from '../utils/backtestAnalysisExport.js'
 import { computeBacktestComparison } from '../utils/backtestComparison.js'
+import { buildBacktestEquityCurveSeries, analyzeBacktestIntegrity } from '../utils/backtestDiagnostics.js'
 import { BacktestDiffCard } from './BacktestDiffCard'
 import { lazyWithRetry } from '../lib/lazy'
 import {
-  BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, Search,
+  BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, AlertTriangle, Search,
   Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info, History, Trash2, ChevronDown, Clock,
   Copy, Save, GitCompareArrows, Bookmark
 } from 'lucide-react'
@@ -963,55 +964,11 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     [filteredTrades, visibleTradeCount]
   )
 
-  // Compute Backtest Avg R / Cumulative R stats & enrich EquityCurve with cumR for $ vs R comparison
-  const { equityCurveData, btAvgR, btTotalR, btRCount } = useMemo(() => {
-    const trades = Array.isArray(results?.trades) ? results.trades : []
-    const sortedTrades = trades.length > 0
-      ? [...trades].sort((a, b) => (Number(a.exit_ts || a.exitTime || 0) - Number(b.exit_ts || b.exitTime || 0)))
-      : []
-
-    let totalR = 0
-    let rCount = 0
-    const tradeRSteps = []
-    for (let i = 0; i < sortedTrades.length; i++) {
-      const t = sortedTrades[i]
-      const rVal = extractTradeR(t)
-      if (rVal !== null) {
-        totalR += rVal
-        rCount += 1
-        const ts = Number(t.exit_ts || t.exitTime || t.timestamp || 0)
-        tradeRSteps.push({ ts, r: rVal, cumR: totalR })
-      }
-    }
-    const avgR = rCount > 0 ? totalR / rCount : null
-
-    if (!Array.isArray(results?.equityCurve) || results.equityCurve.length === 0) {
-      return { equityCurveData: [], btAvgR: avgR, btTotalR: rCount > 0 ? totalR : null, btRCount: rCount }
-    }
-
-    const startBal = Number(results.startingBalance) || 0
-    let rIdx = 0
-    let runningCumR = 0
-    const curve = results.equityCurve.map((p) => {
-      const ts = Number(p.timestamp || 0)
-      let stepR = null
-      while (rIdx < tradeRSteps.length && (tradeRSteps[rIdx].ts <= ts || tradeRSteps[rIdx].ts === 0)) {
-        runningCumR = tradeRSteps[rIdx].cumR
-        stepR = tradeRSteps[rIdx].r
-        rIdx += 1
-      }
-      return rCount > 0
-        ? { ts: p.timestamp, pnl: p.balance - startBal, cumR: runningCumR, r: stepR }
-        : { ts: p.timestamp, pnl: p.balance - startBal }
-    })
-
-    return {
-      equityCurveData: curve,
-      btAvgR: avgR,
-      btTotalR: rCount > 0 ? totalR : null,
-      btRCount: rCount,
-    }
-  }, [results?.equityCurve, results?.startingBalance, results?.trades])
+  // Compute mark-to-market equity curve series & reconcile terminal P&L + Avg/Cumulative R
+  const { equityCurveData, btAvgR, btTotalR, btRCount, usesMarkToMarket } = useMemo(
+    () => buildBacktestEquityCurveSeries(results),
+    [results]
+  )
 
   const recommendedPairCount = useMemo(() => {
     if (!Array.isArray(results?.symbolPerformance)) return 0
@@ -1091,6 +1048,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       result: results,
     }
   }, [results, activeSavedRunId, activeRunMeta, strategyTitle, strategyType, selectedSymbols, days, scanInterval, startingBalance, useGlobalScanner, targetStrategyConfig])
+
+  // Audit backtest simulation integrity (force-close P&L distortion, unbounded RR exit trap, funding drag, concentration)
+  const backtestIntegrity = useMemo(
+    () => (results ? analyzeBacktestIntegrity(results, currentRunRecord?.config || results.config || targetStrategyConfig) : null),
+    [results, currentRunRecord?.config, targetStrategyConfig]
+  )
 
   // Compute Before -> After diff whenever a baseline run is pinned (and differs from active run)
   const activeComparison = useMemo(() => {
@@ -2120,6 +2083,76 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             />
           )}
 
+          {/* Simulation Integrity Banner (Force-Close Distortion, Exit Traps, Funding Drag, Concentration) */}
+          {backtestIntegrity && backtestIntegrity.warnings.length > 0 && (
+            <div
+              data-testid="bt-integrity-banner"
+              className={cn(
+                'rounded-2xl border px-3.5 py-3 flex flex-col gap-2.5 min-w-0',
+                backtestIntegrity.hasHighSeverity
+                  ? 'border-red/35 bg-red/8'
+                  : backtestIntegrity.hasMediumSeverity
+                    ? 'border-amber/35 bg-amber/8'
+                    : 'border-border bg-surface/80'
+              )}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle
+                    size={15}
+                    className={cn(
+                      'shrink-0',
+                      backtestIntegrity.hasHighSeverity
+                        ? 'text-red'
+                        : backtestIntegrity.hasMediumSeverity
+                          ? 'text-amber'
+                          : 'text-accent'
+                    )}
+                  />
+                  <span className="text-xs font-bold text-text truncate">
+                    Simulation Integrity Check ({backtestIntegrity.warnings.length})
+                  </span>
+                </div>
+
+                {backtestIntegrity.forceClosedTradesCount > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums shrink-0">
+                    <span className="text-dim">
+                      Closed-only:{' '}
+                      <strong className={cn('font-semibold', pnlClass(backtestIntegrity.closedOnlyPnl))}>
+                        {fmtUSD(backtestIntegrity.closedOnlyPnl)}
+                      </strong>
+                      <span className="text-dim/80"> ({backtestIntegrity.closedOnlyTradesCount}T)</span>
+                    </span>
+                    <span className="text-dim">
+                      Force-closed:{' '}
+                      <strong className={cn('font-semibold', pnlClass(backtestIntegrity.forceClosedPnl))}>
+                        {fmtUSD(backtestIntegrity.forceClosedPnl)}
+                      </strong>
+                      <span className="text-dim/80"> ({backtestIntegrity.forceClosedTradesCount}T)</span>
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-1.5 border-t border-border/35 pt-2">
+                {backtestIntegrity.warnings.map((w) => (
+                  <div key={w.id} className="text-xs leading-relaxed min-w-0">
+                    <span
+                      className={cn(
+                        'font-semibold',
+                        w.severity === 'high' ? 'text-red' : w.severity === 'medium' ? 'text-amber' : 'text-text'
+                      )}
+                    >
+                      {w.title}:
+                    </span>{' '}
+                    <span className="text-dim">{w.detail}</span>{' '}
+                    <span className="text-text/85">{w.fixHint}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* KPI Cards Strip */}
           <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-3 min-w-0">
             <Tooltip content="Total simulated net profit or loss after fees compared to starting capital.">
@@ -2203,7 +2236,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               <div className="flex flex-col gap-0.5 min-w-0">
                 <h3 className="text-sm font-semibold text-text">Equity Curve</h3>
                 <span className="text-xs text-dim font-mono tabular-nums">
-                  {results.equityCurve?.length || 0} snapshots · {results.totalTrades} simulated trades
+                  {usesMarkToMarket ? 'Mark-to-market equity · ' : ''}{equityCurveData.length || 0} snapshots · {results.totalTrades} simulated trades
                 </span>
               </div>
 
@@ -2333,7 +2366,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-dim">
-                        <span>{sym.totalTrades}T · {sym.winRate}% WR · {sym.profitFactor} PF</span>
+                        <span className="truncate">
+                          {sym.totalTrades}T · {sym.winRate}% WR · {sym.profitFactor} PF
+                          {sym.forceClosedTrades > 0 && Number.isFinite(Number(sym.closedOnlyPnl)) && Number(sym.closedOnlyPnl) <= 0
+                            ? ` · Closed ${fmtUSD(sym.closedOnlyPnl)}`
+                            : ''}
+                        </span>
                         {alreadyPinned ? (
                           <div className="inline-flex items-center gap-1 font-sans">
                             <span className="text-[10.5px] font-semibold text-green inline-flex items-center gap-0.5">
@@ -2405,6 +2443,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               <span className="inline-flex items-center gap-1 text-xs font-semibold text-green">
                                 <CheckCircle2 size={12} /> Recommended
                               </span>
+                            ) : sym.forceClosedTrades > 0 && Number.isFinite(Number(sym.closedOnlyPnl)) && Number(sym.closedOnlyPnl) <= 0 ? (
+                              <Tooltip content={`End-of-test force-close masked realized closed-trade P&L of ${fmtUSD(sym.closedOnlyPnl)}.`}>
+                                <span className="text-xs font-medium text-amber cursor-help">
+                                  Force-close skewed
+                                </span>
+                              </Tooltip>
                             ) : (
                               <span className="text-xs text-dim">Underperforming</span>
                             )}

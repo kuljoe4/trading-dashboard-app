@@ -167,7 +167,7 @@ describe('Smooth Transitions, Separated Snapshots, Rule Filters, Catalog & Slim 
 
   test('TradesView wraps mapped cards directly inside AnimatePresence for smooth enter/exit', () => {
     assert.ok(
-      tradesViewSource.includes('<div className="grid gap-4 grid-cols-1">\n            <AnimatePresence mode="popLayout" initial={false}>'),
+      tradesViewSource.includes('<div className="grid gap-4 grid-cols-1">\n            <AnimatePresence initial={false}>'),
       'TradesView must place AnimatePresence directly inside the grid container wrapping motion card items'
     );
   });

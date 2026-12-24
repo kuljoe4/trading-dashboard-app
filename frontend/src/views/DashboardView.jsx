@@ -58,6 +58,28 @@ const EMPTY_DASHBOARD_OBJ = Object.freeze({});
 const EMPTY_DASHBOARD_MAP = new Map();
 const EMPTY_DASHBOARD_SET = new Set();
 
+const firstNonZero = (...vals) => {
+  for (let i = 0; i < vals.length; i++) {
+    const n = safeNum(vals[i]);
+    if (n !== 0) return n;
+  }
+  return 0;
+};
+
+const normalizeStrategyLabel = (rawLabel, baseLabel, enabledVariantLabels) => {
+  const trimmed = typeof rawLabel === 'string' ? rawLabel.trim() : '';
+  if (!trimmed) return baseLabel;
+  if (
+    trimmed === 'Momentum Strategy' &&
+    baseLabel &&
+    baseLabel !== 'Momentum Strategy' &&
+    !(enabledVariantLabels && enabledVariantLabels.has('Momentum Strategy'))
+  ) {
+    return baseLabel;
+  }
+  return trimmed;
+};
+
 const TemporalRiskGrid = React.memo(() => {
   const { config, gateState, gateReason, isAdaptiveTightened, configSyncing, patchConfig, tradesInPeriod, maxTradesPeriod, tradesIn24h, maxTrades24h, effectivePeriodMs, nextSlotTs } = useTradingStore(state => ({
     config: state.config,
@@ -1680,9 +1702,13 @@ export function DashboardView({ initialStrategy }) {
     const history = strategyId ? sessionScopedHistory : validTradeHistory;
     const grouped = new Map();
 
+    const baseLabel = config?.strategy_label || 'Momentum Strategy';
+    const enabledVariantLabels = new Set(
+      (config?.strategy_variants || []).filter(v => v && v.enabled !== false).map(v => v.strategy_label).filter(Boolean)
+    );
     for (let i = 0; i < history.length; i++) {
       const t = history[i];
-      const label = t.strategy_label || t.strategyLabel || 'Momentum Strategy';
+      const label = normalizeStrategyLabel(t.strategy_label || t.strategyLabel, baseLabel, enabledVariantLabels);
       if (!grouped.has(label)) {
         grouped.set(label, []);
       }
@@ -1717,8 +1743,12 @@ export function DashboardView({ initialStrategy }) {
     const countMap = { [strategyLabel]: 0 };
 
     const variants = (config?.strategy_variants || []).filter(Boolean);
+    const enabledVariantLabels = new Set();
     for (let i = 0; i < variants.length; i++) {
       const label = variants[i].strategy_label || 'Variant';
+      if (variants[i].enabled !== false && variants[i].strategy_label) {
+        enabledVariantLabels.add(variants[i].strategy_label);
+      }
       pnlMap[label] = 0;
       riskMap[label] = 0;
       estPnlMap[label] = 0;
@@ -1737,7 +1767,7 @@ export function DashboardView({ initialStrategy }) {
     for (let i = 0; i < trades.length; i++) {
       const t = trades[i];
       if (t) {
-        const tradeLabel = t.strategy_label || strategyLabel;
+        const tradeLabel = normalizeStrategyLabel(t.strategy_label || t.strategyLabel, strategyLabel, enabledVariantLabels);
         if (pnlMap[tradeLabel] === undefined) {
           pnlMap[tradeLabel] = 0;
           riskMap[tradeLabel] = 0;
@@ -1797,44 +1827,56 @@ export function DashboardView({ initialStrategy }) {
 
     const cachedTrades = lastKnownPnl?.trades || {};
     const isSingleStrategy = variants.length === 0;
+    const hasMomentumAlias = strategyLabel !== 'Momentum Strategy' && !enabledVariantLabels.has('Momentum Strategy');
+    let restoredAnyLabelPnl = false;
     for (const label of Object.keys(pnlMap)) {
+      const isBase = label === strategyLabel;
       if (pnlMap[label] === 0 && sessionActive && (countMap[label] > 0 || isResuming)) {
-        const cachedVarActive = safeNum(
-          safeVariantStats[label]?.activePnl ??
-          safeVariantStats[label]?.unrealizedPnl ??
-          lastKnownPnl?.variants?.[label]?.activePnl
+        const cachedVarActive = firstNonZero(
+          safeVariantStats[label]?.activePnl,
+          safeVariantStats[label]?.unrealizedPnl,
+          lastKnownPnl?.variants?.[label]?.activePnl,
+          isBase && hasMomentumAlias ? safeVariantStats['Momentum Strategy']?.activePnl : 0,
+          isBase && hasMomentumAlias ? safeVariantStats['Momentum Strategy']?.unrealizedPnl : 0,
+          isBase && hasMomentumAlias ? lastKnownPnl?.variants?.['Momentum Strategy']?.activePnl : 0
         );
         if (cachedVarActive !== 0) {
           pnlMap[label] = cachedVarActive;
+          restoredAnyLabelPnl = true;
         } else if (trades.length > 0) {
           let labelTradeSum = 0;
           for (let i = 0; i < trades.length; i++) {
             const tr = trades[i];
-            if ((tr?.strategy_label || strategyLabel) === label) {
+            if (normalizeStrategyLabel(tr?.strategy_label || tr?.strategyLabel, strategyLabel, enabledVariantLabels) === label) {
               const cachedTr = (tr.id && cachedTrades[tr.id]) || (tr.symbol && cachedTrades[tr.symbol]);
               labelTradeSum += safeNum(cachedTr?.pnl);
             }
           }
-          if (labelTradeSum !== 0) pnlMap[label] = labelTradeSum;
+          if (labelTradeSum !== 0) {
+            pnlMap[label] = labelTradeSum;
+            restoredAnyLabelPnl = true;
+          }
         }
       }
 
       if (estPnlMap[label] === 0 && sessionActive && (countMap[label] > 0 || isResuming)) {
         const vs = safeVariantStats[label];
         const cachedVar = lastKnownPnl?.variants?.[label];
-        const directActiveEst = safeNum(vs?.activeEstPnl);
+        const aliasVs = isBase && hasMomentumAlias ? safeVariantStats['Momentum Strategy'] : null;
+        const aliasCachedVar = isBase && hasMomentumAlias ? lastKnownPnl?.variants?.['Momentum Strategy'] : null;
+        const directActiveEst = firstNonZero(vs?.activeEstPnl, aliasVs?.activeEstPnl);
         if (directActiveEst !== 0) {
           estPnlMap[label] = directActiveEst;
         } else if (vs?.totalEstPnlToRealize !== undefined && vs?.totalEstPnlToRealize !== null && vs?.realizedPnl !== undefined && vs?.realizedPnl !== null) {
           const derivedVarEst = safeNum(vs.totalEstPnlToRealize) - safeNum(vs.realizedPnl);
           if (derivedVarEst !== 0) estPnlMap[label] = derivedVarEst;
-        } else if (safeNum(cachedVar?.activeEstPnl) !== 0) {
-          estPnlMap[label] = safeNum(cachedVar.activeEstPnl);
+        } else if (firstNonZero(cachedVar?.activeEstPnl, aliasCachedVar?.activeEstPnl) !== 0) {
+          estPnlMap[label] = firstNonZero(cachedVar?.activeEstPnl, aliasCachedVar?.activeEstPnl);
         } else if (trades.length > 0) {
           let labelEstSum = 0;
           for (let i = 0; i < trades.length; i++) {
             const tr = trades[i];
-            if ((tr?.strategy_label || strategyLabel) === label) {
+            if (normalizeStrategyLabel(tr?.strategy_label || tr?.strategyLabel, strategyLabel, enabledVariantLabels) === label) {
               const cachedTr = (tr.id && cachedTrades[tr.id]) || (tr.symbol && cachedTrades[tr.symbol]);
               labelEstSum += safeNum(cachedTr?.est_pnl_to_realize);
             }
@@ -1842,14 +1884,34 @@ export function DashboardView({ initialStrategy }) {
           if (labelEstSum !== 0) estPnlMap[label] = labelEstSum;
         }
         if (estPnlMap[label] === 0 && isSingleStrategy && label === strategyLabel) {
-          const globalEstTotal = safeNum(totalEstPnlToRealize || lastKnownPnl?.totalEstPnlToRealize);
-          const globalRealized = safeNum(storeRealizedPnl || lastKnownPnl?.realizedPnl);
+          const globalEstTotal = firstNonZero(totalEstPnlToRealize, lastKnownPnl?.totalEstPnlToRealize);
+          const globalRealized = firstNonZero(storeRealizedPnl, lastKnownPnl?.realizedPnl);
           const derivedGlobalActiveEst = globalEstTotal - globalRealized;
           if (globalEstTotal !== 0 && derivedGlobalActiveEst !== 0) {
             estPnlMap[label] = derivedGlobalActiveEst;
           }
         }
       }
+    }
+
+    if (restoredAnyLabelPnl) {
+      let recomputedTotal = 0;
+      for (const label of Object.keys(pnlMap)) {
+        recomputedTotal += safeNum(pnlMap[label]);
+      }
+      totPnl = recomputedTotal;
+      if (peakActivePnlSum === 0 && totPnl > 0) {
+        peakActivePnlSum = totPnl;
+      } else if (totPnl > peakActivePnlSum) {
+        peakActivePnlSum = totPnl;
+      }
+      if (minActivePnlSum === 0 && totPnl < 0) {
+        minActivePnlSum = totPnl;
+      } else if (totPnl < minActivePnlSum) {
+        minActivePnlSum = totPnl;
+      }
+    } else if (totPnl === 0 && sessionActive && (isResuming || trades.length > 0) && cachedTotalActive !== 0) {
+      totPnl = cachedTotalActive;
     }
 
     if (maxRrAchieved === 0 && sessionActive && (isResuming || trades.length > 0) && safeNum(lastKnownPnl?.maxRr) > 0) {
@@ -2270,24 +2332,31 @@ export function DashboardView({ initialStrategy }) {
 
   const strategyData = useMemo(() => {
     if (!selected) return null;
+    const activeVariants = (config?.strategy_variants || []).filter(v => v && v.enabled !== false);
+    const activeVariantsCount = activeVariants.length;
+    const hasMomentumVariant = activeVariants.some(v => v.strategy_label === 'Momentum Strategy');
+    const isBaseSelected = selected === currentStrategy.strategy_label;
     const vStats = safeVariantStats[selected];
     const cachedVar = lastKnownPnl?.variants?.[selected];
+    const aliasStats = isBaseSelected && selected !== 'Momentum Strategy' && !hasMomentumVariant ? safeVariantStats['Momentum Strategy'] : null;
+    const aliasCachedVar = isBaseSelected && selected !== 'Momentum Strategy' && !hasMomentumVariant ? lastKnownPnl?.variants?.['Momentum Strategy'] : null;
     const stratMetric = stratMetricsMap.get(selected);
-    const activeVariantsCount = (config?.strategy_variants || []).filter(v => v && v.enabled !== false).length;
-    const isBaseSelected = selected === currentStrategy.strategy_label;
     const computedActivePnl = activePnlMap[selected] || 0;
     const effectiveActivePnl = computedActivePnl !== 0
       ? computedActivePnl
       : ((sessionActive && (isResuming || (activeTradeCountsMap[selected] || 0) > 0))
-          ? safeNum(vStats?.activePnl ?? vStats?.unrealizedPnl ?? cachedVar?.activePnl)
+          ? firstNonZero(vStats?.activePnl, vStats?.unrealizedPnl, cachedVar?.activePnl, aliasStats?.activePnl, aliasCachedVar?.activePnl)
           : 0);
     const computedRiskUsdt = activeRiskMap[selected] || 0;
     const fallbackRiskPct = vStats?.totalRiskPct ?? (balance > 0 && computedRiskUsdt > 0 ? (computedRiskUsdt / balance) * 100 : (isBaseSelected && activeVariantsCount === 0 ? totalRiskPct : 0));
+    const realizedFallback = stratMetric
+      ? stratMetric.totalPnl
+      : firstNonZero(vStats?.realizedPnl, cachedVar?.realizedPnl, aliasStats?.realizedPnl, aliasCachedVar?.realizedPnl);
     const computedTotalCandidate = stratMetric
       ? stratMetric.totalPnl + effectiveActivePnl
       : (isBaseSelected && activeVariantsCount === 0
-          ? (currentStrategy.totalPnl || (isResuming ? safeNum(cachedVar?.totalPnl ?? lastKnownPnl?.totalPnl) : 0))
-          : (safeNum(cachedVar?.totalPnl) || effectiveActivePnl));
+          ? firstNonZero(currentStrategy.totalPnl, isResuming ? firstNonZero(cachedVar?.totalPnl, lastKnownPnl?.totalPnl) : 0, effectiveActivePnl)
+          : firstNonZero(realizedFallback !== 0 ? realizedFallback + effectiveActivePnl : 0, cachedVar?.totalPnl, aliasCachedVar?.totalPnl, effectiveActivePnl));
     const rawVarTotal = vStats?.totalPnl;
     const fallbackTotalPnl = (rawVarTotal !== undefined && rawVarTotal !== null && (rawVarTotal !== 0 || computedTotalCandidate === 0))
       ? rawVarTotal
@@ -2296,7 +2365,7 @@ export function DashboardView({ initialStrategy }) {
     const fallbackHitCount = vStats?.hitCount ?? (stratMetric ? stratMetric.wins : (isBaseSelected && activeVariantsCount === 0 ? currentStrategy.hitCount : 0));
 
     const rawEstToRealize = vStats?.totalEstPnlToRealize;
-    const computedEstFallback = activeEstPnlToRealizeMap[selected] || safeNum(cachedVar?.totalEstPnlToRealize);
+    const computedEstFallback = firstNonZero(activeEstPnlToRealizeMap[selected], cachedVar?.totalEstPnlToRealize, aliasCachedVar?.totalEstPnlToRealize);
     const resolvedEstToRealize = (rawEstToRealize !== undefined && rawEstToRealize !== null && (safeNum(rawEstToRealize) !== 0 || computedEstFallback === 0))
       ? safeNum(rawEstToRealize)
       : computedEstFallback;
@@ -2324,14 +2393,28 @@ export function DashboardView({ initialStrategy }) {
 
   const simplifiedStrategies = simplified && sessionActive ? (() => {
     const activeVariants = (config?.strategy_variants || []).filter(v => v && v.enabled !== false);
+    const hasMomentumVariant = activeVariants.some(v => v.strategy_label === 'Momentum Strategy');
     const baseLabel = currentStrategy.strategy_label;
     const baseMetric = stratMetricsMap.get(baseLabel);
     const baseCachedVar = lastKnownPnl?.variants?.[baseLabel];
     const baseStats = safeVariantStats[baseLabel];
+    const baseAliasStats = baseLabel !== 'Momentum Strategy' && !hasMomentumVariant ? safeVariantStats['Momentum Strategy'] : null;
+    const baseAliasCached = baseLabel !== 'Momentum Strategy' && !hasMomentumVariant ? lastKnownPnl?.variants?.['Momentum Strategy'] : null;
     const baseActivePnl = (activePnlMap[baseLabel] || 0) !== 0
       ? (activePnlMap[baseLabel] || 0)
-      : safeNum(baseStats?.activePnl ?? baseCachedVar?.activePnl);
-    const baseTotalCandidate = baseMetric ? baseMetric.totalPnl + baseActivePnl : (currentStrategy.totalPnl || safeNum(baseCachedVar?.totalPnl) || baseActivePnl);
+      : firstNonZero(baseStats?.activePnl, baseStats?.unrealizedPnl, baseCachedVar?.activePnl, baseAliasStats?.activePnl, baseAliasCached?.activePnl);
+    const baseRealizedFallback = baseMetric
+      ? baseMetric.totalPnl
+      : firstNonZero(baseStats?.realizedPnl, baseCachedVar?.realizedPnl, baseAliasStats?.realizedPnl, baseAliasCached?.realizedPnl);
+    const baseTotalCandidate = baseMetric
+      ? baseMetric.totalPnl + baseActivePnl
+      : firstNonZero(
+          activeVariants.length === 0 ? currentStrategy.totalPnl : 0,
+          baseRealizedFallback !== 0 ? baseRealizedFallback + baseActivePnl : 0,
+          baseCachedVar?.totalPnl,
+          baseAliasCached?.totalPnl,
+          baseActivePnl
+        );
     const baseTotal = (baseStats?.totalPnl !== undefined && baseStats?.totalPnl !== null && (safeNum(baseStats.totalPnl) !== 0 || baseTotalCandidate === 0))
       ? baseStats.totalPnl
       : baseTotalCandidate;
@@ -2355,8 +2438,11 @@ export function DashboardView({ initialStrategy }) {
       const vStats = safeVariantStats[label];
       const vActivePnl = (activePnlMap[label] || 0) !== 0
         ? (activePnlMap[label] || 0)
-        : safeNum(vStats?.activePnl ?? cached?.activePnl);
-      const vTotalCandidate = m ? m.totalPnl + vActivePnl : (safeNum(cached?.totalPnl) || vActivePnl);
+        : firstNonZero(vStats?.activePnl, vStats?.unrealizedPnl, cached?.activePnl);
+      const vRealizedFallback = m ? m.totalPnl : firstNonZero(vStats?.realizedPnl, cached?.realizedPnl);
+      const vTotalCandidate = m
+        ? m.totalPnl + vActivePnl
+        : firstNonZero(vRealizedFallback !== 0 ? vRealizedFallback + vActivePnl : 0, cached?.totalPnl, vActivePnl);
       const vTotal = (vStats?.totalPnl !== undefined && vStats?.totalPnl !== null && (safeNum(vStats.totalPnl) !== 0 || vTotalCandidate === 0))
         ? vStats.totalPnl
         : vTotalCandidate;
@@ -2826,28 +2912,58 @@ export function DashboardView({ initialStrategy }) {
               <>
                 {(() => {
                   const activeVariants = (config?.strategy_variants || []).filter(v => v && v.enabled !== false);
+                  const hasMomentumVariant = activeVariants.some(v => v.strategy_label === 'Momentum Strategy');
                   const totalCards = 1 + activeVariants.length;
                   const baseLabel = currentStrategy.strategy_label;
                   const baseMetric = stratMetricsMap.get(baseLabel);
                   const baseCachedVar = lastKnownPnl?.variants?.[baseLabel];
+                  const baseAliasStats = baseLabel !== 'Momentum Strategy' && !hasMomentumVariant ? safeVariantStats['Momentum Strategy'] : null;
+                  const baseAliasCached = baseLabel !== 'Momentum Strategy' && !hasMomentumVariant ? lastKnownPnl?.variants?.['Momentum Strategy'] : null;
                   const baseEffectiveActivePnl = (activePnlMap[baseLabel] || 0) !== 0
                     ? (activePnlMap[baseLabel] || 0)
                     : ((isResuming || (activeTradeCountsMap[baseLabel] || 0) > 0)
-                        ? safeNum(safeVariantStats[baseLabel]?.activePnl ?? safeVariantStats[baseLabel]?.unrealizedPnl ?? baseCachedVar?.activePnl)
+                        ? firstNonZero(
+                            safeVariantStats[baseLabel]?.activePnl,
+                            safeVariantStats[baseLabel]?.unrealizedPnl,
+                            baseCachedVar?.activePnl,
+                            baseAliasStats?.activePnl,
+                            baseAliasStats?.unrealizedPnl,
+                            baseAliasCached?.activePnl
+                          )
                         : 0);
+                  const baseRealizedFallback = baseMetric
+                    ? baseMetric.totalPnl
+                    : firstNonZero(safeVariantStats[baseLabel]?.realizedPnl, baseCachedVar?.realizedPnl, baseAliasStats?.realizedPnl, baseAliasCached?.realizedPnl);
                   const baseComputedPnl = activeVariants.length === 0 && currentStrategy.totalPnl !== 0
                     ? currentStrategy.totalPnl
                     : (baseMetric
                         ? baseMetric.totalPnl + baseEffectiveActivePnl
                         : (activeVariants.length > 0
-                            ? (safeNum(baseCachedVar?.totalPnl) || baseEffectiveActivePnl)
-                            : (currentStrategy.totalPnl || safeNum(baseCachedVar?.totalPnl))));
+                            ? firstNonZero(
+                                baseRealizedFallback !== 0 ? baseRealizedFallback + baseEffectiveActivePnl : 0,
+                                baseCachedVar?.totalPnl,
+                                baseAliasCached?.totalPnl,
+                                baseEffectiveActivePnl
+                              )
+                            : firstNonZero(currentStrategy.totalPnl, baseCachedVar?.totalPnl, baseEffectiveActivePnl)));
                   const rawBaseVariantPnl = safeVariantStats[baseLabel]?.totalPnl;
                   const baseTotalPnl = (rawBaseVariantPnl !== undefined && rawBaseVariantPnl !== null && (rawBaseVariantPnl !== 0 || baseComputedPnl === 0))
                     ? rawBaseVariantPnl
                     : baseComputedPnl;
                   const baseEntryCount = safeVariantStats[baseLabel]?.entryCount ?? (baseMetric ? (baseMetric.count ?? (baseMetric.wins + (baseMetric.losses || 0))) : (baseCachedVar?.entryCount ?? (activeVariants.length > 0 ? (activeTradeCountsMap[baseLabel] || 0) : currentStrategy.entryCount)));
                   const baseHitCount = safeVariantStats[baseLabel]?.hitCount ?? (baseMetric ? baseMetric.wins : (baseCachedVar?.hitCount ?? (activeVariants.length > 0 ? 0 : currentStrategy.hitCount)));
+                  const baseActiveEst = firstNonZero(
+                    activeEstPnlToRealizeMap[baseLabel],
+                    (isResuming || (activeTradeCountsMap[baseLabel] || 0) > 0) ? safeVariantStats[baseLabel]?.activeEstPnl : 0,
+                    (isResuming || (activeTradeCountsMap[baseLabel] || 0) > 0) ? baseCachedVar?.activeEstPnl : 0
+                  );
+                  const baseTotalEst = firstNonZero(
+                    safeVariantStats[baseLabel]?.totalEstPnlToRealize,
+                    baseCachedVar?.totalEstPnlToRealize,
+                    baseAliasStats?.totalEstPnlToRealize,
+                    baseAliasCached?.totalEstPnlToRealize,
+                    baseActiveEst
+                  );
 
                   return (
                     <>
@@ -2859,9 +2975,9 @@ export function DashboardView({ initialStrategy }) {
                           entryCount: baseEntryCount,
                           hitCount: baseHitCount,
                           activePnl: baseEffectiveActivePnl,
-                          activeEstPnl: activeEstPnlToRealizeMap[baseLabel] || 0,
+                          activeEstPnl: baseActiveEst,
                           activeTradeCount: activeTradeCountsMap[baseLabel] || 0,
-                          totalEstPnlToRealize: safeVariantStats[baseLabel]?.totalEstPnlToRealize ?? activeEstPnlToRealizeMap[baseLabel] ?? 0,
+                          totalEstPnlToRealize: baseTotalEst,
                           peakRrSwitchHits: strategyGateStates[baseLabel]?.peakRrSwitchHits || 0
                         }}
                         scannerResults={variantScannerResults[baseLabel]}
@@ -2890,17 +3006,30 @@ export function DashboardView({ initialStrategy }) {
                         const variantEffectiveActive = (activePnlMap[label] || 0) !== 0
                           ? (activePnlMap[label] || 0)
                           : ((isResuming || (activeTradeCountsMap[label] || 0) > 0)
-                              ? safeNum(safeVariantStats[label]?.activePnl ?? safeVariantStats[label]?.unrealizedPnl ?? variantCached?.activePnl)
+                              ? firstNonZero(safeVariantStats[label]?.activePnl, safeVariantStats[label]?.unrealizedPnl, variantCached?.activePnl)
                               : 0);
+                        const variantRealizedFallback = stratMetric
+                          ? stratMetric.totalPnl
+                          : firstNonZero(safeVariantStats[label]?.realizedPnl, variantCached?.realizedPnl);
                         const variantComputedPnl = stratMetric
                           ? stratMetric.totalPnl + variantEffectiveActive
-                          : (safeNum(variantCached?.totalPnl) || variantEffectiveActive);
+                          : firstNonZero(variantRealizedFallback !== 0 ? variantRealizedFallback + variantEffectiveActive : 0, variantCached?.totalPnl, variantEffectiveActive);
                         const rawVariantPnl = safeVariantStats[label]?.totalPnl;
                         const variantTotalPnl = (rawVariantPnl !== undefined && rawVariantPnl !== null && (rawVariantPnl !== 0 || variantComputedPnl === 0))
                           ? rawVariantPnl
                           : variantComputedPnl;
                         const variantEntryCount = safeVariantStats[label]?.entryCount ?? (stratMetric ? (stratMetric.count ?? (stratMetric.wins + (stratMetric.losses || 0))) : (variantCached?.entryCount ?? (activeTradeCountsMap[label] || 0)));
                         const variantHitCount = safeVariantStats[label]?.hitCount ?? (stratMetric ? stratMetric.wins : (variantCached?.hitCount ?? 0));
+                        const variantActiveEst = firstNonZero(
+                          activeEstPnlToRealizeMap[label],
+                          (isResuming || (activeTradeCountsMap[label] || 0) > 0) ? safeVariantStats[label]?.activeEstPnl : 0,
+                          (isResuming || (activeTradeCountsMap[label] || 0) > 0) ? variantCached?.activeEstPnl : 0
+                        );
+                        const variantTotalEst = firstNonZero(
+                          safeVariantStats[label]?.totalEstPnlToRealize,
+                          variantCached?.totalEstPnlToRealize,
+                          variantActiveEst
+                        );
                         return (
                           <StrategyCard
                             key={label}
@@ -2912,9 +3041,9 @@ export function DashboardView({ initialStrategy }) {
                               entryCount: variantEntryCount,
                               hitCount: variantHitCount,
                               activePnl: variantEffectiveActive,
-                              activeEstPnl: activeEstPnlToRealizeMap[label] || 0,
+                              activeEstPnl: variantActiveEst,
                               activeTradeCount: activeTradeCountsMap[label] || 0,
-                              totalEstPnlToRealize: safeVariantStats[label]?.totalEstPnlToRealize ?? activeEstPnlToRealizeMap[label] ?? 0,
+                              totalEstPnlToRealize: variantTotalEst,
                               peakRrSwitchHits: strategyGateStates[label]?.peakRrSwitchHits || 0
                             }}
                             scannerResults={variantScannerResults[label]}

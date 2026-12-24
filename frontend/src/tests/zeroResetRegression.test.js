@@ -1,11 +1,14 @@
 import '../store/mock-env.js';
 import { describe, test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   useTradingStore,
   resolveSafeBalance,
   isTradeUnpricedZero,
   reconcileLastKnownPnl,
+  resolveVariantStats,
   createEmptyLastKnownPnl,
 } from '../store/trading.js';
 
@@ -201,5 +204,142 @@ describe('Zero-Resetting Prevention Across Events & Transitions', () => {
     assert.equal(next.totalRiskPct, 2.5);
     assert.equal(next.totalSlUsed, 62.5);
     assert.equal(next.totalEstPnlToRealize, 45);
+  });
+
+  test('partial-unpriced base + priced variant snapshot preserves base PnL and combined Active P&L (165, not 45)', () => {
+    const baseLabel = 'Quant Noise-Band';
+    const variantLabel = 'Quant Aggressive';
+    const basePrevTrade = {
+      id: 'trade-base-1',
+      symbol: 'BTCUSDT',
+      strategy_label: baseLabel,
+      status: 'OPEN',
+      entry_price: 50000,
+      current_price: 51200,
+      pnl: 120,
+      est_pnl_to_realize: 45,
+      rr: 1.5,
+    };
+    const variantPrevTrade = {
+      id: 'trade-var-1',
+      symbol: 'ETHUSDT',
+      strategy_label: variantLabel,
+      status: 'OPEN',
+      entry_price: 3000,
+      current_price: 3045,
+      pnl: 45,
+      est_pnl_to_realize: 20,
+      rr: 0.9,
+    };
+
+    const prevCache = {
+      ...createEmptyLastKnownPnl('sess-multi-1'),
+      realizedPnl: 80,
+      activePnl: 165,
+      totalPnl: 245,
+      entryCount: 6,
+      hitCount: 4,
+      trades: {
+        'trade-base-1': { pnl: 120, est_pnl_to_realize: 45, current_price: 51200, rr: 1.5 },
+        'trade-var-1': { pnl: 45, est_pnl_to_realize: 20, current_price: 3045, rr: 0.9 },
+      },
+      variants: {
+        [baseLabel]: { realizedPnl: 50, activePnl: 120, totalPnl: 170, entryCount: 4, hitCount: 3 },
+        [variantLabel]: { realizedPnl: 30, activePnl: 45, totalPnl: 75, entryCount: 2, hitCount: 1 },
+      },
+    };
+
+    const partialTrades = [
+      { id: 'trade-base-1', symbol: 'BTCUSDT', strategy_label: baseLabel, status: 'OPEN', entry_price: 50000, current_price: 0, pnl: 0, est_pnl_to_realize: 0 },
+      { id: 'trade-var-1', symbol: 'ETHUSDT', strategy_label: variantLabel, status: 'OPEN', entry_price: 3000, current_price: 3045, pnl: 45, est_pnl_to_realize: 20 },
+    ];
+
+    const reconciled = reconcileLastKnownPnl({
+      prevCache,
+      sessionId: 'sess-multi-1',
+      sessionActive: true,
+      stopped: false,
+      activeTrades: partialTrades,
+      totalPnl: 125,
+      realizedPnl: 80,
+      activePnl: 45,
+      entryCount: 6,
+      hitCount: 4,
+      holdZero: false,
+    });
+
+    assert.equal(reconciled.activePnl, 165);
+    assert.equal(reconciled.variants[baseLabel].activePnl, 120);
+    assert.equal(reconciled.variants[variantLabel].activePnl, 45);
+    assert.equal(reconciled.totalPnl, 245);
+
+    const nextVariantStats = resolveVariantStats(
+      {
+        [baseLabel]: { realizedPnl: 0, activePnl: 0, unrealizedPnl: 0, totalPnl: 0, entryCount: 0, hitCount: 0 },
+        [variantLabel]: { realizedPnl: 30, activePnl: 45, unrealizedPnl: 45, totalPnl: 75, entryCount: 2, hitCount: 1 },
+      },
+      {
+        [baseLabel]: { realizedPnl: 50, activePnl: 120, unrealizedPnl: 120, totalPnl: 170, entryCount: 4, hitCount: 3 },
+        [variantLabel]: { realizedPnl: 30, activePnl: 45, unrealizedPnl: 45, totalPnl: 75, entryCount: 2, hitCount: 1 },
+      },
+      false,
+      { activeTrades: partialTrades, baseLabel }
+    );
+
+    assert.equal(nextVariantStats[baseLabel].activePnl, 120);
+    assert.equal(nextVariantStats[baseLabel].realizedPnl, 50);
+    assert.equal(nextVariantStats[variantLabel].activePnl, 45);
+
+    useTradingStore.setState({
+      sessionActive: true,
+      isSyncingOnResume: false,
+      strategyId: 'sess-multi-1',
+      config: { strategy_label: baseLabel, strategy_variants: [{ strategy_label: variantLabel, enabled: true }] },
+      activePnl: 165,
+      realizedPnl: 80,
+      totalPnl: 245,
+      activeTrades: [basePrevTrade, variantPrevTrade],
+      variantStats: {
+        [baseLabel]: { realizedPnl: 50, activePnl: 120, unrealizedPnl: 120, totalPnl: 170, entryCount: 4, hitCount: 3 },
+        [variantLabel]: { realizedPnl: 30, activePnl: 45, unrealizedPnl: 45, totalPnl: 75, entryCount: 2, hitCount: 1 },
+      },
+      lastKnownPnl: prevCache,
+    });
+
+    useTradingStore.getState().updateStats({
+      sessionActive: true,
+      strategyId: 'sess-multi-1',
+      activePnl: 45,
+      realizedPnl: 80,
+      totalPnl: 125,
+      activeTrades: partialTrades,
+      variantStats: {
+        [baseLabel]: { realizedPnl: 0, activePnl: 0, unrealizedPnl: 0, totalPnl: 0, entryCount: 0, hitCount: 0 },
+        [variantLabel]: { realizedPnl: 30, activePnl: 45, unrealizedPnl: 45, totalPnl: 75, entryCount: 2, hitCount: 1 },
+      },
+    });
+
+    const st = useTradingStore.getState();
+    assert.equal(st.activePnl, 165);
+    assert.equal(st.variantStats[baseLabel].activePnl, 120);
+    assert.equal(st.variantStats[variantLabel].activePnl, 45);
+    assert.equal(st.activeTrades.find(t => t.id === 'trade-base-1')?.pnl, 120);
+    assert.equal(st.activeTrades.find(t => t.id === 'trade-var-1')?.pnl, 45);
+  });
+
+  test('DashboardView recomputes totalActivePnl after restoring per-label PnL and uses firstNonZero', () => {
+    const dashboardSrc = fs.readFileSync(path.resolve('frontend/src/views/DashboardView.jsx'), 'utf8');
+    assert.match(dashboardSrc, /const firstNonZero = \(\.\.\.vals\) =>/);
+    assert.match(dashboardSrc, /const normalizeStrategyLabel = \(rawLabel, baseLabel, enabledVariantLabels\) =>/);
+    assert.match(dashboardSrc, /if \(restoredAnyLabelPnl\) \{\s*let recomputedTotal = 0;[\s\S]*?totPnl = recomputedTotal;/);
+    assert.doesNotMatch(dashboardSrc, /safeVariantStats\[label\]\?\.activePnl \?\?\s*safeVariantStats\[label\]\?\.unrealizedPnl/);
+  });
+
+  test('BacktestPanel KPI sub-labels stay concise and AdaptiveRiskVisualizer folds Kelly f* inline', () => {
+    const backtestSrc = fs.readFileSync(path.resolve('frontend/src/components/BacktestPanel.jsx'), 'utf8');
+    const adaptiveSrc = fs.readFileSync(path.resolve('frontend/src/components/AdaptiveRiskVisualizer.jsx'), 'utf8');
+    assert.match(backtestSrc, /subValue=\{`\$\{results\.wins\}W \/ \$\{results\.losses\}L · \$\{results\.totalTrades\}T`\}/);
+    assert.match(backtestSrc, /Base \$\$\{Number\(results\.startingBalance \|\| 0\)\.toLocaleString/);
+    assert.match(adaptiveSrc, /Cap \{\(activeBucket\.effectiveMaxTotalRiskPct \?\? s\.baseMaxTotalRiskPct\)\.toFixed\(1\)\}%[\s\S]*?f\* \{activeBucket\.fullKellyPct\.toFixed\(1\)\}%[\s\S]*?<\/span>/);
   });
 });

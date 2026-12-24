@@ -1242,12 +1242,12 @@ export default function AdaptiveRiskVisualizer({
             </span>
             <span className="whitespace-nowrap truncate">
               Cap {(activeBucket.effectiveMaxTotalRiskPct ?? s.baseMaxTotalRiskPct).toFixed(1)}%
+              {activeMode === 'fractional_kelly' && activeBucket.fullKellyPct != null && (
+                <span className={cn('ml-1.5 font-semibold', activeBucket.fullKellyPct > 0 ? 'text-green' : 'text-amber')}>
+                  f* {activeBucket.fullKellyPct.toFixed(1)}%
+                </span>
+              )}
             </span>
-            {activeMode === 'fractional_kelly' && activeBucket.fullKellyPct != null && (
-              <span className={cn('whitespace-nowrap font-semibold truncate', activeBucket.fullKellyPct > 0 ? 'text-green' : 'text-amber')}>
-                f* {activeBucket.fullKellyPct.toFixed(1)}%
-              </span>
-            )}
             <span className="whitespace-nowrap truncate">
               Streak {activeBucket.streakSigned > 0 ? `+${activeBucket.streakSigned}W` : activeBucket.streakSigned < 0 ? `${activeBucket.streakSigned}L` : '0'}
             </span>

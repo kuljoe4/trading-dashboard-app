@@ -2161,7 +2161,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   label="Net P&L"
                   value={fmtUSD(results.totalPnl)}
                   color={pnlClass(results.totalPnl)}
-                  subValue={`${results.pnlPct >= 0 ? '+' : ''}${results.pnlPct}% · From ${fmtUSD(results.startingBalance)}`}
+                  subValue={`${results.pnlPct >= 0 ? '+' : ''}${results.pnlPct}% · Base $${Number(results.startingBalance || 0).toLocaleString('en-US', { maximumFractionDigits: 0 })}`}
                 />
               </div>
             </Tooltip>
@@ -2171,7 +2171,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   label="Win Rate"
                   value={`${results.winRate}%`}
                   color={results.winRate >= 50 ? 'text-green' : 'text-amber'}
-                  subValue={`${results.wins}W / ${results.losses}L (${results.totalTrades} trades)`}
+                  subValue={`${results.wins}W / ${results.losses}L · ${results.totalTrades}T`}
                 />
               </div>
             </Tooltip>

@@ -671,7 +671,8 @@ export class EngineBroadcasterService {
       const rrValue = (direction === 'LONG' ? (current - entry) : (entry - current)) / riskDist;
 
       if (hasVariants) {
-        const label = trade.strategy_label || 'Momentum Strategy';
+        const defaultBaseLabel = config?.strategy_label || strategyConfigs[0]?.strategy_label || 'Momentum Strategy';
+        const label = trade.strategy_label || defaultBaseLabel;
         if (!variantGroups[label]) variantGroups[label] = { pnl: 0, risk: 0, count: 0, hits: 0, estPnlToRealize: 0 };
         const g = variantGroups[label];
         g.pnl = roundEight(g.pnl + pnlValue);

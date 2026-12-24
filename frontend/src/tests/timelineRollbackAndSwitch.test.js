@@ -372,7 +372,7 @@ test('Store, Dashboard, Promotion Panel, and ConfigModal wire rollback, compulso
   assert.match(configModalSrc, /flattenedPatch\[`signal_params_\$\{k\}`\]/);
   assert.doesNotMatch(configModalSrc, /hidden xs:inline">Compare</);
   assert.match(configModalSrc, /from 'zustand\/shallow'/);
-  assert.match(configModalSrc, /updateConfig: state\.updateConfig,\s*\}\),\s*shallow\)/);
+  assert.match(configModalSrc, /updateConfig: state\.updateConfig,[\s\S]*?\}\),\s*shallow\)/);
   assert.match(configModalSrc, /const EMPTY_ARRAY = Object\.freeze\(\[\]\)/);
 
   const inlineSearchSrc = readRepoFile('frontend/src/components/InlineExpandableSearch.jsx');

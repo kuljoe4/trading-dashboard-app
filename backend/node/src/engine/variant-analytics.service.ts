@@ -22,9 +22,10 @@ export class VariantAnalyticsService {
     const groups: Record<string, { pnl: number; risk: number; count: number; hits: number; estPnlToRealize: number }> = {};
 
     // 1. Single-pass over active trades without intermediate roundEight calls per addition
+    const defaultBaseLabel = strategyConfigs[0]?.strategy_label || 'Momentum Strategy';
     for (let i = 0; i < activeTrades.length; i++) {
       const t = activeTrades[i];
-      const l = t.strategy_label || 'Momentum Strategy';
+      const l = t.strategy_label || defaultBaseLabel;
       let g = groups[l];
       if (!g) {
         g = { pnl: 0, risk: 0, count: 0, hits: 0, estPnlToRealize: 0 };

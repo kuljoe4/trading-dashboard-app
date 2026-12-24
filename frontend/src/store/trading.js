@@ -375,6 +375,13 @@ export const reconcileLastKnownPnl = ({
   const now = Date.now();
   const nextTrades = {};
   const openList = Array.isArray(activeTrades) ? activeTrades : [];
+  const openActiveByLabel = {};
+  const openRiskByLabel = {};
+  const openEstByLabel = {};
+  const openCountByLabel = {};
+  const unpricedLabels = {};
+  let resolvedActiveFromTrades = 0;
+  let computedMaxRrFromTrades = 0;
 
   if (!stopped && sessionActive) {
     if (openList.length > 0) {
@@ -385,7 +392,7 @@ export const reconcileLastKnownPnl = ({
         if (!key) continue;
         const prevEntry = prev.trades?.[key] || (t.symbol ? prev.trades?.[t.symbol] : null);
         const tPnl = toNumber(t.pnl, 0);
-        const usePrev = prevEntry && toNumber(prevEntry.pnl, 0) !== 0 && tPnl === 0 && (holdZero || isTradeUnpricedZero(t));
+        const usePrev = Boolean(prevEntry && toNumber(prevEntry.pnl, 0) !== 0 && tPnl === 0 && (holdZero || isTradeUnpricedZero(t)));
         const entry = usePrev
           ? { ...prevEntry, updatedAt: prevEntry.updatedAt || now }
           : {
@@ -403,17 +410,31 @@ export const reconcileLastKnownPnl = ({
         if (t.symbol && String(t.symbol) !== key) {
           nextTrades[String(t.symbol)] = entry;
         }
+        const effectivePnl = toNumber(entry.pnl, 0);
+        const effectiveEst = toNumber(entry.est_pnl_to_realize, 0);
+        resolvedActiveFromTrades += effectivePnl;
+        const entryPeakRr = toNumber(entry.max_rr ?? entry.rr, 0);
+        if (entryPeakRr > computedMaxRrFromTrades) computedMaxRrFromTrades = entryPeakRr;
+
+        const lbl = t.strategy_label || 'Momentum Strategy';
+        openActiveByLabel[lbl] = (openActiveByLabel[lbl] || 0) + effectivePnl;
+        openRiskByLabel[lbl] = (openRiskByLabel[lbl] || 0) + toNumber(t.risk_usdt, 0);
+        openEstByLabel[lbl] = (openEstByLabel[lbl] || 0) + effectiveEst;
+        openCountByLabel[lbl] = (openCountByLabel[lbl] || 0) + 1;
+        if (usePrev || isTradeUnpricedZero(t)) {
+          unpricedLabels[lbl] = true;
+        }
       }
     } else if (!isAuthoritativeTradeList && prev.trades && typeof prev.trades === 'object') {
       Object.assign(nextTrades, prev.trades);
     }
   }
 
-  const resolvedActiveFromTrades = openList.reduce((acc, t) => acc + toNumber(t?.pnl, 0), 0);
   const rawActiveCandidate = activePnl !== undefined && activePnl !== null
     ? toNumber(activePnl, 0)
     : (openList.length > 0 ? resolvedActiveFromTrades : (isAuthoritativeTradeList ? 0 : undefined));
 
+  const hasAnyUnpricedRestored = Object.keys(unpricedLabels).length > 0;
   let nextActivePnl = 0;
   if (stopped || (!sessionActive && openList.length === 0)) {
     nextActivePnl = 0;
@@ -422,7 +443,9 @@ export const reconcileLastKnownPnl = ({
   } else {
     const candidate = rawActiveCandidate !== undefined ? rawActiveCandidate : resolvedActiveFromTrades;
     const prevActive = toNumber(prev.activePnl, 0);
-    if (candidate !== 0) {
+    if (hasAnyUnpricedRestored && resolvedActiveFromTrades !== 0) {
+      nextActivePnl = resolvedActiveFromTrades;
+    } else if (candidate !== 0) {
       nextActivePnl = candidate;
     } else if (resolvedActiveFromTrades !== 0) {
       nextActivePnl = resolvedActiveFromTrades;
@@ -433,59 +456,59 @@ export const reconcileLastKnownPnl = ({
     }
   }
 
-  const nextTotalPnl = resolveNonZeroMetric(totalPnl, toNumber(prev.totalPnl, 0), holdZero);
+  const activeWasRestoredFromCache = !stopped && (
+    (hasAnyUnpricedRestored && resolvedActiveFromTrades !== 0 && toNumber(activePnl, 0) !== nextActivePnl) ||
+    (rawActiveCandidate !== undefined && toNumber(rawActiveCandidate, 0) === 0 && nextActivePnl !== 0)
+  );
   const derivedRealized = realizedPnl !== undefined && realizedPnl !== null
     ? realizedPnl
-    : (totalPnl !== undefined && totalPnl !== null ? toNumber(nextTotalPnl, 0) - toNumber(nextActivePnl, 0) : undefined);
-  const nextRealizedPnl = resolveNonZeroMetric(derivedRealized, toNumber(prev.realizedPnl, 0), holdZero);
+    : (totalPnl !== undefined && totalPnl !== null ? toNumber(totalPnl, 0) - toNumber(rawActiveCandidate ?? 0, 0) : undefined);
+  const nextRealizedPnl = resolveNonZeroMetric(derivedRealized, toNumber(prev.realizedPnl, 0), holdZero || hasAnyUnpricedRestored);
+  const totalCandidate = (activeWasRestoredFromCache && totalPnl !== undefined && totalPnl !== null)
+    ? toNumber(nextRealizedPnl, 0) + toNumber(nextActivePnl, 0)
+    : totalPnl;
+  const nextTotalPnl = resolveNonZeroMetric(totalCandidate, toNumber(prev.totalPnl, 0), holdZero || hasAnyUnpricedRestored);
 
   const openCleared = stopped || (isAuthoritativeTradeList && openList.length === 0 && !holdZero);
-  const computedMaxRrFromTrades = openList.reduce((acc, t) => Math.max(acc, toNumber(t?.max_rr ?? t?.max_rr_achieved ?? t?.rr, 0)), 0);
   const candidateMaxRr = maxRr !== undefined && maxRr !== null ? toNumber(maxRr, 0) : computedMaxRrFromTrades;
   const nextMaxRr = openCleared
     ? 0
-    : resolveNonZeroMetric(candidateMaxRr, toNumber(prev.maxRr, 0), holdZero);
+    : resolveNonZeroMetric(Math.max(candidateMaxRr, computedMaxRrFromTrades), toNumber(prev.maxRr, 0), holdZero || hasAnyUnpricedRestored);
   const nextEntryCount = entryCount !== undefined && entryCount !== null
     ? (holdZero ? Math.max(toNumber(entryCount, 0), toNumber(prev.entryCount, 0)) : toNumber(entryCount, 0))
     : toNumber(prev.entryCount, 0);
   const nextHitCount = hitCount !== undefined && hitCount !== null
     ? (holdZero ? Math.max(toNumber(hitCount, 0), toNumber(prev.hitCount, 0)) : toNumber(hitCount, 0))
     : toNumber(prev.hitCount, 0);
-  const nextRiskPct = openCleared ? 0 : resolveNonZeroMetric(totalRiskPct, toNumber(prev.totalRiskPct, 0), holdZero);
-  const nextSlUsed = openCleared ? 0 : resolveNonZeroMetric(totalSlUsed, toNumber(prev.totalSlUsed, 0), holdZero);
-  const nextEstPnl = openCleared ? 0 : resolveNonZeroMetric(totalEstPnlToRealize, toNumber(prev.totalEstPnlToRealize, 0), holdZero);
-
-  const openActiveByLabel = {};
-  const openRiskByLabel = {};
-  const openEstByLabel = {};
-  for (let i = 0; i < openList.length; i++) {
-    const t = openList[i];
-    if (!t || (t.status && t.status !== 'OPEN')) continue;
-    const lbl = t.strategy_label || 'Momentum Strategy';
-    openActiveByLabel[lbl] = (openActiveByLabel[lbl] || 0) + toNumber(t.pnl, 0);
-    openRiskByLabel[lbl] = (openRiskByLabel[lbl] || 0) + toNumber(t.risk_usdt, 0);
-    openEstByLabel[lbl] = (openEstByLabel[lbl] || 0) + toNumber(t.est_pnl_to_realize, 0);
-  }
+  const nextRiskPct = openCleared ? 0 : resolveNonZeroMetric(totalRiskPct, toNumber(prev.totalRiskPct, 0), holdZero || hasAnyUnpricedRestored);
+  const nextSlUsed = openCleared ? 0 : resolveNonZeroMetric(totalSlUsed, toNumber(prev.totalSlUsed, 0), holdZero || hasAnyUnpricedRestored);
+  const nextEstPnl = openCleared ? 0 : resolveNonZeroMetric(totalEstPnlToRealize, toNumber(prev.totalEstPnlToRealize, 0), holdZero || hasAnyUnpricedRestored);
 
   const nextVariants = { ...(prev.variants && typeof prev.variants === 'object' ? prev.variants : {}) };
   if (variantStats && typeof variantStats === 'object') {
     for (const [label, v] of Object.entries(variantStats)) {
       if (!v || typeof v !== 'object') continue;
       const pv = nextVariants[label] || {};
-      const vActiveRaw = v.activePnl ?? v.unrealizedPnl ?? (openActiveByLabel[label] !== undefined ? openActiveByLabel[label] : undefined);
-      const vTotal = resolveNonZeroMetric(v.totalPnl, toNumber(pv.totalPnl, 0), holdZero);
+      const labelGuard = holdZero || Boolean(unpricedLabels[label]);
+      const vActiveRaw = (unpricedLabels[label] && openActiveByLabel[label] !== undefined && toNumber(openActiveByLabel[label], 0) !== 0)
+        ? openActiveByLabel[label]
+        : (v.activePnl ?? v.unrealizedPnl ?? (openActiveByLabel[label] !== undefined ? openActiveByLabel[label] : undefined));
       const vActive = stopped
         ? 0
         : (isAuthoritativeTradeList && openList.length === 0 && !holdZero)
           ? 0
-          : resolveNonZeroMetric(vActiveRaw, toNumber(pv.activePnl, 0), holdZero);
+          : resolveNonZeroMetric(vActiveRaw, toNumber(pv.activePnl, 0), labelGuard);
       const vRealized = resolveNonZeroMetric(
         v.realizedPnl !== undefined && v.realizedPnl !== null
           ? v.realizedPnl
-          : (v.totalPnl !== undefined ? toNumber(vTotal, 0) - toNumber(vActive, 0) : undefined),
+          : (v.totalPnl !== undefined ? toNumber(v.totalPnl, 0) - toNumber(vActive, 0) : undefined),
         toNumber(pv.realizedPnl, 0),
-        holdZero
+        labelGuard
       );
+      const vTotalCandidate = (labelGuard && (vActive !== toNumber(v.activePnl ?? v.unrealizedPnl, 0) || vRealized !== toNumber(v.realizedPnl, 0)))
+        ? vRealized + vActive
+        : v.totalPnl;
+      const vTotal = resolveNonZeroMetric(vTotalCandidate, toNumber(pv.totalPnl, 0), labelGuard);
       const derivedActiveEst = v.activeEstPnl !== undefined && v.activeEstPnl !== null
         ? v.activeEstPnl
         : (openEstByLabel[label] !== undefined
@@ -495,20 +518,20 @@ export const reconcileLastKnownPnl = ({
                 : undefined));
       const vActiveEst = openCleared
         ? 0
-        : resolveNonZeroMetric(derivedActiveEst, toNumber(pv.activeEstPnl, 0), holdZero);
+        : resolveNonZeroMetric(derivedActiveEst, toNumber(pv.activeEstPnl, 0), labelGuard);
       const vTotalEst = openCleared
         ? vRealized
-        : resolveNonZeroMetric(v.totalEstPnlToRealize, toNumber(pv.totalEstPnlToRealize, 0), holdZero);
+        : resolveNonZeroMetric(v.totalEstPnlToRealize, toNumber(pv.totalEstPnlToRealize, 0), labelGuard);
       nextVariants[label] = {
         activePnl: vActive,
         activeEstPnl: vActiveEst,
         totalEstPnlToRealize: vTotalEst,
         realizedPnl: vRealized,
         totalPnl: vTotal,
-        totalRiskPct: openCleared ? 0 : resolveNonZeroMetric(v.totalRiskPct, toNumber(pv.totalRiskPct, 0), holdZero),
-        returnPct: resolveNonZeroMetric(v.returnPct, toNumber(pv.returnPct, 0), holdZero),
-        entryCount: v.entryCount !== undefined ? (holdZero ? Math.max(toNumber(v.entryCount, 0), toNumber(pv.entryCount, 0)) : toNumber(v.entryCount, 0)) : toNumber(pv.entryCount, 0),
-        hitCount: v.hitCount !== undefined ? (holdZero ? Math.max(toNumber(v.hitCount, 0), toNumber(pv.hitCount, 0)) : toNumber(v.hitCount, 0)) : toNumber(pv.hitCount, 0),
+        totalRiskPct: openCleared ? 0 : resolveNonZeroMetric(v.totalRiskPct, toNumber(pv.totalRiskPct, 0), labelGuard),
+        returnPct: resolveNonZeroMetric(v.returnPct, toNumber(pv.returnPct, 0), labelGuard),
+        entryCount: v.entryCount !== undefined ? (labelGuard ? Math.max(toNumber(v.entryCount, 0), toNumber(pv.entryCount, 0)) : toNumber(v.entryCount, 0)) : toNumber(pv.entryCount, 0),
+        hitCount: v.hitCount !== undefined ? (labelGuard ? Math.max(toNumber(v.hitCount, 0), toNumber(pv.hitCount, 0)) : toNumber(v.hitCount, 0)) : toNumber(pv.hitCount, 0),
         updatedAt: now,
       };
     }
@@ -544,10 +567,22 @@ export const reconcileLastKnownPnl = ({
   };
 };
 
-export const resolveVariantStats = (nextStats, currentStats, isResuming = false) => {
+export const resolveVariantStats = (nextStats, currentStats, isResuming = false, options = null) => {
   if (!nextStats || typeof nextStats !== 'object') return currentStats || {};
   if (!currentStats || typeof currentStats !== 'object') return nextStats;
   const merged = { ...currentStats };
+  const activeTradesList = Array.isArray(options?.activeTrades) ? options.activeTrades : null;
+  const openCountByLabel = activeTradesList ? {} : null;
+  const unpricedByLabel = activeTradesList ? {} : null;
+  if (activeTradesList) {
+    for (let i = 0; i < activeTradesList.length; i++) {
+      const t = activeTradesList[i];
+      if (!t || (t.status && t.status !== 'OPEN')) continue;
+      const lbl = t.strategy_label || options?.baseLabel || 'Momentum Strategy';
+      openCountByLabel[lbl] = (openCountByLabel[lbl] || 0) + 1;
+      if (isTradeUnpricedZero(t)) unpricedByLabel[lbl] = true;
+    }
+  }
   for (const [label, next] of Object.entries(nextStats)) {
     if (!next || typeof next !== 'object') continue;
     const prev = currentStats[label];
@@ -555,20 +590,39 @@ export const resolveVariantStats = (nextStats, currentStats, isResuming = false)
       merged[label] = next;
       continue;
     }
+    const transientRealizedZero = (
+      toNumber(next.realizedPnl, 0) === 0 &&
+      toNumber(prev.realizedPnl, 0) !== 0 &&
+      (next.entryCount === undefined || toNumber(next.entryCount, 0) <= toNumber(prev.entryCount, 0))
+    );
+    const labelHasUnpricedOpen = Boolean(unpricedByLabel && unpricedByLabel[label]);
+    const labelHasOpenTrades = Boolean(openCountByLabel && openCountByLabel[label] > 0);
+    const guardLabel = Boolean(isResuming || labelHasUnpricedOpen || (transientRealizedZero && (labelHasOpenTrades || toNumber(next.activeTradeCount, 0) > 0)));
+    const nextActive = resolveNonZeroMetric(next.activePnl, prev.activePnl, Boolean(isResuming || labelHasUnpricedOpen));
+    const nextUnrealized = resolveNonZeroMetric(next.unrealizedPnl, prev.unrealizedPnl, Boolean(isResuming || labelHasUnpricedOpen));
+    const nextRealized = resolveNonZeroMetric(next.realizedPnl, prev.realizedPnl, guardLabel);
+    const activeWasRestored = (nextActive !== toNumber(next.activePnl, 0)) || (nextUnrealized !== toNumber(next.unrealizedPnl, 0));
+    const realizedWasRestored = nextRealized !== toNumber(next.realizedPnl, 0);
+    const effectiveRestoredActive = (next.activePnl !== undefined || prev.activePnl !== undefined)
+      ? nextActive
+      : nextUnrealized;
+    const totalCandidate = (activeWasRestored || realizedWasRestored) && next.totalPnl !== undefined
+      ? toNumber(nextRealized, 0) + toNumber(effectiveRestoredActive, 0)
+      : next.totalPnl;
     merged[label] = {
       ...prev,
       ...next,
-      totalPnl: resolveNonZeroMetric(next.totalPnl, prev.totalPnl, isResuming),
-      realizedPnl: resolveNonZeroMetric(next.realizedPnl, prev.realizedPnl, isResuming),
-      activePnl: resolveNonZeroMetric(next.activePnl, prev.activePnl, isResuming),
-      unrealizedPnl: resolveNonZeroMetric(next.unrealizedPnl, prev.unrealizedPnl, isResuming),
-      returnPct: resolveNonZeroMetric(next.returnPct, prev.returnPct, isResuming),
-      activeEstPnl: resolveNonZeroMetric(next.activeEstPnl, prev.activeEstPnl, isResuming),
-      totalEstPnlToRealize: resolveNonZeroMetric(next.totalEstPnlToRealize, prev.totalEstPnlToRealize, isResuming),
-      totalRiskPct: resolveNonZeroMetric(next.totalRiskPct, prev.totalRiskPct, isResuming),
-      totalSlUsed: resolveNonZeroMetric(next.totalSlUsed, prev.totalSlUsed, isResuming),
-      entryCount: Math.max(toNumber(next.entryCount, 0), isResuming ? toNumber(prev.entryCount, 0) : 0),
-      hitCount: Math.max(toNumber(next.hitCount, 0), isResuming ? toNumber(prev.hitCount, 0) : 0),
+      totalPnl: resolveNonZeroMetric(totalCandidate, prev.totalPnl, guardLabel),
+      realizedPnl: nextRealized,
+      activePnl: nextActive,
+      unrealizedPnl: nextUnrealized,
+      returnPct: resolveNonZeroMetric(next.returnPct, prev.returnPct, guardLabel),
+      activeEstPnl: resolveNonZeroMetric(next.activeEstPnl, prev.activeEstPnl, Boolean(isResuming || labelHasUnpricedOpen)),
+      totalEstPnlToRealize: resolveNonZeroMetric(next.totalEstPnlToRealize, prev.totalEstPnlToRealize, guardLabel),
+      totalRiskPct: resolveNonZeroMetric(next.totalRiskPct, prev.totalRiskPct, Boolean(isResuming || labelHasUnpricedOpen)),
+      totalSlUsed: resolveNonZeroMetric(next.totalSlUsed, prev.totalSlUsed, Boolean(isResuming || labelHasUnpricedOpen)),
+      entryCount: Math.max(toNumber(next.entryCount, 0), guardLabel ? toNumber(prev.entryCount, 0) : 0),
+      hitCount: Math.max(toNumber(next.hitCount, 0), guardLabel ? toNumber(prev.hitCount, 0) : 0),
     };
   }
   return merged;
@@ -2442,11 +2496,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       incomingActiveList &&
       incomingActiveList.length > 0 &&
       incomingActiveList.some((t) => {
-        if (!isTradeUnpricedZero(t)) return false;
+        const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+        if (!isTradeUnpricedZero(t, existing)) return false;
         const idKey = t.id ? String(t.id) : null;
         const symKey = t.symbol ? String(t.symbol) : null;
         const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
-        const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
         return (cached && toNumber(cached.pnl, 0) !== 0) || (existing && toNumber(existing.pnl, 0) !== 0);
       })
     );
@@ -2456,7 +2510,10 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       (
         hasUnpricedCachedTrade ||
         (
-          incomingActiveList.every(isTradeUnpricedZero) &&
+          incomingActiveList.every((t) => {
+            const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+            return isTradeUnpricedZero(t, existing);
+          }) &&
           (
             st.isEngineSwitching ||
             !st.initialStatusLoaded ||
@@ -2610,7 +2667,10 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
        if (updates.variantStats !== undefined) {
          merged.variantStats = isEngineSwitchCommit
            ? updates.variantStats
-           : resolveVariantStats(updates.variantStats, prevVariantStats, guardZero);
+           : resolveVariantStats(updates.variantStats, prevVariantStats, guardZero, {
+               activeTrades: merged.activeTrades,
+               baseLabel: merged.config?.strategy_label || st.config?.strategy_label,
+             });
        } else if (resetBaseline) {
          merged.variantStats = {};
        }
@@ -3441,7 +3501,10 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           prevTotalPnl,
           guardZero || transientRealizedZero
         );
-        const nextVariantStats = resolveVariantStats(d.variant_stats, st.variantStats, guardZero || transientRealizedZero);
+        const nextVariantStats = resolveVariantStats(d.variant_stats, st.variantStats, guardZero || transientRealizedZero, {
+          activeTrades: nt,
+          baseLabel: nextConfig?.strategy_label || st.config?.strategy_label,
+        });
         const nextTotalRiskPct = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_risk_pct, st.totalRiskPct, guardZero);
         const nextTotalSlUsed = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_sl_used, st.totalSlUsed, guardZero);
         const nextTotalEstPnlToRealize = isAuthoritativeEmptyHeartbeat ? 0 : resolveNonZeroMetric(d.total_est_pnl_to_realize, st.totalEstPnlToRealize, guardZero);
@@ -3609,8 +3672,11 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
                 .map(t => normalizeTrade(t, m.get(t.id || t.symbol), isResuming))
                 .filter(Boolean)
                 .map(t => mergeTradeWithCachedPnl(t, cachedTradesMap, isResuming));
+            } else if (isResuming && d._resumeSeq === undefined && currentActiveTrades.length > 0) {
+              // Hold existing trades on unconfirmed empty status frames during resume/transition
+              nt = currentActiveTrades;
             } else {
-              // WS 'status' / 'session' payloads are authoritative snapshots even during resume/navigation
+              // Confirmed WS 'status' / 'session' empty snapshot
               nt = [];
             }
           }
@@ -3696,17 +3762,23 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
 
           const hasUnpricedCachedStatusTrade = !stop && Array.isArray(d.activeTrades) && d.activeTrades.length > 0 &&
             d.activeTrades.some((t) => {
-              if (!isTradeUnpricedZero(t)) return false;
               const idKey = t.id ? String(t.id) : null;
               const symKey = t.symbol ? String(t.symbol) : null;
               const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
               const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+              if (!isTradeUnpricedZero(t, existing || cached)) return false;
               return (cached && toNumber(cached.pnl, 0) !== 0) || (existing && toNumber(existing.pnl, 0) !== 0);
             });
           const rawIncomingUnpriced = !stop && Array.isArray(d.activeTrades) && d.activeTrades.length > 0 && (
             hasUnpricedCachedStatusTrade ||
             (
-              d.activeTrades.every(isTradeUnpricedZero) &&
+              d.activeTrades.every((t) => {
+                const idKey = t.id ? String(t.id) : null;
+                const symKey = t.symbol ? String(t.symbol) : null;
+                const cached = (idKey && cachedTradesMap[idKey]) || (symKey && cachedTradesMap[symKey]);
+                const existing = currentActiveTrades.find((x) => (x.id && x.id === t.id) || (x.symbol && x.symbol === t.symbol));
+                return isTradeUnpricedZero(t, existing || cached);
+              }) &&
               (
                 st.isEngineSwitching ||
                 !st.initialStatusLoaded ||
@@ -3770,7 +3842,10 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             ? {}
             : (isEngineSwitchStatus && d.variant_stats && typeof d.variant_stats === 'object'
                 ? d.variant_stats
-                : resolveVariantStats(d.variant_stats, (isEngineSwitchStatus || isNewStatusSession) ? {} : st.variantStats, guardZero));
+                : resolveVariantStats(d.variant_stats, (isEngineSwitchStatus || isNewStatusSession) ? {} : st.variantStats, guardZero, {
+                    activeTrades: nt,
+                    baseLabel: nextConfig?.strategy_label || st.config?.strategy_label,
+                  }));
           const nextTotalRiskPct = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalRiskPct, (isEngineSwitchStatus || isNewStatusSession) ? 0 : st.totalRiskPct, guardZero);
           const nextTotalSlUsed = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalSlUsed, (isEngineSwitchStatus || isNewStatusSession) ? 0 : st.totalSlUsed, guardZero);
           const nextTotalEstPnlToRealize = stop || isStatusEmptyTrades ? 0 : resolveNonZeroMetric(d.totalEstPnlToRealize ?? d.total_est_pnl_to_realize, (isEngineSwitchStatus || isNewStatusSession) ? 0 : st.totalEstPnlToRealize, guardZero);

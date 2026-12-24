@@ -1,5 +1,5 @@
-import React from 'react'
-import { Check, ChevronDown, ClipboardPaste, Copy, Download, Edit3, Filter, GitCompareArrows, GitMerge, Layers, Lock, Plus, SlidersHorizontal, Upload } from 'lucide-react'
+import React, { useMemo } from 'react'
+import { AlertTriangle, Check, ChevronDown, ClipboardPaste, Copy, Download, Edit3, Filter, GitCompareArrows, GitMerge, Layers, Lock, Plus, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../../ui/primitives'
 import { SmoothCollapse } from '../../ui/SmoothMotion'
 import { lazyWithRetry } from '../../../lib/lazy'
@@ -14,7 +14,7 @@ import { PresetItem } from '../PresetItem'
 
 const PastWeekPromotionPanel = lazyWithRetry(() => import('../../PastWeekPromotionPanel').then(m => ({ default: m.PastWeekPromotionPanel })))
 
-export function PresetsTab({
+export const PresetsTab = React.memo(function PresetsTab({
   activeBasePresetName,
   activeGroupExpanded,
   activeVariants,
@@ -65,6 +65,9 @@ export function PresetsTab({
   presetTabFilter,
   presetUsageFilter,
   presets,
+  presetsLoading = false,
+  presetsLoadError = null,
+  onRetryPresets = null,
   promoteVariantToBaseByIndex,
   promotingStrategyLabel,
   promotionEvents,
@@ -100,12 +103,14 @@ export function PresetsTab({
   viewMode = 'full',
 }) {
   const isCompactPresetsView = getViewReductionPct(viewMode) >= 50;
-  const activeCopyTargetModes = getAvailableCopyTargetModes({
-    currentMode: normalizeTradingMode(cfg),
-    isDualEngine: dualEngineEnabled,
-    activeEngine: selectedEngine,
-  });
-  const bulkCopyTargetModes = getAvailableCopyTargetModes({
+  const currentActiveMode = normalizeTradingMode(cfg);
+  const copyTargetModesByMode = useMemo(() => ({
+    live: getAvailableCopyTargetModes({ currentMode: 'live', isDualEngine: dualEngineEnabled, activeEngine: selectedEngine }),
+    testnet: getAvailableCopyTargetModes({ currentMode: 'testnet', isDualEngine: dualEngineEnabled, activeEngine: selectedEngine }),
+    paper: getAvailableCopyTargetModes({ currentMode: 'paper', isDualEngine: dualEngineEnabled, activeEngine: selectedEngine }),
+  }), [selectedEngine]);
+  const activeCopyTargetModes = copyTargetModesByMode[currentActiveMode] || copyTargetModesByMode.paper;
+  const bulkCopyTargetModes = useMemo(() => getAvailableCopyTargetModes({
     currentMode: selectedPresetNames.size === 1
       ? (() => {
           const onlyName = Array.from(selectedPresetNames)[0];
@@ -116,7 +121,17 @@ export function PresetsTab({
     isDualEngine: dualEngineEnabled,
     activeEngine: selectedEngine,
     includeCurrentForMixed: selectedPresetNames.size > 1 && !dualEngineEnabled,
-  });
+  }), [presets, selectedEngine, selectedPresetNames]);
+  const variantIndexByName = useMemo(() => {
+    const map = new Map();
+    if (Array.isArray(activeVariants)) {
+      for (let i = 0; i < activeVariants.length; i++) {
+        const label = activeVariants[i]?.strategy_label;
+        if (label && !map.has(label)) map.set(label, i);
+      }
+    }
+    return map;
+  }, [activeVariants]);
   return (
           <div id="config-panel-presets"
             role="tabpanel"
@@ -278,14 +293,14 @@ export function PresetsTab({
                 const allVariantsProtected = activeVariants.length > 0 && removableVariantsCount === 0;
 
                 return (
-                  <div className="rounded-xl border border-border/60 bg-background/45 px-2.5 py-1.5 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex flex-col gap-0.5">
-                        <div className="flex items-center gap-1.5 text-[10px] text-dim leading-none flex-wrap">
-                          <span>Active</span>
+                  <div className="rounded-xl border border-border/60 bg-background/45 px-2.5 py-2 flex flex-col gap-2">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                      <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                        <div className="flex items-center gap-x-1.5 gap-y-0.5 text-[10px] text-dim leading-snug flex-wrap">
+                          <span className="whitespace-nowrap">Active</span>
                           <span aria-hidden="true" className="text-dim/45">·</span>
                           <span className={cn(
-                            "font-medium",
+                            "font-medium whitespace-nowrap",
                             activeMode === 'live' ? "text-green" : activeMode === 'testnet' ? "text-cyan-400" : "text-dim"
                           )}>
                             {activeModeLabel}
@@ -296,7 +311,7 @@ export function PresetsTab({
                               <span
                                 data-testid="presets-session-runtime-summary"
                                 className={cn(
-                                  "inline-flex items-center gap-1 font-semibold",
+                                  "inline-flex items-center gap-1 font-semibold whitespace-nowrap",
                                   isSessionPaused ? "text-amber" : "text-green"
                                 )}
                               >
@@ -315,7 +330,7 @@ export function PresetsTab({
                           {isDirty && (
                             <>
                               <span aria-hidden="true" className="text-dim/45">·</span>
-                              <span className="text-amber font-semibold">Modified</span>
+                              <span className="text-amber font-semibold whitespace-nowrap">Modified</span>
                             </>
                           )}
                         </div>
@@ -326,22 +341,22 @@ export function PresetsTab({
 
                       <div
                         data-testid="presets-last-edited-nav"
-                        className="flex items-center gap-1 shrink-0"
+                        className="flex items-center gap-1.5 w-full sm:w-auto sm:max-w-[58%] min-w-0 shrink-0"
                       >
                         <button
                           type="button"
                           onClick={() => navigateToLastEdited('summary')}
-                          className="min-h-[34px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/25 text-accent border border-accent/35 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                          className="w-full sm:w-auto min-w-0 max-w-full min-h-[34px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/25 text-accent border border-accent/35 text-[11px] font-semibold inline-flex items-center justify-center sm:justify-start gap-1.5 transition-colors cursor-pointer"
                           title={`Jump back to ${lastEditedLabel}`}
                         >
                           <Edit3 size={11} className="shrink-0" />
-                          <span>Resume: {lastEditedLabel}</span>
+                          <span className="truncate">Resume: {lastEditedLabel}</span>
                         </button>
                         {lastEditedLocation?.tab !== 'summary' && (
                           <button
                             type="button"
                             onClick={() => handleSectionChange('summary')}
-                            className="hidden sm:inline-flex min-h-[34px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold text-dim hover:text-text hover:bg-background/70 border border-border/50 transition-colors cursor-pointer whitespace-nowrap"
+                            className="hidden sm:inline-flex min-h-[34px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold text-dim hover:text-text hover:bg-background/70 border border-border/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                           >
                             Overview
                           </button>
@@ -350,7 +365,7 @@ export function PresetsTab({
                     </div>
 
                     {(!isCompactPresetsView || activeVariants.length > 0 || selectedPresetNames.size > 0) && (
-                    <div className="pt-1 border-t border-border/30 flex items-center justify-between gap-2 text-[10.5px] flex-wrap sm:border-t-0 sm:pt-0">
+                    <div className="pt-1.5 border-t border-border/30 flex items-center justify-between gap-2 text-[10.5px] flex-wrap">
                       {!isCompactPresetsView ? (
                       <div className="flex items-center gap-1.5 text-dim min-w-0">
                         <Layers size={11} className="text-violet-400 shrink-0" />
@@ -433,7 +448,7 @@ export function PresetsTab({
 
               {/* Mobile-First Single-Row Usage Track & Icon-First Mode Filter Trigger */}
               <div className="flex flex-col gap-1">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-stretch sm:items-center gap-1.5">
                   {/* Segmented Usage Track: All | Active | Recent | Others */}
                   <div
                     role="group"
@@ -481,7 +496,7 @@ export function PresetsTab({
                     title="Filter by trading mode"
                     onClick={handleTogglePresetFilters}
                     className={cn(
-                      "min-h-[36px] sm:min-h-0 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-colors whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                      "min-w-[42px] sm:min-w-0 sm:h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-colors whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                       presetFiltersExpanded || presetTabFilter !== 'all'
                         ? "bg-accent/15 border-accent/40 text-accent"
                         : "bg-background/65 border-border/50 text-dim hover:text-text hover:border-border"
@@ -562,9 +577,86 @@ export function PresetsTab({
                 </SmoothCollapse>
               </div>
 
+              {/* Stale Cache Refresh Notice when cached presets are shown after a refresh failure */}
+              {presetsLoadError && Array.isArray(presets) && presets.length > 0 && (
+                <div
+                  data-testid="presets-stale-cache-banner"
+                  className="px-3 py-2 rounded-xl border border-amber/35 bg-amber/[0.07] flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="flex items-center gap-1.5 text-amber min-w-0">
+                    <AlertTriangle size={12} className="shrink-0" />
+                    <span className="truncate">Showing cached presets · Sync failed</span>
+                  </div>
+                  {onRetryPresets && (
+                    <button
+                      type="button"
+                      disabled={presetsLoading}
+                      onClick={() => onRetryPresets()}
+                      className="px-2.5 py-1 rounded-lg bg-amber/15 hover:bg-amber/25 border border-amber/35 text-amber font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw size={11} className={cn(presetsLoading && "animate-spin")} />
+                      <span>Retry</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Presets Card Grid */}
               <div className="flex flex-col gap-2">
-                {filteredPresets.length === 0 ? (
+                {presetsLoading && (!Array.isArray(presets) || presets.length === 0) ? (
+                  <div
+                    data-testid="presets-loading-skeleton"
+                    className="grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-2.5"
+                    aria-busy="true"
+                    aria-label="Loading presets"
+                  >
+                    {[0, 1, 2].map((idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-border/45 bg-surface-elevated/30 p-2.5 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-col gap-1.5 flex-1">
+                            <div className="h-2.5 w-28 rounded bg-border/45 skeleton-shimmer" />
+                            <div className="h-3.5 w-44 rounded bg-border/55 skeleton-shimmer" />
+                          </div>
+                          <div className="h-6 w-12 rounded-lg bg-border/40 skeleton-shimmer" />
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5 pt-1.5 border-t border-border/25">
+                          <div className="h-5 rounded bg-border/35 skeleton-shimmer" />
+                          <div className="h-5 rounded bg-border/35 skeleton-shimmer" />
+                          <div className="h-5 rounded bg-border/35 skeleton-shimmer" />
+                          <div className="h-5 rounded bg-border/35 skeleton-shimmer" />
+                        </div>
+                        <div className="h-8 rounded-lg bg-border/35 skeleton-shimmer" />
+                      </div>
+                    ))}
+                  </div>
+                ) : presetsLoadError && (!Array.isArray(presets) || presets.length === 0) ? (
+                  <div
+                    data-testid="presets-load-error-state"
+                    className="py-8 px-4 rounded-2xl border border-red/30 bg-red/[0.05] text-center flex flex-col items-center gap-2.5"
+                  >
+                    <div className="w-8 h-8 rounded-xl bg-red/12 border border-red/30 flex items-center justify-center text-red">
+                      <AlertTriangle size={15} />
+                    </div>
+                    <div className="flex flex-col gap-1 max-w-xs">
+                      <p className="text-xs font-semibold text-text">Could not load saved presets</p>
+                      <p className="text-[11px] text-dim leading-relaxed break-words">{presetsLoadError}</p>
+                    </div>
+                    {onRetryPresets && (
+                      <button
+                        type="button"
+                        disabled={presetsLoading}
+                        onClick={() => onRetryPresets()}
+                        className="min-h-[38px] sm:min-h-0 sm:h-8 px-4 rounded-xl bg-accent/15 hover:bg-accent/25 text-accent border border-accent/35 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw size={12} className={cn(presetsLoading && "animate-spin")} />
+                        <span>Retry loading presets</span>
+                      </button>
+                    )}
+                  </div>
+                ) : filteredPresets.length === 0 ? (
                   <div className="py-10 px-4 rounded-2xl border border-border/45 bg-background/30 text-center text-dim text-xs flex flex-col items-center gap-3">
                     <p className="max-w-xs leading-relaxed">
                       {presetUsageFilter === 'active'
@@ -607,13 +699,15 @@ export function PresetsTab({
                   </div>
                 ) : (() => {
                   const renderPresetRow = (p) => {
-                    const variantIndex = activeVariants.findIndex(v => v?.strategy_label === p.name);
+                    const variantIndex = variantIndexByName.has(p.name) ? variantIndexByName.get(p.name) : -1;
                     const isVariant = variantIndex !== -1;
                     const isEditingVariant = editingVariantIdx === variantIndex && isVariant;
                     const isLoaded = (activeBasePresetName === p.name) && !isVariant;
                     const liveVariantConfig = isVariant
                       ? (isEditingVariant ? cfg : activeVariants[variantIndex])
                       : null;
+                    const itemMode = normalizeTradingMode(liveVariantConfig || p.config);
+                    const itemCopyTargets = copyTargetModesByMode[itemMode] || copyTargetModesByMode.paper;
                     return (
                       <PresetItem
                         key={p.name}
@@ -632,7 +726,7 @@ export function PresetsTab({
                         sessionActive={sessionActive}
                         isSelected={selectedPresetNames.has(p.name)}
                         onToggleSelect={toggleSelectPreset}
-                        currentCfg={cfg}
+                        currentCfg={isLoaded && isDirty ? cfg : null}
                         onSave={(name) => savePreset(name)}
                         onSaveAsNew={() => handleOpenSaveAsNew(
                           liveVariantConfig
@@ -642,11 +736,7 @@ export function PresetsTab({
                         onCopyPreset={handleCopyPresetItem ? () => handleCopyPresetItem(p, { isVariant, variantIndex, liveConfig: liveVariantConfig }) : undefined}
                         onExportPreset={handleExportPresetItem ? () => handleExportPresetItem(p, { isVariant, variantIndex, liveConfig: liveVariantConfig }) : undefined}
                         onCopyToMode={handleCopyPresetToMode ? (targetPreset, modeOption) => handleCopyPresetToMode(targetPreset, modeOption, { isVariant, variantIndex, liveConfig: liveVariantConfig }) : null}
-                        copyTargetModes={getAvailableCopyTargetModes({
-                          currentMode: normalizeTradingMode(liveVariantConfig || p.config),
-                          isDualEngine: dualEngineEnabled,
-                          activeEngine: selectedEngine,
-                        })}
+                        copyTargetModes={itemCopyTargets}
                         isCopyingMode={isCopyingToMode}
                         onRevert={() => {
                           const revertTargetName = activeBasePresetName || loadedPresetName || p.name;
@@ -926,6 +1016,7 @@ export function PresetsTab({
             </div>
           </div>
   );
-}
+});
+PresetsTab.displayName = 'PresetsTab';
 
 export default PresetsTab;

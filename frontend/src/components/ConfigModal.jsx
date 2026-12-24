@@ -513,7 +513,22 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     return 'summary';
   })
   const [presetLoaded, setPresetLoaded] = useState(false)
-  const [presets, setPresets] = useState([])
+  const [presets, setPresets] = useState(() => {
+    try {
+      if (typeof localStorage === 'undefined') return [];
+      const raw = localStorage.getItem(engineStorageKey('cached_presets_list'));
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed)
+        ? parsed.filter(p => p && typeof p === 'object' && typeof p.name === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  })
+  const [presetsLoading, setPresetsLoading] = useState(false)
+  const [presetsLoadError, setPresetsLoadError] = useState(null)
+  const presetsSyncedRef = useRef(false)
+  const presetsFetchAbortRef = useRef(null)
   const [presetName, setPresetName] = useState('')
   const [errors, setErrors] = useState({})
   const [saveSuccess, setSaveSuccess] = useState(false)
@@ -1100,10 +1115,69 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     });
   }, [cfg, loadedPresetName]);
 
+  useEffect(() => {
+    if (!presetsSyncedRef.current) return;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(engineStorageKey('cached_presets_list'), JSON.stringify(presets));
+      }
+    } catch {
+      // Ignore quota/storage errors in restricted environments
+    }
+  }, [presets]);
+
   const fetchPresets = React.useCallback(async () => {
+    if (presetsFetchAbortRef.current) {
+      presetsFetchAbortRef.current.abort();
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    presetsFetchAbortRef.current = controller;
+
+    setPresetsLoading(true);
+    setPresetsLoadError(null);
+
+    const isTransientError = (err) => {
+      if (!err || err.isNonJson) return false;
+      const code = err.code || '';
+      const msg = String(err.message || '').toLowerCase();
+      return (
+        code === 'ECONNABORTED' ||
+        code === 'ETIMEDOUT' ||
+        code === 'ERR_NETWORK' ||
+        msg.includes('timeout') ||
+        msg.includes('network error') ||
+        (err.response?.status >= 502 && err.response?.status <= 504)
+      );
+    };
+
+    const requestWithRetry = async () => {
+      try {
+        return await presetsAPI.list({
+          signal: controller?.signal,
+          _suppressGlobalApiError: true,
+        });
+      } catch (firstErr) {
+        if (controller?.signal?.aborted || firstErr?.code === 'ERR_CANCELED' || firstErr?.name === 'CanceledError') {
+          throw firstErr;
+        }
+        if (!isTransientError(firstErr)) {
+          throw firstErr;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        if (controller?.signal?.aborted) {
+          throw firstErr;
+        }
+        return await presetsAPI.list({
+          signal: controller?.signal,
+          timeout: 25000,
+        });
+      }
+    };
+
     try {
       console.log('[ConfigModal] Loading presets...');
-      const res = await presetsAPI.list();
+      const res = await requestWithRetry();
+      if (controller?.signal?.aborted) return;
       let rawData = res?.data;
       if (rawData && !Array.isArray(rawData)) {
         if (Array.isArray(rawData.presets)) {
@@ -1114,7 +1188,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       }
       if (Array.isArray(rawData)) {
         const validPresets = rawData.filter(p => p && typeof p === 'object' && typeof p.name === 'string');
+        presetsSyncedRef.current = true;
         setPresets(validPresets);
+        setPresetsLoadError(null);
         if (isEdit && initialEditingVariantIndex === null && initialConfig?.strategy_label) {
           const matching = validPresets.find(p => p.name === initialConfig.strategy_label);
           if (matching) {
@@ -1127,7 +1203,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           ? 'Presets request returned HTML (non-JSON). Reverse proxy or backend route /presets may not be routed correctly.'
           : 'Presets response was invalid or not a JSON array.';
         console.warn('[ConfigModal]', msg, res?.data);
-        setPresets([]);
+        setPresetsLoadError(msg);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('system-api-error', {
             detail: {
@@ -1139,12 +1215,15 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         }
       }
     } catch (e) {
+      if (controller?.signal?.aborted || e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') {
+        return;
+      }
       console.error('[ConfigModal] Error loading presets:', e);
-      setPresets([]);
       const isHtml = e.isNonJson || (e.response && typeof e.response.data === 'string' && (e.response.data.includes('<!DOCTYPE') || e.response.data.includes('<html')));
       const msg = isHtml
         ? 'Presets endpoint /presets returned non-JSON (HTML response). Check backend connectivity.'
         : (e.message || 'Failed to load strategy presets.');
+      setPresetsLoadError(msg);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('system-api-error', {
           detail: {
@@ -1158,11 +1237,20 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       if (addAlert) {
         addAlert({ level: 'error', title: 'Load Failed', message: msg });
       }
+    } finally {
+      if (!controller?.signal?.aborted) {
+        setPresetsLoading(false);
+      }
     }
   }, [addAlert]);
 
   useEffect(() => {
     fetchPresets();
+    return () => {
+      if (presetsFetchAbortRef.current) {
+        presetsFetchAbortRef.current.abort();
+      }
+    };
   }, [fetchPresets]);
 
   // Check API key configuration for testnet and live modes
@@ -4452,6 +4540,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               presetTabFilter={presetTabFilter}
               presetUsageFilter={presetUsageFilter}
               presets={presets}
+              presetsLoading={presetsLoading}
+              presetsLoadError={presetsLoadError}
+              onRetryPresets={fetchPresets}
               promoteVariantToBaseByIndex={promoteVariantToBaseByIndex}
               promotingStrategyLabel={promotingStrategyLabel}
               promotionEvents={promotionEvents}

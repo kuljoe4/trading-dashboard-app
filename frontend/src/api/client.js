@@ -629,8 +629,17 @@ const buildPresetEngineRequestConfig = (engineMode) => {
 
 export const presetsAPI = {
   list: (options = {}) => {
-    const reqConfig = buildPresetEngineRequestConfig(options?.engineMode);
-    return reqConfig ? api.get('/presets', reqConfig) : api.get('/presets');
+    const reqConfig = buildPresetEngineRequestConfig(options?.engineMode) || {};
+    if (typeof options?.timeout === 'number' && options.timeout > 0) {
+      reqConfig.timeout = options.timeout;
+    }
+    if (options?.signal) {
+      reqConfig.signal = options.signal;
+    }
+    if (options?._suppressGlobalApiError) {
+      reqConfig._suppressGlobalApiError = true;
+    }
+    return Object.keys(reqConfig).length > 0 ? api.get('/presets', reqConfig) : api.get('/presets');
   },
   save: (name, config, options = {}) => {
     const body = { name, config: sanitizeSessionConfig(config) };

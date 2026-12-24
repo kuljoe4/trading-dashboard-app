@@ -1,5 +1,4 @@
-import React, { useState } from 'react'
-import { motion } from 'framer-motion'
+import React, { useMemo, useState } from 'react'
 import { Check, Copy, Download, Trash2, Edit3, Layers, GitCompareArrows, Lock, ChevronDown, X, Save } from 'lucide-react'
 import { cn, Btn, Tooltip } from '../ui/primitives'
 import { SmoothCollapse } from '../ui/SmoothMotion'
@@ -60,17 +59,28 @@ export const PresetItem = React.memo(React.forwardRef(({
   if (pMode === 'live') { modeLabel = "Live"; modeTextClass = "text-green"; }
   else if (pMode === 'testnet') { modeLabel = "Testnet"; modeTextClass = "text-cyan-400"; }
 
-  const scopeDesc = getWatchlistScopeDescriptor(displayConfig);
-  const slDesc = formatStopLossDescriptor(displayConfig);
-  const tpDesc = formatTakeProfitDescriptor(displayConfig);
-  const execTf = (isVariant && effectiveConfig && typeof effectiveConfig === 'object')
-    ? resolveChartIntervalForStrategy(effectiveConfig, effectiveConfig.scan_interval || '1m')
-    : resolveChartIntervalForStrategy(preset.config, preset.config?.scan_interval || '1m');
-  const scanTf = displayConfig.scan_interval || '1m';
-  const tfTooltip = execTf !== scanTf
-    ? `${scopeDesc.badge} · Execution TF ${execTf} (Scan ${scanTf})`
-    : `${scopeDesc.badge} · ${execTf}`;
-  const diffs = (isExpanded && isLoaded && isDirty && currentCfg) ? computePresetDiff(currentCfg, preset.config) : [];
+  const { scopeDesc, slDesc, tpDesc, execTf, tfTooltip } = useMemo(() => {
+    const scope = getWatchlistScopeDescriptor(displayConfig);
+    const sl = formatStopLossDescriptor(displayConfig);
+    const tp = formatTakeProfitDescriptor(displayConfig);
+    const exec = (isVariant && effectiveConfig && typeof effectiveConfig === 'object')
+      ? resolveChartIntervalForStrategy(effectiveConfig, effectiveConfig.scan_interval || '1m')
+      : resolveChartIntervalForStrategy(preset.config, preset.config?.scan_interval || '1m');
+    const scanTf = displayConfig.scan_interval || '1m';
+    return {
+      scopeDesc: scope,
+      slDesc: sl,
+      tpDesc: tp,
+      execTf: exec,
+      tfTooltip: exec !== scanTf
+        ? `${scope.badge} · Execution TF ${exec} (Scan ${scanTf})`
+        : `${scope.badge} · ${exec}`,
+    };
+  }, [displayConfig, effectiveConfig, isVariant, preset.config]);
+  const diffs = useMemo(
+    () => (isExpanded && isLoaded && isDirty && currentCfg) ? computePresetDiff(currentCfg, preset.config) : [],
+    [isExpanded, isLoaded, isDirty, currentCfg, preset.config]
+  );
   const ageLabel = usageMeta?.lastUsedTs ? formatRelativePresetAge(usageMeta.lastUsedTs) : null;
 
   const rtState = runtimeStatus?.runtimeState || 'idle';
@@ -146,15 +156,12 @@ export const PresetItem = React.memo(React.forwardRef(({
   );
 
   return (
-    <motion.div
+    <div
       ref={ref}
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.14, ease: "easeOut" }}
       data-preset-runtime={rtState}
       data-compact-preset={isCompactPresetView ? 'true' : undefined}
       className={cn(
-        "flex flex-col rounded-xl border transition-colors relative overflow-hidden group/preset",
+        "flex flex-col rounded-xl border transition-colors relative overflow-hidden group/preset [contain:layout_style]",
         isExpanded && "md:col-span-2",
         isSelected
           ? "bg-accent/[0.07] border-accent/45"
@@ -632,9 +639,29 @@ export const PresetItem = React.memo(React.forwardRef(({
               </Btn>
             </div>
       </SmoothCollapse>
-    </motion.div>
+    </div>
   );
-}));
+}), (prev, next) => (
+  prev.preset === next.preset &&
+  prev.effectiveConfig === next.effectiveConfig &&
+  prev.isLoaded === next.isLoaded &&
+  prev.isDirty === next.isDirty &&
+  prev.isVariant === next.isVariant &&
+  prev.variantIndex === next.variantIndex &&
+  prev.isEditingVariant === next.isEditingVariant &&
+  prev.sessionActive === next.sessionActive &&
+  prev.isSelected === next.isSelected &&
+  prev.currentCfg === next.currentCfg &&
+  prev.copyTargetModes === next.copyTargetModes &&
+  prev.isCopyingMode === next.isCopyingMode &&
+  prev.lastEditedLabel === next.lastEditedLabel &&
+  prev.usageMeta === next.usageMeta &&
+  prev.runtimeStatus === next.runtimeStatus &&
+  prev.viewMode === next.viewMode &&
+  prev.onLoad === next.onLoad &&
+  prev.onToggleVariant === next.onToggleVariant &&
+  prev.onToggleSelect === next.onToggleSelect
+));
 PresetItem.displayName = 'PresetItem'
 
 export default PresetItem;

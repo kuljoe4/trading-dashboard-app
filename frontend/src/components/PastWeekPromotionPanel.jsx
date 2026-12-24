@@ -2350,19 +2350,27 @@ export const PastWeekPromotionPanel = React.memo(({
                   Past {safeWindowDays} Days Risk Review
                 </span>
                 <span aria-hidden="true" className="text-dim/40 hidden sm:inline">·</span>
-                <span className="font-mono text-[11px] text-dim tabular-nums leading-snug">
-                  {modeLabel} · {summary.profitableCount} up
-                  {summary.unsustainableCount > 0 ? (
-                    <span className="text-amber"> ({summary.unsustainableCount} fragile)</span>
-                  ) : ''}
-                  {' '}· {summary.underperformingCount} down
-                  {waitFullCycle && typeof summary.readyCount === 'number'
-                    ? ` · ${summary.readyCount} ready${summary.upcomingCount > 0 ? ` · ${summary.upcomingCount} upcoming` : ''}`
-                    : ''}
-                  {timelineCue.count > 0 && timelineCue.lastAgeLabel
-                    ? ` · Last ${timelineCue.lastAgeLabel}`
-                    : ''}
-                </span>
+                <div className="font-mono text-[11px] text-dim tabular-nums leading-snug flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span className="whitespace-nowrap">
+                    {modeLabel} · {summary.profitableCount} up
+                    {summary.unsustainableCount > 0 ? (
+                      <span className="text-amber"> ({summary.unsustainableCount} fragile)</span>
+                    ) : ''}
+                    {' '}· {summary.underperformingCount} down
+                  </span>
+                  {waitFullCycle && typeof summary.readyCount === 'number' && (
+                    <span className="whitespace-nowrap">
+                      <span aria-hidden="true" className="text-dim/40 mr-1.5">·</span>
+                      {summary.readyCount} ready{summary.upcomingCount > 0 ? ` · ${summary.upcomingCount} upcoming` : ''}
+                    </span>
+                  )}
+                  {timelineCue.count > 0 && timelineCue.lastAgeLabel && (
+                    <span className="whitespace-nowrap">
+                      <span aria-hidden="true" className="text-dim/40 mr-1.5 hidden sm:inline">·</span>
+                      Last {timelineCue.lastAgeLabel}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {!isExpanded && featuredItem && featuredPlan && (

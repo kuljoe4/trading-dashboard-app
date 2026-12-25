@@ -259,6 +259,32 @@ export const resolveSafeBalance = (nextVal, currentVal, allowExplicitZero = fals
   return toNumber(currentVal, 0);
 };
 
+// Detects whether an empty activeTrades snapshot during startup/resume has real closure evidence
+// (new entry/closure count, realized PnL change, closed trade ID in history, or variant closure).
+export const hasEmptyResumeClosureEvidence = ({
+  incomingEntryCount,
+  prevEntryCount,
+  incomingRealizedPnl,
+  prevRealizedPnl,
+  incomingHistory,
+  currentActiveTrades = [],
+  incomingVariantStats,
+  prevVariantStats,
+  cachedVariants,
+}) => Boolean(
+  (incomingEntryCount !== undefined && incomingEntryCount !== null && toNumber(incomingEntryCount, 0) > toNumber(prevEntryCount, 0)) ||
+  (incomingRealizedPnl !== undefined && incomingRealizedPnl !== null && Math.abs(toNumber(incomingRealizedPnl, 0) - toNumber(prevRealizedPnl, 0)) > 1e-6) ||
+  (Array.isArray(incomingHistory) && incomingHistory.some((h) => h?.id && currentActiveTrades.some((t) => t?.id === h.id))) ||
+  (incomingVariantStats && typeof incomingVariantStats === 'object' && Object.entries(incomingVariantStats).some(([lbl, v]) => {
+    if (!v || typeof v !== 'object') return false;
+    const prevV = prevVariantStats?.[lbl] || cachedVariants?.[lbl];
+    if (!prevV) return false;
+    return toNumber(v.activeTradeCount, 0) === 0 &&
+      v.realizedPnl !== undefined && v.realizedPnl !== null &&
+      Math.abs(toNumber(v.realizedPnl, 0) - toNumber(prevV.realizedPnl, 0)) > 1e-6;
+  }))
+);
+
 export const createEmptyLastKnownPnl = (sessionId = null) => ({
   sessionId: sessionId || null,
   realizedPnl: 0,
@@ -1639,13 +1665,36 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
               const cached = (idKey && prewarmCache[idKey]) || (symKey && prewarmCache[symKey]);
               return isTradeUnpricedZero(t, prevTradeMap.get(t.id || t.symbol) || cached);
             });
+            const prewarmRealized = d.realizedPnl ?? d.realized_pnl;
+            const prevPrewarmRealized = toNumber(base.realizedPnl, 0) !== 0 ? base.realizedPnl : toNumber(base.lastKnownPnl?.realizedPnl, 0);
+            const prewarmUnconfirmedEmpty = Boolean(
+              isSamePrewarmSession &&
+              Array.isArray(d.activeTrades) &&
+              d.activeTrades.length === 0 &&
+              prevTrades.length > 0 &&
+              !hasEmptyResumeClosureEvidence({
+                incomingEntryCount: d.stats?.entryCount,
+                prevEntryCount: base.entryCount,
+                incomingRealizedPnl: prewarmRealized,
+                prevRealizedPnl: prevPrewarmRealized,
+                incomingHistory: d.history,
+                currentActiveTrades: prevTrades,
+                incomingVariantStats: d.variant_stats,
+                prevVariantStats: base.variantStats,
+                cachedVariants: base.lastKnownPnl?.variants,
+              })
+            );
             if (Array.isArray(d.activeTrades)) {
-              base.activeTrades = d.activeTrades
-                .map((t) => normalizeTrade(t, isSamePrewarmSession ? prevTradeMap.get(t.id || t.symbol) : null, isSamePrewarmSession && prewarmUnpriced))
-                .filter(Boolean)
-                .map((t) => mergeTradeWithCachedPnl(t, isSamePrewarmSession ? prewarmCache : {}, isSamePrewarmSession && prewarmUnpriced));
+              if (prewarmUnconfirmedEmpty) {
+                base.activeTrades = prevTrades;
+              } else {
+                base.activeTrades = d.activeTrades
+                  .map((t) => normalizeTrade(t, isSamePrewarmSession ? prevTradeMap.get(t.id || t.symbol) : null, isSamePrewarmSession && prewarmUnpriced))
+                  .filter(Boolean)
+                  .map((t) => mergeTradeWithCachedPnl(t, isSamePrewarmSession ? prewarmCache : {}, isSamePrewarmSession && prewarmUnpriced));
+              }
             }
-            const prewarmGuard = isSamePrewarmSession && prewarmUnpriced;
+            const prewarmGuard = isSamePrewarmSession && (prewarmUnpriced || prewarmUnconfirmedEmpty);
             base.realizedPnl = resolveNonZeroMetric(d.realizedPnl ?? d.realized_pnl, isSamePrewarmSession ? base.realizedPnl : 0, prewarmGuard);
             base.activePnl = resolveNonZeroMetric(d.activePnl ?? d.active_pnl, isSamePrewarmSession ? base.activePnl : 0, prewarmGuard);
             base.totalPnl = resolveNonZeroMetric(d.totalPnl ?? d.total_pnl, isSamePrewarmSession ? base.totalPnl : 0, prewarmGuard);
@@ -1705,12 +1754,12 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             totalRiskPct: base.totalRiskPct,
             totalSlUsed: base.totalSlUsed,
             totalEstPnlToRealize: base.totalEstPnlToRealize,
-            holdZero: false,
-            isAuthoritativeTradeList: true,
+            holdZero: prewarmGuard,
+            isAuthoritativeTradeList: !prewarmUnconfirmedEmpty,
           });
           base.initialStatusLoaded = true;
-          base.isSyncingOnResume = false;
-          base.lastAuthoritativeUpdateTs = Date.now();
+          base.isSyncingOnResume = prewarmUnconfirmedEmpty || prewarmUnpriced;
+          base.lastAuthoritativeUpdateTs = prewarmUnconfirmedEmpty ? (base.lastAuthoritativeUpdateTs || 0) : Date.now();
         }
 
         if (listRes.status === 'fulfilled' && listRes.value?.data) {
@@ -2129,6 +2178,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     set({
       sessionActive: a,
       strategyId: id,
+      ...(a ? { isSyncingOnResume: true, _lastFocusChangeTs: Date.now() } : {}),
       ...(isNewSessionId
         ? {
             totalPnl: 0,
@@ -2581,8 +2631,31 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
 
     const isEngineSwitchCommit = Boolean(isAuthoritative && st.isEngineSwitching && !isUnpricedSnapshot);
     const hasAuthoritativeTradesArray = Boolean(isAuthoritative && Array.isArray(updates.activeTrades));
-    const isAuthoritativeEmptyTrades = Boolean(hasAuthoritativeTradesArray && !isStopped && updates.activeTrades.length === 0);
-    const holdOpenMetricsOnResume = !isStopped && !isNewSessionId && !isEngineSwitchCommit && !isAuthoritativeEmptyTrades && sessionCurrentlyActive && (st.isSyncingOnResume || inFocusTransition);
+    const rawRealizedForEmptyCheck = updates.realizedPnl ?? updates.realized_pnl;
+    const prevRealizedForEmptyCheck = toNumber(st.realizedPnl, 0) !== 0 ? st.realizedPnl : toNumber(st.lastKnownPnl?.realizedPnl, 0);
+    const isUnconfirmedEmptyResumeRest = Boolean(
+      hasAuthoritativeTradesArray &&
+      !isStopped &&
+      !isNewSessionId &&
+      !isEngineSwitchCommit &&
+      sessionCurrentlyActive &&
+      (st.isSyncingOnResume || inFocusTransition || !st.initialStatusLoaded) &&
+      updates.activeTrades.length === 0 &&
+      currentActiveTrades.length > 0 &&
+      !hasEmptyResumeClosureEvidence({
+        incomingEntryCount: updates.entryCount,
+        prevEntryCount: st.entryCount,
+        incomingRealizedPnl: rawRealizedForEmptyCheck,
+        prevRealizedPnl: prevRealizedForEmptyCheck,
+        incomingHistory: updates.tradeHistory,
+        currentActiveTrades,
+        incomingVariantStats: updates.variantStats,
+        prevVariantStats: st.variantStats,
+        cachedVariants: st.lastKnownPnl?.variants,
+      })
+    );
+    const isAuthoritativeEmptyTrades = Boolean(hasAuthoritativeTradesArray && !isStopped && updates.activeTrades.length === 0 && !isUnconfirmedEmptyResumeRest);
+    const holdOpenMetricsOnResume = !isStopped && !isNewSessionId && !isEngineSwitchCommit && !isAuthoritativeEmptyTrades && sessionCurrentlyActive && (st.isSyncingOnResume || inFocusTransition || isUnconfirmedEmptyResumeRest);
 
     if (isResuming && st.sessionActive && !isNewSessionId) {
        // 1. Session Persistence Guard: ignore sessionActive: false unless backend explicitly says 'stopped'
@@ -2629,10 +2702,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     } else {
        // Normal merge (including authoritative REST sync) with cached trade PnL & Est retention on startup/resume snapshots
        if (Array.isArray(updates.activeTrades)) {
-         merged.activeTrades = updates.activeTrades
-           .map(t => normalizeTrade(t, currentActiveTrades.find(x => x.id === t.id || x.symbol === t.symbol), isUnpricedSnapshot || holdOpenMetricsOnResume))
-           .filter(Boolean)
-           .map(t => mergeTradeWithCachedPnl(t, cachedTradesMap, isUnpricedSnapshot || holdOpenMetricsOnResume));
+         if (isUnconfirmedEmptyResumeRest) {
+           merged.activeTrades = currentActiveTrades;
+         } else {
+           merged.activeTrades = updates.activeTrades
+             .map(t => normalizeTrade(t, currentActiveTrades.find(x => x.id === t.id || x.symbol === t.symbol), isUnpricedSnapshot || holdOpenMetricsOnResume))
+             .filter(Boolean)
+             .map(t => mergeTradeWithCachedPnl(t, cachedTradesMap, isUnpricedSnapshot || holdOpenMetricsOnResume));
+         }
        } else if (isNewSessionId) {
          merged.activeTrades = [];
        }
@@ -2747,7 +2824,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       totalSlUsed: merged.totalSlUsed,
       totalEstPnlToRealize: merged.totalEstPnlToRealize,
       holdZero: guardZero,
-      isAuthoritativeTradeList: Array.isArray(updates.activeTrades),
+      isAuthoritativeTradeList: Array.isArray(updates.activeTrades) && !isUnconfirmedEmptyResumeRest,
       baseLabel: merged.config?.strategy_label || st.config?.strategy_label,
     });
 
@@ -2790,13 +2867,13 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     if (isAuthoritative) {
       merged.isSyncing = false;
       merged.isEngineSwitching = false;
-      merged.isSyncingOnResume = isUnpricedSnapshot;
+      merged.isSyncingOnResume = isUnpricedSnapshot || isUnconfirmedEmptyResumeRest;
       merged.initialStatusLoaded = true;
-      if (!isUnpricedSnapshot) {
+      if (!isUnpricedSnapshot && !isUnconfirmedEmptyResumeRest) {
         merged._lastFocusChangeTs = 0;
       }
     }
-    merged.lastAuthoritativeUpdateTs = Date.now();
+    merged.lastAuthoritativeUpdateTs = isUnconfirmedEmptyResumeRest ? st.lastAuthoritativeUpdateTs : Date.now();
 
     return merged;
   }),
@@ -3731,19 +3808,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           const hasStatusTradesArray = Array.isArray(d.activeTrades);
           const rawRealizedForEmptyCheck = d.realizedPnl ?? d.realized_pnl;
           const prevRealizedForEmptyCheck = toNumber(st.realizedPnl, 0) !== 0 ? toNumber(st.realizedPnl, 0) : toNumber(st.lastKnownPnl?.realizedPnl, 0);
-          const hasEmptyResumeClosureEvidence = Boolean(
-            (d.stats?.entryCount !== undefined && toNumber(d.stats.entryCount, 0) > toNumber(st.entryCount, 0)) ||
-            (rawRealizedForEmptyCheck !== undefined && rawRealizedForEmptyCheck !== null && Math.abs(toNumber(rawRealizedForEmptyCheck, 0) - prevRealizedForEmptyCheck) > 1e-6) ||
-            (Array.isArray(d.history) && d.history.some((h) => h?.id && currentActiveTrades.some((t) => t?.id === h.id))) ||
-            (d.variant_stats && typeof d.variant_stats === 'object' && Object.entries(d.variant_stats).some(([lbl, v]) => {
-              if (!v || typeof v !== 'object') return false;
-              const prevV = st.variantStats?.[lbl] || st.lastKnownPnl?.variants?.[lbl];
-              if (!prevV) return false;
-              return toNumber(v.activeTradeCount, 0) === 0 &&
-                v.realizedPnl !== undefined && v.realizedPnl !== null &&
-                Math.abs(toNumber(v.realizedPnl, 0) - toNumber(prevV.realizedPnl, 0)) > 1e-6;
-            }))
-          );
+          const hasEmptyResumeClosureEvidenceFlag = hasEmptyResumeClosureEvidence({
+            incomingEntryCount: d.stats?.entryCount,
+            prevEntryCount: st.entryCount,
+            incomingRealizedPnl: rawRealizedForEmptyCheck,
+            prevRealizedPnl: prevRealizedForEmptyCheck,
+            incomingHistory: d.history,
+            currentActiveTrades,
+            incomingVariantStats: d.variant_stats,
+            prevVariantStats: st.variantStats,
+            cachedVariants: st.lastKnownPnl?.variants,
+          });
           const isNewStatusSession = Boolean(!stop && d.strategyId && st.strategyId && d.strategyId !== st.strategyId);
           const isUnconfirmedEmptyResumeStatus = Boolean(
             !stop &&
@@ -3752,7 +3827,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
             hasStatusTradesArray &&
             d.activeTrades.length === 0 &&
             currentActiveTrades.length > 0 &&
-            (d._resumeSeq === undefined || !hasEmptyResumeClosureEvidence)
+            (d._resumeSeq === undefined || !hasEmptyResumeClosureEvidenceFlag)
           );
 
           let nt = currentActiveTrades;
@@ -4522,6 +4597,38 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       }
       if (toNumber(state.totalEstPnlToRealize, 0) === 0 && toNumber(state.lastKnownPnl.totalEstPnlToRealize, 0) !== 0 && state.sessionActive) {
         state.totalEstPnlToRealize = toNumber(state.lastKnownPnl.totalEstPnlToRealize, 0);
+      }
+      if (state.sessionActive && state.lastKnownPnl.variants && typeof state.lastKnownPnl.variants === 'object') {
+        const nextVs = state.variantStats && typeof state.variantStats === 'object' ? { ...state.variantStats } : {};
+        for (const [label, cachedV] of Object.entries(state.lastKnownPnl.variants)) {
+          if (!cachedV || typeof cachedV !== 'object') continue;
+          const existingV = nextVs[label];
+          const existingAllZero = !existingV || (
+            toNumber(existingV.activePnl, 0) === 0 &&
+            toNumber(existingV.realizedPnl, 0) === 0 &&
+            toNumber(existingV.totalPnl, 0) === 0
+          );
+          const cachedHasData = (
+            toNumber(cachedV.activePnl, 0) !== 0 ||
+            toNumber(cachedV.realizedPnl, 0) !== 0 ||
+            toNumber(cachedV.totalPnl, 0) !== 0
+          );
+          if (existingAllZero && cachedHasData) {
+            nextVs[label] = {
+              ...(existingV || {}),
+              activePnl: toNumber(cachedV.activePnl, 0),
+              unrealizedPnl: toNumber(cachedV.activePnl, 0),
+              realizedPnl: toNumber(cachedV.realizedPnl, 0),
+              totalPnl: toNumber(cachedV.totalPnl, 0),
+              activeEstPnl: toNumber(cachedV.activeEstPnl, 0),
+              totalEstPnlToRealize: toNumber(cachedV.totalEstPnlToRealize, 0),
+              totalRiskPct: toNumber(cachedV.totalRiskPct, 0),
+              entryCount: toNumber(cachedV.entryCount, 0),
+              hitCount: toNumber(cachedV.hitCount, 0),
+            };
+          }
+        }
+        state.variantStats = nextVs;
       }
 
       // BOLT: If last update was long ago, force a sync window even if not explicit

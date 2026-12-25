@@ -559,4 +559,69 @@ describe('Zero-Resetting Prevention Across Events & Transitions', () => {
     const tsSrc = fs.readFileSync(path.resolve('backend/node/src/engine/trading_session.service.ts'), 'utf8');
     assert.match(tsSrc, /Number\(cachedPrice\) > 0 \? Number\(cachedPrice\) : undefined/);
   });
+
+  test('authoritative REST updateStats holds cached trades and PnL on unconfirmed empty startup/resume status', () => {
+    const beforeTs = Date.now() - 5000;
+    useTradingStore.setState({
+      isSyncingOnResume: true,
+      initialStatusLoaded: false,
+      lastAuthoritativeUpdateTs: beforeTs,
+    });
+
+    useTradingStore.getState().updateStats({
+      _authoritative: true,
+      running: true,
+      sessionActive: true,
+      strategyId: 'sess-zero-guard-1',
+      realizedPnl: 80,
+      activePnl: 0,
+      totalPnl: 80,
+      entryCount: 4,
+      hitCount: 3,
+      totalRiskPct: 0,
+      totalSlUsed: 0,
+      totalEstPnlToRealize: 0,
+      activeTrades: [],
+      variantStats: {
+        'Alpha 5m': { totalPnl: 80, realizedPnl: 80, activePnl: 0, unrealizedPnl: 0, estPnlToRealize: 0, entryCount: 4, hitCount: 3, activeTradeCount: 0 },
+      },
+    });
+
+    let st = useTradingStore.getState();
+    assert.equal(st.activeTrades.length, 1, 'must hold cached open trades on unconfirmed empty startup REST status');
+    assert.equal(st.activePnl, 120, 'must preserve activePnl');
+    assert.equal(st.totalPnl, 200, 'must preserve totalPnl');
+    assert.equal(st.totalRiskPct, 2.5, 'must preserve totalRiskPct');
+    assert.equal(st.totalEstPnlToRealize, 45, 'must preserve totalEstPnlToRealize');
+    assert.equal(st.variantStats['Alpha 5m'].activePnl, 120, 'must preserve variant activePnl');
+    assert.equal(st.isSyncingOnResume, true, 'must stay syncing until confirmed');
+    assert.equal(st.lastAuthoritativeUpdateTs, beforeTs, 'must not advance lastAuthoritativeUpdateTs');
+
+    // Now send authoritative empty status WITH closure evidence (realizedPnl changed)
+    useTradingStore.getState().updateStats({
+      _authoritative: true,
+      running: true,
+      sessionActive: true,
+      strategyId: 'sess-zero-guard-1',
+      realizedPnl: 200,
+      activePnl: 0,
+      totalPnl: 200,
+      entryCount: 4,
+      hitCount: 4,
+      totalRiskPct: 0,
+      totalSlUsed: 0,
+      totalEstPnlToRealize: 0,
+      activeTrades: [],
+      variantStats: {
+        'Alpha 5m': { totalPnl: 200, realizedPnl: 200, activePnl: 0, unrealizedPnl: 0, estPnlToRealize: 0, entryCount: 4, hitCount: 4, activeTradeCount: 0 },
+      },
+    });
+
+    st = useTradingStore.getState();
+    assert.equal(st.activeTrades.length, 0, 'confirmed empty REST status must clear open trades');
+    assert.equal(st.activePnl, 0);
+    assert.equal(st.realizedPnl, 200);
+    assert.equal(st.totalPnl, 200);
+    assert.equal(st.isSyncingOnResume, false);
+  });
 });

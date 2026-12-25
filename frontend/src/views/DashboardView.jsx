@@ -2286,10 +2286,16 @@ export function DashboardView({ initialStrategy }) {
       ? safeNum(rawEstToRealize)
       : computedEstFallback;
 
+    const rawVarRealized = vStats?.realizedPnl;
+    const resolvedRealizedPnl = (rawVarRealized !== undefined && rawVarRealized !== null && (safeNum(rawVarRealized) !== 0 || realizedFallback === 0))
+      ? safeNum(rawVarRealized)
+      : realizedFallback;
+
     return {
       ...currentStrategy,
       strategy_label: selected,
       ...vStats,
+      realizedPnl: resolvedRealizedPnl,
       totalPnl: fallbackTotalPnl,
       entryCount: fallbackEntryCount,
       hitCount: fallbackHitCount,

@@ -1500,14 +1500,6 @@ export class BacktestService {
           } else if (inReplayWindow && !hasOpenOnSymbol) {
             if (!isScannerCandidate) {
               entryFunnel.scannerBlocked++;
-              const scanThreshold = symCfg.scan_pct_threshold ?? 2.0;
-              recentRejections.push({
-                ts: currentTs,
-                symbol,
-                gate: 'scanner',
-                reason: 'Scanner velocity gate',
-                detail: signedScanMomPct !== null ? `${scanMomPct.toFixed(2)}% < ${scanThreshold}%` : undefined,
-              });
             } else if (!inTradingWindow) {
               entryFunnel.tradingWindowBlocked++;
               recentRejections.push({

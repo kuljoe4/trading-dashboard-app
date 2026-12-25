@@ -490,13 +490,6 @@ export async function executeLightweightBacktest(
           const gatePass = !useGlobalScanner || lookbackMovePct >= gateThreshold;
           if (!gatePass) {
             entryFunnel.scannerBlocked++;
-            recentRejections.push({
-              ts: c.time,
-              symbol: sym,
-              gate: 'scanner',
-              reason: 'Scanner velocity gate',
-              detail: `${lookbackMovePct.toFixed(2)}% < ${gateThreshold.toFixed(2)}%`,
-            });
             continue;
           }
 

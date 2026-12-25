@@ -575,10 +575,13 @@ describe('UI & Backend Wiring Regression Guards for Bundle Export & Performance'
     assert.ok(backendSrc.includes('recentSignalMisses: recentSignalMisses.toNewestFirstArray()'));
     assert.ok(devBtSrc.includes('new BoundedRejectionBuffer(MAX_RECENT_REJECTIONS)'));
     assert.ok(devBtSrc.includes('new BoundedRejectionBuffer(MAX_RECENT_SIGNAL_MISSES)'));
+    assert.ok(!backendSrc.includes("gate: 'scanner'"), 'Scanner pct threshold must not flood recentRejections');
+    assert.ok(!devBtSrc.includes("gate: 'scanner'"), 'Dev preview scanner pct threshold must not flood recentRejections');
 
     // UI wiring
     assert.ok(panelSrc.includes('<BacktestRejectionsCard diagnostics={results?.diagnostics} />'));
     assert.ok(cardSrc.includes('React.memo(function BacktestRejectionsCard'));
+    assert.ok(cardSrc.includes("r?.gate !== 'scanner'"));
     assert.ok(cardSrc.includes('data-testid="bt-rejections-card"'));
     assert.ok(cardSrc.includes('data-testid="bt-rejection-row"'));
 

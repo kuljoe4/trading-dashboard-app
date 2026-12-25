@@ -10,7 +10,14 @@ const formatRejectionTs = (ts) => {
   const n = Number(ts)
   if (!Number.isFinite(n) || n <= 0) return '—'
   const iso = new Date(n).toISOString()
-  return `${iso.slice(5, 10)} ${iso.slice(11, 16)}`
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
+}
+
+const formatRejectionTsTooltip = (ts) => {
+  const n = Number(ts)
+  if (!Number.isFinite(n) || n <= 0) return 'Historical candle time unavailable'
+  const d = new Date(n)
+  return `Candle time: ${d.toISOString()} (Local: ${d.toLocaleString()})`
 }
 
 const gateAccentClass = (gate) => {
@@ -35,7 +42,7 @@ const gateAccentClass = (gate) => {
 
 export const BacktestRejectionsCard = React.memo(function BacktestRejectionsCard({ diagnostics }) {
   const gateRows = Array.isArray(diagnostics?.recentRejections)
-    ? diagnostics.recentRejections.slice(0, MAX_DISPLAY_REJECTIONS)
+    ? diagnostics.recentRejections.filter((r) => r?.gate !== 'scanner').slice(0, MAX_DISPLAY_REJECTIONS)
     : []
   const signalMissRows = Array.isArray(diagnostics?.recentSignalMisses)
     ? diagnostics.recentSignalMisses.slice(0, MAX_DISPLAY_SIGNAL_MISSES)
@@ -135,7 +142,10 @@ export const BacktestRejectionsCard = React.memo(function BacktestRejectionsCard
                 className="py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-3 text-[11px] min-w-0"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-mono tabular-nums text-dim shrink-0">
+                  <span
+                    title={formatRejectionTsTooltip(row.ts)}
+                    className="font-mono tabular-nums text-dim shrink-0"
+                  >
                     {formatRejectionTs(row.ts)}
                   </span>
                   <span className="font-semibold text-text shrink-0">
@@ -166,8 +176,8 @@ export const BacktestRejectionsCard = React.memo(function BacktestRejectionsCard
 
           <div className="text-[10px] font-mono text-dim/75 pt-0.5">
             {showingSignals
-              ? `Showing latest ${signalMissRows.length} signal misses (capped at ${MAX_DISPLAY_SIGNAL_MISSES} separately so gate rejections stay visible).`
-              : `Newest first · bounded ${cap}-entry ring buffer (raw signal misses excluded from this list).`}
+              ? `Historical candle time (UTC) · latest ${signalMissRows.length} signal misses (capped at ${MAX_DISPLAY_SIGNAL_MISSES} separately so gate rejections stay visible).`
+              : `Historical candle time (UTC) · newest first · bounded ${cap}-entry ring buffer (post-signal, SL, sizing, risk & cap gates; scanner % & signal misses excluded).`}
           </div>
         </div>
       </SmoothCollapse>

@@ -433,7 +433,7 @@ export function buildBacktestAnalysisReport({
   }
 
   const recentRejections = Array.isArray(results?.diagnostics?.recentRejections)
-    ? results.diagnostics.recentRejections.slice(0, 20)
+    ? results.diagnostics.recentRejections.filter((r) => r?.gate !== 'scanner').slice(0, 20)
     : [];
   const recentSignalMisses = Array.isArray(results?.diagnostics?.recentSignalMisses)
     ? results.diagnostics.recentSignalMisses.slice(0, 5)
@@ -446,7 +446,7 @@ export function buildBacktestAnalysisReport({
     lines.push('', sectionHeading);
     for (const r of shownRejections) {
       const tsLabel = Number.isFinite(Number(r?.ts)) && Number(r.ts) > 0
-        ? new Date(Number(r.ts)).toISOString().slice(5, 16).replace('T', ' ')
+        ? `${new Date(Number(r.ts)).toISOString().slice(0, 16).replace('T', ' ')} UTC`
         : '—';
       const dirPart = r?.direction ? ` ${r.direction}` : '';
       const detailPart = r?.detail ? ` (${r.detail})` : '';
@@ -976,8 +976,11 @@ export function buildBacktestReviewBundle(runs = [], { mode = 'compact' } = {}) 
         engineDiagnostics: {
           entryFunnel: res.diagnostics.entryFunnel,
           exitEvents: res.diagnostics.exitEvents,
-          ...(Array.isArray(res.diagnostics.recentRejections) && res.diagnostics.recentRejections.length > 0
-            ? { recentRejections: res.diagnostics.recentRejections.slice(0, 20) }
+          ...(Array.isArray(res.diagnostics.recentRejections)
+            ? (() => {
+                const filtered = res.diagnostics.recentRejections.filter((r) => r?.gate !== 'scanner').slice(0, 20);
+                return filtered.length > 0 ? { recentRejections: filtered } : {};
+              })()
             : {}),
           ...(Array.isArray(res.diagnostics.recentSignalMisses) && res.diagnostics.recentSignalMisses.length > 0
             ? { recentSignalMisses: res.diagnostics.recentSignalMisses.slice(0, 5) }

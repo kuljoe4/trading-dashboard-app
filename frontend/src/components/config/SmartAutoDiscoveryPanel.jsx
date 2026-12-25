@@ -6,6 +6,7 @@ import { SmoothCollapse } from '../ui/SmoothMotion'
 import { smartOptimizerAPI, formatApiErrorMessage } from '../../api/client'
 import { useTradingStore } from '../../store/trading'
 import { fmtUSD } from './configConstants'
+import { formatRuntimeDuration } from '../../utils/streamProgress'
 import { InfoHelpButton, InfoDropdownBox } from './ConfigPrimitives'
 
 export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onLoadRecommendation, savePreset, onOpenSaveAsNew }) => {
@@ -103,7 +104,7 @@ export const SmartAutoDiscoveryPanel = React.memo(({ cfg, buildConfigToSave, onL
           addAlert({
             level: 'success',
             title: 'Smart Optimization Complete',
-            message: `Evaluated ${data.testedCount} randomized strategy candidates in ${data.executionTimeMs}ms! Top strategy recommendations updated in memory.`,
+            message: `Evaluated ${data.testedCount} randomized strategy candidates in ${formatRuntimeDuration(data.executionTimeMs)}! Top strategy recommendations updated in memory.`,
           });
         }
       }

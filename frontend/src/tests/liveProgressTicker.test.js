@@ -9,6 +9,7 @@ import {
   buildProgressTickerMessage,
   computeSmoothDisplayPct,
   formatElapsedDuration,
+  formatRuntimeDuration,
   formatEtaDuration,
   buildSummaryTickerMessage,
   selectAdaptiveTickerMessage,
@@ -74,6 +75,14 @@ describe('Live Progress Ticker & Stream Normalization', () => {
 
     assert.equal(formatElapsedDuration(1250), '1.3s');
     assert.equal(formatElapsedDuration(65000), '1m 5s');
+    assert.equal(formatRuntimeDuration(0), '0ms');
+    assert.equal(formatRuntimeDuration(420), '420ms');
+    assert.equal(formatRuntimeDuration(1250), '1.3s');
+    assert.equal(formatRuntimeDuration(47820), '47.8s');
+    assert.equal(formatRuntimeDuration(59960), '1m');
+    assert.equal(formatRuntimeDuration(60000), '1m');
+    assert.equal(formatRuntimeDuration(134210), '2m 14s');
+    assert.equal(formatRuntimeDuration(3840000), '1h 4m');
     assert.equal(formatEtaDuration(3200), '~4s left');
     assert.equal(formatEtaDuration(200), '');
   });

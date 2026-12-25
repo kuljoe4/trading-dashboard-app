@@ -48,6 +48,7 @@ export interface BacktestTradeDto {
   entry_price: number;
   exit_price: number;
   initial_sl?: number;
+  final_sl?: number;
   tp_price?: number | null;
   entry_ts: number;
   exit_ts: number;
@@ -57,6 +58,8 @@ export interface BacktestTradeDto {
   pnl_pct: number;
   realized_fee: number;
   rr: number;
+  peak_rr?: number;
+  initial_risk_usdt?: number;
   exit_reason: string;
   is_knife?: boolean;
   risk_scaling_mode?: RiskScalingMode;
@@ -90,6 +93,69 @@ export interface BacktestSymbolPerformanceDto {
   closedOnlyPnl?: number;
 }
 
+export interface BacktestEntryFunnelDto {
+  barsEvaluated: number;
+  scannerBlocked: number;
+  tradingWindowBlocked: number;
+  frequencyCapBlocked: number;
+  totalSlGuardBlocked: number;
+  totalRiskCeilingBlocked: number;
+  maxOpenTradesBlocked: number;
+  cooldownBlocked: number;
+  afterOpportunityBlocked: number;
+  signalBlocked: number;
+  mtfSyncBlocked: number;
+  mtfCorrBlocked: number;
+  signalScoreBlocked: number;
+  equityDepletedBlocked: number;
+  slBoundsBlocked: number;
+  feeDragBlocked: number;
+  sizingBlocked: number;
+  entriesOpened: number;
+}
+
+export interface BacktestExitEventsDto {
+  slHits: number;
+  slBreakevenHits: number;
+  tpHits: number;
+  timeStopHits: number;
+  exitSignalCloses: number;
+  exitSignalSlLocks: number;
+  forceCloses: number;
+}
+
+export interface BacktestSymbolCoverageDto {
+  symbol: string;
+  candles: number;
+  warmup: number;
+  simBars: number;
+  firstTs: number;
+  lastTs: number;
+  extraTimeframes?: Record<string, number>;
+}
+
+export interface BacktestDiagnosticsDto {
+  schemaVersion: 'bt_diag_v1';
+  scanInterval: string;
+  stepInterval: string;
+  useGlobalScanner: boolean;
+  takerFeeRatePerSide: number;
+  fundingModeled: boolean;
+  slippageModeledPct: number;
+  requestedSymbols: string[];
+  loadedSymbols: string[];
+  skippedSymbols: string[];
+  requiredTimeframes: string[];
+  timeline: {
+    bars: number;
+    startTs: number | null;
+    endTs: number | null;
+  };
+  symbolCoverage: BacktestSymbolCoverageDto[];
+  entryFunnel: BacktestEntryFunnelDto;
+  exitEvents: BacktestExitEventsDto;
+}
+
 export interface BacktestResultDto {
   totalTrades: number;
   wins: number;
@@ -116,6 +182,7 @@ export interface BacktestResultDto {
   equityCurve: EquityCurvePoint[];
   symbolPerformance: BacktestSymbolPerformanceDto[];
   trades: BacktestTradeDto[];
+  diagnostics?: BacktestDiagnosticsDto;
 }
 
 export interface BacktestProgressEvent {
@@ -475,6 +542,8 @@ export class BacktestService {
     let lastFetchHttpStatus: number | undefined;
     let lastFetchError: string | undefined;
     const warmupFailures: string[] = [];
+    const skippedSymbols: string[] = [];
+    const requiredTimeframesSet = new Set<string>([stepInterval, scanInterval]);
 
     emitProgress({
       phase: 'fetching',
@@ -542,6 +611,7 @@ export class BacktestService {
 
           let extraIdx = 0;
           for (const tf of extraIntervals) {
+            requiredTimeframesSet.add(tf);
             checkAborted();
             extraIdx++;
             const tfPct = Math.max(
@@ -586,7 +656,11 @@ export class BacktestService {
           }
         }
       } else if (baseRes.candles.length > 0) {
-        warmupFailures.push(`${symbol}: ${baseRes.candles.length}/${baseWarmup + 1} candles on ${stepInterval}`);
+        const reason = `${symbol}: ${baseRes.candles.length}/${baseWarmup + 1} candles on ${stepInterval}`;
+        warmupFailures.push(reason);
+        skippedSymbols.push(reason);
+      } else {
+        skippedSymbols.push(`${symbol}: 0 candles fetched on ${stepInterval}${baseRes.errorMessage ? ` (${baseRes.errorMessage})` : ''}`);
       }
       fetchedCount++;
       const elapsed = Date.now() - startMs;
@@ -653,6 +727,37 @@ export class BacktestService {
     const lastExitBySymbol = new Map<string, { time: number; reason: string }>();
     const entryTimestamps: number[] = [];
     const equityCurve: EquityCurvePoint[] = [];
+
+    // Lightweight O(1) parity & gate funnel counters (zero per-bar allocation)
+    const entryFunnel: BacktestEntryFunnelDto = {
+      barsEvaluated: 0,
+      scannerBlocked: 0,
+      tradingWindowBlocked: 0,
+      frequencyCapBlocked: 0,
+      totalSlGuardBlocked: 0,
+      totalRiskCeilingBlocked: 0,
+      maxOpenTradesBlocked: 0,
+      cooldownBlocked: 0,
+      afterOpportunityBlocked: 0,
+      signalBlocked: 0,
+      mtfSyncBlocked: 0,
+      mtfCorrBlocked: 0,
+      signalScoreBlocked: 0,
+      equityDepletedBlocked: 0,
+      slBoundsBlocked: 0,
+      feeDragBlocked: 0,
+      sizingBlocked: 0,
+      entriesOpened: 0,
+    };
+    const exitEvents: BacktestExitEventsDto = {
+      slHits: 0,
+      slBreakevenHits: 0,
+      tpHits: 0,
+      timeStopHits: 0,
+      exitSignalCloses: 0,
+      exitSignalSlLocks: 0,
+      forceCloses: 0,
+    };
 
     // Switch state for backtesting (tracks active hit count)
     let activeSwitchHits = 0;
@@ -961,6 +1066,7 @@ export class BacktestService {
                 exitReason = exitOutcome.reason || `EXIT_SIGNAL: ${exitOutcome.firedSignals.join(', ')}`;
               } else if (exitOutcome.action === 'lock_sl' && exitOutcome.proposedSl !== undefined) {
                 pos.current_sl = exitOutcome.proposedSl;
+                exitEvents.exitSignalSlLocks++;
               }
             }
 
@@ -1003,6 +1109,12 @@ export class BacktestService {
                   )
                 : undefined;
 
+              if (exitReason === 'STOP_LOSS') exitEvents.slHits++;
+              else if (exitReason === 'STOP_LOSS_BREAKEVEN') exitEvents.slBreakevenHits++;
+              else if (exitReason === 'TAKE_PROFIT') exitEvents.tpHits++;
+              else if (exitReason.startsWith('TIME_STOP_MFE')) exitEvents.timeStopHits++;
+              else if (exitReason.startsWith('EXIT_SIGNAL')) exitEvents.exitSignalCloses++;
+
               closedTrades.push({
                 id: pos.id,
                 symbol,
@@ -1011,6 +1123,7 @@ export class BacktestService {
                 entry_price: pos.entry_price,
                 exit_price: exitPrice,
                 initial_sl: pos.initial_sl,
+                final_sl: pos.current_sl,
                 tp_price: pos.tp_price,
                 entry_ts: pos.entry_ts,
                 exit_ts: currentTs,
@@ -1020,6 +1133,8 @@ export class BacktestService {
                 pnl_pct: roundTo(pnlPct, 2),
                 realized_fee: roundTo(realizedFee, 4),
                 rr,
+                peak_rr: roundTo(pos.peak_rr, 2),
+                initial_risk_usdt: roundTo(pos.initial_risk_usdt, 2),
                 exit_reason: exitReason,
                 is_knife: pos.is_knife || false,
                 risk_scaling_mode: pos.risk_scaling_mode,
@@ -1088,6 +1203,11 @@ export class BacktestService {
           const inTradingWindow = isTimestampInTradingWindows(currentTs, symCfg.trading_windows);
           const frequencyBlocked = isEntryBlockedByFrequencyCaps(entryTimestamps, currentTs, symCfg);
 
+          const hasOpenOnSymbol = activePositions.has(symbol);
+          if (inReplayWindow && !hasOpenOnSymbol) {
+            entryFunnel.barsEvaluated++;
+          }
+
           if (
             inReplayWindow &&
             inTradingWindow &&
@@ -1095,7 +1215,7 @@ export class BacktestService {
             isScannerCandidate &&
             !totalSlGuardBreached &&
             !totalRiskCeilingBreached &&
-            !activePositions.has(symbol) &&
+            !hasOpenOnSymbol &&
             activePositions.size < effectiveMaxOpenTrades
           ) {
             // Check per-symbol multi-TF anti-whipsaw cooldown and min_trade_interval_min
@@ -1108,7 +1228,6 @@ export class BacktestService {
             );
             if (!lastExit || currentTs >= lastExit.time + cooldownMs) {
               const alignedTfMap = getAlignedTfMap(symbol);
-              const entrySide = (symCfg.entry_side || 'both').toLowerCase();
               const alignedScanCandles = alignedTfMap?.get(scanInterval);
               const scanSliceForAfterOpp = alignedScanCandles
                 ? alignedScanCandles
@@ -1116,6 +1235,7 @@ export class BacktestService {
 
               const trySideEntry = (side: 'LONG' | 'SHORT'): boolean => {
                 if (!passesAfterOpportunityTiming(scanSliceForAfterOpp, side, symCfg)) {
+                  entryFunnel.afterOpportunityBlocked++;
                   return false;
                 }
                 const check = this.evaluateSignalOnSlice(
@@ -1131,7 +1251,10 @@ export class BacktestService {
                   undefined,
                   symbolMinWindowMap.get(symbol),
                 );
-                if (!check.allFired) return false;
+                if (!check.allFired) {
+                  entryFunnel.signalBlocked++;
+                  return false;
+                }
 
                 // Ensure all open positions have materialized TF maps when correlation guard is enabled
                 if (symCfg.mtf_corr_risk_guard_enabled && activePositions.size > 0) {
@@ -1152,7 +1275,11 @@ export class BacktestService {
                   latestSymbolAlignedMaps,
                   activePositions,
                 );
-                if (!mtfOutcome.allowed) return false;
+                if (!mtfOutcome.allowed) {
+                  if (mtfOutcome.reason === 'mtf_corr_guard') entryFunnel.mtfCorrBlocked++;
+                  else entryFunnel.mtfSyncBlocked++;
+                  return false;
+                }
 
                 // Weighted 100-Point Signal Score Entry Gate
                 if ((symCfg as any).signal_scoring_enabled === true) {
@@ -1165,7 +1292,10 @@ export class BacktestService {
                     minScore: Number((symCfg as any).signal_min_entry_score ?? 65),
                     weights: (symCfg as any).signal_score_weights,
                   });
-                  if (!scoreRes.passed) return false;
+                  if (!scoreRes.passed) {
+                    entryFunnel.signalScoreBlocked++;
+                    return false;
+                  }
                 }
 
                 // Guard against opening zombie positions if account equity is depleted
@@ -1176,7 +1306,10 @@ export class BacktestService {
                     ? (markPx - openPos.entry_price) * openPos.qty
                     : (openPos.entry_price - markPx) * openPos.qty;
                 }
-                if (balance + openUnrealizedNow <= 0) return false;
+                if (balance + openUnrealizedNow <= 0) {
+                  entryFunnel.equityDepletedBlocked++;
+                  return false;
+                }
 
                 const opened = this.openSimulatedPosition(
                   side,
@@ -1194,8 +1327,14 @@ export class BacktestService {
                   symCfg.scan_interval || scanInterval,
                   adaptiveDecision,
                   stepInterval,
+                  (rejectReason) => {
+                    if (rejectReason === 'sl_bounds') entryFunnel.slBoundsBlocked++;
+                    else if (rejectReason === 'fee_drag') entryFunnel.feeDragBlocked++;
+                    else entryFunnel.sizingBlocked++;
+                  },
                 );
                 if (opened) {
+                  entryFunnel.entriesOpened++;
                   entryTimestamps.push(currentTs);
                 }
                 return opened;
@@ -1208,7 +1347,16 @@ export class BacktestService {
                   break;
                 }
               }
+            } else {
+              entryFunnel.cooldownBlocked++;
             }
+          } else if (inReplayWindow && !hasOpenOnSymbol) {
+            if (!isScannerCandidate) entryFunnel.scannerBlocked++;
+            else if (!inTradingWindow) entryFunnel.tradingWindowBlocked++;
+            else if (frequencyBlocked) entryFunnel.frequencyCapBlocked++;
+            else if (totalSlGuardBreached) entryFunnel.totalSlGuardBlocked++;
+            else if (totalRiskCeilingBreached) entryFunnel.totalRiskCeilingBlocked++;
+            else if (activePositions.size >= effectiveMaxOpenTrades) entryFunnel.maxOpenTradesBlocked++;
           }
         }
 
@@ -1316,6 +1464,7 @@ export class BacktestService {
           )
         : undefined;
 
+      exitEvents.forceCloses++;
       closedTrades.push({
         id: pos.id,
         symbol,
@@ -1324,6 +1473,7 @@ export class BacktestService {
         entry_price: pos.entry_price,
         exit_price: lastCandle.close,
         initial_sl: pos.initial_sl,
+        final_sl: pos.current_sl,
         tp_price: pos.tp_price,
         entry_ts: pos.entry_ts,
         exit_ts: lastCandle.time,
@@ -1333,6 +1483,8 @@ export class BacktestService {
         pnl_pct: roundTo(pnlPct, 2),
         realized_fee: roundTo(realizedFee, 4),
         rr,
+        peak_rr: roundTo(pos.peak_rr, 2),
+        initial_risk_usdt: roundTo(pos.initial_risk_usdt, 2),
         exit_reason: 'BACKTEST_END_FORCE_CLOSE',
         is_knife: pos.is_knife || false,
         risk_scaling_mode: pos.risk_scaling_mode,
@@ -1531,6 +1683,50 @@ export class BacktestService {
     const forceClosedPnl = roundTo(forceClosedPnlSum, 2);
     const closedOnlyPnl = roundTo(totalPnl - forceClosedPnl, 2);
 
+    const symbolCoverage: BacktestSymbolCoverageDto[] = [];
+    for (const [sym, candles] of symbolCandlesMap) {
+      const warmup = symbolWarmupMap.get(sym) || 0;
+      const extraMap = symbolExtraTfMap.get(sym);
+      let extraTimeframes: Record<string, number> | undefined;
+      if (extraMap && extraMap.size > 0) {
+        extraTimeframes = {};
+        for (const [tf, st] of extraMap) {
+          extraTimeframes[tf] = st.candles.length;
+        }
+      }
+      symbolCoverage.push({
+        symbol: sym,
+        candles: candles.length,
+        warmup,
+        simBars: Math.max(0, candles.length - warmup),
+        firstTs: candles.length > 0 ? candles[0].time : 0,
+        lastTs: candles.length > 0 ? candles[candles.length - 1].time : 0,
+        ...(extraTimeframes ? { extraTimeframes } : {}),
+      });
+    }
+
+    const diagnostics: BacktestDiagnosticsDto = {
+      schemaVersion: 'bt_diag_v1',
+      scanInterval,
+      stepInterval,
+      useGlobalScanner,
+      takerFeeRatePerSide: TAKER_FEE_RATE,
+      fundingModeled: false,
+      slippageModeledPct: 0,
+      requestedSymbols: [...symbols],
+      loadedSymbols: Array.from(symbolCandlesMap.keys()),
+      skippedSymbols,
+      requiredTimeframes: Array.from(requiredTimeframesSet),
+      timeline: {
+        bars: timelineTimestamps.length,
+        startTs: timelineTimestamps.length > 0 ? timelineTimestamps[0] : null,
+        endTs: timelineTimestamps.length > 0 ? timelineTimestamps[timelineTimestamps.length - 1] : null,
+      },
+      symbolCoverage,
+      entryFunnel,
+      exitEvents,
+    };
+
     return {
       totalTrades,
       wins,
@@ -1557,6 +1753,7 @@ export class BacktestService {
       equityCurve,
       symbolPerformance,
       trades: closedTrades,
+      diagnostics,
     };
   }
 
@@ -1720,9 +1917,13 @@ export class BacktestService {
     scanInterval?: string,
     adaptiveDecision?: AdaptiveRiskDecision,
     baseStepInterval?: string,
+    onRejectReason?: (reason: 'sl_bounds' | 'fee_drag' | 'invalid_sizing') => void,
   ): boolean {
     const entryPrice = currentCandle.close;
-    if (!entryPrice || entryPrice <= 0) return false;
+    if (!entryPrice || entryPrice <= 0) {
+      onRejectReason?.('invalid_sizing');
+      return false;
+    }
 
     // Match RiskEngine.computeSl default fallback (0.8%)
     let slDistPct = config.sl_distance_pct ?? 0.8;
@@ -1879,12 +2080,18 @@ export class BacktestService {
 
       const distPct = (Math.abs(entryPrice - initialSl) / entryPrice) * 100;
       if (minPct > 0 && distPct < minPct) {
-        if (action === 'reject') return false;
+        if (action === 'reject') {
+          onRejectReason?.('sl_bounds');
+          return false;
+        }
         initialSl = direction === 'LONG'
           ? entryPrice * (1 - minPct / 100)
           : entryPrice * (1 + minPct / 100);
       } else if (maxPct > 0 && distPct > maxPct) {
-        if (action === 'reject') return false;
+        if (action === 'reject') {
+          onRejectReason?.('sl_bounds');
+          return false;
+        }
         initialSl = direction === 'LONG'
           ? entryPrice * (1 - maxPct / 100)
           : entryPrice * (1 + maxPct / 100);
@@ -1893,14 +2100,21 @@ export class BacktestService {
 
     const riskPct = adaptiveDecision ? adaptiveDecision.effectiveRiskPct : (config.risk_pct_per_trade ?? 1.0);
     const riskUsdt = balance * (riskPct / 100);
-    if (riskUsdt <= 0) return false;
+    if (riskUsdt <= 0) {
+      onRejectReason?.('invalid_sizing');
+      return false;
+    }
 
     const slDistAbs = Math.abs(entryPrice - initialSl);
     const qty = slDistAbs > 0 ? riskUsdt / slDistAbs : (riskUsdt / entryPrice);
-    if (!Number.isFinite(qty) || qty <= 0) return false;
+    if (!Number.isFinite(qty) || qty <= 0) {
+      onRejectReason?.('invalid_sizing');
+      return false;
+    }
 
     // Fee Drag Gate (matches execution.service.ts max_fee_drag_pct)
     if (!passesFeeDragGate(entryPrice, initialSl, qty, config, 0.0008)) {
+      onRejectReason?.('fee_drag');
       return false;
     }
 

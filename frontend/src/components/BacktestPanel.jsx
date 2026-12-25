@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import React, { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue } from 'react'
 import { motion } from 'framer-motion'
 import { SmoothCollapse, MotionSegmentedPill, MOTION_EASE } from './ui/SmoothMotion'
 import { fmtUSD, pnlClass } from '../lib/theme'
@@ -20,13 +20,16 @@ import {
   normalizeStreamProgress,
   computeSmoothDisplayPct,
   formatElapsedDuration,
+  formatRuntimeDuration,
   formatEtaDuration,
   selectAdaptiveTickerMessage,
 } from '../utils/streamProgress'
 import {
   loadBacktestHistory,
+  hydrateBacktestHistory,
   saveBacktestRun,
   deleteBacktestRun,
+  deleteBacktestRuns,
   clearBacktestHistory,
 } from '../utils/backtestHistory.js'
 import {
@@ -42,15 +45,19 @@ import {
   buildStrategySnapshotReport,
   buildBacktestAnalysisReport,
   buildBacktestDiffReport,
+  buildBacktestPasteBundle,
+  buildBacktestJsonBundle,
+  downloadTextFile,
 } from '../utils/backtestAnalysisExport.js'
 import { computeBacktestComparison } from '../utils/backtestComparison.js'
 import { buildBacktestEquityCurveSeries, analyzeBacktestIntegrity } from '../utils/backtestDiagnostics.js'
 import { BacktestDiffCard } from './BacktestDiffCard'
+import { SavedBacktestHistoryPanel } from './backtest/SavedBacktestHistoryPanel'
 import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, AlertTriangle, Search,
-  Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info, History, Trash2, ChevronDown, Clock,
-  Copy, Save, GitCompareArrows, Bookmark
+  Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info, ChevronDown, Clock,
+  Copy, Save, GitCompareArrows, Bookmark, Download, Package
 } from 'lucide-react'
 
 const AdaptiveRiskVisualizer = lazyWithRetry(() => import('./AdaptiveRiskVisualizer'))
@@ -107,8 +114,6 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const config = useTradingStore((state) => state.config)
   const addAlert = useTradingStore((state) => state.addAlert)
   const availableSymbols = useTradingStore((state) => state.availableSymbols || [])
-  const scannerResults = useTradingStore((state) => state.scannerResults || [])
-  const variantScannerResults = useTradingStore((state) => state.variantScannerResults || {})
   const importBulkToWatchlist = useTradingStore((state) => state.importBulkToWatchlist)
   const removeFromWatchlist = useTradingStore((state) => state.removeFromWatchlist)
 
@@ -171,10 +176,20 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const [selectedSymbols, setSelectedSymbols] = useState(() => initialBtSettings.symbols)
   const [useGlobalScanner, setUseGlobalScanner] = useState(() => initialBtSettings.useGlobalScanner)
 
-  // Execution & Output State + Saved Backtest History
+  // Execution & Output State + Saved Backtest History (up to 100 runs via IndexedDB + localStorage)
   const [savedRuns, setSavedRuns] = useState(() => loadBacktestHistory())
   const [activeSavedRunId, setActiveSavedRunId] = useState(null)
   const [isExecuting, setIsExecuting] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    hydrateBacktestHistory().then((hydrated) => {
+      if (active && Array.isArray(hydrated) && hydrated.length > 0) {
+        setSavedRuns(hydrated)
+      }
+    })
+    return () => { active = false }
+  }, [])
   const [liveProgress, setLiveProgress] = useState(null)
   const [results, setResults] = useState(null)
   const [executionErr, setExecutionErr] = useState(null)
@@ -457,13 +472,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     }
   }, [strategyType, selectedPresetName, days, startingBalance, scanInterval, useGlobalScanner, selectedSymbols, addAlert])
 
-  // Live metadata lookup for selected pair chips (matches Static Watchlist display)
+  // Snapshot live metadata for selected pair chips without subscribing the whole BacktestPanel to hot WS scanner ticks
   const symbolMetaMap = useMemo(() => {
     const map = new Map()
     for (const s of availableSymbols) {
       if (s?.symbol) map.set(s.symbol, s)
     }
-    for (const opp of scannerResults) {
+    const storeState = typeof useTradingStore.getState === 'function' ? useTradingStore.getState() : null
+    const snapScanner = Array.isArray(storeState?.scannerResults) ? storeState.scannerResults : []
+    const snapVariantScanner = storeState?.variantScannerResults || {}
+    for (const opp of snapScanner) {
       if (opp?.symbol) {
         const prev = map.get(opp.symbol) || {}
         map.set(opp.symbol, {
@@ -474,7 +492,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         })
       }
     }
-    Object.values(variantScannerResults || {}).forEach((arr) => {
+    Object.values(snapVariantScanner).forEach((arr) => {
       if (Array.isArray(arr)) {
         for (const opp of arr) {
           if (opp?.symbol) {
@@ -490,7 +508,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       }
     })
     return map
-  }, [availableSymbols, scannerResults, variantScannerResults])
+  }, [availableSymbols, setupCollapsed])
 
   // Current Strategy Display Title
   const strategyTitle = useMemo(() => {
@@ -924,15 +942,17 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     return result
   }
 
+  const deferredTradeSearch = useDeferredValue(searchQuery)
+
   // Reset pagination window when filter, search, or results change
   useEffect(() => {
     setVisibleTradeCount(TRADE_PAGE_SIZE)
-  }, [tradeFilter, searchQuery, results])
+  }, [tradeFilter, deferredTradeSearch, results])
 
   // Single-pass search filter + search-scoped counts so All/Wins/Losses tabs match active query
   const { searchMatchedTrades, searchWinCount, searchLossCount } = useMemo(() => {
     const raw = Array.isArray(results?.trades) ? results.trades : []
-    const q = searchQuery.trim().toLowerCase()
+    const q = deferredTradeSearch.trim().toLowerCase()
     const matched = []
     let wins = 0
     let losses = 0
@@ -950,7 +970,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       else losses++
     }
     return { searchMatchedTrades: matched, searchWinCount: wins, searchLossCount: losses }
-  }, [results?.trades, searchQuery])
+  }, [results?.trades, deferredTradeSearch])
 
   // Filter closed trades by win/loss tab
   const filteredTrades = useMemo(() => {
@@ -1015,6 +1035,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     if (typeof run.useGlobalScanner === 'boolean') setUseGlobalScanner(run.useGlobalScanner)
   }, [])
 
+  const handleToggleSavedRunsExpanded = useCallback(() => {
+    setSavedRunsExpanded((v) => !v)
+  }, [])
+
   const handleDeleteSavedRun = useCallback((id) => {
     const next = deleteBacktestRun(id)
     setSavedRuns(next)
@@ -1022,6 +1046,19 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       setActiveSavedRunId(null)
     }
     if (baselineRun?.id === id) {
+      setBaselineRun(null)
+    }
+  }, [activeSavedRunId, baselineRun?.id])
+
+  const handleDeleteSavedRunsByIds = useCallback((ids) => {
+    if (!Array.isArray(ids) || ids.length === 0) return
+    const removeSet = new Set(ids)
+    const next = deleteBacktestRuns(ids)
+    setSavedRuns(next)
+    if (activeSavedRunId && removeSet.has(activeSavedRunId)) {
+      setActiveSavedRunId(null)
+    }
+    if (baselineRun?.id && removeSet.has(baselineRun.id)) {
       setBaselineRun(null)
     }
   }, [activeSavedRunId, baselineRun?.id])
@@ -1133,6 +1170,41 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       addAlert({ level: 'error', title: 'Copy Failed', message: 'Unable to write diff report to clipboard.' })
     }
   }, [activeComparison, triggerCopyFeedback, addAlert])
+
+  const handleCopyReviewBundle = useCallback(async (runsToExport, feedbackKey = 'bundle') => {
+    const list = (Array.isArray(runsToExport) ? runsToExport : [runsToExport]).filter(Boolean)
+    if (list.length === 0) return
+    const text = buildBacktestPasteBundle(list, { mode: 'compact' })
+    const ok = await copyTextToClipboard(text)
+    if (ok) {
+      const kb = (text.length / 1024).toFixed(1)
+      triggerCopyFeedback(feedbackKey)
+      addAlert({
+        level: 'success',
+        title: 'Review Bundle Copied',
+        message: `Copied ${list.length}-run parity & integrity bundle (${kb} KB) — ready to paste in chat.`,
+      })
+    } else {
+      addAlert({ level: 'error', title: 'Copy Failed', message: 'Unable to write review bundle to clipboard.' })
+    }
+  }, [triggerCopyFeedback, addAlert])
+
+  const handleDownloadReviewBundle = useCallback((runsToExport) => {
+    const list = (Array.isArray(runsToExport) ? runsToExport : [runsToExport]).filter(Boolean)
+    if (list.length === 0) return
+    const { filename, jsonText } = buildBacktestJsonBundle(list)
+    const ok = downloadTextFile(filename, jsonText, 'application/json;charset=utf-8')
+    if (ok) {
+      const kb = (jsonText.length / 1024).toFixed(1)
+      addAlert({
+        level: 'success',
+        title: 'Bundle Downloaded',
+        message: `Saved ${filename} (${list.length} run${list.length === 1 ? '' : 's'}, ${kb} KB, full trade ledger & parity diagnostics).`,
+      })
+    } else {
+      addAlert({ level: 'error', title: 'Download Failed', message: 'Unable to download review bundle JSON.' })
+    }
+  }, [addAlert])
 
   const handlePinCurrentAsBaseline = useCallback(() => {
     if (!currentRunRecord) return
@@ -1772,113 +1844,23 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         </div>
       )}
 
-      {/* Saved Backtest History (Compact Collapsible Drawer) */}
-      {savedRuns.length > 0 && (
-        <div className="bg-surface border border-border rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-col gap-2 min-w-0">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setSavedRunsExpanded((v) => !v)}
-              aria-expanded={savedRunsExpanded || !results}
-              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
-            >
-              <History size={14} className="text-dim group-hover:text-accent shrink-0 transition-colors" />
-              <h3 className="text-xs sm:text-sm font-semibold text-text truncate">Saved Backtests</h3>
-              <span className="text-[11px] text-dim font-mono tabular-nums shrink-0">· {savedRuns.length}</span>
-              <ChevronDown
-                size={13}
-                className={cn(
-                  'text-dim transition-transform duration-200 ml-0.5 shrink-0',
-                  (savedRunsExpanded || !results) && 'rotate-180'
-                )}
-              />
-            </button>
-            {(savedRunsExpanded || !results) && (
-              <button
-                type="button"
-                onClick={handleClearSavedRuns}
-                className="text-[11px] font-medium text-dim hover:text-red transition-colors cursor-pointer px-2 py-0.5 rounded-md hover:bg-surface-elevated/60 shrink-0"
-              >
-                Clear all
-              </button>
-            )}
-          </div>
-
-          <SmoothCollapse isOpen={savedRunsExpanded || !results} duration={0.2}>
-            <div className="divide-y divide-border/50 max-h-[210px] overflow-y-auto -mx-1 px-1 pt-1 border-t border-border/40">
-              {savedRuns.map((run) => {
-                const isSelected = activeSavedRunId === run.id
-                const isBaseline = baselineRun?.id === run.id
-                const pnl = Number(run.summary?.totalPnl || 0)
-                const pnlPct = Number(run.summary?.pnlPct || 0)
-                const wr = Number(run.summary?.winRate || 0)
-                const count = Number(run.summary?.totalTrades || 0)
-                return (
-                  <div
-                    key={run.id}
-                    className={cn(
-                      'flex items-center justify-between gap-2 py-2 px-2 rounded-lg transition-colors min-w-0',
-                      isSelected ? 'bg-accent/10' : isBaseline ? 'bg-green/10' : 'hover:bg-surface-elevated/50'
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleLoadSavedRun(run)}
-                      className="flex-1 flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-3 text-left min-w-0 cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-xs font-semibold text-text truncate">
-                            {run.strategyLabel}
-                          </span>
-                          {isBaseline && (
-                            <span className="text-[10px] font-mono font-bold text-green shrink-0">· Baseline</span>
-                          )}
-                        </div>
-                        <div className="text-[10.5px] text-dim font-mono tabular-nums truncate">
-                          {formatDurationLabel(run.days)} · {run.scanInterval} · {run.symbols?.length || 0}p · {fmtDateTime(run.savedAt)}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums text-[11px]">
-                        <span className={cn('font-semibold', pnlClass(pnl))}>
-                          {fmtUSD(pnl)} ({pnlPct >= 0 ? '+' : ''}{pnlPct}%)
-                        </span>
-                        <span className="text-[10.5px] text-dim">
-                          {wr}% · {count}T
-                        </span>
-                      </div>
-                    </button>
-                    {results && !isSelected && (
-                      <button
-                        type="button"
-                        data-testid="bt-compare-saved-run"
-                        onClick={() => setBaselineRun(isBaseline ? null : run)}
-                        title={isBaseline ? 'Clear baseline comparison' : `Compare current results against ${run.strategyLabel}`}
-                        className={cn(
-                          'px-2 py-1 rounded-md border text-[10.5px] font-semibold shrink-0 cursor-pointer whitespace-nowrap transition-colors',
-                          isBaseline
-                            ? 'border-green/40 bg-green/15 text-green'
-                            : 'border-border/70 bg-background/60 text-dim hover:text-accent hover:border-accent/45'
-                        )}
-                      >
-                        {isBaseline ? 'Comparing' : 'Compare'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteSavedRun(run.id)}
-                      aria-label={`Delete saved backtest ${run.strategyLabel}`}
-                      className="p-1 rounded-md text-dim hover:text-red hover:bg-red/10 transition-colors shrink-0 cursor-pointer"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          </SmoothCollapse>
-        </div>
-      )}
+      {/* Saved Backtest History (Memoized, Windowed, Multi-Facet Filterable, up to 100 runs) */}
+      <SavedBacktestHistoryPanel
+        savedRuns={savedRuns}
+        expanded={savedRunsExpanded}
+        onToggleExpanded={handleToggleSavedRunsExpanded}
+        hasActiveResults={Boolean(results)}
+        activeSavedRunId={activeSavedRunId}
+        baselineRunId={baselineRun?.id || null}
+        copiedTarget={copiedTarget}
+        onLoadRun={handleLoadSavedRun}
+        onToggleBaseline={setBaselineRun}
+        onDeleteRun={handleDeleteSavedRun}
+        onDeleteRuns={handleDeleteSavedRunsByIds}
+        onClearAll={handleClearSavedRuns}
+        onCopyBundle={handleCopyReviewBundle}
+        onDownloadBundle={handleDownloadReviewBundle}
+      />
 
       {/* Pre-Run Empty State — explains what the user will see after clicking Run Backtest */}
       {!isExecuting && !results && !executionErr && (
@@ -2012,16 +1994,38 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap shrink-0">
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              <button
+                type="button"
+                data-testid="bt-copy-bundle-btn"
+                onClick={() => handleCopyReviewBundle(currentRunRecord, 'bundle')}
+                title="Copy paste-ready Parity, Integrity & Funnel Review Bundle for this run"
+                className="min-h-[32px] px-2.5 rounded-lg bg-accent/15 border border-accent/40 text-accent hover:bg-accent/20 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                {copiedTarget === 'bundle' ? <Check size={12} className="text-green" /> : <Package size={12} />}
+                <span>{copiedTarget === 'bundle' ? 'Bundle Copied' : 'Copy Review Bundle'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="bt-download-bundle-btn"
+                onClick={() => handleDownloadReviewBundle(currentRunRecord)}
+                title="Download complete JSON bundle with all trades, symbol coverage, and parity diagnostics"
+                className="min-h-[32px] px-2.5 rounded-lg border border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Download size={11} />
+                <span>JSON</span>
+              </button>
+
               <button
                 type="button"
                 data-testid="bt-copy-results-btn"
                 onClick={handleCopyFullResults}
-                title="Copy full Markdown backtest report + strategy config JSON to paste for analysis"
-                className="min-h-[32px] min-w-[172px] px-2.5 rounded-lg bg-accent/15 border border-accent/40 text-accent hover:bg-accent/20 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                title="Copy concise Markdown backtest report + strategy config JSON"
+                className="min-h-[32px] px-2.5 rounded-lg border border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
               >
                 {copiedTarget === 'results' ? <Check size={12} className="text-green" /> : <Copy size={12} />}
-                <span>{copiedTarget === 'results' ? 'Copied Report' : 'Copy Results & Snapshot'}</span>
+                <span>{copiedTarget === 'results' ? 'Copied Report' : 'Copy Report'}</span>
               </button>
 
               <button
@@ -2218,13 +2222,27 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 />
               </div>
             </Tooltip>
-            <Tooltip content="Simulation runtime and estimated exchange fees deducted across all trades.">
+            <Tooltip
+              content={(() => {
+                const absFees = Math.abs(Number(results.totalFees) || 0);
+                const grossProfit = Number(results.grossProfit) || 0;
+                const feeDragNote = grossProfit > 0 && absFees > 0
+                  ? ` (${((absFees / grossProfit) * 100).toFixed(1)}% of gross profit)`
+                  : '';
+                const rawMs = Math.max(0, Math.round(Number(results.executionTimeMs) || 0));
+                const formattedRuntime = formatRuntimeDuration(rawMs);
+                const runtimeDetail = rawMs >= 1000
+                  ? `${formattedRuntime} (${rawMs.toLocaleString()}ms)`
+                  : formattedRuntime;
+                return `Estimated exchange fees deducted across all trades${feeDragNote}. Simulation runtime: ${runtimeDetail}.`;
+              })()}
+            >
               <div className="h-full col-span-2 md:col-span-2 lg:col-span-1">
                 <StatCard
                   label="Fees & Speed"
-                  value={`${results.executionTimeMs}ms`}
-                  color="text-text"
-                  subValue={`Fees: ${fmtUSD(-results.totalFees)}`}
+                  value={fmtUSD(-Math.abs(Number(results.totalFees) || 0))}
+                  color={Math.abs(Number(results.totalFees) || 0) > 0 ? 'text-text' : 'text-dim'}
+                  subValue={`Ran in ${formatRuntimeDuration(results.executionTimeMs)}`}
                 />
               </div>
             </Tooltip>

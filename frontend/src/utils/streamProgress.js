@@ -21,6 +21,33 @@ export const formatElapsedDuration = (ms) => {
   return `${mins}m ${secs}s`;
 };
 
+/**
+ * Formats a completed simulation/execution runtime in human-friendly units:
+ * - < 1s: milliseconds (e.g. "420ms")
+ * - 1s–59.9s: tenths of a second (e.g. "12.4s")
+ * - 1m–59m 59s: minutes & seconds (e.g. "2m 14s", or "2m" when exact)
+ * - >= 1h: hours & minutes (e.g. "1h 4m")
+ */
+export const formatRuntimeDuration = (ms) => {
+  const safe = Number(ms);
+  if (!Number.isFinite(safe) || safe <= 0) return '0ms';
+  if (safe < 1000) return `${Math.round(safe)}ms`;
+  if (safe < 60000) {
+    const secs = safe / 1000;
+    if (secs >= 59.95) return '1m';
+    return `${secs.toFixed(1)}s`;
+  }
+  const totalSecs = Math.round(safe / 1000);
+  if (totalSecs < 3600) {
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  const hrs = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+};
+
 export const formatEtaDuration = (etaMs) => {
   const safe = Number(etaMs);
   if (!Number.isFinite(safe) || safe <= 400) return '';

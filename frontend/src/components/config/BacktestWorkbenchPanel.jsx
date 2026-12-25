@@ -7,6 +7,7 @@ import { sessionAPI, formatApiErrorMessage } from '../../api/client'
 import { useTradingStore } from '../../store/trading'
 import { SymbolCatalogPicker } from '../SymbolCatalogPicker'
 import { EMPTY_ARRAY, fmtUSD } from './configConstants'
+import { formatRuntimeDuration } from '../../utils/streamProgress'
 import { InfoHelpButton, InfoDropdownBox, Chip, CollapsibleHelpTitle, Toggle } from './ConfigPrimitives'
 
 export const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigToSave, onSave, onOpenSaveAsNew }) => {
@@ -97,7 +98,7 @@ export const BacktestWorkbenchPanel = React.memo(({ cfg, setField, buildConfigTo
           addAlert({
             level: 'success',
             title: 'Backtest Completed',
-            message: `Completed in ${data.executionTimeMs}ms across ${data.totalTrades} trades! Total PnL: ${fmtUSD(data.totalPnl)}`,
+            message: `Completed in ${formatRuntimeDuration(data.executionTimeMs)} across ${data.totalTrades} trades! Total PnL: ${fmtUSD(data.totalPnl)}`,
           });
         }
       }

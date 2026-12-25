@@ -1396,7 +1396,7 @@ export class BacktestService {
                       direction: side,
                       gate: 'signal_score',
                       reason: 'Weighted signal score',
-                      detail: `${Math.round(scoreRes.score)} < ${minScore}`,
+                      detail: `${Math.round(scoreRes.total)} < ${minScore}`,
                     });
                     return false;
                   }

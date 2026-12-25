@@ -1,7 +1,8 @@
-import React, { useMemo, useState, useRef } from 'react';
+import React, { useMemo, useState, useRef, useCallback } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronDown, Check, Search, X } from 'lucide-react';
 import { cn } from './utils';
+import { shouldIgnoreTapClick } from '../../utils/tapGuard.js';
 
 const EMPTY_VALUE_SENTINEL = '__branded_select_empty__';
 
@@ -149,6 +150,8 @@ export const BrandedSelect = React.forwardRef(
       'data-testid': dataTestId,
       onFocus,
       onBlur,
+      onClick,
+      onPointerDown,
       ...rest
     },
     ref,
@@ -156,6 +159,19 @@ export const BrandedSelect = React.forwardRef(
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState('');
     const searchInputRef = useRef(null);
+    const triggerNodeRef = useRef(null);
+
+    const setTriggerRef = useCallback(
+      (node) => {
+        triggerNodeRef.current = node;
+        if (typeof ref === 'function') {
+          ref(node);
+        } else if (ref && typeof ref === 'object') {
+          ref.current = node;
+        }
+      },
+      [ref],
+    );
 
     const groups = useMemo(() => normalizeOptionsToGroups(options, children), [options, children]);
 
@@ -222,7 +238,7 @@ export const BrandedSelect = React.forwardRef(
       <DropdownMenu.Root modal={false} open={open} onOpenChange={handleOpenChange}>
         <DropdownMenu.Trigger asChild disabled={disabled}>
           <button
-            ref={ref}
+            ref={setTriggerRef}
             id={id}
             name={name}
             type="button"
@@ -233,6 +249,26 @@ export const BrandedSelect = React.forwardRef(
             data-branded-select="true"
             onFocus={onFocus}
             onBlur={onBlur}
+            onPointerDown={(e) => {
+              onPointerDown?.(e);
+              if (!disabled && e.button === 0 && !e.ctrlKey) {
+                // Prevent Radix DropdownMenu.Trigger from opening immediately on pointerdown,
+                // which otherwise causes touch-scrolls starting over a select to pop open the menu.
+                e.preventDefault();
+              }
+            }}
+            onClick={(e) => {
+              onClick?.(e);
+              if (disabled || shouldIgnoreTapClick(e)) return;
+              if (
+                typeof document !== 'undefined' &&
+                document.activeElement instanceof HTMLElement &&
+                document.activeElement !== triggerNodeRef.current
+              ) {
+                document.activeElement.blur();
+              }
+              handleOpenChange(!open);
+            }}
             className={cn(
               'group inline-flex items-center justify-between gap-2 w-full border text-left font-semibold text-text',
               'bg-surface/95 border-border/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]',
@@ -267,6 +303,15 @@ export const BrandedSelect = React.forwardRef(
             align={align}
             sideOffset={sideOffset}
             collisionPadding={10}
+            onPointerDownOutside={(e) => {
+              if (
+                triggerNodeRef.current &&
+                e.target instanceof Node &&
+                triggerNodeRef.current.contains(e.target)
+              ) {
+                e.preventDefault();
+              }
+            }}
             onCloseAutoFocus={(e) => {
               if (searchable) e.preventDefault();
             }}

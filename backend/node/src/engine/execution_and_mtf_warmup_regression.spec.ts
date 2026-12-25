@@ -591,4 +591,64 @@ describe('Live Execution, Multi-TF Warmup & Watchlist Alignment Regressions', ()
       expect(placeStopLoss).not.toHaveBeenCalled();
     });
   });
+
+  describe('Warmup skip log cooldown scaling (anti-spam on HTF / short-history pairs)', () => {
+    it('keeps 2m cooldown for 1m/5m warmup while throttling 1d and short-history symbols up to 6h', () => {
+      const shortHistorySymbols = new Set(['ANUUUSDT:1d']);
+      const execution = new ExecutionService(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {
+          isBackfillShortHistory: (sym: string, tf: string) => shortHistorySymbols.has(`${sym}:${tf}`),
+        } as any,
+      );
+
+      // Fast intraday warmup stays responsive (2m)
+      expect(
+        execution.computeWarmupSkipCooldownMs(
+          'BTCUSDT',
+          'Indicator warm-up in progress (5/18 candles on 1m for ema_dual)',
+          '1m',
+        ),
+      ).toBe(120_000);
+
+      // 1h fresh warmup (0/18) uses 15m cooldown
+      expect(
+        execution.computeWarmupSkipCooldownMs(
+          'ETHUSDT',
+          'Indicator warm-up in progress (0/18 candles on 1h for ema_dual_cross)',
+          '1h',
+        ),
+      ).toBe(15 * 60_000);
+
+      // 1d partial history (newly listed coin lacking multiple daily bars) throttles to 6h
+      expect(
+        execution.computeWarmupSkipCooldownMs(
+          'NVDLUSDT',
+          'Indicator warm-up in progress (115/198 candles on 1d for ema_dual_cross)',
+          '1h',
+        ),
+      ).toBe(6 * 60 * 60_000);
+
+      // Known short-history listing on 1d throttles to 6h
+      expect(
+        execution.computeWarmupSkipCooldownMs(
+          'ANUUUSDT',
+          'Indicator warm-up in progress (18/198 candles on 1d for ema_dual_cross)',
+          '1h',
+        ),
+      ).toBe(6 * 60 * 60_000);
+    });
+  });
 });

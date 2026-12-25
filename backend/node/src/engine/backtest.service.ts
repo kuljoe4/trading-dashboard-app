@@ -33,6 +33,8 @@ import {
   advanceExtraTimeframeCursors,
   materializeTimeAlignedMap,
   computeScanMomentumPct,
+  computeSignedScanMomentumPct,
+  resolveBacktestAllowedEntrySides,
   computeMinHistoryWindowBars,
 } from './backtest-parity.util';
 import { IsOptional, IsObject, ValidateNested, IsArray, IsString, IsNumber, Min, Max, IsBoolean, ArrayMaxSize, MaxLength, Matches } from 'class-validator';
@@ -1042,13 +1044,14 @@ export class BacktestService {
 
           let isScannerCandidate = true;
           let scanMomPct = 0;
+          let signedScanMomPct: number | null = null;
 
           if (inReplayWindow && useGlobalScanner && !activePositions.has(symbol)) {
-            // Compute historical momentum in O(1) directly from cursor/forming state without slicing
+            // Compute historical signed momentum in O(1) directly from cursor/forming state without slicing
             const lookback = Math.max(symCfg.scan_lookback || 3, 1);
             const scanThreshold = symCfg.scan_pct_threshold ?? 2.0;
             if (scanThreshold > 0) {
-              const momPct = this.computeScanMomentumPct(
+              const signedMom = computeSignedScanMomentumPct(
                 candles,
                 i,
                 stepInterval,
@@ -1056,8 +1059,9 @@ export class BacktestService {
                 lookback,
                 symbolExtraTfMap.get(symbol),
               );
-              if (momPct !== null) {
-                scanMomPct = momPct;
+              if (signedMom !== null) {
+                signedScanMomPct = signedMom;
+                scanMomPct = Math.abs(signedMom);
                 isScannerCandidate = scanMomPct >= scanThreshold;
               }
             }
@@ -1197,14 +1201,12 @@ export class BacktestService {
                 return opened;
               };
 
-              // Test LONG entry
-              if (entrySide === 'both' || entrySide === 'long') {
-                if (trySideEntry('LONG')) continue;
-              }
-
-              // Test SHORT entry
-              if (!activePositions.has(symbol) && (entrySide === 'both' || entrySide === 'short')) {
-                trySideEntry('SHORT');
+              // Evaluate only sides permitted by entry_side AND live-parity scanner momentum direction
+              const candidateSides = resolveBacktestAllowedEntrySides(symCfg, useGlobalScanner, signedScanMomPct);
+              for (const candidateSide of candidateSides) {
+                if (!activePositions.has(symbol) && trySideEntry(candidateSide)) {
+                  break;
+                }
               }
             }
           }
@@ -1975,7 +1977,12 @@ export class BacktestService {
           memCandles.length >= totalCount &&
           now - memCandles[memCandles.length - 1].time <= intervalMs * 2
         ) {
-          const trimmed = memCandles.slice(-totalCount);
+          const trimmed = memCandles.slice(-totalCount).map(c => {
+            const isClosed = Number.isFinite(c.closeTime)
+              ? Number(c.closeTime) <= now
+              : (c.time + intervalMs <= now);
+            return { ...c, isClosed, isFinal: isClosed };
+          });
           this.putCandleCache(cacheKey, trimmed, now);
           return { candles: trimmed };
         }
@@ -1997,7 +2004,12 @@ export class BacktestService {
           dbCandles.length >= totalCount &&
           now - dbCandles[dbCandles.length - 1].time <= intervalMs * 2
         ) {
-          const trimmed = dbCandles.slice(-totalCount);
+          const trimmed = dbCandles.slice(-totalCount).map(c => {
+            const isClosed = Number.isFinite(c.closeTime)
+              ? Number(c.closeTime) <= now
+              : (c.time + intervalMs <= now);
+            return { ...c, isClosed, isFinal: isClosed };
+          });
           this.putCandleCache(cacheKey, trimmed, now);
           return { candles: trimmed };
         }
@@ -2074,15 +2086,22 @@ export class BacktestService {
           break;
         }
 
-        const batchCandles: Candle[] = raw.map(k => ({
-          time: Number(k[0]),
-          open: parseFloat(String(k[1])),
-          high: parseFloat(String(k[2])),
-          low: parseFloat(String(k[3])),
-          close: parseFloat(String(k[4])),
-          volume: parseFloat(String(k[5])),
-          closeTime: Number(k[6]),
-        }));
+        const batchCandles: Candle[] = raw.map(k => {
+          const openTime = Number(k[0]);
+          const closeTime = Number(k[6]);
+          const isClosed = Number.isFinite(closeTime) ? closeTime <= now : (openTime + intervalMs <= now);
+          return {
+            time: openTime,
+            open: parseFloat(String(k[1])),
+            high: parseFloat(String(k[2])),
+            low: parseFloat(String(k[3])),
+            close: parseFloat(String(k[4])),
+            volume: parseFloat(String(k[5])),
+            closeTime,
+            isClosed,
+            isFinal: isClosed,
+          };
+        });
 
         batches.push(batchCandles);
         accumulatedCount += batchCandles.length;

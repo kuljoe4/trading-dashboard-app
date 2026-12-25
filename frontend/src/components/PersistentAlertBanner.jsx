@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { shallow } from 'zustand/shallow';
 import {
@@ -21,6 +21,7 @@ import { sessionAPI } from '../api/client';
 import { formatDuration } from '../lib/formatters';
 import { useNow } from '../hooks/useNow';
 import { useDelayedActive } from '../hooks/useDelayedActive';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { cn } from './ui/primitives';
 import { MOTION_EASE, SmoothCollapse } from './ui/SmoothMotion';
 import { isGatingState, formatGateWaitDuration } from '../utils/gating';
@@ -146,10 +147,14 @@ export const PersistentAlertBanner = () => {
 
   const now = useNow();
   const prefersReduced = useReducedMotion();
+  const isOnline = useOnlineStatus();
 
   const [isReconnecting, setIsReconnecting] = useState(false);
   const [isRetryingApi, setIsRetryingApi] = useState(false);
   const [showReconnectingPill, setShowReconnectingPill] = useState(false);
+  const [isResumingFromOffline, setIsResumingFromOffline] = useState(false);
+  const wasOfflineRef = useRef(!isOnline);
+  const minResumeHoldElapsedRef = useRef(true);
   const [tradfiBusy, setTradfiBusy] = useState(null);
   const [tradfiFeedback, setTradfiFeedback] = useState(null);
   const [isClearingBan, setIsClearingBan] = useState(false);
@@ -157,6 +162,50 @@ export const PersistentAlertBanner = () => {
   const [selectedNoticeId, setSelectedNoticeId] = useState(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [routeHash, setRouteHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash || '' : ''));
+
+  // Smooth Offline -> Back online syncing -> Live bridge without height jump or red error flash
+  useEffect(() => {
+    if (!isOnline) {
+      wasOfflineRef.current = true;
+      minResumeHoldElapsedRef.current = false;
+      setIsResumingFromOffline(false);
+      return undefined;
+    }
+
+    if (wasOfflineRef.current) {
+      wasOfflineRef.current = false;
+      minResumeHoldElapsedRef.current = false;
+      setIsResumingFromOffline(true);
+
+      const minTimer = setTimeout(() => {
+        minResumeHoldElapsedRef.current = true;
+        const st = useTradingStore.getState();
+        const ready = !st.isSyncingOnResume && (!st.sessionActive || st.wsStatus === 'live');
+        if (ready) {
+          setIsResumingFromOffline(false);
+        }
+      }, 900);
+
+      const maxTimer = setTimeout(() => {
+        minResumeHoldElapsedRef.current = true;
+        setIsResumingFromOffline(false);
+      }, 4000);
+
+      return () => {
+        clearTimeout(minTimer);
+        clearTimeout(maxTimer);
+      };
+    }
+
+    return undefined;
+  }, [isOnline]);
+
+  useEffect(() => {
+    if (!isResumingFromOffline || !minResumeHoldElapsedRef.current) return;
+    if (!isSyncingOnResume && (wsStatus === 'live' || wsStatus === 'offline')) {
+      setIsResumingFromOffline(false);
+    }
+  }, [isResumingFromOffline, isSyncingOnResume, wsStatus]);
 
   useEffect(() => {
     const onRouteChange = () => setRouteHash(window.location.hash || '');
@@ -223,9 +272,9 @@ export const PersistentAlertBanner = () => {
     return () => clearTimeout(timer);
   }, [wsStatus]);
 
-  // SRE: Auto-heal API status in background so transient 502/restart clears automatically
+  // SRE: Auto-heal API status in background so transient 502/restart clears automatically (paused while offline)
   useEffect(() => {
-    if (!hasApiFailure) return;
+    if (!hasApiFailure || !isOnline) return;
     const timer = setInterval(async () => {
       try {
         await sync();
@@ -233,7 +282,7 @@ export const PersistentAlertBanner = () => {
       } catch (_) {}
     }, 5000);
     return () => clearInterval(timer);
-  }, [hasApiFailure, sync, clearApiError]);
+  }, [hasApiFailure, isOnline, sync, clearApiError]);
 
   // Clear stale TradFi feedback once agreement is resolved
   useEffect(() => {
@@ -338,8 +387,38 @@ export const PersistentAlertBanner = () => {
   const notices = useMemo(() => {
     const list = [];
 
+    // 0. Browser offline indicator & smooth back-online syncing bridge (replaces noisy WS/API flashes)
+    if (!isOnline) {
+      list.push({
+        id: 'offline-mode',
+        tone: 'amber',
+        role: 'status',
+        ariaLive: 'polite',
+        icon: WifiOff,
+        title: 'Offline mode',
+        detail: 'Showing cached dashboard — live prices and actions resume automatically when you reconnect.',
+        tooltip: 'Browser is currently offline; cached UI and state remain available.',
+        statusTag: 'Offline',
+      });
+    } else if (isResumingFromOffline) {
+      list.push({
+        id: 'online-resuming',
+        tone: 'accent',
+        role: 'status',
+        ariaLive: 'polite',
+        icon: RefreshCw,
+        iconSpin: true,
+        title: 'Back online — syncing…',
+        detail: 'Refreshing latest prices and account state automatically.',
+        tooltip: 'Connection restored; syncing authoritative backend state.',
+        statusTag: 'Syncing',
+      });
+    }
+
+    const suppressTransientNetworkErrors = !isOnline || isResumingFromOffline;
+
     // 1. Live updates paused (WebSocket hard error)
-    if (hasWsFailure) {
+    if (!suppressTransientNetworkErrors && hasWsFailure) {
       const rawWsMsg = wsError?.message || '';
       const wsMsg =
         rawWsMsg && !/websocket|socket|err_|econn/i.test(rawWsMsg)
@@ -441,7 +520,7 @@ export const PersistentAlertBanner = () => {
     }
 
     // 4. Temporary connection hiccup (API error)
-    if (hasApiFailure) {
+    if (!suppressTransientNetworkErrors && hasApiFailure) {
       const rawApiMsg = apiError?.message || '';
       const apiMsg =
         rawApiMsg && !/non-json|unexpected token|502|503|html/i.test(rawApiMsg)
@@ -469,7 +548,7 @@ export const PersistentAlertBanner = () => {
     }
 
     // 5. Reconnecting to live prices (grace-period elapsed)
-    const showReconnecting = showReconnectingPill && !hasWsFailure;
+    const showReconnecting = !suppressTransientNetworkErrors && showReconnectingPill && !hasWsFailure;
     if (showReconnecting) {
       list.push({
         id: 'ws-reconnecting',
@@ -676,17 +755,19 @@ export const PersistentAlertBanner = () => {
     gateReason,
     handleOpenPowerSettings,
     initialStatusLoaded,
+    isOnline,
+    isResumingFromOffline,
   ]);
 
   const visibleNotices = useMemo(() => {
     const reductionPct = getViewReductionPct(viewMode);
     if (reductionPct >= 70) {
-      // In 70% / 90% / 95% less modes, suppress routine gating/sync banners and only show critical red capital-at-risk / ban alerts
-      return notices.filter((n) => n.tone === 'red');
+      // In 70% / 90% / 95% less modes, suppress routine gating/sync banners and only show critical red alerts or offline/resuming status
+      return notices.filter((n) => n.tone === 'red' || n.id === 'offline-mode' || n.id === 'online-resuming');
     }
     if (reductionPct >= 25) {
-      // In 25% / 50% less modes, keep red & amber operational warnings while hiding ambient power-save/idle banners
-      return notices.filter((n) => n.tone === 'red' || n.tone === 'amber');
+      // In 25% / 50% less modes, keep red & amber operational warnings plus smooth back-online syncing bridge
+      return notices.filter((n) => n.tone === 'red' || n.tone === 'amber' || n.id === 'online-resuming');
     }
     return notices;
   }, [notices, viewMode]);

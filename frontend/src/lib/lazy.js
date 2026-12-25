@@ -1,9 +1,13 @@
 import { lazy } from 'react';
 
+const isBrowserOffline = () =>
+  typeof navigator !== 'undefined' && navigator.onLine === false;
+
 /**
  * Enhanced lazy loader with retry logic and version mismatch recovery.
  * Especially useful for handling 'Failed to fetch dynamically imported module'
  * which often occurs after a new deployment when old chunks are purged.
+ * Never triggers a destructive full-page reload when the browser is offline.
  */
 export const lazyWithRetry = (componentImport) =>
   lazy(async () => {
@@ -21,7 +25,7 @@ export const lazyWithRetry = (componentImport) =>
         return await componentImport();
       } catch (error) {
         lastError = error;
-        if (!isChunkLoadError(error) || attempt === retryDelaysMs.length) {
+        if (!isChunkLoadError(error) || isBrowserOffline() || attempt === retryDelaysMs.length) {
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
@@ -29,6 +33,13 @@ export const lazyWithRetry = (componentImport) =>
     }
 
     if (isChunkLoadError(lastError)) {
+      if (isBrowserOffline()) {
+        if (lastError && typeof lastError === 'object') {
+          lastError.isOfflineChunkError = true;
+        }
+        throw lastError;
+      }
+
       const lastReload = Number(sessionStorage.getItem('last-chunk-error-reload') || 0);
       const now = Date.now();
 

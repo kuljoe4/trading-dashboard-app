@@ -10,6 +10,9 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  closeTime?: number;
+  isFinal?: boolean;
+  isClosed?: boolean;
 }
 
 @Injectable()

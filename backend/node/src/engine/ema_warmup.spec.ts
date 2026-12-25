@@ -67,4 +67,54 @@ describe('SignalEngineService - EMA Warmup', () => {
     // Exit params should fall back to 9/21. Max of (15, 35, 9, 21) is 35.
     expect(signalEngine.getRequiredWarmup(config as any)).toBe(70);
   });
+
+  it('should NOT inflate entry warmup with exit_ema_slow (e.g. 3/9 EMA entry on 1d with exit_ema_slow=99)', () => {
+    const config = {
+      scan_interval: '1h',
+      enabled_signals: ['ema_dual_cross'],
+      exit_signals: ['ema_dual_cross'],
+      signal_timeframes: { ema_dual_cross: '1d' },
+      signal_params: {
+        entry_ema_fast: 3,
+        entry_ema_slow: 9,
+        exit_ema_fast: 25,
+        exit_ema_slow: 99,
+      },
+    };
+
+    // Entry evaluates 3/9 EMA -> 9 * 2 = 18 candles, NOT 99 * 2 = 198
+    expect(signalEngine.getRequiredWarmupForSignal(config as any, 'ema_dual_cross', 'entry')).toBe(18);
+    expect(signalEngine.getRequiredWarmupForInterval(config as any, '1d', 'entry')).toBe(18);
+    // Exit evaluates 25/99 EMA -> 99 * 2 = 198 candles
+    expect(signalEngine.getRequiredWarmupForSignal(config as any, 'ema_dual_cross', 'exit')).toBe(198);
+    expect(signalEngine.getRequiredWarmupForInterval(config as any, '1d', 'exit')).toBe(198);
+  });
+
+  it('should ignore stale exit_ema_slow in getRequiredWarmup when ema_dual_cross is entry-only', () => {
+    const config = {
+      enabled_signals: ['ema_dual_cross'],
+      exit_signals: [],
+      signal_params: {
+        entry_ema_fast: 3,
+        entry_ema_slow: 9,
+        exit_ema_slow: 99,
+      },
+    };
+
+    expect(signalEngine.getRequiredWarmup(config as any)).toBe(18);
+  });
+
+  it('should isolate single-EMA entry and exit warmup in getRequiredWarmupForSignal', () => {
+    const config = {
+      enabled_signals: ['ema_close'],
+      exit_signals: ['ema_close'],
+      signal_params: {
+        entry_ema_period: 10,
+        exit_ema_period: 99,
+      },
+    };
+
+    expect(signalEngine.getRequiredWarmupForSignal(config as any, 'ema_close', 'entry')).toBe(20);
+    expect(signalEngine.getRequiredWarmupForSignal(config as any, 'ema_close', 'exit')).toBe(198);
+  });
 });

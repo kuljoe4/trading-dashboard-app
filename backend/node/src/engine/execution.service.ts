@@ -26,7 +26,7 @@ import {
   computeBlendedPairCorrelation,
   MTF_INTERVALS,
 } from './mtf-correlation.util';
-import { computeWeightedSignalScore } from './regime-pullback.util';
+import { computeWeightedSignalScore, intervalStringToMs } from './regime-pullback.util';
 
 @Injectable()
 export class ExecutionService {
@@ -761,7 +761,12 @@ export class ExecutionService {
               signalResult.reason,
             );
             this.logger.debug(`${opp.symbol}: Entry blocked - ${signalResult.reason}`);
-            this.emitEntrySkipLog(opp.symbol, currentStrategyLabel, 'warmup', signalResult.reason, 'info', 120000);
+            const warmupLogCooldownMs = this.computeWarmupSkipCooldownMs(
+              opp.symbol,
+              signalResult.reason,
+              entryScanInterval,
+            );
+            this.emitEntrySkipLog(opp.symbol, currentStrategyLabel, 'warmup', signalResult.reason, 'info', warmupLogCooldownMs);
           }
           continue;
         }
@@ -1556,5 +1561,44 @@ export class ExecutionService {
         : tf;
       this.marketFeedService.queueBackfill(symbol, resolvedTf);
     }
+  }
+
+  /**
+   * Scales warmup skip log cooldown to the blocking timeframe and short-history ceiling
+   * so HTF (e.g. 1h/4h/1d) warmup gaps and newly-listed coins do not spam the Decision Log.
+   */
+  public computeWarmupSkipCooldownMs(
+    symbol: string,
+    reason: string,
+    fallbackInterval: string,
+  ): number {
+    const tfMatch = /candles\s+on\s+([0-9]+[mhdwM])/i.exec(reason || '');
+    const warmupTf = tfMatch?.[1] || fallbackInterval || '1m';
+    const intervalMs = Math.max(60_000, intervalStringToMs(warmupTf));
+
+    const isShortHistory =
+      typeof (this.marketFeedService as any)?.isBackfillShortHistory === 'function' &&
+      Boolean((this.marketFeedService as any).isBackfillShortHistory(symbol, warmupTf));
+
+    if (isShortHistory) {
+      return Math.max(30 * 60_000, Math.min(intervalMs, 6 * 60 * 60_000));
+    }
+
+    const countMatch = /\((\d+)\/(\d+)\s+candles/i.exec(reason || '');
+    const haveCandles = countMatch ? parseInt(countMatch[1], 10) : 0;
+    const reqCandles = countMatch ? parseInt(countMatch[2], 10) : 0;
+    const missingCandles = Math.max(0, reqCandles - haveCandles);
+
+    // If an HTF symbol already has partial history loaded and still lacks multiple bars
+    // (typical of newly listed pairs on 1d/4h), suppress repeat skips up to 6h.
+    if (intervalMs >= 60 * 60_000 && haveCandles > 0 && missingCandles > 1) {
+      return Math.max(30 * 60_000, Math.min(intervalMs, 6 * 60 * 60_000));
+    }
+
+    if (intervalMs >= 24 * 60 * 60_000) return 60 * 60_000; // 1d+: 60m
+    if (intervalMs >= 4 * 60 * 60_000) return 30 * 60_000;  // 4h–12h: 30m
+    if (intervalMs >= 60 * 60_000) return 15 * 60_000;      // 1h–2h: 15m
+    if (intervalMs >= 15 * 60_000) return 10 * 60_000;      // 15m–30m: 10m
+    return 120_000;                                         // 1m–5m: 2m
   }
 }

@@ -977,7 +977,9 @@ export class MarketFeedService {
     if (!config) return 100;
     const getConfigWarmup = (sc: SessionConfig): number => {
       if (targetInterval && typeof (this.signalEngine as any).getRequiredWarmupForInterval === 'function') {
-        const tfWarmup = (this.signalEngine as any).getRequiredWarmupForInterval(sc, targetInterval);
+        const entryTfWarmup = (this.signalEngine as any).getRequiredWarmupForInterval(sc, targetInterval, 'entry') || 0;
+        const exitTfWarmup = (this.signalEngine as any).getRequiredWarmupForInterval(sc, targetInterval, 'exit') || 0;
+        const tfWarmup = Math.max(entryTfWarmup, exitTfWarmup);
         const scanTf = this.resolveInterval(sc.scan_interval || '1m', sc);
         const scanReq = targetInterval === scanTf ? Math.max(Number(sc.scan_lookback || 1) + 1, 2) : 0;
         const slTf = sc.sl_lookback_timeframe ? this.resolveInterval(sc.sl_lookback_timeframe, sc) : null;

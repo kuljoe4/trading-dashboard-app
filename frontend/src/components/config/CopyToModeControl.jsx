@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState, useRef } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ArrowRightLeft, ChevronDown } from 'lucide-react';
 import { cn } from '../ui/primitives';
+import { shouldIgnoreTapClick } from '../../utils/tapGuard.js';
 
 const MODE_STYLE = {
   live: {
@@ -33,6 +34,9 @@ export function CopyToModeControl({
   className = '',
   align = 'end',
 }) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef(null);
+
   if (!Array.isArray(targetModes) || targetModes.length === 0) return null;
 
   const isDisabled = disabled || loading;
@@ -50,6 +54,7 @@ export function CopyToModeControl({
         disabled={isDisabled}
         onClick={(e) => {
           e.stopPropagation();
+          if (shouldIgnoreTapClick(e)) return;
           onCopyToMode?.(target);
         }}
         title={`${labelPrefix} ${target.label} mode${target.isCrossEngine ? ` (${target.label} engine preset library)` : ''}`}
@@ -67,13 +72,23 @@ export function CopyToModeControl({
   }
 
   return (
-    <DropdownMenu.Root>
+    <DropdownMenu.Root modal={false} open={open} onOpenChange={setOpen}>
       <DropdownMenu.Trigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           data-testid={testId}
           disabled={isDisabled}
-          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => {
+            if (!isDisabled && e.button === 0 && !e.ctrlKey) {
+              e.preventDefault();
+            }
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isDisabled || shouldIgnoreTapClick(e)) return;
+            setOpen((prev) => !prev);
+          }}
           title="Copy strategy preset to another trading mode"
           className={cn(
             'border border-border text-dim hover:text-accent hover:border-accent/50 hover:bg-accent/5 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
@@ -91,6 +106,11 @@ export function CopyToModeControl({
         <DropdownMenu.Content
           align={align}
           sideOffset={6}
+          onPointerDownOutside={(e) => {
+            if (triggerRef.current && e.target instanceof Node && triggerRef.current.contains(e.target)) {
+              e.preventDefault();
+            }
+          }}
           onClick={(e) => e.stopPropagation()}
           className="z-[220] min-w-[168px] rounded-xl border border-border bg-surface p-1 shadow-2xl text-xs animate-in fade-in zoom-in-95 duration-100"
         >

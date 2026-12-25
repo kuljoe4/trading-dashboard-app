@@ -43,7 +43,7 @@ export function getRequiredWarmup(ctx: SignalEngineContext, config: SessionConfi
     return ctx.resolveSignalParam(params, sigType, bType, key, fallback);
   };
 
-  const processSignal = (signalType: string) => {
+  const processSignal = (signalType: string, purpose: 'entry' | 'exit') => {
     let baseType = signalType;
     const handler = ctx.signalHandlers[signalType];
 
@@ -70,30 +70,27 @@ export function getRequiredWarmup(ctx: SignalEngineContext, config: SessionConfi
       const entryPeriodVal = resolveParam(signalType, baseType, 'entry_ema_period', null);
       const basePeriodVal = resolveParam(signalType, baseType, 'ema_period', '12');
 
-      const exitPeriod = parseInt(String(exitPeriodVal || basePeriodVal), 10);
-      const entryPeriod = parseInt(String(entryPeriodVal || basePeriodVal), 10);
-      const period = Math.max(exitPeriod, entryPeriod);
+      const periodVal = purpose === 'exit'
+        ? (exitPeriodVal || basePeriodVal)
+        : (entryPeriodVal || basePeriodVal);
+      const period = Math.max(parseInt(String(periodVal), 10) || 12, 1);
 
       maxReq = Math.max(maxReq, period * 2);
     } else if (baseType === 'ema_dual_cross' || baseType === 'ema_dual_close' || baseType === 'ema_dual') {
-      const entryFastVal = resolveParam(signalType, baseType, 'entry_ema_fast', null);
-      const exitFastVal = resolveParam(signalType, baseType, 'exit_ema_fast', null);
-      const entrySlowVal = resolveParam(signalType, baseType, 'entry_ema_slow', null);
-      const exitSlowVal = resolveParam(signalType, baseType, 'exit_ema_slow', null);
+      const entryFastVal = resolveParam(signalType, baseType, 'entry_ema_fast', null) || resolveParam(signalType, baseType, 'exit_ema_fast', '9');
+      const exitFastVal = resolveParam(signalType, baseType, 'exit_ema_fast', null) || resolveParam(signalType, baseType, 'entry_ema_fast', '9');
+      const entrySlowVal = resolveParam(signalType, baseType, 'entry_ema_slow', null) || resolveParam(signalType, baseType, 'exit_ema_slow', '21');
+      const exitSlowVal = resolveParam(signalType, baseType, 'exit_ema_slow', null) || resolveParam(signalType, baseType, 'entry_ema_slow', '21');
 
-      const fast = Math.max(
-        parseInt(String(entryFastVal || '9'), 10),
-        parseInt(String(exitFastVal || '9'), 10),
-      );
-      const slow = Math.max(
-        parseInt(String(entrySlowVal || '21'), 10),
-        parseInt(String(exitSlowVal || '21'), 10),
-      );
+      const fast = Math.max(parseInt(String(purpose === 'exit' ? exitFastVal : entryFastVal), 10) || 9, 1);
+      const slow = Math.max(parseInt(String(purpose === 'exit' ? exitSlowVal : entrySlowVal), 10) || 21, 1);
 
       maxReq = Math.max(maxReq, Math.max(fast, slow) * 2);
 
       const macdFilter = resolveParam(signalType, baseType, 'ema_dual_macd_filter', false);
-      const pullbackLimit = ctx.resolvePullbackLimitConfig(params, config, signalType, baseType, 'zero_trough').maxPullbacks;
+      const pullbackLimit = purpose !== 'exit'
+        ? ctx.resolvePullbackLimitConfig(params, config, signalType, baseType, 'zero_trough').maxPullbacks
+        : 0;
       if (macdFilter === true || macdFilter === 'true' || pullbackLimit > 0) {
         const mFast = parseInt(String(resolveParam(signalType, baseType, 'macd_fast', '12')), 10);
         const mSlow = parseInt(String(resolveParam(signalType, baseType, 'macd_slow', '26')), 10);
@@ -182,18 +179,18 @@ export function getRequiredWarmup(ctx: SignalEngineContext, config: SessionConfi
 
   if (config.enabled_signals) {
     for (const signalType of config.enabled_signals) {
-      processSignal(signalType);
+      processSignal(signalType, 'entry');
     }
   }
 
   if (config.exit_signals) {
     for (const signalType of config.exit_signals) {
-      processSignal(signalType);
+      processSignal(signalType, 'exit');
     }
   }
 
   if (config.trigger_candle_exit_enabled) {
-    processSignal('trigger_candle_exit');
+    processSignal('trigger_candle_exit', 'exit');
   }
 
   if ((config as any).er_filter_enabled) {
@@ -225,20 +222,17 @@ export function getRequiredWarmupForSignal(
     const exitPeriodVal = resolveParam(signalType, baseType, 'exit_ema_period', null);
     const entryPeriodVal = resolveParam(signalType, baseType, 'entry_ema_period', null);
     const basePeriodVal = resolveParam(signalType, baseType, 'ema_period', '12');
-    const exitPeriod = parseInt(String(exitPeriodVal || basePeriodVal), 10);
-    const entryPeriod = parseInt(String(entryPeriodVal || basePeriodVal), 10);
-    return (purpose === 'exit' ? Math.max(exitPeriod, 1) : Math.max(entryPeriod, exitPeriod)) * 2;
+    const periodVal = purpose === 'exit'
+      ? (exitPeriodVal || basePeriodVal)
+      : (entryPeriodVal || basePeriodVal);
+    return Math.max(parseInt(String(periodVal), 10) || 12, 1) * 2;
   } else if (baseType === 'ema_dual_cross' || baseType === 'ema_dual_close' || baseType === 'ema_dual') {
     const entryFastVal = resolveParam(signalType, baseType, 'entry_ema_fast', null) || resolveParam(signalType, baseType, 'exit_ema_fast', '9');
     const exitFastVal = resolveParam(signalType, baseType, 'exit_ema_fast', null) || resolveParam(signalType, baseType, 'entry_ema_fast', '9');
     const entrySlowVal = resolveParam(signalType, baseType, 'entry_ema_slow', null) || resolveParam(signalType, baseType, 'exit_ema_slow', '21');
     const exitSlowVal = resolveParam(signalType, baseType, 'exit_ema_slow', null) || resolveParam(signalType, baseType, 'entry_ema_slow', '21');
-    const fast = purpose === 'exit'
-      ? parseInt(String(exitFastVal), 10)
-      : Math.max(parseInt(String(entryFastVal), 10), parseInt(String(exitFastVal), 10));
-    const slow = purpose === 'exit'
-      ? parseInt(String(exitSlowVal), 10)
-      : Math.max(parseInt(String(entrySlowVal), 10), parseInt(String(exitSlowVal), 10));
+    const fast = Math.max(parseInt(String(purpose === 'exit' ? exitFastVal : entryFastVal), 10) || 9, 1);
+    const slow = Math.max(parseInt(String(purpose === 'exit' ? exitSlowVal : entrySlowVal), 10) || 21, 1);
     let req = Math.max(fast, slow) * 2;
     const macdFilter = resolveParam(signalType, baseType, 'ema_dual_macd_filter', false);
     const pullbackLimit = purpose !== 'exit'

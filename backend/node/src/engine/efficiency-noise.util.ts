@@ -111,11 +111,14 @@ function resolveCompletedEndIndex(candles: readonly EfficiencyNoiseCandle[], mod
     if (len === 0) return -1;
     if (mode === 'live') return len - 1;
     const last = candles[len - 1];
+    if (last && (last.isFinal === true || last.isClosed === true)) {
+        return len - 1;
+    }
     if (last && (last.isFinal === false || last.isClosed === false)) {
         return len - 2;
     }
     // Standard Binance klineStore always appends the live candle at the tail even without isFinal flag.
-    // Using len - 2 when len >= 2 guarantees closed-candle determinism in both live & backtest when mode='completed'.
+    // Using len - 2 when len >= 2 guarantees closed-candle determinism when tail closedness is unknown.
     return len >= 2 ? len - 2 : len - 1;
 }
 

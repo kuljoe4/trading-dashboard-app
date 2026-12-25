@@ -892,6 +892,8 @@ export function materializeTimeAlignedMap(
         low: state.formingBar.low,
         close: state.formingBar.close,
         volume: state.formingBar.volume,
+        isFinal: false,
+        isClosed: false,
       });
     }
 
@@ -902,10 +904,11 @@ export function materializeTimeAlignedMap(
 }
 
 /**
- * Computes scanner momentum percentage in O(1) directly from cursor/forming state without slicing.
+ * Computes signed scanner momentum percentage in O(1) directly from cursor/forming state without slicing.
+ * Matches live MomentumScannerService.calculateMomentum sign convention (>0 bullish, <0 bearish).
  * Returns null when fewer than (lookback + 1) candles are available.
  */
-export function computeScanMomentumPct(
+export function computeSignedScanMomentumPct(
   candles: Candle[],
   currentIndex: number,
   stepInterval: string,
@@ -929,13 +932,70 @@ export function computeScanMomentumPct(
       ? state.cursor - lookback
       : state.cursor - 1 - lookback;
     const firstClose = state.candles[firstIdx].close;
-    return firstClose > 0 ? Math.abs(((lastClose - firstClose) / firstClose) * 100) : 0;
+    return firstClose > 0 ? ((lastClose - firstClose) / firstClose) * 100 : 0;
   }
 
   const scanLen = currentIndex + 1;
   if (scanLen <= lookback) return null;
   const firstClose = candles[currentIndex - lookback].close;
   const lastClose = candles[currentIndex].close;
-  return firstClose > 0 ? Math.abs(((lastClose - firstClose) / firstClose) * 100) : 0;
+  return firstClose > 0 ? ((lastClose - firstClose) / firstClose) * 100 : 0;
+}
+
+/**
+ * Computes unsigned scanner momentum percentage in O(1) directly from cursor/forming state without slicing.
+ * Returns null when fewer than (lookback + 1) candles are available.
+ */
+export function computeScanMomentumPct(
+  candles: Candle[],
+  currentIndex: number,
+  stepInterval: string,
+  scanInterval: string,
+  lookback: number,
+  extraTfStates?: Map<string, ExtraTimeframeCursorState>,
+): number | null {
+  const signed = computeSignedScanMomentumPct(
+    candles,
+    currentIndex,
+    stepInterval,
+    scanInterval,
+    lookback,
+    extraTfStates,
+  );
+  return signed === null ? null : Math.abs(signed);
+}
+
+/**
+ * Resolves which entry sides ('LONG' / 'SHORT') are eligible on a backtest bar,
+ * mirroring live MomentumScannerService direction selection:
+ * - Respects config.entry_side ('both' | 'long' | 'short').
+ * - When useGlobalScanner is active with scan_pct_threshold > 0 and MACD Div/Conv
+ *   reversal-direction override is NOT active, locks direction to the sign of
+ *   signedScanMomPct (>= 0 -> LONG, < 0 -> SHORT) just like live scanning.
+ */
+export function resolveBacktestAllowedEntrySides(
+  symCfg: Partial<SessionConfig>,
+  useGlobalScanner: boolean,
+  signedScanMomPct: number | null,
+): Array<'LONG' | 'SHORT'> {
+  const entrySide = String(symCfg.entry_side || 'both').toLowerCase();
+  const allowsLong = entrySide === 'both' || entrySide === 'long';
+  const allowsShort = entrySide === 'both' || entrySide === 'short';
+
+  const scanThreshold = symCfg.scan_pct_threshold ?? 2.0;
+  const allowsMacdReversalDirection =
+    symCfg.discovery_mode === 'macd_div_conv' ||
+    (Boolean(symCfg.macd_watchlist_ranking_enabled) && symCfg.macd_watchlist_follow_direction !== false);
+
+  if (useGlobalScanner && scanThreshold > 0 && signedScanMomPct !== null && !allowsMacdReversalDirection) {
+    const momSide: 'LONG' | 'SHORT' = signedScanMomPct >= 0 ? 'LONG' : 'SHORT';
+    if (momSide === 'LONG') return allowsLong ? ['LONG'] : [];
+    return allowsShort ? ['SHORT'] : [];
+  }
+
+  const sides: Array<'LONG' | 'SHORT'> = [];
+  if (allowsLong) sides.push('LONG');
+  if (allowsShort) sides.push('SHORT');
+  return sides;
 }
 

@@ -25,6 +25,9 @@ function resolveEndIndex(candles: readonly EfficiencyNoiseCandle[], mode: EvalMo
   }
   if (mode === 'live') return len - 1;
   const last = candles[len - 1];
+  if (last && (last.isFinal === true || last.isClosed === true)) {
+    return len - 1;
+  }
   if (last && (last.isFinal === false || last.isClosed === false)) {
     return len - 2;
   }

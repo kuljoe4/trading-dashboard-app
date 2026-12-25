@@ -23,9 +23,13 @@ import {
   advanceExtraTimeframeCursors,
   materializeTimeAlignedMap,
   computeScanMomentumPct,
+  computeSignedScanMomentumPct,
+  resolveBacktestAllowedEntrySides,
 } from './backtest-parity.util';
 import { Candle } from './kline_store.service';
 import { SessionConfig } from '../models/SessionConfig';
+import { computeVwapFilter } from './regime-pullback.util';
+import { computeEfficiencyRatio } from './efficiency-noise.util';
 
 const TF_MS: Record<string, number> = {
   '1m': 60_000,
@@ -607,6 +611,111 @@ describe('Backtest Engine Live-Strategy Parity Helpers', () => {
           }
         }
       }
+
+      // Verify forming 1h bar has explicit isFinal:false / isClosed:false so completed mode skips it
+      if (i === 14) {
+        const slice1h = eagerMap.get('1h')!;
+        assert.equal(slice1h[1].isFinal, false);
+        assert.equal(slice1h[1].isClosed, false);
+      }
     }
+  });
+
+  test('signed scanner momentum direction parity matches live MomentumScannerService', () => {
+    const baseMs = TF_MS['15m'];
+    const t0 = Date.UTC(2026, 5, 1, 0, 0, 0);
+    // 4 bars: 100 -> 99 -> 98 -> 97.5 (-2.5% bearish dip)
+    const dipCandles: Candle[] = [100, 99, 98, 97.5].map((close, idx) => ({
+      time: t0 + idx * baseMs,
+      open: close,
+      high: close * 1.002,
+      low: close * 0.998,
+      close,
+      volume: 1000,
+      isFinal: true,
+      isClosed: true,
+    }));
+
+    const signedDip = computeSignedScanMomentumPct(dipCandles, 3, '15m', '15m', 3);
+    assert.ok(signedDip !== null && Math.abs(signedDip - (-2.5)) < 1e-9);
+    assert.equal(computeScanMomentumPct(dipCandles, 3, '15m', '15m', 3), 2.5);
+
+    // Standard VWAP Reclaim / global scanner strategy: -2.5% dip must NOT test LONG (live only tests SHORT)
+    const standardCfg: Partial<SessionConfig> = {
+      entry_side: 'both',
+      scan_pct_threshold: 2.0,
+      discovery_mode: 'abs_change_pct',
+      macd_watchlist_ranking_enabled: false,
+    };
+    assert.deepEqual(resolveBacktestAllowedEntrySides(standardCfg, true, signedDip), ['SHORT']);
+    assert.deepEqual(resolveBacktestAllowedEntrySides(standardCfg, true, 2.5), ['LONG']);
+    assert.deepEqual(
+      resolveBacktestAllowedEntrySides({ ...standardCfg, entry_side: 'long' }, true, signedDip),
+      [],
+    );
+
+    // Reversal discovery mode (macd_div_conv / macd_watchlist_follow_direction): allows reversal LONG on dip
+    const reversalCfg: Partial<SessionConfig> = {
+      entry_side: 'both',
+      scan_pct_threshold: 1.0,
+      discovery_mode: 'macd_div_conv',
+      macd_watchlist_ranking_enabled: true,
+      macd_watchlist_follow_direction: true,
+    };
+    assert.deepEqual(resolveBacktestAllowedEntrySides(reversalCfg, true, signedDip), ['LONG', 'SHORT']);
+
+    // Static / non-global-scanner or threshold=0 mode allows all configured entry_side directions
+    assert.deepEqual(resolveBacktestAllowedEntrySides(standardCfg, false, signedDip), ['LONG', 'SHORT']);
+    assert.deepEqual(
+      resolveBacktestAllowedEntrySides({ ...standardCfg, scan_pct_threshold: 0 }, true, signedDip),
+      ['LONG', 'SHORT'],
+    );
+  });
+
+  test('completed mode evaluates tail bar i when explicitly closed (isFinal/isClosed=true) and skips forming tail (isFinal=false)', () => {
+    const baseMs = TF_MS['15m'];
+    const t0 = Date.UTC(2026, 5, 1, 0, 0, 0);
+    // Build 12 closed bars flat near 100, bar 12 gently reclaims VWAP at 100.5, bar 13 pumps to 103.5 (>1.2% extended!)
+    const closes = [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 99.8, 99.8, 100.5, 103.5];
+    const closedCandles: Candle[] = closes.map((close, idx) => ({
+      time: t0 + idx * baseMs,
+      open: close,
+      high: close * 1.001,
+      low: close * 0.999,
+      close,
+      volume: 1000,
+      isFinal: true,
+      isClosed: true,
+    }));
+
+    // On closed bar 13 (price 103.5), VWAP reclaim with 1.2% maxDistPct MUST evaluate bar 13 (not stale bar 12!)
+    const vwapClosed = computeVwapFilter(closedCandles, 'LONG', {
+      anchor: 'utc_day',
+      filterMode: 'reclaim',
+      maxDistPct: 1.2,
+      mode: 'completed',
+    });
+    assert.equal(vwapClosed.price, 103.5);
+    assert.equal(vwapClosed.fired, false);
+
+    // If bar 13 is an explicitly forming bar (isFinal: false, isClosed: false), completed mode MUST evaluate bar 12 (100.5)
+    const withForming = closedCandles.map((c, idx) =>
+      idx === closedCandles.length - 1 ? { ...c, isFinal: false, isClosed: false } : c,
+    );
+    const vwapWithForming = computeVwapFilter(withForming, 'LONG', {
+      anchor: 'utc_day',
+      filterMode: 'reclaim',
+      maxDistPct: 1.2,
+      mode: 'completed',
+    });
+    assert.equal(vwapWithForming.price, 100.5);
+    assert.equal(vwapWithForming.fired, true);
+
+    // Efficiency ratio matches the same explicit closed vs forming contract
+    const erClosed = computeEfficiencyRatio(closedCandles, { period: 10, mode: 'completed' });
+    const erForming = computeEfficiencyRatio(withForming, { period: 10, mode: 'completed' });
+    assert.equal(erClosed.sufficientData, true);
+    assert.equal(erForming.sufficientData, true);
+    assert.notEqual(erClosed.er, erForming.er);
   });
 });

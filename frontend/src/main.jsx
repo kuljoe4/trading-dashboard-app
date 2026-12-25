@@ -140,6 +140,11 @@ const App = () => {
       }
 
       if (isChunkError) {
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (isOffline) {
+          event.preventDefault();
+          return;
+        }
         const lastReload = Number(sessionStorage.getItem('last-chunk-error-reload') || 0);
         if (Date.now() - lastReload > 10000) {
           event.preventDefault();
@@ -154,16 +159,24 @@ const App = () => {
     return () => window.removeEventListener('unhandledrejection', handleRejection);
   }, []);
 
-  // Initialize Auth with robust retry and exponential backoff to handle cold starts resiliently
+  // Initialize Auth with robust retry and exponential backoff to handle cold starts and offline launches resiliently
   useEffect(() => {
     let active = true;
+    let authResolved = false;
+    let retryTimer = null;
 
     async function initAuthWithRetry(attempt = 1, maxAttempts = 12, delay = 800) {
-      if (!active) return;
+      if (!active || authResolved) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        // Wait for the 'online' event rather than burning retries while offline
+        initializeAuth();
+        return;
+      }
       try {
         const res = await api.get('/auth/config', { timeout: 5000 });
         if (!active) return;
 
+        authResolved = true;
         if (res.data.adminApiKey) {
           setAdminApiKey(res.data.adminApiKey);
         } else {
@@ -172,10 +185,15 @@ const App = () => {
       } catch (e) {
         if (!active) return;
         if (e.code === 'ERR_CANCELED') return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          initializeAuth();
+          return;
+        }
 
         if (attempt < maxAttempts) {
           const nextDelay = Math.min(delay, 2500);
-          setTimeout(() => {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
             initAuthWithRetry(attempt + 1, maxAttempts, Math.min(nextDelay * 1.5, 3000));
           }, nextDelay);
         } else {
@@ -184,10 +202,22 @@ const App = () => {
       }
     }
 
+    const handleOnlineAuth = () => {
+      if (!active || authResolved) return;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      initAuthWithRetry(1, 6, 600);
+    };
+
     initAuthWithRetry();
+    window.addEventListener('online', handleOnlineAuth);
 
     return () => {
       active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      window.removeEventListener('online', handleOnlineAuth);
     };
   }, []);
 
@@ -201,7 +231,7 @@ const App = () => {
   const handlePageWakeup = React.useCallback((reason) => {
     if (!hydrated) return;
     console.log(`[App] OS page wakeup (${reason}): requesting atomic resync`);
-    setThrottled(false, { forceResync: true });
+    setThrottled(false, { forceResync: true, reason });
   }, [hydrated, setThrottled]);
 
   usePageWakeup(handlePageWakeup);
@@ -522,18 +552,17 @@ if (container) {
     </ErrorBoundary>
   );
 
-  // Register service worker in production only; unregister stale dev SWs that can stall Vite module loading
+  // Register service worker for offline shell caching (network-first for dev modules, precached assets in prod)
   if ('serviceWorker' in navigator) {
-    if (import.meta.env.PROD) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js').catch(err => {
-          console.error('SW registration failed: ', err);
-        });
+    const registerSw = () => {
+      navigator.serviceWorker.register('/sw.js').catch((err) => {
+        console.warn('SW registration failed: ', err);
       });
+    };
+    if (document.readyState === 'complete') {
+      registerSw();
     } else {
-      navigator.serviceWorker.getRegistrations().then((regs) => {
-        regs.forEach((reg) => reg.unregister().catch(() => {}));
-      }).catch(() => {});
+      window.addEventListener('load', registerSw, { once: true });
     }
   }
 }

@@ -2040,21 +2040,24 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   },
   setThrottled: (t, options = {}) => {
     const wasThrottled = get().isThrottled;
+    const isOnlineWakeup = !t && options?.reason === 'online';
     const isResumingWakeup = !t && (wasThrottled || options?.forceResync === true);
     // Deduplicate back-to-back visibilitychange + resume/pageshow wakeups on Android Chrome
     // so a second wakeup within 250ms doesn't invalidate the first in-flight resumeSeq echo.
-    if (isResumingWakeup && !wasThrottled && get().isSyncingOnResume) {
+    if (isResumingWakeup && !wasThrottled && !isOnlineWakeup && get().isSyncingOnResume) {
       const barrierSt = resumeBarrier.getState();
       if (barrierSt.pendingResumeSeq !== null && (Date.now() - barrierSt.barrierSetAt) < 250) {
         return;
       }
     }
-    const isSyncingOnResume = isResumingWakeup && get().sessionActive;
-    console.log(`[Store] setThrottled: ${wasThrottled} -> ${t} (forceResync=${!!options?.forceResync}). isSyncingOnResume will be: ${isSyncingOnResume}`);
+    const isSyncingOnResume = isResumingWakeup && (get().sessionActive || isOnlineWakeup);
+    console.log(`[Store] setThrottled: ${wasThrottled} -> ${t} (forceResync=${!!options?.forceResync}, reason=${options?.reason || 'visibility'}). isSyncingOnResume will be: ${isSyncingOnResume}`);
     set({
       isThrottled: t,
       isSyncingOnResume,
       ...(isResumingWakeup ? { _lastFocusChangeTs: Date.now() } : {}),
+      // On clean online recovery, clear stale transient errors so UI resumes without a red flash
+      ...(isOnlineWakeup ? { wsError: null, apiError: null, reconnectAttempts: 0 } : {}),
     });
 
     if (resumeSyncSafetyTimeout) {
@@ -2074,17 +2077,33 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         // Arm resume barrier to drop stale OS-buffered WS tick/scanner frames until post-resume authoritative status echoes back
         if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
         const resumeSeq = resumeBarrier.beginResume(Date.now());
-        ws.send(JSON.stringify({ type: 'set_active', active: true, resync: true, resumeSeq }));
+        try {
+          ws.send(JSON.stringify({ type: 'set_active', active: true, resync: true, resumeSeq }));
+        } catch {
+          // Half-open zombie socket after offline toggle: close and reconnect cleanly
+          try { ws.close(); } catch (_) {}
+          set({ ws: null });
+          if (get().sessionActive) get().connectWS();
+        }
       } else {
-        ws.send(JSON.stringify({ type: 'set_active', active: !t }));
+        try {
+          ws.send(JSON.stringify({ type: 'set_active', active: !t }));
+        } catch (_) {}
       }
     } else if (!t && get().sessionActive) {
-      // If returning to the app and WS was disconnected during sleep, reconnect immediately
+      // If returning to the app and WS was disconnected during sleep/offline, reconnect immediately
       get().connectWS();
     }
 
+    if (isOnlineWakeup && !get().sessionActive) {
+      // Cold-start offline or remote session start while offline: always refresh authoritative status on reconnect
+      get().sync();
+      return;
+    }
+
     if (!t && get().sessionActive) {
-      // SRE Fallback: Only invoke REST sync if the WebSocket does not deliver an authoritative update within 2500ms
+      // SRE Fallback: Invoke REST sync if WS doesn't deliver an authoritative update promptly (faster on online recovery to detect zombie sockets)
+      const safetyDelayMs = isOnlineWakeup ? 1400 : 2500;
       resumeSyncSafetyTimeout = setTimeout(() => {
         resumeSyncSafetyTimeout = null;
         const state = get();
@@ -2092,9 +2111,14 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const timeSinceUpdate = Date.now() - (state.lastAuthoritativeUpdateTs || 0);
         if (timeSinceUpdate > 3000 || state.wsStatus !== 'live' || state.isSyncingOnResume) {
           console.log('[Store] WS update delayed on resume, invoking safety REST sync');
+          if (isOnlineWakeup && state.ws && state.ws.readyState === WebSocket.OPEN && state.isSyncingOnResume) {
+            // Recycle half-open mobile zombie socket that never echoed resumeSeq
+            try { state.ws.close(); } catch (_) {}
+            set({ ws: null });
+          }
           get().sync();
         }
-      }, 2500);
+      }, safetyDelayMs);
     }
   },
   setFocusMode: (f, tid = null, s = null, scannerSymbol = null) => { set({ _lastFocusChangeTs: Date.now() }); const ws = get().ws; if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'set_focus_mode', enabled: f, tradeId: tid, strategyLabel: s, scannerSymbol })); },
@@ -3289,6 +3313,10 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
   clearApiError: () => set({ apiError: null }),
   connectWS: () => {
     if (get().ws) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      set({ wsStatus: get().sessionActive ? 'reconnecting' : 'offline', wsError: null });
+      return;
+    }
     const activeEngine = getSelectedEngine();
     const wsGen = engineGeneration;
     set({ wsStatus: 'connecting' });
@@ -4302,6 +4330,22 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
           wsStatus: 'offline',
           wsError: null,
           reconnectAttempts: 0
+        });
+        return;
+      }
+
+      // When browser is offline, pause reconnect loop cleanly so we don't burn retries
+      // or accumulate a stale red wsStatus='error' banner that flashes on reconnect.
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (wsErrorDebounceTimeout) {
+          clearTimeout(wsErrorDebounceTimeout);
+          wsErrorDebounceTimeout = null;
+        }
+        set({
+          ws: null,
+          wsStatus: 'reconnecting',
+          wsError: null,
+          reconnectAttempts: 0,
         });
         return;
       }

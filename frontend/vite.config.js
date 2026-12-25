@@ -1,5 +1,47 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+
+function swPrecacheManifestPlugin() {
+  let resolvedOutDir = 'dist'
+  return {
+    name: 'momentum-sw-precache-manifest',
+    apply: 'build',
+    configResolved(config) {
+      resolvedOutDir = path.resolve(config.root, config.build.outDir || 'dist')
+    },
+    closeBundle() {
+      const swPath = path.join(resolvedOutDir, 'sw.js')
+      if (!fs.existsSync(swPath)) return
+
+      const assetsDir = path.join(resolvedOutDir, 'assets')
+      const precacheUrls = []
+      if (fs.existsSync(assetsDir)) {
+        const entries = fs.readdirSync(assetsDir, { withFileTypes: true })
+        for (const entry of entries) {
+          if (entry.isFile() && /\.(js|css|svg|png|woff2?)$/i.test(entry.name)) {
+            precacheUrls.push(`/assets/${entry.name}`)
+          }
+        }
+      }
+      precacheUrls.sort()
+
+      const hash = crypto
+        .createHash('sha256')
+        .update(precacheUrls.join('|') || String(Date.now()))
+        .digest('hex')
+        .slice(0, 10)
+
+      let swCode = fs.readFileSync(swPath, 'utf8')
+      swCode = swCode
+        .replace(/__MOMENTUM_SW_CACHE_NAME__/g, `momentum-v3-${hash}`)
+        .replace(/\/\*__MOMENTUM_PRECACHE_URLS__\*\/\[\]/, JSON.stringify(precacheUrls))
+      fs.writeFileSync(swPath, swCode, 'utf8')
+    },
+  }
+}
 
 const target = process.env.VITE_PROXY_TARGET || 'http://127.0.0.1:3000'
 const disableProxy = process.env.VITE_DISABLE_PROXY === 'true'
@@ -12,7 +54,7 @@ const htmlBypass = (req) => {
 }
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), swPrecacheManifestPlugin()],
   resolve: {
     dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
   },

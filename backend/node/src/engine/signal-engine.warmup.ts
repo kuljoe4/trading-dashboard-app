@@ -77,9 +77,9 @@ export function getRequiredWarmup(ctx: SignalEngineContext, config: SessionConfi
 
       maxReq = Math.max(maxReq, period * 2);
     } else if (baseType === 'ema_dual_cross' || baseType === 'ema_dual_close' || baseType === 'ema_dual') {
-      const entryFastVal = resolveParam(signalType, baseType, 'entry_ema_fast', null) || resolveParam(signalType, baseType, 'exit_ema_fast', '9');
+      const entryFastVal = resolveParam(signalType, baseType, 'entry_ema_fast', '9');
       const exitFastVal = resolveParam(signalType, baseType, 'exit_ema_fast', null) || resolveParam(signalType, baseType, 'entry_ema_fast', '9');
-      const entrySlowVal = resolveParam(signalType, baseType, 'entry_ema_slow', null) || resolveParam(signalType, baseType, 'exit_ema_slow', '21');
+      const entrySlowVal = resolveParam(signalType, baseType, 'entry_ema_slow', '21');
       const exitSlowVal = resolveParam(signalType, baseType, 'exit_ema_slow', null) || resolveParam(signalType, baseType, 'entry_ema_slow', '21');
 
       const fast = Math.max(parseInt(String(purpose === 'exit' ? exitFastVal : entryFastVal), 10) || 9, 1);
@@ -227,9 +227,9 @@ export function getRequiredWarmupForSignal(
       : (entryPeriodVal || basePeriodVal);
     return Math.max(parseInt(String(periodVal), 10) || 12, 1) * 2;
   } else if (baseType === 'ema_dual_cross' || baseType === 'ema_dual_close' || baseType === 'ema_dual') {
-    const entryFastVal = resolveParam(signalType, baseType, 'entry_ema_fast', null) || resolveParam(signalType, baseType, 'exit_ema_fast', '9');
+    const entryFastVal = resolveParam(signalType, baseType, 'entry_ema_fast', '9');
     const exitFastVal = resolveParam(signalType, baseType, 'exit_ema_fast', null) || resolveParam(signalType, baseType, 'entry_ema_fast', '9');
-    const entrySlowVal = resolveParam(signalType, baseType, 'entry_ema_slow', null) || resolveParam(signalType, baseType, 'exit_ema_slow', '21');
+    const entrySlowVal = resolveParam(signalType, baseType, 'entry_ema_slow', '21');
     const exitSlowVal = resolveParam(signalType, baseType, 'exit_ema_slow', null) || resolveParam(signalType, baseType, 'entry_ema_slow', '21');
     const fast = Math.max(parseInt(String(purpose === 'exit' ? exitFastVal : entryFastVal), 10) || 9, 1);
     const slow = Math.max(parseInt(String(purpose === 'exit' ? exitSlowVal : entrySlowVal), 10) || 21, 1);

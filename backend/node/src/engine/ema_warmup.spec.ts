@@ -117,4 +117,22 @@ describe('SignalEngineService - EMA Warmup', () => {
     expect(signalEngine.getRequiredWarmupForSignal(config as any, 'ema_close', 'entry')).toBe(20);
     expect(signalEngine.getRequiredWarmupForSignal(config as any, 'ema_close', 'exit')).toBe(198);
   });
+
+  it('should NOT fall back from unset entry_ema_slow/entry_ema_fast to exit_ema_slow/exit_ema_fast', () => {
+    const config = {
+      scan_interval: '1h',
+      enabled_signals: ['ema_dual_cross'],
+      exit_signals: ['ema_dual_cross'],
+      signal_timeframes: { ema_dual_cross: '1d' },
+      signal_params: {
+        exit_ema_fast: 25,
+        exit_ema_slow: 99,
+      },
+    };
+
+    expect(signalEngine.getRequiredWarmupForSignal(config as any, 'ema_dual_cross', 'entry')).toBe(42);
+    expect(signalEngine.getRequiredWarmupForInterval(config as any, '1d', 'entry')).toBe(42);
+    expect(signalEngine.getRequiredWarmupForSignal(config as any, 'ema_dual_cross', 'exit')).toBe(198);
+    expect(signalEngine.getRequiredWarmupForInterval(config as any, '1d', 'exit')).toBe(198);
+  });
 });

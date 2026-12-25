@@ -993,7 +993,7 @@ export class OrderManagerService {
         const intendedRiskUsdt = balance * ((metadata.strategy_config.risk_pct_per_trade ?? 1) / 100);
         const scaledRiskUsdt = Math.abs(entryPrice - slPrice) * scaled.qty;
         const overshootRatio = intendedRiskUsdt > 0 ? scaledRiskUsdt / intendedRiskUsdt : Infinity;
-        const maxOvershoot = metadata.strategy_config.auto_scale_max_overshoot ?? 3;
+        const maxOvershoot = Math.min(3.0, Math.max(1.0, Number(metadata.strategy_config.auto_scale_max_overshoot ?? 3.0) || 3.0));
 
         if (scaled.qty > 0 && overshootRatio <= maxOvershoot) {
           this.logger.log(`[OrderManager] ${symbol}: Scaled quantity ${requestedQty} -> ${scaled.qty} for symbol MIN_NOTIONAL ${minNotional} (risk ${overshootRatio.toFixed(2)}x intended).`);
@@ -1020,7 +1020,7 @@ export class OrderManagerService {
         if (intendedRiskUsdt > 0) {
           const actualRiskUsdt = Math.abs(entryPrice - slPrice) * qty;
           const overshootRatio = actualRiskUsdt / intendedRiskUsdt;
-          const maxOvershoot = metadata.strategy_config.auto_scale_max_overshoot ?? 3.0;
+          const maxOvershoot = Math.min(3.0, Math.max(1.0, Number(metadata.strategy_config.auto_scale_max_overshoot ?? 3.0) || 3.0));
 
           if (overshootRatio > maxOvershoot) {
              const reason = `LOT_SIZE step rounding forces ${overshootRatio.toFixed(1)}x risk overshoot (Max ${maxOvershoot}x).`;

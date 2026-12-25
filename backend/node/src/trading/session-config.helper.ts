@@ -173,14 +173,14 @@ export function validateSessionConfig(config: Partial<SessionConfig>): void {
 
     const isEntry = purpose === "entry";
     const primaryFastKey = isEntry ? "entry_ema_fast" : "exit_ema_fast";
-    const fallbackFastKey = isEntry ? "exit_ema_fast" : "entry_ema_fast";
+    const fallbackFastKey = isEntry ? undefined : "entry_ema_fast";
 
     const primarySlowKey = isEntry ? "entry_ema_slow" : "exit_ema_slow";
-    const fallbackSlowKey = isEntry ? "exit_ema_slow" : "entry_ema_slow";
+    const fallbackSlowKey = isEntry ? undefined : "entry_ema_slow";
 
     const fastStr =
       resolveKey(primaryFastKey) ??
-      resolveKey(fallbackFastKey) ??
+      (fallbackFastKey ? resolveKey(fallbackFastKey) : undefined) ??
       resolveKey("ema_fast") ??
       resolveKey(`${baseType}_fast`) ??
       resolveKey("fast_ema") ??
@@ -188,7 +188,7 @@ export function validateSessionConfig(config: Partial<SessionConfig>): void {
 
     const slowStr =
       resolveKey(primarySlowKey) ??
-      resolveKey(fallbackSlowKey) ??
+      (fallbackSlowKey ? resolveKey(fallbackSlowKey) : undefined) ??
       resolveKey("ema_slow") ??
       resolveKey(`${baseType}_slow`) ??
       resolveKey("slow_ema") ??

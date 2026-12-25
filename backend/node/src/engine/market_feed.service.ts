@@ -58,7 +58,7 @@ export class MarketFeedService {
   private watchlistUpdateTimeout: NodeJS.Timeout | null = null;
   private zeroWatchlistCycles = 0;
   private hasSuccessfullyBuiltWatchlist = false;
-  private backfillQueue: { symbol: string, interval: string }[] = [];
+  private backfillQueue: { symbol: string; interval: string; requiredWarmup?: number }[] = [];
   private backfillProcessing = false;
   private lastBackfillAttemptMap: Map<string, number> = new Map();
   private failureBackoffMap: Map<string, number> = new Map();
@@ -1538,6 +1538,28 @@ export class MarketFeedService {
             this.logger.error(`[MarketFeed] Backfill queue execution failed: ${err instanceof Error ? err.message : String(err)}`);
           });
         }
+      } else if (!suppressScanner && !this.sessionState.isBanned() && this.activeWatchlist.size > 0) {
+        // Re-check still-warming non-1m symbols on unchanged watchlists (e.g. static symbol lists)
+        // so missed or paused backfills self-heal once cooldowns/backoffs expire.
+        const activeTradeSymbolSet = new Set(activeSymbolList);
+        const isSoloOrSmallWatchlist = this.activeWatchlist.size <= 5;
+        for (const [symbol, intervals] of this.activeWatchlist) {
+          for (const interval of intervals) {
+            const deferEager1m =
+              interval === '1m' &&
+              intervals.size > 1 &&
+              !isSoloOrSmallWatchlist &&
+              !activeTradeSymbolSet.has(symbol);
+            if (deferEager1m) continue;
+
+            const requiredWarmup = this.getRequiredWarmupForSymbol(config, symbol, interval);
+            const rawCandles = this.klineStore.getRawCandles(symbol, interval);
+            const isSynthOnly = typeof (this.klineStore as any).isSynthesizedOnly === 'function' ? (this.klineStore as any).isSynthesizedOnly(symbol, interval) : false;
+            if (isSynthOnly || !rawCandles || rawCandles.length < requiredWarmup) {
+              this.queueBackfill(symbol, interval, requiredWarmup);
+            }
+          }
+        }
       }
 
       // BOLT: Throttled logging for watchlist updates to reduce noise during rapid config changes or trade entries
@@ -1948,16 +1970,26 @@ export class MarketFeedService {
     if (now < failRetryAt || (now - lastAttempt < 5 * 60 * 1000)) {
       return;
     }
-    if (this.backfillQueue.length >= 120) {
+    const normalizedWarmup = Number.isFinite(Number(requiredWarmup)) && Number(requiredWarmup) > 0
+      ? Math.floor(Number(requiredWarmup))
+      : undefined;
+    const existingTask = this.backfillQueue.find(t => t.symbol === symbol && t.interval === resolvedInterval);
+    if (existingTask) {
+      if (normalizedWarmup && (!existingTask.requiredWarmup || normalizedWarmup > existingTask.requiredWarmup)) {
+        existingTask.requiredWarmup = normalizedWarmup;
+      }
       return;
     }
-    const alreadyQueued = this.backfillQueue.some(t => t.symbol === symbol && t.interval === resolvedInterval);
-    if (!alreadyQueued) {
-      this.backfillQueue.push({ symbol, interval: resolvedInterval });
-      this.processBackfillQueue().catch(err => {
-        this.logger.error(`[MarketFeed] Backfill queue execution failed: ${err instanceof Error ? err.message : String(err)}`);
-      });
+    const isActiveTrade = (this.sessionState.activeTrades || []).some(t => t.symbol === symbol);
+    const isSmallWatchlist = this.activeWatchlist.size <= 15;
+    const maxQueueDepth = (isActiveTrade || isSmallWatchlist) ? 150 : 120;
+    if (this.backfillQueue.length >= maxQueueDepth) {
+      return;
     }
+    this.backfillQueue.push({ symbol, interval: resolvedInterval, requiredWarmup: normalizedWarmup });
+    this.processBackfillQueue().catch(err => {
+      this.logger.error(`[MarketFeed] Backfill queue execution failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
   }
 
   private async processBackfillQueue() {
@@ -2013,7 +2045,7 @@ export class MarketFeedService {
       const [task] = this.backfillQueue.splice(nextIdx, 1);
       if (task) {
         try {
-          await this.backfillKlines(task.symbol, task.interval);
+          await this.backfillKlines(task.symbol, task.interval, task.requiredWarmup);
         } catch (err: any) {
           const msg = err.message || '';
           const isBan = msg.includes('banned') || msg.includes('418') || msg.includes('IP banned');
@@ -3017,22 +3049,26 @@ export class MarketFeedService {
     });
   }
 
-  private backfillKlines(symbol: string, interval: string) {
+  private backfillKlines(symbol: string, interval: string, minRequiredWarmup?: number) {
     return this.sharedMarket
       ? this.sharedMarket.backfill(async () => {
-          if (this.running) await this.loadKlines(symbol, interval);
+          if (this.running) await this.loadKlines(symbol, interval, minRequiredWarmup);
         })
-      : this.loadKlines(symbol, interval);
+      : this.loadKlines(symbol, interval, minRequiredWarmup);
   }
 
-  private async loadKlines(symbol: string, interval: string) {
+  private async loadKlines(symbol: string, interval: string, minRequiredWarmup?: number) {
     const resolvedInterval = this.resolveInterval(interval, this.sessionState.config);
     if (!resolvedInterval) {
       this.logger.error(`[MarketFeed] Skipping backfill for ${symbol} ${interval}: Invalid interval that cannot be resolved.`);
       return;
     }
 
-    const requiredWarmup = Math.max(this.getRequiredWarmupForSymbol(this.sessionState.config, symbol, resolvedInterval), 20);
+    const requiredWarmup = Math.max(
+      this.getRequiredWarmupForSymbol(this.sessionState.config, symbol, resolvedInterval),
+      minRequiredWarmup || 0,
+      20,
+    );
     const isActiveTrade = (this.sessionState.activeTrades || []).some(t => t.symbol === symbol);
 
     // IN-FLIGHT DEDUPLICATION: Avoid duplicate concurrent REST requests for the same symbol & interval

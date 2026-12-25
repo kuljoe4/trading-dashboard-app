@@ -180,7 +180,7 @@ export function RiskTab({
                     <Toggle value={cfg.auto_scale_min_notional !== false} onChange={(v) => setField('auto_scale_min_notional', v)} color="bg-accent" />
                   </div>
                   <div className={cn(cfg.auto_scale_min_notional !== false ? "block" : "hidden")}>
-                    {renderField('Max Scaled Risk Overshoot (Multiplier)', 'auto_scale_max_overshoot', 'number', null, { min: 1.0, max: 10.0, step: 0.1 })}
+                    {renderField('Max Scaled Risk Overshoot (Multiplier)', 'auto_scale_max_overshoot', 'number', null, { min: 1.0, max: 3.0, step: 0.1 })}
                   </div>
                   <div className="flex items-baseline gap-2">
                     <span className={cn(

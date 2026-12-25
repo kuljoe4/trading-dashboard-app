@@ -1112,7 +1112,7 @@ export const ActiveSummaryPanel = React.memo(({
             <Toggle value={cfg.auto_scale_min_notional !== false} onChange={(v) => setField('auto_scale_min_notional', v)} />
           </div>
           {cfg.auto_scale_min_notional !== false ? (
-            renderField('Max Overshoot ×', 'auto_scale_max_overshoot', 'number', null, { min: 1, max: 10, step: 0.1, wrapperClassName: 'col-span-2 sm:col-span-1' })
+            renderField('Max Overshoot ×', 'auto_scale_max_overshoot', 'number', null, { min: 1, max: 3, step: 0.1, wrapperClassName: 'col-span-2 sm:col-span-1' })
           ) : (
             <div className="col-span-2 sm:col-span-1 flex items-center justify-between gap-2 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg border border-border/50 bg-surface/40 min-h-[38px] sm:min-h-[36px]">
               <span className="text-[11px] font-semibold text-text sm:truncate">Risk Hardening</span>

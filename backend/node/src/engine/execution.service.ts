@@ -51,12 +51,25 @@ export class ExecutionService {
     const expiry = this.loggedEntrySkipMap.get(mapKey) || 0;
     if (now < expiry) return;
 
-    if (this.loggedEntrySkipMap.size >= 300 && !this.loggedEntrySkipMap.has(mapKey)) {
+    if (this.loggedEntrySkipMap.size >= 500 && !this.loggedEntrySkipMap.has(mapKey)) {
       for (const [k, exp] of this.loggedEntrySkipMap.entries()) {
-        if (exp <= now || this.loggedEntrySkipMap.size >= 300) {
+        if (exp <= now) {
           this.loggedEntrySkipMap.delete(k);
         }
-        if (this.loggedEntrySkipMap.size < 250) break;
+      }
+      // Only if still at capacity after sweeping expired entries, evict the soonest-expiring key
+      // so long HTF cooldowns (e.g. 6h on 1d) are not prematurely discarded.
+      while (this.loggedEntrySkipMap.size >= 500) {
+        let oldestKey: string | null = null;
+        let oldestExp = Infinity;
+        for (const [k, exp] of this.loggedEntrySkipMap.entries()) {
+          if (exp < oldestExp) {
+            oldestExp = exp;
+            oldestKey = k;
+          }
+        }
+        if (oldestKey === null) break;
+        this.loggedEntrySkipMap.delete(oldestKey);
       }
     }
     this.loggedEntrySkipMap.set(mapKey, now + cooldownMs);
@@ -1541,25 +1554,35 @@ export class ExecutionService {
       return;
     }
 
-    const warmingTimeframes = new Set<string>();
-    const reasonMatch = /candles on ([0-9]+[mhdwM])/i.exec(minimalReason || '');
-    if (reasonMatch && reasonMatch[1]) {
-      warmingTimeframes.add(reasonMatch[1]);
+    const warmingTimeframes = new Map<string, number>();
+    const addWarmingTf = (tf: string, req?: number) => {
+      const cleanTf = tf.trim();
+      if (!cleanTf) return;
+      const reqNum = Number.isFinite(Number(req)) && Number(req) > 0 ? Math.floor(Number(req)) : 0;
+      const prev = warmingTimeframes.get(cleanTf) || 0;
+      if (!warmingTimeframes.has(cleanTf) || reqNum > prev) {
+        warmingTimeframes.set(cleanTf, reqNum);
+      }
+    };
+
+    const reasonMatch = /(?:\(\d+\/(\d+)\s+)?candles on ([0-9]+[mhdwM])/i.exec(minimalReason || '');
+    if (reasonMatch && reasonMatch[2]) {
+      addWarmingTf(reasonMatch[2], reasonMatch[1] ? parseInt(reasonMatch[1], 10) : 0);
     }
 
     const fullCheck = this.signalEngine.checkEntry(symbol, resolvedConfig, entryScanInterval, direction, 'entry', false);
     const details = fullCheck?.details || {};
     for (const detail of Object.values(details)) {
       if (detail && detail.insufficientData === true && typeof detail.timeframe === 'string' && detail.timeframe.trim()) {
-        warmingTimeframes.add(detail.timeframe.trim());
+        addWarmingTf(detail.timeframe, Number((detail as any).threshold) || 0);
       }
     }
 
-    for (const tf of warmingTimeframes) {
+    for (const [tf, reqWarmup] of warmingTimeframes.entries()) {
       const resolvedTf = typeof (this.marketFeedService as any)?.resolveInterval === 'function'
         ? (this.marketFeedService.resolveInterval(tf, resolvedConfig) || tf)
         : tf;
-      this.marketFeedService.queueBackfill(symbol, resolvedTf);
+      this.marketFeedService.queueBackfill(symbol, resolvedTf, reqWarmup > 0 ? reqWarmup : undefined);
     }
   }
 

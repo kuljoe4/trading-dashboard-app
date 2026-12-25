@@ -566,10 +566,10 @@ export function emaDualSignal(
 
     const fastVal = purpose === 'exit'
       ? ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_fast', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', '9'))
-      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_fast', '9'));
+      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', '9');
     const slowVal = purpose === 'exit'
       ? ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_slow', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', '21'))
-      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_slow', '21'));
+      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', '21');
 
     const fastPeriod = parseInt(String(fastVal || '9'), 10) || 9;
     const slowPeriod = parseInt(String(slowVal || '21'), 10) || 21;
@@ -753,10 +753,10 @@ export function emaDualCrossSignal(
 
     const fastVal = purpose === 'exit'
       ? ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_fast', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', '9'))
-      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_fast', '9'));
+      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', '9');
     const slowVal = purpose === 'exit'
       ? ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_slow', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', '21'))
-      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_slow', '21'));
+      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', '21');
 
     const fastPeriod = parseInt(String(fastVal || '9'), 10) || 9;
     const slowPeriod = parseInt(String(slowVal || '21'), 10) || 21;
@@ -986,10 +986,10 @@ export function emaDualCloseSignal(
 
     const fastVal = purpose === 'exit'
       ? ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_fast', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', '9'))
-      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_fast', '9'));
+      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_fast', '9');
     const slowVal = purpose === 'exit'
       ? ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_slow', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', '21'))
-      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', ctx.resolveSignalParam(params, signalTypeKey, baseType, 'exit_ema_slow', '21'));
+      : ctx.resolveSignalParam(params, signalTypeKey, baseType, 'entry_ema_slow', '21');
 
     const fastPeriod = parseInt(String(fastVal || '9'), 10) || 9;
     const slowPeriod = parseInt(String(slowVal || '21'), 10) || 21;

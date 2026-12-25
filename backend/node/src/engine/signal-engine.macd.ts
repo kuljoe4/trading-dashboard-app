@@ -192,20 +192,8 @@ export function evaluateMacdPullbackLimitAfterEmaDual(
         const emaSig = emaDualCandidates[cIdx];
         const emaBase = ctx.resolveBaseSignalType(emaSig);
         const useClosedOnly = emaBase === 'ema_dual_close';
-        const emaFastVal = ctx.resolveSignalParam(
-          params,
-          emaSig,
-          emaBase,
-          'entry_ema_fast',
-          ctx.resolveSignalParam(params, emaSig, emaBase, 'exit_ema_fast', '9'),
-        );
-        const emaSlowVal = ctx.resolveSignalParam(
-          params,
-          emaSig,
-          emaBase,
-          'entry_ema_slow',
-          ctx.resolveSignalParam(params, emaSig, emaBase, 'exit_ema_slow', '21'),
-        );
+        const emaFastVal = ctx.resolveSignalParam(params, emaSig, emaBase, 'entry_ema_fast', '9');
+        const emaSlowVal = ctx.resolveSignalParam(params, emaSig, emaBase, 'entry_ema_slow', '21');
         const emaFast = parseInt(String(emaFastVal || '9'), 10) || 9;
         const emaSlow = parseInt(String(emaSlowVal || '21'), 10) || 21;
 
@@ -277,8 +265,8 @@ export function evaluateMacdPullbackLimitAfterEmaDual(
         anchorLabel = firstLabel;
       }
     } else {
-      const fallbackFast = parseInt(String(params.entry_ema_fast ?? params.exit_ema_fast ?? '9'), 10) || 9;
-      const fallbackSlow = parseInt(String(params.entry_ema_slow ?? params.exit_ema_slow ?? '21'), 10) || 21;
+      const fallbackFast = parseInt(String(params.entry_ema_fast ?? '9'), 10) || 9;
+      const fallbackSlow = parseInt(String(params.entry_ema_slow ?? '21'), 10) || 21;
       anchorLabel = `EMA(${fallbackFast}/${fallbackSlow}) ${interval}`;
       const emaFullCandles = stitchCandles(interval, candles);
       historyBarsChecked = Math.max(historyBarsChecked, emaFullCandles.length);

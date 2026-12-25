@@ -324,8 +324,9 @@ export class BacktestService {
   private readonly logger = new Logger(BacktestService.name);
   private readonly candleCacheMap = new Map<string, SupersetCandleCacheEntry>();
   private totalCachedCandles = 0;
-  private readonly MAX_CACHED_CANDLES = 250_000;
+  private readonly MAX_CACHED_CANDLES = 500_000;
   private readonly MAX_CACHE_ENTRIES = 200;
+  private readonly MAX_TRADES_WITH_CANDLES = 250;
   private readonly CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes cache TTL for instant backtest reruns
   private static readonly VALID_INTERVAL_RE = /^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|3d|1w|1M)$/;
 
@@ -589,7 +590,32 @@ export class BacktestService {
       const baseMinWindow = computeMinHistoryWindowBars(symCfg, stepInterval, intervalMs, baseWarmup);
       const totalCandlesNeeded = Math.ceil((days * 24 * 60 * 60 * 1000) / intervalMs) + baseWarmup + 2;
 
-      const baseRes = await this.fetchHistoricalCandles(symbol, stepInterval, totalCandlesNeeded, restBase);
+      const baseRes = await this.fetchHistoricalCandles(symbol, stepInterval, totalCandlesNeeded, restBase, {
+        signal,
+        onBatchProgress: ({ batch, totalBatches, loaded, needed, pausedForRateLimit, waitSec }) => {
+          const batchFrac = totalBatches > 0 ? Math.min(1, batch / totalBatches) : 0;
+          const pct = Math.max(2, Math.min(34, Math.round(((fetchedCount + batchFrac * 0.5) / symbols.length) * 35)));
+          const msg = pausedForRateLimit
+            ? `Waiting ${waitSec ?? 15}s for Binance rate-limit reset (${symbol} ${stepInterval} · ${loaded.toLocaleString()}/${needed.toLocaleString()} bars)…`
+            : `Fetching ${symbol} (${fetchedCount + 1}/${symbols.length}) · ${stepInterval} batch ${batch}/${totalBatches} (${loaded.toLocaleString()} bars)…`;
+          emitProgress({
+            phase: 'fetching',
+            pct,
+            symbol,
+            interval: stepInterval,
+            message: msg,
+            symbolsDone: fetchedCount,
+            symbolsTotal: symbols.length,
+            barsProcessed: loaded,
+            barsTotal: needed,
+            tradesClosed: 0,
+            openPositions: 0,
+            runningPnl: 0,
+            elapsedMs: Date.now() - startMs,
+            etaMs: null,
+          }, Boolean(pausedForRateLimit));
+        },
+      });
       if (baseRes.httpStatus) lastFetchHttpStatus = baseRes.httpStatus;
       if (baseRes.errorMessage) lastFetchError = baseRes.errorMessage;
 
@@ -638,7 +664,33 @@ export class BacktestService {
             const tfWarmup = this.getWarmupForInterval(symCfg, tf, false);
             const tfMinWindow = computeMinHistoryWindowBars(symCfg, tf, tfMs, tfWarmup);
             const tfNeeded = Math.ceil(spanMs / tfMs) + tfWarmup + 5;
-            const tfRes = await this.fetchHistoricalCandles(symbol, tf, tfNeeded, restBase);
+            const tfRes = await this.fetchHistoricalCandles(symbol, tf, tfNeeded, restBase, {
+              signal,
+              onBatchProgress: ({ batch, totalBatches, loaded, needed, pausedForRateLimit, waitSec }) => {
+                const batchFrac = totalBatches > 0 ? Math.min(1, batch / totalBatches) : 0;
+                const symProgress = (extraIdx - 1 + batchFrac) / (extraIntervals.size + 1);
+                const pct = Math.max(2, Math.min(34, Math.round(((fetchedCount + 0.5 + symProgress * 0.45) / symbols.length) * 35)));
+                const msg = pausedForRateLimit
+                  ? `Waiting ${waitSec ?? 15}s for Binance rate-limit reset (${symbol} ${tf} · ${loaded.toLocaleString()}/${needed.toLocaleString()} bars)…`
+                  : `Fetching ${symbol} ${tf} batch ${batch}/${totalBatches} (${fetchedCount + 1}/${symbols.length})…`;
+                emitProgress({
+                  phase: 'fetching',
+                  pct,
+                  symbol,
+                  interval: tf,
+                  message: msg,
+                  symbolsDone: fetchedCount,
+                  symbolsTotal: symbols.length,
+                  barsProcessed: loaded,
+                  barsTotal: needed,
+                  tradesClosed: 0,
+                  openPositions: 0,
+                  runningPnl: 0,
+                  elapsedMs: Date.now() - startMs,
+                  etaMs: null,
+                }, Boolean(pausedForRateLimit));
+              },
+            });
             if (tfRes.candles.length > 0) {
               tfStateMap.set(tf, {
                 interval: tf,
@@ -1539,7 +1591,17 @@ export class BacktestService {
     // 5. Compute Summary Metrics
     // BOLT OPTIMIZATION: Single-pass loop fusion over closed trades for counts, gross totals, and returns.
     // Eliminates multiple intermediate .filter(), .map(), and .reduce() array allocations.
+    // Cap attached per-trade candle slices on large multi-month runs to prevent oversized JSON payloads & proxy disconnects
     const totalTrades = closedTrades.length;
+    if (includeTradeCandles && totalTrades > this.MAX_TRADES_WITH_CANDLES) {
+      const stripCutoff = totalTrades - this.MAX_TRADES_WITH_CANDLES;
+      for (let k = 0; k < stripCutoff; k++) {
+        if (closedTrades[k].candles) {
+          delete closedTrades[k].candles;
+        }
+      }
+    }
+
     let wins = 0;
     let losses = 0;
     let grossWins = 0;
@@ -2157,12 +2219,63 @@ export class BacktestService {
     return true;
   }
 
+  private async sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) return;
+    let remaining = ms;
+    while (remaining > 0) {
+      if (signal?.aborted) {
+        const err = new Error('Backtest cancelled');
+        err.name = 'AbortError';
+        throw err;
+      }
+      const chunk = Math.min(remaining, 1000);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, chunk);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      });
+      remaining -= chunk;
+    }
+    if (signal?.aborted) {
+      const err = new Error('Backtest cancelled');
+      err.name = 'AbortError';
+      throw err;
+    }
+  }
+
   private async fetchHistoricalCandles(
     symbol: string,
     interval: string,
     totalCount: number,
     restBase: string = ENGINE_CONSTANTS.BINANCE_REST_BASE,
+    options?: {
+      signal?: AbortSignal;
+      onBatchProgress?: (info: {
+        batch: number;
+        totalBatches: number;
+        loaded: number;
+        needed: number;
+        pausedForRateLimit?: boolean;
+        waitSec?: number;
+      }) => void;
+    },
   ): Promise<HistoricalFetchResult> {
+    const signal = options?.signal;
+    const onBatchProgress = options?.onBatchProgress;
+    const throwIfAborted = () => {
+      if (signal?.aborted) {
+        const err = new Error('Backtest cancelled');
+        err.name = 'AbortError';
+        throw err;
+      }
+    };
+    throwIfAborted();
     // Superset cache key: share cached history across different periods/warmups on the same (restBase, symbol, interval)
     const cacheKey = buildCandleCacheKey(restBase, symbol, interval);
     const now = Date.now();
@@ -2240,11 +2353,20 @@ export class BacktestService {
       let accumulatedCount = 0;
       let endTimeParam: number | null = null;
       let historyExhausted = false;
-      const maxBatchCount = Math.min(Math.ceil(totalCount / 1000), 100);
+      // Allow up to 220 batches (220,000 candles = full 730d on 5m) while guarding memory on extreme 1m 730d requests
+      const maxBatchCount = Math.min(Math.ceil(totalCount / 1000), 220);
+      if (Math.ceil(totalCount / 1000) > 220) {
+        this.logger.warn(
+          `[Backtest] Capping ${symbol} ${interval} history request from ${totalCount} to 220,000 candles (220 batches).`,
+        );
+      }
       const useQueuedFetch = typeof (this.binanceClientFactory as any)?.genericRequest === 'function';
       const useProxyFetch = typeof (this.binanceClientFactory as any)?.proxyFetch === 'function';
+      const MAX_LOAD_SHED_WAITS = 6;
+      const MAX_TRANSIENT_RETRIES = 2;
 
       for (let b = 0; b < maxBatchCount; b++) {
+        throwIfAborted();
         const needed = totalCount - accumulatedCount;
         if (needed <= 0) break;
 
@@ -2257,40 +2379,107 @@ export class BacktestService {
         // Binance Futures klines weight table: [1,100)=1, [100,500)=2, [500,1000]=5, >1000=10
         const estimatedWeight = limit < 100 ? 1 : limit < 500 ? 2 : 5;
         let response: any;
-        try {
-          const doFetch = () =>
-            useProxyFetch
-              ? this.binanceClientFactory.proxyFetch(url, { signal: AbortSignal.timeout(15000) })
-              : fetch(url, { signal: AbortSignal.timeout(15000) });
+        let loadShedWaits = 0;
+        let transientRetries = 0;
+        let batchFailed = false;
 
-          // AGENTS.md §8: Route all Binance REST calls through BinanceRequestQueue for centralized throttling & IP reputation protection
-          response = useQueuedFetch
-            ? await this.binanceClientFactory.genericRequest(
-                doFetch,
-                `backtest.klines:${symbol}:${interval}`,
-                false,
-                { estimatedWeight, isBulk: true },
-              )
-            : await doFetch();
-        } catch (reqErr: any) {
-          const errMsg = reqErr instanceof Error ? reqErr.message : String(reqErr);
-          const statusMatch = errMsg.match(/HTTP\s+(\d{3})/);
-          lastHttpStatus = statusMatch ? parseInt(statusMatch[1], 10) : (errMsg.includes('IP banned') ? 418 : undefined);
-          lastErrorMessage = errMsg;
-          if (lastHttpStatus === 451 || lastHttpStatus === 429 || lastHttpStatus === 418) {
-            this.logger.warn(`[Backtest] Binance returned HTTP ${lastHttpStatus} fetching ${symbol} ${interval} klines via request queue.`);
-          } else {
-            this.logger.warn(`[Backtest] Queued kline fetch halted for ${symbol} ${interval}: ${errMsg}`);
+        while (true) {
+          throwIfAborted();
+          try {
+            const doFetch = () =>
+              useProxyFetch
+                ? this.binanceClientFactory.proxyFetch(url, { signal: AbortSignal.timeout(15000) })
+                : fetch(url, { signal: AbortSignal.timeout(15000) });
+
+            // AGENTS.md §8: Route all Binance REST calls through BinanceRequestQueue for centralized throttling & IP reputation protection
+            response = useQueuedFetch
+              ? await this.binanceClientFactory.genericRequest(
+                  doFetch,
+                  `backtest.klines:${symbol}:${interval}`,
+                  false,
+                  { estimatedWeight, isBulk: true },
+                )
+              : await doFetch();
+          } catch (reqErr: any) {
+            if (signal?.aborted) {
+              throwIfAborted();
+            }
+            const errMsg = reqErr instanceof Error ? reqErr.message : String(reqErr);
+            const statusMatch = errMsg.match(/HTTP\s+(\d{3})/);
+            const status = statusMatch ? parseInt(statusMatch[1], 10) : (errMsg.includes('IP banned') ? 418 : undefined);
+            const isFatalExchangeStatus = status === 451 || status === 429 || status === 418 || status === 400 || status === 401 || status === 403 || status === 404;
+            const isLoadShed = !isFatalExchangeStatus && errMsg.includes('Load shedding active');
+            const isTransientNet = !isFatalExchangeStatus && !isLoadShed && (
+              status === 500 || status === 502 || status === 503 || status === 504 ||
+              /timeout|timed out|aborted|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|network/i.test(errMsg)
+            );
+
+            if (isLoadShed && loadShedWaits < MAX_LOAD_SHED_WAITS) {
+              loadShedWaits++;
+              const msToNextMin = Math.min(65_000, Math.max(5_000, (60_000 - (Date.now() % 60_000)) + 1500));
+              const waitSec = Math.ceil(msToNextMin / 1000);
+              this.logger.warn(
+                `[Backtest] Load shedding paused ${symbol} ${interval} batch ${b + 1}/${maxBatchCount}; waiting ${waitSec}s for rate-limit window reset (attempt ${loadShedWaits}/${MAX_LOAD_SHED_WAITS}).`,
+              );
+              onBatchProgress?.({
+                batch: b + 1,
+                totalBatches: maxBatchCount,
+                loaded: accumulatedCount,
+                needed: totalCount,
+                pausedForRateLimit: true,
+                waitSec,
+              });
+              await this.sleepAbortable(msToNextMin, signal);
+              continue;
+            }
+
+            if (isTransientNet && transientRetries < MAX_TRANSIENT_RETRIES) {
+              transientRetries++;
+              const backoffMs = transientRetries === 1 ? 1000 : 2500;
+              this.logger.warn(
+                `[Backtest] Transient error on ${symbol} ${interval} batch ${b + 1}/${maxBatchCount} (${errMsg}); retrying in ${backoffMs}ms (${transientRetries}/${MAX_TRANSIENT_RETRIES}).`,
+              );
+              await this.sleepAbortable(backoffMs, signal);
+              continue;
+            }
+
+            lastHttpStatus = status;
+            lastErrorMessage = errMsg;
+            if (lastHttpStatus === 451 || lastHttpStatus === 429 || lastHttpStatus === 418) {
+              this.logger.warn(`[Backtest] Binance returned HTTP ${lastHttpStatus} fetching ${symbol} ${interval} klines via request queue.`);
+            } else {
+              this.logger.warn(`[Backtest] Queued kline fetch halted for ${symbol} ${interval}: ${errMsg}`);
+            }
+            batchFailed = true;
+            break;
           }
+
+          if (!response || !response.ok) {
+            const status = response?.status;
+            const isTransientHttp = status === 500 || status === 502 || status === 503 || status === 504;
+            if (isTransientHttp && transientRetries < MAX_TRANSIENT_RETRIES) {
+              transientRetries++;
+              const backoffMs = transientRetries === 1 ? 1000 : 2500;
+              this.logger.warn(
+                `[Backtest] HTTP ${status} on ${symbol} ${interval} batch ${b + 1}/${maxBatchCount}; retrying in ${backoffMs}ms (${transientRetries}/${MAX_TRANSIENT_RETRIES}).`,
+              );
+              await this.sleepAbortable(backoffMs, signal);
+              continue;
+            }
+
+            lastHttpStatus = status;
+            lastErrorMessage = `HTTP ${status || 'error'} for ${symbol} ${interval}`;
+            if (lastHttpStatus === 451 || lastHttpStatus === 429 || lastHttpStatus === 418) {
+              this.logger.warn(`[Backtest] Binance returned HTTP ${lastHttpStatus} fetching ${symbol} ${interval} klines.`);
+            }
+            batchFailed = true;
+            break;
+          }
+
           break;
         }
 
-        if (!response || !response.ok) {
-          lastHttpStatus = response?.status;
-          lastErrorMessage = `HTTP ${response?.status || 'error'} for ${symbol} ${interval}`;
-          if (lastHttpStatus === 451 || lastHttpStatus === 429 || lastHttpStatus === 418) {
-            this.logger.warn(`[Backtest] Binance returned HTTP ${lastHttpStatus} fetching ${symbol} ${interval} klines.`);
-          }
+        if (batchFailed) {
           break;
         }
 
@@ -2322,6 +2511,13 @@ export class BacktestService {
         const earliestTime = batchCandles[0].time;
         endTimeParam = earliestTime - 1;
 
+        onBatchProgress?.({
+          batch: b + 1,
+          totalBatches: maxBatchCount,
+          loaded: accumulatedCount,
+          needed: totalCount,
+        });
+
         if (batchCandles.length < limit) {
           historyExhausted = true;
           break;
@@ -2329,7 +2525,7 @@ export class BacktestService {
 
         // Only apply manual pacing when BinanceRequestQueue is absent (e.g. unit-test mocks)
         if (!useQueuedFetch && b + 1 < maxBatchCount) {
-          await new Promise(resolve => setTimeout(resolve, 100));
+          await this.sleepAbortable(100, signal);
         }
       }
 
@@ -2342,8 +2538,9 @@ export class BacktestService {
         }
       }
 
-      if (accumulatedCandles.length > 0) {
-        this.putCandleCache(cacheKey, accumulatedCandles, now, historyExhausted && !lastHttpStatus);
+      // Only cache complete fetches so transient errors/load-shedding never poison the superset cache with truncated history
+      if (accumulatedCandles.length > 0 && !lastErrorMessage && !lastHttpStatus) {
+        this.putCandleCache(cacheKey, accumulatedCandles, now, historyExhausted);
       }
 
       return {
@@ -2351,7 +2548,10 @@ export class BacktestService {
         httpStatus: lastHttpStatus,
         errorMessage: lastErrorMessage,
       };
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || signal?.aborted) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn(`Failed to fetch historical klines for ${symbol} (${interval}): ${msg}`);
       return {

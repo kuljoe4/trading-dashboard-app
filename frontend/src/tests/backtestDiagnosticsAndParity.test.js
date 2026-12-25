@@ -219,6 +219,22 @@ describe('Backend Backtest Engine Parity & Wiring Regression Guards', () => {
     assert.ok(serviceSrc.includes('addIfValid(config.scan_interval);'));
     assert.ok(serviceSrc.includes('let slDistPct = config.sl_distance_pct ?? 0.8;'));
   });
+
+  it('guards 180d-730d backtests with batch progress, rate-limit window waits, safe caching, candle capping, and stream keepalives', () => {
+    const controllerSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'backend', 'node', 'src', 'trading', 'session.controller.ts'),
+      'utf8',
+    );
+    const serverSrc = fs.readFileSync(path.join(REPO_ROOT, 'server.ts'), 'utf8');
+
+    assert.ok(serviceSrc.includes('private readonly MAX_TRADES_WITH_CANDLES = 250;'));
+    assert.ok(serviceSrc.includes('private async sleepAbortable('));
+    assert.ok(serviceSrc.includes("errMsg.includes('Load shedding active')"));
+    assert.ok(serviceSrc.includes('Math.min(Math.ceil(totalCount / 1000), 220)'));
+    assert.ok(serviceSrc.includes('!lastErrorMessage && !lastHttpStatus'));
+    assert.ok(controllerSrc.includes('type: "ping"'));
+    assert.ok(serverSrc.includes("type: 'ping'"));
+  });
 });
 
 describe('EquityCurve Cumulative Trades & Zero-CLS Regression Guards', () => {

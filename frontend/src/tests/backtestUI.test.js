@@ -136,6 +136,7 @@ describe('Backtest API & UI Integration', () => {
     const encoder = new TextEncoder();
 
     const chunks = [
+      encoder.encode('{"type":"ping","ts":1700000000000}\n'),
       encoder.encode('{"type":"progress","phase":"fetching","pct":20,"symbol":"BTCUSDT","symbolsDone":1,"symbolsTotal":2,"barsProcessed":0,"barsTotal":100,"tradesClosed":0,"openPositions":0,"runningPnl":0,"elapsedMs":120,"etaMs":null}\n'),
       encoder.encode('{"type":"progress","phase":"simulating","pct":75,"symbolsDone":2,"symbolsTotal":2,"barsProcessed":65,"barsTotal":100,"tradesClosed":4,"openPositions":1,"runningPnl":82.5,"elapsedMs":420,"etaMs":150}\n'),
       encoder.encode('{"type":"result","data":{"totalTrades":5,"wins":4,"losses":1,"winRate":80,"totalPnl":110.25}}\n'),

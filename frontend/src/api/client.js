@@ -621,7 +621,7 @@ export const createSessionAPI = (apiInstance = api) => ({
   backtest: (payload, requestConfig = {}) => apiInstance.post('/session/backtest', {
     ...payload,
     config: sanitizeSessionConfig(payload.config || {}),
-  }, { timeout: 120000, ...requestConfig }),
+  }, { timeout: 300000, ...requestConfig }),
   backtestStream: async (payload, { onProgress, signal } = {}) => {
     const sanitizedBody = {
       ...payload,
@@ -634,7 +634,7 @@ export const createSessionAPI = (apiInstance = api) => ({
       body: sanitizedBody,
       onProgress,
       signal,
-      timeout: 120000,
+      timeout: 300000,
       errorLabel: 'Backtest',
     });
   },
@@ -796,7 +796,9 @@ const postNdjsonStream = async ({
         } catch {
           continue;
         }
-        if (frame.type === 'progress') {
+        if (frame.type === 'ping') {
+          continue;
+        } else if (frame.type === 'progress') {
           if (typeof onProgress === 'function') onProgress(frame);
         } else if (frame.type === 'result') {
           finalResult = frame.data;
@@ -810,7 +812,9 @@ const postNdjsonStream = async ({
     if (trailing) {
       try {
         const frame = JSON.parse(trailing);
-        if (frame.type === 'result') finalResult = frame.data;
+        if (frame.type === 'ping') {
+          // ignore trailing keepalive
+        } else if (frame.type === 'result') finalResult = frame.data;
         else if (frame.type === 'error') throw new Error(frame.message || `${errorLabel} execution failed`);
       } catch (parseErr) {
         if (parseErr instanceof Error && !/JSON/i.test(parseErr.message)) throw parseErr;

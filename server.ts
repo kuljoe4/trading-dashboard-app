@@ -2749,6 +2749,11 @@ app.post('/session/backtest/stream', async (req, res) => {
     }
   };
 
+  const heartbeatTimer = setInterval(() => {
+    writeFrame({ type: 'ping', ts: Date.now() });
+  }, 12_000);
+  heartbeatTimer.unref?.();
+
   try {
     const result = await executeLightweightBacktest(req.body || {}, {
       signal: abortController.signal,
@@ -2760,6 +2765,7 @@ app.post('/session/backtest/stream', async (req, res) => {
       writeFrame({ type: 'error', message: err?.message || 'Backtest execution failed' });
     }
   } finally {
+    clearInterval(heartbeatTimer);
     res.off('close', onClose);
     if (!res.writableEnded) res.end();
   }

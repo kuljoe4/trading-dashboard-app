@@ -463,6 +463,12 @@ export class SessionController {
       }
     };
 
+    // Keep reverse proxies (Railway / Cloud Run / Nginx) from dropping idle streams during long 180d-730d candle fetches or rate-limit waits
+    const heartbeatTimer = setInterval(() => {
+      writeFrame({ type: "ping", ts: Date.now() });
+    }, 12_000);
+    heartbeatTimer.unref?.();
+
     try {
       const result = await this.backtestService.runBacktest(
         { ...backtestDto, config: validatedConfig },
@@ -479,6 +485,7 @@ export class SessionController {
         writeFrame({ type: "error", message: Array.isArray(msg) ? msg.join("; ") : String(msg) });
       }
     } finally {
+      clearInterval(heartbeatTimer);
       res.off("close", onClose);
       if (!res.writableEnded) {
         res.end();

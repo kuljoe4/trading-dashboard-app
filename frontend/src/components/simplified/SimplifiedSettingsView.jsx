@@ -7,6 +7,7 @@ import { THEMES } from '../../lib/theme.js';
 import { cn } from '../ui/utils';
 import { SimplePageHeader } from './SimplePageHeader';
 import { EngineSwitch } from '../EngineSwitch';
+import { PWAInstallButton } from '../PWAInstallButton';
 import { useSelectedEngine } from '../../hooks/useSelectedEngine';
 import { goBack } from '../../utils/navigation.js';
 
@@ -206,7 +207,10 @@ export const SimplifiedSettingsView = ({
           </section>
         )}
 
-        {/* 5. Access Full System Settings */}
+        {/* 5. Android / Mobile App Install */}
+        <PWAInstallButton variant="row" />
+
+        {/* 6. Access Full System Settings */}
         <section aria-label="Advanced settings" className="py-5 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-text">Full Settings</h2>

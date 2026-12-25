@@ -34,6 +34,7 @@ import { isSimplifiedMode, getViewReductionPct } from '../utils/viewMode.js'
 import { goBack, navigateTo } from '../utils/navigation.js'
 import { SimplifiedSettingsView } from '../components/simplified/SimplifiedSettingsView'
 import { ViewModeSwitcher } from '../components/ViewModeSwitcher'
+import { PWAInstallButton } from '../components/PWAInstallButton'
 
 const APPEARANCE_SLIDERS = [
   {
@@ -1871,6 +1872,10 @@ export function SettingsView() {
             variant="danger"
             loading={resetting}
           />
+
+          {(activeCategory === 'all' || activeCategory === 'workspace') && (
+            <PWAInstallButton variant="card" />
+          )}
 
           <section className="bg-amber/5 border border-amber/20 rounded-2xl p-4 sm:p-5 flex gap-3.5 items-start">
             <div className="w-9 h-9 rounded-xl bg-amber/10 flex items-center justify-center shrink-0 mt-0.5">

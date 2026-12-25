@@ -4,22 +4,36 @@
   "name": "Momentum Engine",
   "icons": [
     {
-      "src": "icons/icon.svg",
-      "type": "image/svg+xml",
-      "sizes": "any",
+      "src": "/icons/pwa-192x192.png",
+      "type": "image/png",
+      "sizes": "192x192",
       "purpose": "any"
     },
     {
-      "src": "icons/icon.svg",
+      "src": "/icons/pwa-512x512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-maskable-512x512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/icon.svg",
       "type": "image/svg+xml",
       "sizes": "any",
-      "purpose": "maskable"
+      "purpose": "any"
     }
   ],
   "start_url": "/",
-  "background_color": "#080b0f",
+  "background_color": "#080b12",
   "display": "standalone",
+  "orientation": "any",
   "scope": "/",
   "theme_color": "#5b6fff",
-  "description": "Momentum Strategy Trading Engine Dashboard"
+  "categories": ["finance", "productivity"],
+  "description": "Momentum Strategy Trading Engine Dashboard for Binance USDⓈ-M futures."
 }

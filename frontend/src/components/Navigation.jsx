@@ -6,6 +6,7 @@ import { useTradingStore } from '../store/trading'
 import { cn, Tooltip } from './ui/primitives'
 import { MotionSegmentedPill } from './ui/SmoothMotion'
 import { ViewModeSwitcher } from './ViewModeSwitcher'
+import { PWAInstallButton } from './PWAInstallButton'
 import { isSimplifiedMode, getViewReductionPct } from '../utils/viewMode.js'
 import { navigateTo } from '../utils/navigation.js'
 
@@ -265,6 +266,8 @@ export const Sidebar = ({ selected, activeRoute }) => {
             </div>
           </>
         )}
+
+        <PWAInstallButton variant="sidebar" isExpanded={isExpanded} />
       </nav>
 
         <div className={cn(
@@ -376,7 +379,7 @@ export const BottomNav = ({ selected, activeRoute }) => {
   const reductionPct = getViewReductionPct(viewMode)
 
   return (
-    <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-surface/95 backdrop-blur-md border-t border-border z-[60] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
+    <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-surface/95 backdrop-blur-md border-t border-border z-[60] shadow-[0_-10px_40px_rgba(0,0,0,0.5)] pb-[env(safe-area-inset-bottom,0px)]">
       {isSyncing && (
         <div className="absolute top-0 left-0 right-0 h-0.5 overflow-hidden">
           <div className="h-full bg-accent animate-progress-fast" />

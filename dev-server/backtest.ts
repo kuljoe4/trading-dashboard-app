@@ -12,6 +12,11 @@ import {
   computeVwapFilter,
 } from '../backend/node/src/engine/regime-pullback.util';
 import { PriceInfo, parseIntervalMs, sampleTradeCandles } from './market-math';
+import {
+  BoundedRejectionBuffer,
+  MAX_RECENT_REJECTIONS,
+  MAX_RECENT_SIGNAL_MISSES,
+} from '../backend/node/src/engine/backtest-parity.util';
 
 export async function executeLightweightBacktest(
   body: any,
@@ -213,11 +218,53 @@ export async function executeLightweightBacktest(
   const btTimeStopCandles = Math.max(1, Number(cfg.time_stop_candles ?? 12));
   const btTimeStopMinMfeR = Math.max(0, Number(cfg.time_stop_min_mfe_r ?? 0.5));
   const btUseAtrSwingSl = String(cfg.sl_type || 'pct') === 'atr_swing';
+  const btTpMode = String(cfg.tp_mode || 'fixed').toLowerCase();
+  const btUseRrSeq = (btTpMode === 'exp_rr_seq' || btTpMode === 'exp_rr_seq_switch')
+    && Array.isArray(cfg.live_rr_sequence) && Array.isArray(cfg.exit_rr_sequence);
+  const btLiveRrSeq: number[] = btUseRrSeq ? cfg.live_rr_sequence.map(Number) : [];
+  const btExitRrSeq: number[] = btUseRrSeq ? cfg.exit_rr_sequence.map(Number) : [];
+  const btTrailingEnabled = cfg.trailing_stop_enabled === true || String(cfg.sl_type || '').toLowerCase() === 'trailing';
+  const btTrailingType = String(cfg.trailing_stop_type || 'pct').toLowerCase();
+  const btTrailingDistPct = Math.max(0, Number(cfg.trailing_stop_distance_pct ?? 1));
+  const btTrailingRr = Math.max(0, Number(cfg.trailing_stop_rr ?? 1));
+  const btTrailingActRr = Math.max(0, Number(cfg.trailing_activation_rr ?? 0));
+  const btTotalSlGuardUsdt = Number(cfg.total_sl_guard_usdt ?? 0);
 
   const activePositions = new Map<string, any>();
   const closedTrades: any[] = [];
   const equityCurve: Array<{ timestamp: number; balance: number; equity: number; drawdown: number; drawdownPct: number }> = [];
   const eqStep = Math.max(1, Math.floor(simBars / 100));
+  const entryFunnel = {
+    barsEvaluated: 0,
+    scannerBlocked: 0,
+    tradingWindowBlocked: 0,
+    frequencyCapBlocked: 0,
+    totalSlGuardBlocked: 0,
+    totalRiskCeilingBlocked: 0,
+    maxOpenTradesBlocked: 0,
+    cooldownBlocked: 0,
+    afterOpportunityBlocked: 0,
+    signalBlocked: 0,
+    mtfSyncBlocked: 0,
+    mtfCorrBlocked: 0,
+    signalScoreBlocked: 0,
+    equityDepletedBlocked: 0,
+    slBoundsBlocked: 0,
+    feeDragBlocked: 0,
+    sizingBlocked: 0,
+    entriesOpened: 0,
+  };
+  const exitEvents = {
+    slHits: 0,
+    slBreakevenHits: 0,
+    tpHits: 0,
+    timeStopHits: 0,
+    exitSignalCloses: 0,
+    exitSignalSlLocks: 0,
+    forceCloses: 0,
+  };
+  const recentRejections = new BoundedRejectionBuffer(MAX_RECENT_REJECTIONS);
+  const recentSignalMisses = new BoundedRejectionBuffer(MAX_RECENT_SIGNAL_MISSES);
 
   emitProgress({
     phase: 'simulating',
@@ -243,9 +290,9 @@ export async function executeLightweightBacktest(
       const pos = activePositions.get(sym);
 
       if (pos) {
-        const riskDist = Math.max(1e-8, Math.abs(pos.entryPrice - pos.sl));
+        const initRiskDist = Math.max(1e-8, Math.abs(pos.entryPrice - pos.initialSl));
         const barFavDist = pos.direction === 'LONG' ? (c.high - pos.entryPrice) : (pos.entryPrice - c.low);
-        const barMfeR = barFavDist / riskDist;
+        const barMfeR = barFavDist / initRiskDist;
         if (barMfeR > (pos.maxMfeR ?? 0)) pos.maxMfeR = barMfeR;
 
         let closed = false;
@@ -255,8 +302,8 @@ export async function executeLightweightBacktest(
           if (c.low <= pos.sl) {
             closed = true;
             exitPrice = pos.sl;
-            exitReason = 'SL_HIT';
-          } else if (c.high >= pos.tp) {
+            exitReason = pos.sl >= pos.entryPrice ? 'STOP_LOSS_BREAKEVEN' : 'SL_HIT';
+          } else if (!btUseRrSeq && c.high >= pos.tp) {
             closed = true;
             exitPrice = pos.tp;
             exitReason = 'TP_HIT';
@@ -265,13 +312,47 @@ export async function executeLightweightBacktest(
           if (c.high >= pos.sl) {
             closed = true;
             exitPrice = pos.sl;
-            exitReason = 'SL_HIT';
-          } else if (c.low <= pos.tp) {
+            exitReason = pos.sl <= pos.entryPrice ? 'STOP_LOSS_BREAKEVEN' : 'SL_HIT';
+          } else if (!btUseRrSeq && c.low <= pos.tp) {
             closed = true;
             exitPrice = pos.tp;
             exitReason = 'TP_HIT';
           }
         }
+
+        // Apply RR ladder ratchets & trailing stop after intrabar stop check (matches BacktestService)
+        if (!closed) {
+          if (btUseRrSeq) {
+            for (let k = 0; k < btLiveRrSeq.length; k++) {
+              if (pos.maxMfeR >= btLiveRrSeq[k]) {
+                const lockR = Number.isFinite(btExitRrSeq[k]) ? btExitRrSeq[k] : 0;
+                const newSl = pos.direction === 'LONG'
+                  ? pos.entryPrice + lockR * initRiskDist
+                  : pos.entryPrice - lockR * initRiskDist;
+                if (pos.direction === 'LONG' && newSl > pos.sl) pos.sl = newSl;
+                else if (pos.direction === 'SHORT' && newSl < pos.sl) pos.sl = newSl;
+              }
+            }
+          }
+
+          if (btTrailingEnabled && (btTrailingActRr > 0 ? pos.maxMfeR >= btTrailingActRr : pos.maxMfeR > 0)) {
+            const peakPrice = pos.direction === 'LONG'
+              ? Math.max(c.high, pos.entryPrice + initRiskDist * pos.maxMfeR)
+              : Math.min(c.low, pos.entryPrice - initRiskDist * pos.maxMfeR);
+            const trailSl = btTrailingType === 'rr'
+              ? (pos.direction === 'LONG' ? peakPrice - initRiskDist * btTrailingRr : peakPrice + initRiskDist * btTrailingRr)
+              : (pos.direction === 'LONG' ? peakPrice * (1 - btTrailingDistPct / 100) : peakPrice * (1 + btTrailingDistPct / 100));
+            const beOk = btTrailingActRr > 0 || (pos.direction === 'LONG' ? trailSl >= pos.entryPrice : trailSl <= pos.entryPrice);
+            if (beOk) {
+              if (pos.direction === 'LONG' && trailSl > pos.sl) pos.sl = trailSl;
+              else if (pos.direction === 'SHORT' && trailSl < pos.sl) pos.sl = trailSl;
+            }
+          }
+
+          const isBeOrBetter = pos.direction === 'LONG' ? pos.sl >= pos.entryPrice : pos.sl <= pos.entryPrice;
+          pos.activeRiskUsdt = isBeOrBetter ? 0 : Math.min(pos.riskUsdt, Math.abs(pos.entryPrice - pos.sl) * pos.qty);
+        }
+
         if (!closed && btTimeStopEnabled && (i - pos.entryIndex) >= btTimeStopCandles && (pos.maxMfeR ?? 0) < btTimeStopMinMfeR) {
           closed = true;
           exitPrice = c.close;
@@ -335,16 +416,32 @@ export async function executeLightweightBacktest(
             candles: includeTradeCandles ? sampleTradeCandles(candles, sliceStart, sliceEnd, 60) : undefined,
           });
           adaptiveTracker.recordClosedTrade(netPnl, rr, pos.martingaleThresholdReset);
+          if (exitReason === 'SL_HIT') exitEvents.slHits++;
+          else if (exitReason === 'STOP_LOSS_BREAKEVEN') exitEvents.slBreakevenHits++;
+          else if (exitReason === 'TP_HIT') exitEvents.tpHits++;
+          else if (exitReason === 'TIME_STOP_MFE') exitEvents.timeStopHits++;
+          else if (exitReason === 'NOISE_BAND_EXIT') exitEvents.exitSignalCloses++;
           activePositions.delete(sym);
         } else {
           unrealized += pos.direction === 'LONG' ? (c.close - pos.entryPrice) * pos.qty : (pos.entryPrice - c.close) * pos.qty;
         }
       } else if (
-        activePositions.size < maxOpen &&
         i >= warmup &&
         (reqStartTs === null || c.time >= reqStartTs) &&
         (reqEndTs === null || c.time <= reqEndTs)
       ) {
+        entryFunnel.barsEvaluated++;
+        if (activePositions.size >= maxOpen) {
+          entryFunnel.maxOpenTradesBlocked++;
+          recentRejections.push({
+            ts: c.time,
+            symbol: sym,
+            gate: 'max_open_trades',
+            reason: 'Max open trades cap',
+            detail: `${activePositions.size}/${maxOpen} open`,
+          });
+          continue;
+        }
         let triggerLong = false;
         let triggerShort = false;
         let mpPatternLow: number | undefined;
@@ -389,7 +486,19 @@ export async function executeLightweightBacktest(
           const prevFast = (fastSum - c.close + candles[i - 5].close) / 5;
           const prevSlow = (slowSum - c.close + candles[i - 15].close) / 15;
           const lookbackMovePct = Math.abs((c.close - candles[i - 3].close) / Math.max(1e-6, candles[i - 3].close)) * 100;
-          const gatePass = !useGlobalScanner || lookbackMovePct >= Math.min(1.5, (Number(cfg.scan_pct_threshold) || 1.2) * 0.35);
+          const gateThreshold = Math.min(1.5, (Number(cfg.scan_pct_threshold) || 1.2) * 0.35);
+          const gatePass = !useGlobalScanner || lookbackMovePct >= gateThreshold;
+          if (!gatePass) {
+            entryFunnel.scannerBlocked++;
+            recentRejections.push({
+              ts: c.time,
+              symbol: sym,
+              gate: 'scanner',
+              reason: 'Scanner velocity gate',
+              detail: `${lookbackMovePct.toFixed(2)}% < ${gateThreshold.toFixed(2)}%`,
+            });
+            continue;
+          }
 
           triggerLong = gatePass && prevFast <= prevSlow && fastMa > slowMa && (entrySide === 'both' || entrySide === 'long');
           triggerShort = gatePass && prevFast >= prevSlow && fastMa < slowMa && (entrySide === 'both' || entrySide === 'short');
@@ -487,12 +596,33 @@ export async function executeLightweightBacktest(
           const decision = adaptiveTracker.getNextDecision();
           const riskUsdt = Math.max(1, balance * (decision.effectiveRiskPct / 100));
           let openSlRiskUsdt = 0;
-          for (const openPos of activePositions.values()) openSlRiskUsdt += openPos.riskUsdt || 0;
-          const totalRiskPctIfOpened = balance > 0 ? ((openSlRiskUsdt + riskUsdt) / balance) * 100 : 0;
-          if (decision.effectiveMaxTotalRiskPct > 0 && totalRiskPctIfOpened > decision.effectiveMaxTotalRiskPct + 0.0001) {
+          for (const openPos of activePositions.values()) openSlRiskUsdt += openPos.activeRiskUsdt ?? openPos.riskUsdt ?? 0;
+          const direction = triggerLong ? 'LONG' : 'SHORT';
+          if (btTotalSlGuardUsdt > 0 && openSlRiskUsdt >= btTotalSlGuardUsdt) {
+            entryFunnel.totalSlGuardBlocked++;
+            recentRejections.push({
+              ts: c.time,
+              symbol: sym,
+              direction,
+              gate: 'total_sl_guard',
+              reason: 'Total SL guard USDT',
+              detail: `$${openSlRiskUsdt.toFixed(2)} >= $${btTotalSlGuardUsdt}`,
+            });
             continue;
           }
-          const direction = triggerLong ? 'LONG' : 'SHORT';
+          const totalRiskPctIfOpened = balance > 0 ? ((openSlRiskUsdt + riskUsdt) / balance) * 100 : 0;
+          if (decision.effectiveMaxTotalRiskPct > 0 && totalRiskPctIfOpened > decision.effectiveMaxTotalRiskPct + 0.0001) {
+            entryFunnel.totalRiskCeilingBlocked++;
+            recentRejections.push({
+              ts: c.time,
+              symbol: sym,
+              direction,
+              gate: 'total_risk_ceiling',
+              reason: 'Max total risk % cap',
+              detail: `${totalRiskPctIfOpened.toFixed(2)}% > ${decision.effectiveMaxTotalRiskPct}%`,
+            });
+            continue;
+          }
           const entryPrice = c.close;
           let slDist = Math.max(1e-6, entryPrice * slPct);
           let sl = Number((direction === 'LONG' ? entryPrice - slDist : entryPrice + slDist).toFixed(entryPrice >= 100 ? 2 : 4));
@@ -509,7 +639,18 @@ export async function executeLightweightBacktest(
               fallbackPct: slPct * 100,
               endIdx: i,
             });
-            if (atrStop.rejected) continue;
+            if (atrStop.rejected) {
+              entryFunnel.slBoundsBlocked++;
+              recentRejections.push({
+                ts: c.time,
+                symbol: sym,
+                direction,
+                gate: 'sl_bounds',
+                reason: 'SL min/max bounds',
+                detail: 'ATR swing stop out of bounds',
+              });
+              continue;
+            }
             sl = Number(atrStop.slPrice.toFixed(entryPrice >= 100 ? 2 : 4));
             slDist = Math.max(1e-6, Math.abs(entryPrice - sl));
           }
@@ -522,15 +663,26 @@ export async function executeLightweightBacktest(
             entryTs: c.time,
             entryIndex: i,
             sl,
+            initialSl: sl,
             tp,
             qty,
             riskUsdt,
+            activeRiskUsdt: riskUsdt,
             maxMfeR: 0,
             riskScalingMode: decision.mode !== 'fixed' ? decision.mode : undefined,
             riskMultiplier: decision.activeMultiplier,
             riskStep: decision.step,
             regimeState: decision.regimeState,
             martingaleThresholdReset: decision.thresholdReset,
+          });
+          entryFunnel.entriesOpened++;
+        } else {
+          entryFunnel.signalBlocked++;
+          recentSignalMisses.push({
+            ts: c.time,
+            symbol: sym,
+            gate: 'signal',
+            reason: 'Entry signals not met',
           });
         }
       }
@@ -612,6 +764,7 @@ export async function executeLightweightBacktest(
       exit_reason: 'BACKTEST_END_FORCE_CLOSE',
       candles: includeTradeCandles ? sampleTradeCandles(candles, Math.max(0, pos.entryIndex - 8), candles.length, 60) : undefined,
     });
+    exitEvents.forceCloses++;
   }
 
   emitProgress({
@@ -713,5 +866,39 @@ export async function executeLightweightBacktest(
     equityCurve,
     symbolPerformance,
     trades: closedTrades.reverse(),
+    diagnostics: {
+      schemaVersion: 'bt_diag_v1',
+      scanInterval,
+      stepInterval: scanInterval,
+      useGlobalScanner,
+      takerFeeRatePerSide: feeRate,
+      fundingModeled: false,
+      slippageModeledPct: 0,
+      requestedSymbols: [...symbols],
+      loadedSymbols: [...symbols],
+      skippedSymbols: [],
+      requiredTimeframes: [scanInterval],
+      timeline: {
+        bars: simBars,
+        startTs: startTs + warmup * intervalMs,
+        endTs: startTs + (barsTarget - 1) * intervalMs,
+      },
+      symbolCoverage: symbols.map((sym) => {
+        const c = symbolCandles.get(sym) || [];
+        return {
+          symbol: sym,
+          candles: c.length,
+          warmup,
+          simBars,
+          firstTs: c.length > 0 ? c[0].time : 0,
+          lastTs: c.length > 0 ? c[c.length - 1].time : 0,
+        };
+      }),
+      entryFunnel,
+      exitEvents,
+      rejectionsCappedAt: MAX_RECENT_REJECTIONS,
+      recentRejections: recentRejections.toNewestFirstArray(),
+      recentSignalMisses: recentSignalMisses.toNewestFirstArray(),
+    },
   };
 }

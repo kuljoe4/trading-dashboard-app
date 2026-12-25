@@ -9,6 +9,7 @@ export const HISTORY_DURATION_FILTERS = ['all', 'short', 'medium', 'long'];
 export const HISTORY_INTEGRITY_FILTERS = ['all', 'clean', 'flagged'];
 export const HISTORY_SORT_OPTIONS = [
   'newest',
+  'rule_match',
   'pnl_desc',
   'pnl_asc',
   'pf_desc',
@@ -20,6 +21,7 @@ export const HISTORY_SORT_OPTIONS = [
 
 export const HISTORY_SORT_LABELS = {
   newest: 'Newest',
+  rule_match: 'Rule Match',
   pnl_desc: 'Best P&L',
   pnl_asc: 'Worst P&L',
   pf_desc: 'Highest PF',
@@ -208,6 +210,7 @@ export function filterAndSortSavedBacktests(
     sortBy = 'newest',
     searchQuery = '',
     selectedIdSet = null,
+    similarityById = null,
   } = {},
 ) {
   const q = String(searchQuery || '').trim().toLowerCase();
@@ -240,6 +243,19 @@ export function filterAndSortSavedBacktests(
   }
 
   switch (sortBy) {
+    case 'rule_match':
+      matched.sort((a, b) => {
+        const sa = similarityById?.get(a.id);
+        const sb = similarityById?.get(b.id);
+        const scoreA = sa ? sa.score : -1;
+        const scoreB = sb ? sb.score : -1;
+        if (scoreB !== scoreA) return scoreB - scoreA;
+        const diffA = sa ? sa.diffCount : Number.POSITIVE_INFINITY;
+        const diffB = sb ? sb.diffCount : Number.POSITIVE_INFINITY;
+        if (diffA !== diffB) return diffA - diffB;
+        return b.savedAt - a.savedAt;
+      });
+      break;
     case 'pnl_desc':
       matched.sort((a, b) => b.pnl - a.pnl || b.savedAt - a.savedAt);
       break;

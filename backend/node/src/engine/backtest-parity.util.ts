@@ -999,3 +999,53 @@ export function resolveBacktestAllowedEntrySides(
   return sides;
 }
 
+export const MAX_RECENT_REJECTIONS = 20;
+export const MAX_RECENT_SIGNAL_MISSES = 5;
+
+export interface BacktestRejectionEntry {
+  ts: number;
+  symbol: string;
+  direction?: 'LONG' | 'SHORT';
+  gate: string;
+  reason: string;
+  detail?: string;
+}
+
+/**
+ * Fixed-capacity O(1) ring buffer retaining only the latest N rejection records.
+ * Avoids unbounded memory growth and array shifting during high-bar-count backtests.
+ */
+export class BoundedRejectionBuffer {
+  private readonly slots: Array<BacktestRejectionEntry | undefined>;
+  private writeIndex = 0;
+  private count = 0;
+  public readonly capacity: number;
+
+  constructor(capacity: number = MAX_RECENT_REJECTIONS) {
+    this.capacity = Math.max(1, Math.floor(capacity));
+    this.slots = new Array(this.capacity);
+  }
+
+  push(entry: BacktestRejectionEntry): void {
+    this.slots[this.writeIndex] = entry;
+    this.writeIndex = (this.writeIndex + 1) % this.capacity;
+    if (this.count < this.capacity) {
+      this.count++;
+    }
+  }
+
+  get size(): number {
+    return this.count;
+  }
+
+  /** Returns retained entries ordered newest-first (at most `capacity` items). */
+  toNewestFirstArray(): BacktestRejectionEntry[] {
+    if (this.count === 0) return [];
+    const result: BacktestRejectionEntry[] = new Array(this.count);
+    for (let i = 0; i < this.count; i++) {
+      const idx = (this.writeIndex - 1 - i + this.capacity) % this.capacity;
+      result[i] = this.slots[idx]!;
+    }
+    return result;
+  }
+}

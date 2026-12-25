@@ -12,7 +12,12 @@ import {
   buildBacktestAnalysisReport,
   buildBacktestDiffReport,
 } from '../utils/backtestAnalysisExport.js';
-import { computeBacktestComparison } from '../utils/backtestComparison.js';
+import {
+  computeBacktestComparison,
+  computeBacktestRuleSimilarity,
+  sortBacktestRunsByRuleSimilarity,
+} from '../utils/backtestComparison.js';
+import { filterAndSortSavedBacktests } from '../utils/backtestHistoryFiltering.js';
 import { sanitizeSessionConfig, sanitizeBacktestConfig } from '../api/client.js';
 import {
   computePeriodicBuckets,
@@ -391,5 +396,108 @@ describe('Backtest Preset Organizer, Preset Backtest Configs, Copy Export & Resu
     const totalCount = buckets.reduce((acc, b) => acc + b.tradesCount, 0);
     assert.equal(totalPnl, 165);
     assert.equal(totalCount, 3);
+  });
+
+  it('ranks comparable backtest runs by rule similarity and surfaces expanded exit/risk/timeframe diffs', () => {
+    const baseCfg = {
+      entry_side: 'both',
+      enabled_signals: ['noise_band', 'relative_volume', 'adx'],
+      signal_logic: 'all',
+      signal_timeframes: { noise_band: '15m', relative_volume: '15m', adx: '1h' },
+      signal_params: { noise_band_multiplier: 1.1, rvol_min_multiplier: 1.3, adx_min_threshold: 22 },
+      sl_type: 'pct',
+      sl_distance_pct: 2.7,
+      tp_mode: 'exp_rr_seq',
+      live_rr_sequence: [0.55, 1, 1.8],
+      exit_rr_sequence: [0.15, 0.55, 1.15],
+      trailing_stop_enabled: false,
+      time_stop_enabled: true,
+      time_stop_candles: 16,
+      time_stop_min_mfe_r: 0.35,
+      exit_signals: [],
+      risk_pct_per_trade: 1,
+      risk_scaling_mode: 'fixed',
+      max_open_trades: 4,
+      max_total_risk_pct: 5,
+      total_sl_guard_usdt: 200,
+    };
+
+    const makeRun = (id, label, cfgOverrides = {}, extra = {}) => ({
+      id,
+      strategyLabel: label,
+      days: extra.days ?? 60,
+      scanInterval: extra.scanInterval ?? '15m',
+      useGlobalScanner: extra.useGlobalScanner ?? false,
+      symbols: extra.symbols ?? ['BTCUSDT', 'ETHUSDT'],
+      savedAt: extra.savedAt ?? 1000,
+      config: { ...baseCfg, ...cfgOverrides },
+      result: { totalPnl: 100, pnlPct: 1, profitFactor: 1.2, winRate: 50, maxDrawdownPct: 5, expectancy: 10, sharpeRatio: 0.5, totalTrades: 20, totalFees: 10, startingBalance: 10000, trades: [] },
+    });
+
+    const ref = makeRun('ref', 'Quant Noise-Band v1');
+    const identical = makeRun('same', 'Quant Noise-Band v1 (repeat)', {}, { days: 90, savedAt: 2000 });
+    const trailTweak = makeRun('trail', 'Quant Noise-Band v2 (RR Trail)', {
+      trailing_stop_enabled: true,
+      trailing_stop_type: 'rr',
+      trailing_stop_rr: 1.8,
+      trailing_activation_rr: 1.8,
+      total_sl_guard_usdt: 400,
+    }, { savedAt: 3000 });
+    const tfTweak = makeRun('tf', 'Quant Noise-Band v3 (4h ADX + Exit)', {
+      signal_timeframes: { noise_band: '15m', relative_volume: '15m', adx: '4h' },
+      exit_signals: ['ema_cross'],
+      max_open_trades: 2,
+      time_stop_enabled: false,
+    }, { savedAt: 4000 });
+    const unrelated = makeRun('other', 'MACD Pullback 5m', {
+      enabled_signals: ['macd_divergence', 'ema_cross'],
+      signal_timeframes: { macd_divergence: '5m', ema_cross: '15m' },
+      signal_params: { macd_div_min_score: 70 },
+      sl_type: 'atr_swing',
+      tp_mode: 'fixed',
+      tp_ratio: 2.5,
+      entry_side: 'long',
+    }, { scanInterval: '5m', useGlobalScanner: true, savedAt: 5000 });
+
+    const simSame = computeBacktestRuleSimilarity(ref, identical);
+    assert.equal(simSame.score, 100);
+    assert.equal(simSame.tier, 'exact');
+    assert.equal(simSame.diffCount, 0);
+
+    const simTrail = computeBacktestRuleSimilarity(ref, trailTweak);
+    assert.ok(simTrail.score > 80 && simTrail.score < 100);
+    assert.ok(simTrail.configDiffs.some((d) => d.key === 'trailing_stop'));
+    assert.ok(simTrail.configDiffs.some((d) => d.key === 'total_sl_guard_usdt'));
+
+    const simTf = computeBacktestRuleSimilarity(ref, tfTweak);
+    assert.ok(simTf.configDiffs.some((d) => d.key === 'signal_timeframes.adx'));
+    assert.ok(simTf.configDiffs.some((d) => d.key === 'exit_signals'));
+    assert.ok(simTf.configDiffs.some((d) => d.key === 'max_open_trades'));
+
+    const ranked = sortBacktestRunsByRuleSimilarity(ref, [unrelated, tfTweak, trailTweak, identical]);
+    assert.deepEqual(ranked.map((r) => r.run.id), ['same', 'trail', 'tf', 'other']);
+
+    const comp = computeBacktestComparison(trailTweak, ref);
+    assert.ok(comp.ruleMatch && comp.ruleMatch.score === simTrail.score);
+    const md = buildBacktestDiffReport(comp);
+    assert.ok(md.includes('**Rule Match**:'));
+
+    // Verify history sorting by rule_match respects similarityById
+    const indexed = [unrelated, tfTweak, trailTweak, identical].map((r) => ({
+      id: r.id,
+      run: r,
+      strategyLabel: r.strategyLabel,
+      pnl: 0,
+      savedAt: r.savedAt,
+      timeframe: r.scanInterval,
+      scannerMode: 'direct',
+      durationBucket: 'long',
+      outcome: 'flat',
+      isFlagged: false,
+      searchHaystack: r.strategyLabel.toLowerCase(),
+    }));
+    const similarityById = new Map(ranked.map((item) => [item.run.id, item.similarity]));
+    const sortedHistory = filterAndSortSavedBacktests(indexed, { sortBy: 'rule_match', similarityById });
+    assert.deepEqual(sortedHistory.map((r) => r.id), ['same', 'trail', 'tf', 'other']);
   });
 });

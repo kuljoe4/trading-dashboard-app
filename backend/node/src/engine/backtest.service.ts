@@ -36,6 +36,10 @@ import {
   computeSignedScanMomentumPct,
   resolveBacktestAllowedEntrySides,
   computeMinHistoryWindowBars,
+  BoundedRejectionBuffer,
+  BacktestRejectionEntry,
+  MAX_RECENT_REJECTIONS,
+  MAX_RECENT_SIGNAL_MISSES,
 } from './backtest-parity.util';
 import { IsOptional, IsObject, ValidateNested, IsArray, IsString, IsNumber, Min, Max, IsBoolean, ArrayMaxSize, MaxLength, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -134,6 +138,8 @@ export interface BacktestSymbolCoverageDto {
   extraTimeframes?: Record<string, number>;
 }
 
+export type BacktestRejectionEntryDto = BacktestRejectionEntry;
+
 export interface BacktestDiagnosticsDto {
   schemaVersion: 'bt_diag_v1';
   scanInterval: string;
@@ -154,6 +160,9 @@ export interface BacktestDiagnosticsDto {
   symbolCoverage: BacktestSymbolCoverageDto[];
   entryFunnel: BacktestEntryFunnelDto;
   exitEvents: BacktestExitEventsDto;
+  rejectionsCappedAt?: number;
+  recentRejections?: BacktestRejectionEntryDto[];
+  recentSignalMisses?: BacktestRejectionEntryDto[];
 }
 
 export interface BacktestResultDto {
@@ -810,6 +819,8 @@ export class BacktestService {
       exitSignalSlLocks: 0,
       forceCloses: 0,
     };
+    const recentRejections = new BoundedRejectionBuffer(MAX_RECENT_REJECTIONS);
+    const recentSignalMisses = new BoundedRejectionBuffer(MAX_RECENT_SIGNAL_MISSES);
 
     // Switch state for backtesting (tracks active hit count)
     let activeSwitchHits = 0;
@@ -1288,6 +1299,13 @@ export class BacktestService {
               const trySideEntry = (side: 'LONG' | 'SHORT'): boolean => {
                 if (!passesAfterOpportunityTiming(scanSliceForAfterOpp, side, symCfg)) {
                   entryFunnel.afterOpportunityBlocked++;
+                  recentRejections.push({
+                    ts: currentTs,
+                    symbol,
+                    direction: side,
+                    gate: 'after_opportunity',
+                    reason: 'After-opportunity timing',
+                  });
                   return false;
                 }
                 const check = this.evaluateSignalOnSlice(
@@ -1305,6 +1323,13 @@ export class BacktestService {
                 );
                 if (!check.allFired) {
                   entryFunnel.signalBlocked++;
+                  recentSignalMisses.push({
+                    ts: currentTs,
+                    symbol,
+                    direction: side,
+                    gate: 'signal',
+                    reason: 'Entry signals not met',
+                  });
                   return false;
                 }
 
@@ -1328,24 +1353,51 @@ export class BacktestService {
                   activePositions,
                 );
                 if (!mtfOutcome.allowed) {
-                  if (mtfOutcome.reason === 'mtf_corr_guard') entryFunnel.mtfCorrBlocked++;
-                  else entryFunnel.mtfSyncBlocked++;
+                  if (mtfOutcome.reason === 'mtf_corr_guard') {
+                    entryFunnel.mtfCorrBlocked++;
+                    recentRejections.push({
+                      ts: currentTs,
+                      symbol,
+                      direction: side,
+                      gate: 'mtf_corr',
+                      reason: 'MTF correlation guard',
+                    });
+                  } else {
+                    entryFunnel.mtfSyncBlocked++;
+                    recentRejections.push({
+                      ts: currentTs,
+                      symbol,
+                      direction: side,
+                      gate: 'mtf_sync',
+                      reason: 'MTF sync guard',
+                      detail: mtfOutcome.syncScore != null ? `score ${Math.round(mtfOutcome.syncScore)}` : undefined,
+                    });
+                  }
                   return false;
                 }
 
                 // Weighted 100-Point Signal Score Entry Gate
                 if ((symCfg as any).signal_scoring_enabled === true) {
+                  const minScore = Number((symCfg as any).signal_min_entry_score ?? 65);
                   const scoreRes = computeWeightedSignalScore({
                     details: check.details,
                     direction: side,
                     pctMove: scanMomPct,
                     scanPctThreshold: symCfg.scan_pct_threshold,
                     mtfSyncScore: mtfOutcome.syncScore ?? undefined,
-                    minScore: Number((symCfg as any).signal_min_entry_score ?? 65),
+                    minScore,
                     weights: (symCfg as any).signal_score_weights,
                   });
                   if (!scoreRes.passed) {
                     entryFunnel.signalScoreBlocked++;
+                    recentRejections.push({
+                      ts: currentTs,
+                      symbol,
+                      direction: side,
+                      gate: 'signal_score',
+                      reason: 'Weighted signal score',
+                      detail: `${Math.round(scoreRes.score)} < ${minScore}`,
+                    });
                     return false;
                   }
                 }
@@ -1360,6 +1412,14 @@ export class BacktestService {
                 }
                 if (balance + openUnrealizedNow <= 0) {
                   entryFunnel.equityDepletedBlocked++;
+                  recentRejections.push({
+                    ts: currentTs,
+                    symbol,
+                    direction: side,
+                    gate: 'equity_depleted',
+                    reason: 'Equity depleted',
+                    detail: `$${roundTo(balance + openUnrealizedNow, 2)}`,
+                  });
                   return false;
                 }
 
@@ -1379,10 +1439,38 @@ export class BacktestService {
                   symCfg.scan_interval || scanInterval,
                   adaptiveDecision,
                   stepInterval,
-                  (rejectReason) => {
-                    if (rejectReason === 'sl_bounds') entryFunnel.slBoundsBlocked++;
-                    else if (rejectReason === 'fee_drag') entryFunnel.feeDragBlocked++;
-                    else entryFunnel.sizingBlocked++;
+                  (rejectReason, detail) => {
+                    if (rejectReason === 'sl_bounds') {
+                      entryFunnel.slBoundsBlocked++;
+                      recentRejections.push({
+                        ts: currentTs,
+                        symbol,
+                        direction: side,
+                        gate: 'sl_bounds',
+                        reason: 'SL min/max bounds',
+                        ...(detail ? { detail } : {}),
+                      });
+                    } else if (rejectReason === 'fee_drag') {
+                      entryFunnel.feeDragBlocked++;
+                      recentRejections.push({
+                        ts: currentTs,
+                        symbol,
+                        direction: side,
+                        gate: 'fee_drag',
+                        reason: 'Fee drag gate',
+                        ...(detail ? { detail } : {}),
+                      });
+                    } else {
+                      entryFunnel.sizingBlocked++;
+                      recentRejections.push({
+                        ts: currentTs,
+                        symbol,
+                        direction: side,
+                        gate: 'sizing',
+                        reason: 'Position sizing',
+                        ...(detail ? { detail } : {}),
+                      });
+                    }
                   },
                 );
                 if (opened) {
@@ -1401,14 +1489,70 @@ export class BacktestService {
               }
             } else {
               entryFunnel.cooldownBlocked++;
+              recentRejections.push({
+                ts: currentTs,
+                symbol,
+                gate: 'cooldown',
+                reason: 'Anti-whipsaw cooldown',
+                detail: `${Math.max(1, Math.ceil((lastExit.time + cooldownMs - currentTs) / 60000))}m left`,
+              });
             }
           } else if (inReplayWindow && !hasOpenOnSymbol) {
-            if (!isScannerCandidate) entryFunnel.scannerBlocked++;
-            else if (!inTradingWindow) entryFunnel.tradingWindowBlocked++;
-            else if (frequencyBlocked) entryFunnel.frequencyCapBlocked++;
-            else if (totalSlGuardBreached) entryFunnel.totalSlGuardBlocked++;
-            else if (totalRiskCeilingBreached) entryFunnel.totalRiskCeilingBlocked++;
-            else if (activePositions.size >= effectiveMaxOpenTrades) entryFunnel.maxOpenTradesBlocked++;
+            if (!isScannerCandidate) {
+              entryFunnel.scannerBlocked++;
+              const scanThreshold = symCfg.scan_pct_threshold ?? 2.0;
+              recentRejections.push({
+                ts: currentTs,
+                symbol,
+                gate: 'scanner',
+                reason: 'Scanner velocity gate',
+                detail: signedScanMomPct !== null ? `${scanMomPct.toFixed(2)}% < ${scanThreshold}%` : undefined,
+              });
+            } else if (!inTradingWindow) {
+              entryFunnel.tradingWindowBlocked++;
+              recentRejections.push({
+                ts: currentTs,
+                symbol,
+                gate: 'trading_window',
+                reason: 'Trading hours window',
+              });
+            } else if (frequencyBlocked) {
+              entryFunnel.frequencyCapBlocked++;
+              recentRejections.push({
+                ts: currentTs,
+                symbol,
+                gate: 'frequency_cap',
+                reason: 'Frequency cap',
+              });
+            } else if (totalSlGuardBreached) {
+              entryFunnel.totalSlGuardBlocked++;
+              recentRejections.push({
+                ts: currentTs,
+                symbol,
+                gate: 'total_sl_guard',
+                reason: 'Total SL guard USDT',
+                detail: `$${roundTo(activeTotalSlRisk, 2)} >= $${symCfg.total_sl_guard_usdt}`,
+              });
+            } else if (totalRiskCeilingBreached) {
+              entryFunnel.totalRiskCeilingBlocked++;
+              const totalPct = balance > 0 ? ((activeTotalSlRisk + prospectiveRiskUsdt) / balance) * 100 : 0;
+              recentRejections.push({
+                ts: currentTs,
+                symbol,
+                gate: 'total_risk_ceiling',
+                reason: 'Max total risk % cap',
+                detail: `${totalPct.toFixed(2)}% > ${maxTotalRiskPct}%`,
+              });
+            } else if (activePositions.size >= effectiveMaxOpenTrades) {
+              entryFunnel.maxOpenTradesBlocked++;
+              recentRejections.push({
+                ts: currentTs,
+                symbol,
+                gate: 'max_open_trades',
+                reason: 'Max open trades cap',
+                detail: `${activePositions.size}/${effectiveMaxOpenTrades} open`,
+              });
+            }
           }
         }
 
@@ -1787,6 +1931,9 @@ export class BacktestService {
       symbolCoverage,
       entryFunnel,
       exitEvents,
+      rejectionsCappedAt: MAX_RECENT_REJECTIONS,
+      recentRejections: recentRejections.toNewestFirstArray(),
+      recentSignalMisses: recentSignalMisses.toNewestFirstArray(),
     };
 
     return {
@@ -1979,11 +2126,11 @@ export class BacktestService {
     scanInterval?: string,
     adaptiveDecision?: AdaptiveRiskDecision,
     baseStepInterval?: string,
-    onRejectReason?: (reason: 'sl_bounds' | 'fee_drag' | 'invalid_sizing') => void,
+    onRejectReason?: (reason: 'sl_bounds' | 'fee_drag' | 'invalid_sizing', detail?: string) => void,
   ): boolean {
     const entryPrice = currentCandle.close;
     if (!entryPrice || entryPrice <= 0) {
-      onRejectReason?.('invalid_sizing');
+      onRejectReason?.('invalid_sizing', 'invalid entry price');
       return false;
     }
 
@@ -2026,7 +2173,10 @@ export class BacktestService {
         : 0;
 
       if (!slCandles || availableLen < requiredBars) {
-        if (slOobAction === 'reject') return false;
+        if (slOobAction === 'reject') {
+          onRejectReason?.('sl_bounds', `lookback needs ${requiredBars} bars (${slTf})`);
+          return false;
+        }
       } else {
         // Align exactly with KlineStoreService.getLookbackExtremes:
         // completed candles are [endCompletedIdx - rawPeriod .. endCompletedIdx - 1]; forming candle at endCompletedIdx is included only when sl_include_forming_candle is true.
@@ -2079,6 +2229,7 @@ export class BacktestService {
         initialSl = boundary;
         structuralSlResolved = true;
       } else if (slOobAction === 'reject') {
+        onRejectReason?.('sl_bounds', 'missing structural SL boundary');
         return false;
       }
     } else if (config.sl_type === 'supertrend') {
@@ -2095,6 +2246,7 @@ export class BacktestService {
         initialSl = supertrendSl;
         structuralSlResolved = true;
       } else if (slOobAction === 'reject') {
+        onRejectReason?.('sl_bounds', 'missing supertrend SL');
         return false;
       }
     } else if (config.sl_type === 'atr_swing') {
@@ -2115,9 +2267,13 @@ export class BacktestService {
         endIdx: atrCandles === candles ? currentIndex : undefined,
       });
       if (!atrStop.sufficientData) {
-        if (slOobAction === 'reject') return false;
+        if (slOobAction === 'reject') {
+          onRejectReason?.('sl_bounds', 'ATR swing insufficient data');
+          return false;
+        }
         initialSl = atrStop.slPrice;
       } else if (atrStop.rejected) {
+        onRejectReason?.('sl_bounds', 'ATR swing stop out of bounds');
         return false;
       } else {
         initialSl = atrStop.slPrice;
@@ -2134,7 +2290,10 @@ export class BacktestService {
       // Guard wrong-side structural SL
       const wrongSide = direction === 'LONG' ? initialSl >= entryPrice : initialSl <= entryPrice;
       if (wrongSide) {
-        if (action === 'reject') return false;
+        if (action === 'reject') {
+          onRejectReason?.('sl_bounds', 'structural SL on wrong side');
+          return false;
+        }
         initialSl = direction === 'LONG'
           ? entryPrice * (1 - minPct / 100)
           : entryPrice * (1 + minPct / 100);
@@ -2143,7 +2302,7 @@ export class BacktestService {
       const distPct = (Math.abs(entryPrice - initialSl) / entryPrice) * 100;
       if (minPct > 0 && distPct < minPct) {
         if (action === 'reject') {
-          onRejectReason?.('sl_bounds');
+          onRejectReason?.('sl_bounds', `SL ${distPct.toFixed(2)}% < min ${minPct}%`);
           return false;
         }
         initialSl = direction === 'LONG'
@@ -2151,7 +2310,7 @@ export class BacktestService {
           : entryPrice * (1 + minPct / 100);
       } else if (maxPct > 0 && distPct > maxPct) {
         if (action === 'reject') {
-          onRejectReason?.('sl_bounds');
+          onRejectReason?.('sl_bounds', `SL ${distPct.toFixed(2)}% > max ${maxPct}%`);
           return false;
         }
         initialSl = direction === 'LONG'
@@ -2163,20 +2322,21 @@ export class BacktestService {
     const riskPct = adaptiveDecision ? adaptiveDecision.effectiveRiskPct : (config.risk_pct_per_trade ?? 1.0);
     const riskUsdt = balance * (riskPct / 100);
     if (riskUsdt <= 0) {
-      onRejectReason?.('invalid_sizing');
+      onRejectReason?.('invalid_sizing', 'non-positive risk budget');
       return false;
     }
 
     const slDistAbs = Math.abs(entryPrice - initialSl);
     const qty = slDistAbs > 0 ? riskUsdt / slDistAbs : (riskUsdt / entryPrice);
     if (!Number.isFinite(qty) || qty <= 0) {
-      onRejectReason?.('invalid_sizing');
+      onRejectReason?.('invalid_sizing', 'non-positive qty');
       return false;
     }
 
     // Fee Drag Gate (matches execution.service.ts max_fee_drag_pct)
     if (!passesFeeDragGate(entryPrice, initialSl, qty, config, 0.0008)) {
-      onRejectReason?.('fee_drag');
+      const slPctActual = entryPrice > 0 ? (slDistAbs / entryPrice) * 100 : 0;
+      onRejectReason?.('fee_drag', `SL ${slPctActual.toFixed(2)}% vs max fee drag`);
       return false;
     }
 

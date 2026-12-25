@@ -432,6 +432,28 @@ export function buildBacktestAnalysisReport({
     lines.push('', '## Entry Gate Funnel', `- ${parity.funnelSummary}`);
   }
 
+  const recentRejections = Array.isArray(results?.diagnostics?.recentRejections)
+    ? results.diagnostics.recentRejections.slice(0, 20)
+    : [];
+  const recentSignalMisses = Array.isArray(results?.diagnostics?.recentSignalMisses)
+    ? results.diagnostics.recentSignalMisses.slice(0, 5)
+    : [];
+  if (recentRejections.length > 0 || (Number(results?.totalTrades ?? trades.length) === 0 && recentSignalMisses.length > 0)) {
+    const shownRejections = recentRejections.length > 0 ? recentRejections : recentSignalMisses;
+    const sectionHeading = recentRejections.length > 0
+      ? `## Latest Gate Rejections (newest ${shownRejections.length}, max 20)`
+      : `## Latest Signal Misses (newest ${shownRejections.length}, max 5)`;
+    lines.push('', sectionHeading);
+    for (const r of shownRejections) {
+      const tsLabel = Number.isFinite(Number(r?.ts)) && Number(r.ts) > 0
+        ? new Date(Number(r.ts)).toISOString().slice(5, 16).replace('T', ' ')
+        : '—';
+      const dirPart = r?.direction ? ` ${r.direction}` : '';
+      const detailPart = r?.detail ? ` (${r.detail})` : '';
+      lines.push(`- \`${tsLabel}\` **${r?.symbol || '—'}**${dirPart} · ${r?.reason || r?.gate || 'rejected'}${detailPart}`);
+    }
+  }
+
   // Include active baseline comparison if present
   if (comparison && Array.isArray(comparison.metrics) && comparison.metrics.length > 0) {
     lines.push(
@@ -954,6 +976,12 @@ export function buildBacktestReviewBundle(runs = [], { mode = 'compact' } = {}) 
         engineDiagnostics: {
           entryFunnel: res.diagnostics.entryFunnel,
           exitEvents: res.diagnostics.exitEvents,
+          ...(Array.isArray(res.diagnostics.recentRejections) && res.diagnostics.recentRejections.length > 0
+            ? { recentRejections: res.diagnostics.recentRejections.slice(0, 20) }
+            : {}),
+          ...(Array.isArray(res.diagnostics.recentSignalMisses) && res.diagnostics.recentSignalMisses.length > 0
+            ? { recentSignalMisses: res.diagnostics.recentSignalMisses.slice(0, 5) }
+            : {}),
           ...(mode === 'full' ? { symbolCoverage: res.diagnostics.symbolCoverage } : {}),
         },
       } : {}),
@@ -1130,6 +1158,10 @@ export function buildBacktestDiffReport(comparison) {
     `# Backtest Diff — ${comparison.baselineLabel} → ${comparison.currentLabel}`,
     `- **Verdict**: ${comparison.verdictLabel} (${comparison.summaryText})`,
   ];
+  if (comparison.ruleMatch && Number.isFinite(comparison.ruleMatch.score)) {
+    const rm = comparison.ruleMatch;
+    lines.push(`- **Rule Match**: ${rm.score}% (${rm.diffCount === 0 ? 'identical rules' : `${rm.diffCount} rule diff${rm.diffCount === 1 ? '' : 's'}: ${rm.diffSummary}`})`);
+  }
   if (Array.isArray(comparison.warnings) && comparison.warnings.length > 0) {
     lines.push(`- **Comparability Notes**: ${comparison.warnings.join('; ')}`);
   }

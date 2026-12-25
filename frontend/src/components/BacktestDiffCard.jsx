@@ -50,6 +50,25 @@ export const BacktestDiffCard = ({
               <span className={cn('text-xs font-bold whitespace-nowrap', VERDICT_TONE[comparison.verdict] || 'text-dim')}>
                 {comparison.verdictLabel}
               </span>
+              {comparison.ruleMatch && Number.isFinite(comparison.ruleMatch.score) && (
+                <>
+                  <span aria-hidden="true" className="text-dim/50">·</span>
+                  <span
+                    data-testid="bt-diff-rule-match"
+                    className={cn(
+                      'text-[11px] font-mono font-semibold tabular-nums whitespace-nowrap',
+                      comparison.ruleMatch.tier === 'exact'
+                        ? 'text-green'
+                        : comparison.ruleMatch.tier === 'close'
+                          ? 'text-accent'
+                          : 'text-dim'
+                    )}
+                    title={comparison.ruleMatch.diffSummary}
+                  >
+                    {comparison.ruleMatch.score}% rule match
+                  </span>
+                </>
+              )}
             </div>
             <div className="text-[11px] font-mono tabular-nums text-dim truncate mt-0.5">
               {comparison.summaryText}
@@ -124,7 +143,7 @@ export const BacktestDiffCard = ({
       </div>
 
       {/* What Changed (Config & Setup Diff) */}
-      {hasConfigDiffs && (
+      {hasConfigDiffs ? (
         <div className="border-t border-border/40 pt-2 flex flex-col gap-1.5 min-w-0">
           <button
             type="button"
@@ -147,6 +166,10 @@ export const BacktestDiffCard = ({
               ))}
             </div>
           </SmoothCollapse>
+        </div>
+      ) : (
+        <div className="border-t border-border/40 pt-2 text-[11px] text-dim">
+          Identical strategy &amp; setup rules
         </div>
       )}
 

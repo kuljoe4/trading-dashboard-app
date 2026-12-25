@@ -539,4 +539,90 @@ describe('UI & Backend Wiring Regression Guards for Bundle Export & Performance'
     assert.ok(backendSrc.includes('final_sl: pos.current_sl'));
     assert.ok(backendSrc.includes('peak_rr: roundTo(pos.peak_rr, 2)'));
   });
+
+  it('caps recentRejections at 20 and separates signal misses (max 5) across backend, dev-server, UI, and exports', () => {
+    const paritySrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'backend', 'node', 'src', 'engine', 'backtest-parity.util.ts'),
+      'utf8',
+    );
+    const backendSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'backend', 'node', 'src', 'engine', 'backtest.service.ts'),
+      'utf8',
+    );
+    const devBtSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'dev-server', 'backtest.ts'),
+      'utf8',
+    );
+    const panelSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'frontend', 'src', 'components', 'BacktestPanel.jsx'),
+      'utf8',
+    );
+    const cardSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'frontend', 'src', 'components', 'backtest', 'BacktestRejectionsCard.jsx'),
+      'utf8',
+    );
+
+    // Ring buffer contract & constants
+    assert.ok(paritySrc.includes('export const MAX_RECENT_REJECTIONS = 20;'));
+    assert.ok(paritySrc.includes('export const MAX_RECENT_SIGNAL_MISSES = 5;'));
+    assert.ok(paritySrc.includes('export class BoundedRejectionBuffer'));
+    assert.ok(paritySrc.includes('toNewestFirstArray()'));
+
+    // Backend & dev-server wire separate buffers so signal misses never evict gate rejections
+    assert.ok(backendSrc.includes('new BoundedRejectionBuffer(MAX_RECENT_REJECTIONS)'));
+    assert.ok(backendSrc.includes('new BoundedRejectionBuffer(MAX_RECENT_SIGNAL_MISSES)'));
+    assert.ok(backendSrc.includes('recentRejections: recentRejections.toNewestFirstArray()'));
+    assert.ok(backendSrc.includes('recentSignalMisses: recentSignalMisses.toNewestFirstArray()'));
+    assert.ok(devBtSrc.includes('new BoundedRejectionBuffer(MAX_RECENT_REJECTIONS)'));
+    assert.ok(devBtSrc.includes('new BoundedRejectionBuffer(MAX_RECENT_SIGNAL_MISSES)'));
+
+    // UI wiring
+    assert.ok(panelSrc.includes('<BacktestRejectionsCard diagnostics={results?.diagnostics} />'));
+    assert.ok(cardSrc.includes('React.memo(function BacktestRejectionsCard'));
+    assert.ok(cardSrc.includes('data-testid="bt-rejections-card"'));
+    assert.ok(cardSrc.includes('data-testid="bt-rejection-row"'));
+
+    // Export caps at 20 gate rejections and 5 signal misses
+    const manyGates = Array.from({ length: 28 }, (_, i) => ({
+      ts: 1730000000000 + i * 60000,
+      symbol: `SYM${i}USDT`,
+      direction: i % 2 === 0 ? 'LONG' : 'SHORT',
+      gate: 'total_sl_guard',
+      reason: 'Total SL guard USDT',
+      detail: `$${200 + i} >= $200`,
+    }));
+    const manyMisses = Array.from({ length: 12 }, (_, i) => ({
+      ts: 1730000000000 + i * 60000,
+      symbol: `MISS${i}USDT`,
+      gate: 'signal',
+      reason: 'Entry signals not met',
+    }));
+
+    const bundle = buildBacktestReviewBundle([{
+      id: 'rej-test',
+      strategyLabel: 'Rejection Cap Test',
+      days: 30,
+      scanInterval: '1h',
+      symbols: ['BTCUSDT'],
+      result: {
+        totalTrades: 5,
+        wins: 3,
+        losses: 2,
+        totalPnl: 100,
+        startingBalance: 10000,
+        trades: [],
+        diagnostics: {
+          schemaVersion: 'bt_diag_v1',
+          entryFunnel: { barsEvaluated: 100, entriesOpened: 5, totalSlGuardBlocked: 28, signalBlocked: 12 },
+          exitEvents: { slHits: 2, tpHits: 3 },
+          recentRejections: manyGates,
+          recentSignalMisses: manyMisses,
+        },
+      },
+    }], { mode: 'compact' });
+
+    assert.equal(bundle.runs[0].engineDiagnostics.recentRejections.length, 20);
+    assert.equal(bundle.runs[0].engineDiagnostics.recentSignalMisses.length, 5);
+  });
 });
+

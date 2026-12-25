@@ -16,6 +16,7 @@ import { SmoothCollapse } from '../ui/SmoothMotion';
 import { cn } from '../ui/primitives';
 import { fmtUSD, pnlClass } from '../../lib/theme';
 import { MAX_SAVED_RUNS } from '../../utils/backtestHistory.js';
+import { computeBacktestRuleSimilarity } from '../../utils/backtestComparison.js';
 import {
   readPersistedFilter,
   writePersistedFilter,
@@ -60,6 +61,7 @@ const fmtCompactDateTime = (ts) => {
 
 const SavedRunRow = React.memo(function SavedRunRow({
   item,
+  similarity,
   isActive,
   isChecked,
   isBaseline,
@@ -70,6 +72,7 @@ const SavedRunRow = React.memo(function SavedRunRow({
   onDeleteRun,
 }) {
   const { run, strategyLabel, pnl, pnlPct, winRate, totalTrades, days, timeframe, scannerMode, isFlagged, highWarnCount, warnCount } = item;
+  const showMatch = Boolean(similarity && hasActiveResults && !isActive);
 
   return (
     <div
@@ -105,6 +108,21 @@ const SavedRunRow = React.memo(function SavedRunRow({
             <span className="text-xs font-semibold text-text truncate">
               {strategyLabel}
             </span>
+            {showMatch && (
+              <span
+                title={similarity.diffSummary}
+                className={cn(
+                  'text-[10px] font-mono font-semibold tabular-nums shrink-0',
+                  similarity.tier === 'exact'
+                    ? 'text-green'
+                    : similarity.tier === 'close'
+                      ? 'text-accent'
+                      : 'text-dim'
+                )}
+              >
+                · {similarity.score}% match
+              </span>
+            )}
             {isBaseline && (
               <span className="text-[10px] font-mono font-bold text-green shrink-0">· Baseline</span>
             )}
@@ -122,6 +140,7 @@ const SavedRunRow = React.memo(function SavedRunRow({
           </div>
           <div className="text-[10.5px] text-dim font-mono tabular-nums truncate">
             {formatDurationLabel(days)} · {timeframe} · {scannerMode === 'direct' ? 'Direct' : 'Scan'} · {run.symbols?.length || 0}p · {fmtCompactDateTime(run.savedAt)}
+            {showMatch && similarity.diffCount > 0 && ` · Δ ${similarity.diffSummary}`}
           </div>
         </div>
 
@@ -171,6 +190,7 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
   hasActiveResults,
   activeSavedRunId,
   baselineRunId,
+  referenceRun = null,
   copiedTarget,
   onLoadRun,
   onToggleBaseline,
@@ -246,6 +266,19 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
     return filterOptions.timeframes.includes(timeframeFilter) ? timeframeFilter : 'all';
   }, [timeframeFilter, filterOptions.timeframes]);
 
+  // Precompute rule-similarity scores against the active/loaded run once per change
+  const similarityById = useMemo(() => {
+    if (!hasActiveResults || !referenceRun) return null;
+    const map = new Map();
+    for (const item of indexedRuns) {
+      if (item.id === activeSavedRunId) continue;
+      map.set(item.id, computeBacktestRuleSimilarity(referenceRun, item.run));
+    }
+    return map;
+  }, [hasActiveResults, referenceRun, indexedRuns, activeSavedRunId]);
+
+  const effectiveSortBy = sortBy === 'rule_match' && !similarityById ? 'newest' : sortBy;
+
   const activeSecondaryCount = useMemo(
     () =>
       countActiveHistorySecondaryFilters({
@@ -253,9 +286,9 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
         scannerFilter,
         durationFilter,
         integrityFilter,
-        sortBy,
+        sortBy: effectiveSortBy,
       }),
-    [effectiveTimeframeFilter, scannerFilter, durationFilter, integrityFilter, sortBy]
+    [effectiveTimeframeFilter, scannerFilter, durationFilter, integrityFilter, effectiveSortBy]
   );
 
   const filteredItems = useMemo(
@@ -266,9 +299,10 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
         scannerFilter,
         durationFilter,
         integrityFilter,
-        sortBy,
+        sortBy: effectiveSortBy,
         searchQuery: deferredSearch,
         selectedIdSet,
+        similarityById,
       }),
     [
       indexedRuns,
@@ -277,16 +311,17 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
       scannerFilter,
       durationFilter,
       integrityFilter,
-      sortBy,
+      effectiveSortBy,
       deferredSearch,
       selectedIdSet,
+      similarityById,
     ]
   );
 
   // Reset DOM window when filters or search change so list stays snappy
   useEffect(() => {
     setVisibleLimit(INITIAL_VISIBLE_ROWS);
-  }, [outcomeFilter, effectiveTimeframeFilter, scannerFilter, durationFilter, integrityFilter, sortBy, deferredSearch]);
+  }, [outcomeFilter, effectiveTimeframeFilter, scannerFilter, durationFilter, integrityFilter, effectiveSortBy, deferredSearch]);
 
   const visibleItems = useMemo(
     () => filteredItems.slice(0, visibleLimit),
@@ -347,9 +382,9 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
     if (scannerFilter !== 'all') parts.push(scannerFilter === 'scanner' ? 'Scanner ON' : 'Direct');
     if (durationFilter !== 'all') parts.push(HISTORY_DURATION_LABELS[durationFilter] || durationFilter);
     if (integrityFilter !== 'all') parts.push(integrityFilter === 'flagged' ? 'Flagged' : 'Clean');
-    if (sortBy !== 'newest') parts.push(`Sort: ${HISTORY_SORT_LABELS[sortBy] || sortBy}`);
+    if (effectiveSortBy !== 'newest') parts.push(`Sort: ${HISTORY_SORT_LABELS[effectiveSortBy] || effectiveSortBy}`);
     return parts;
-  }, [effectiveTimeframeFilter, scannerFilter, durationFilter, integrityFilter, sortBy]);
+  }, [effectiveTimeframeFilter, scannerFilter, durationFilter, integrityFilter, effectiveSortBy]);
 
   if (!Array.isArray(savedRuns) || savedRuns.length === 0) {
     return null;
@@ -456,6 +491,23 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
                       </button>
                     )}
                   </div>
+
+                  {similarityById && savedRuns.length > 1 && (
+                    <button
+                      type="button"
+                      data-testid="bt-history-sort-match-btn"
+                      onClick={() => setSortBy((prev) => (prev === 'rule_match' ? 'newest' : 'rule_match'))}
+                      title="Sort saved backtests by closest matching rules to the active run"
+                      className={cn(
+                        'min-h-[34px] sm:min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap transition-colors',
+                        effectiveSortBy === 'rule_match'
+                          ? 'border-accent/45 bg-accent/15 text-accent'
+                          : 'border-border/60 bg-background/60 text-dim hover:text-text hover:border-border-hover'
+                      )}
+                    >
+                      <span>Match %</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -606,14 +658,14 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
                   <div className="flex flex-wrap items-center gap-1.5" data-testid="bt-history-sort-filter">
                     <span className="text-[10.5px] font-semibold text-dim w-[72px] shrink-0">Sort by</span>
                     <div className="flex flex-wrap items-center gap-1 flex-1 min-w-0">
-                      {HISTORY_SORT_OPTIONS.map((key) => (
+                      {HISTORY_SORT_OPTIONS.filter((k) => k !== 'rule_match' || Boolean(similarityById)).map((key) => (
                         <button
                           key={key}
                           type="button"
                           onClick={() => setSortBy(key)}
                           className={cn(
                             'px-2 py-0.5 rounded-md border text-[10.5px] cursor-pointer transition-colors',
-                            sortBy === key
+                            effectiveSortBy === key
                               ? 'border-accent/50 bg-accent/15 text-accent font-semibold'
                               : 'border-border/60 bg-background/60 text-dim hover:text-text'
                           )}
@@ -746,6 +798,7 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
                   <SavedRunRow
                     key={item.id}
                     item={item}
+                    similarity={similarityById?.get(item.id) || null}
                     isActive={activeSavedRunId === item.id}
                     isChecked={selectedIdSet.has(item.id)}
                     isBaseline={baselineRunId === item.id}

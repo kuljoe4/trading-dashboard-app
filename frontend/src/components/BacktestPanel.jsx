@@ -50,9 +50,11 @@ import {
   buildBacktestJsonBundle,
   downloadTextFile,
 } from '../utils/backtestAnalysisExport.js'
-import { computeBacktestComparison } from '../utils/backtestComparison.js'
+import { computeBacktestComparison, sortBacktestRunsByRuleSimilarity } from '../utils/backtestComparison.js'
 import { buildBacktestEquityCurveSeries, analyzeBacktestIntegrity } from '../utils/backtestDiagnostics.js'
 import { BacktestDiffCard } from './BacktestDiffCard'
+import { BacktestClosestMatchesCard } from './backtest/BacktestClosestMatchesCard'
+import { BacktestRejectionsCard } from './backtest/BacktestRejectionsCard'
 import { SavedBacktestHistoryPanel } from './backtest/SavedBacktestHistoryPanel'
 import { BacktestPeriodicPerformanceCard } from './backtest/BacktestPeriodicPerformanceCard'
 import { lazyWithRetry } from '../lib/lazy'
@@ -1143,6 +1145,41 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     [savedRuns, activeSavedRunId]
   )
 
+  const rankedComparableRuns = useMemo(
+    () => sortBacktestRunsByRuleSimilarity(currentRunRecord, comparableSavedRuns),
+    [currentRunRecord, comparableSavedRuns]
+  )
+
+  const compareSelectOptions = useMemo(() => {
+    const opts = [{ value: '', label: 'Compare vs…', group: null }]
+    for (const { run, similarity } of rankedComparableRuns) {
+      if (!run) continue
+      const pnlText = fmtUSD(run.summary?.totalPnl || 0)
+      const pfText = `${run.summary?.profitFactor || 0} PF`
+      const group = !similarity
+        ? 'Saved Runs'
+        : similarity.score >= 75
+          ? 'Best Rule Matches'
+          : similarity.score >= 45
+            ? 'Partial Rule Matches'
+            : 'Other Strategies'
+      const desc = similarity
+        ? `${similarity.score}% match · ${similarity.diffSummary} · ${pnlText} · ${pfText}`
+        : `${pnlText} · ${pfText}`
+      const kw = similarity
+        ? `${run.strategyLabel || ''} ${similarity.diffLabels.join(' ')} ${similarity.sharedSignals.join(' ')} ${run.scanInterval || ''}`
+        : `${run.strategyLabel || ''} ${run.scanInterval || ''}`
+      opts.push({
+        value: run.id,
+        label: run.strategyLabel || 'Saved Run',
+        description: desc,
+        keywords: kw,
+        group,
+      })
+    }
+    return opts
+  }, [rankedComparableRuns])
+
   const triggerCopyFeedback = useCallback((target) => {
     setCopiedTarget(target)
     if (copyFeedbackTimerRef.current) clearTimeout(copyFeedbackTimerRef.current)
@@ -1903,6 +1940,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         hasActiveResults={Boolean(results)}
         activeSavedRunId={activeSavedRunId}
         baselineRunId={baselineRun?.id || null}
+        referenceRun={currentRunRecord}
         copiedTarget={copiedTarget}
         onLoadRun={handleLoadSavedRun}
         onToggleBaseline={setBaselineRun}
@@ -2095,15 +2133,18 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 <span>{baselineRun?.id && baselineRun.id === activeSavedRunId ? 'Pinned Baseline' : 'Pin Baseline'}</span>
               </button>
 
-              {comparableSavedRuns.length > 0 && (
+              {rankedComparableRuns.length > 0 && (
                 <div className="inline-flex items-center gap-1 min-w-0">
                   <GitCompareArrows size={12} className="text-dim shrink-0 hidden sm:inline" />
                   <BrandedSelect
                     id="bt-compare-select"
                     data-testid="bt-compare-select"
-                    aria-label="Compare against baseline run"
+                    aria-label="Compare against baseline run sorted by rule match"
                     size="xs"
                     align="end"
+                    searchable={true}
+                    searchPlaceholder="Search runs or diffs…"
+                    options={compareSelectOptions}
                     value={baselineRun?.id && comparableSavedRuns.some((r) => r.id === baselineRun.id) ? baselineRun.id : ''}
                     onChange={(e) => {
                       const id = e.target.value
@@ -2114,15 +2155,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         if (found) setBaselineRun(found)
                       }
                     }}
-                    className="w-auto min-w-[130px] max-w-[200px] min-h-[32px] bg-background/70 text-[11px]"
-                  >
-                    <option value="">Compare vs…</option>
-                    {comparableSavedRuns.map((run) => (
-                      <option key={run.id} value={run.id}>
-                        {run.strategyLabel} ({fmtUSD(run.summary?.totalPnl || 0)} · {run.summary?.profitFactor || 0} PF)
-                      </option>
-                    ))}
-                  </BrandedSelect>
+                    className="w-auto min-w-[140px] max-w-[220px] min-h-[32px] bg-background/70 text-[11px]"
+                    contentClassName="min-w-[290px] sm:min-w-[340px]"
+                  />
                 </div>
               )}
             </div>
@@ -2135,6 +2170,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               onCopyDiff={handleCopyDiffReport}
               onClear={() => setBaselineRun(null)}
               copiedDiff={copiedTarget === 'diff'}
+            />
+          )}
+
+          {/* Closest Rule Matches Sorted by Similarity with Inline Diffs */}
+          {rankedComparableRuns.length > 0 && (
+            <BacktestClosestMatchesCard
+              rankedRuns={rankedComparableRuns}
+              currentRun={currentRunRecord}
+              activeBaselineId={baselineRun?.id || null}
+              onSelectBaseline={setBaselineRun}
             />
           )}
 
@@ -2207,6 +2252,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </div>
             </div>
           )}
+
+          {/* Bounded Latest Rejections (max 20 gate/risk rejections, separate 5 signal misses) */}
+          <BacktestRejectionsCard diagnostics={results?.diagnostics} />
 
           {/* KPI Cards Strip */}
           <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-2 sm:gap-2.5 min-w-0">

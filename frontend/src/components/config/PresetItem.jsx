@@ -82,6 +82,7 @@ export const PresetItem = React.memo(React.forwardRef(({
     [isExpanded, isLoaded, isDirty, currentCfg, preset.config]
   );
   const ageLabel = usageMeta?.lastUsedTs ? formatRelativePresetAge(usageMeta.lastUsedTs) : null;
+  const addedAgeLabel = usageMeta?.addedTs ? formatRelativePresetAge(usageMeta.addedTs) : null;
 
   const rtState = runtimeStatus?.runtimeState || 'idle';
   const openTradesCount = Number(runtimeStatus?.openTradesCount || 0);
@@ -105,9 +106,12 @@ export const PresetItem = React.memo(React.forwardRef(({
   } else if (usageMeta?.group === 'recent') {
     roleLabel = ageLabel ? `Used ${ageLabel}` : 'Recently used';
     roleTextClass = 'text-amber font-medium';
+  } else if (usageMeta?.group === 'added') {
+    roleLabel = addedAgeLabel ? `Added ${addedAgeLabel}` : 'Recently added';
+    roleTextClass = 'text-accent font-medium';
   }
 
-  const showRoleKicker = !isUltraCompactPresetView || isVariant || isLoaded || usageMeta?.role === 'active_session';
+  const showRoleKicker = !isUltraCompactPresetView || isVariant || isLoaded || usageMeta?.role === 'active_session' || usageMeta?.group === 'added';
   const showModeKicker = !isCompactPresetView;
   const hasVisibleStatus =
     showRoleKicker ||

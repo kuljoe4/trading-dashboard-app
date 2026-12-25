@@ -1,10 +1,86 @@
 /**
- * Pure preset classification, usage-group filtering, and sorting helpers.
+ * Pure preset classification, usage-group filtering, secondary facet filtering, and sorting helpers.
  * Partitions presets cleanly into:
  *  - active: loaded base strategy, active variants, or strategies currently running in an active session
  *  - recent: recently loaded/saved presets or presets run in prior sessions (excluding active ones)
- *  - other: remaining library presets not currently active or recently used
+ *  - added: newly created or imported presets within the recency window (excluding active/recently used ones)
+ *  - other: remaining library presets not currently active, recently used, or recently added
  */
+
+export const RECENTLY_ADDED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+const TIMEFRAME_SORT_ORDER = [
+  '1m', '3m', '5m', '15m', '30m',
+  '1h', '2h', '4h', '6h', '8h', '12h',
+  '1d', '3d', '1w', '1M',
+];
+
+export function extractPresetCreatedTs(preset, addedTsByName = null) {
+  const name = preset?.name;
+  let localTs = 0;
+  if (name && addedTsByName) {
+    const rawLocal = addedTsByName instanceof Map ? addedTsByName.get(name) : addedTsByName[name];
+    const parsedLocal = Number(rawLocal);
+    if (Number.isFinite(parsedLocal) && parsedLocal > 0) {
+      localTs = parsedLocal;
+    }
+  }
+
+  let serverTs = 0;
+  const rawServer = preset?.created_at ?? preset?.createdAt ?? null;
+  if (typeof rawServer === 'number' && Number.isFinite(rawServer) && rawServer > 0) {
+    serverTs = rawServer;
+  } else if (typeof rawServer === 'string' && rawServer.trim()) {
+    const parsed = Date.parse(rawServer);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      serverTs = parsed;
+    }
+  } else if (rawServer instanceof Date && Number.isFinite(rawServer.getTime())) {
+    serverTs = rawServer.getTime();
+  }
+
+  return Math.max(localTs, serverTs);
+}
+
+export function hasPresetBacktestConfig(preset) {
+  const bt = preset?.config?.backtest_config;
+  return Boolean(bt && typeof bt === 'object' && !Array.isArray(bt) && Object.keys(bt).length > 0);
+}
+
+export function getPresetTimeframeOptions(presets) {
+  const safeList = Array.isArray(presets) ? presets : [];
+  const tfSet = new Set();
+  for (const p of safeList) {
+    const tf = typeof p?.config?.scan_interval === 'string' ? p.config.scan_interval.trim() : '';
+    if (tf) tfSet.add(tf);
+  }
+  return Array.from(tfSet).sort((a, b) => {
+    const ia = TIMEFRAME_SORT_ORDER.indexOf(a);
+    const ib = TIMEFRAME_SORT_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+export function countActiveSecondaryPresetFilters({
+  modeFilter = 'all',
+  scopeFilter = 'all',
+  timeframeFilter = 'all',
+  sideFilter = 'all',
+  backtestFilter = 'all',
+  sortBy = 'default',
+} = {}) {
+  let count = 0;
+  if (modeFilter && modeFilter !== 'all') count += 1;
+  if (scopeFilter && scopeFilter !== 'all') count += 1;
+  if (timeframeFilter && timeframeFilter !== 'all') count += 1;
+  if (sideFilter && sideFilter !== 'all') count += 1;
+  if (backtestFilter && backtestFilter !== 'all') count += 1;
+  if (sortBy && sortBy !== 'default') count += 1;
+  return count;
+}
 
 export function formatRelativePresetAge(tsMs, nowMs = Date.now()) {
   const ts = Number(tsMs);
@@ -29,23 +105,34 @@ export function classifyPresetUsage(preset, context = {}) {
     activeSessionNames = new Set(),
     recentlyUsedNames = [],
     lastUsedTsByName = new Map(),
+    recentlyAddedNames = [],
+    addedTsByName = new Map(),
+    recentlyAddedWindowMs = RECENTLY_ADDED_WINDOW_MS,
+    nowMs = Date.now(),
   } = context;
 
   const lastUsedTs = Number(lastUsedTsByName.get(name) || 0);
+  const addedTs = extractPresetCreatedTs(preset, addedTsByName);
+  const isInAddedList = Boolean(name && Array.isArray(recentlyAddedNames) && recentlyAddedNames.includes(name));
+  const isWithinAddedWindow = addedTs > 0 && (nowMs - addedTs) <= recentlyAddedWindowMs;
+  const isRecentlyAdded = isInAddedList || isWithinAddedWindow;
 
   if (name && activeBasePresetName && name === activeBasePresetName && !variantOrderMap.has(name)) {
-    return { group: 'active', role: 'active_base', tier: 0, lastUsedTs };
+    return { group: 'active', role: 'active_base', tier: 0, lastUsedTs, addedTs };
   }
   if (name && variantOrderMap.has(name)) {
-    return { group: 'active', role: 'active_variant', tier: 1, lastUsedTs };
+    return { group: 'active', role: 'active_variant', tier: 1, lastUsedTs, addedTs };
   }
   if (name && activeSessionNames.has(name)) {
-    return { group: 'active', role: 'active_session', tier: 2, lastUsedTs };
+    return { group: 'active', role: 'active_session', tier: 2, lastUsedTs, addedTs };
   }
   if (name && (recentlyUsedNames.includes(name) || lastUsedTs > 0)) {
-    return { group: 'recent', role: 'recent', tier: 3, lastUsedTs };
+    return { group: 'recent', role: 'recent', tier: 3, lastUsedTs, addedTs };
   }
-  return { group: 'other', role: 'other', tier: 4, lastUsedTs: 0 };
+  if (isRecentlyAdded) {
+    return { group: 'added', role: 'added', tier: 4, lastUsedTs: 0, addedTs };
+  }
+  return { group: 'other', role: 'other', tier: 5, lastUsedTs: 0, addedTs };
 }
 
 function formatModeLabel(mode) {
@@ -425,11 +512,20 @@ export function filterAndGroupPresets(presets, options = {}) {
   const {
     search = '',
     modeFilter = 'all', // 'all' | 'live' | 'testnet' | 'paper' | 'variants'
-    usageFilter = 'all', // 'all' | 'active' | 'recent' | 'other'
+    usageFilter = 'all', // 'all' | 'active' | 'added' | 'recent' | 'other'
+    scopeFilter = 'all', // 'all' | 'dynamic' | 'static'
+    timeframeFilter = 'all', // 'all' | '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | ...
+    sideFilter = 'all', // 'all' | 'both' | 'long' | 'short'
+    backtestFilter = 'all', // 'all' | 'with_bt' | 'without_bt'
+    sortBy = 'default', // 'default' | 'newest' | 'oldest' | 'name_asc' | 'name_desc' | 'risk_asc' | 'risk_desc'
     activeBasePresetName = null,
     activeVariants = [],
     sessionRecency = {},
     recentlyUsedNames = [],
+    recentlyAddedNames = [],
+    addedTsByName = {},
+    recentlyAddedWindowMs = RECENTLY_ADDED_WINDOW_MS,
+    nowMs = Date.now(),
     runtimeStatusByName = null,
   } = options;
 
@@ -448,17 +544,33 @@ export function filterAndGroupPresets(presets, options = {}) {
     ? sessionRecency.lastUsedTsByName
     : new Map(Object.entries(sessionRecency?.lastUsedTsByName || {}));
 
+  const addedTsMap = addedTsByName instanceof Map
+    ? addedTsByName
+    : new Map(Object.entries(addedTsByName || {}));
+
   const searchLower = String(search || '').toLowerCase().trim();
 
   const baseFiltered = safeList.filter((p) => {
-    const pMode = p.config?.trading_mode || (p.config?.paper_mode ? 'paper' : 'live');
+    const cfg = p.config || {};
+    const pMode = cfg.trading_mode || (cfg.paper_mode ? 'paper' : 'live');
+    const isDynamic = cfg.global_scanner_enabled !== false;
+    const pTf = typeof cfg.scan_interval === 'string' ? cfg.scan_interval.trim() : '';
+    const pSide = String(cfg.entry_side || 'both').toLowerCase();
+    const hasBt = hasPresetBacktestConfig(p);
+
     if (searchLower) {
       const nameMatch = p.name.toLowerCase().includes(searchLower);
-      const labelMatch = String(p.config?.strategy_label || '').toLowerCase().includes(searchLower);
+      const labelMatch = String(cfg.strategy_label || '').toLowerCase().includes(searchLower);
       const modeMatch = String(pMode || '').toLowerCase().includes(searchLower);
+      const tfMatch = pTf.toLowerCase() === searchLower;
+      const scopeMatch = (isDynamic ? 'dynamic' : 'static') === searchLower;
+      const sideMatch = pSide === searchLower;
+      const signalMatch = Array.isArray(cfg.enabled_signals) && cfg.enabled_signals.some((s) => String(s || '').toLowerCase().includes(searchLower));
       const rt = runtimeStatusByName instanceof Map ? runtimeStatusByName.get(p.name) : null;
       const statusMatch = Boolean(rt && Array.isArray(rt.searchTokens) && rt.searchTokens.some((tok) => tok.includes(searchLower)));
-      if (!nameMatch && !labelMatch && !modeMatch && !statusMatch) return false;
+      if (!nameMatch && !labelMatch && !modeMatch && !tfMatch && !scopeMatch && !sideMatch && !signalMatch && !statusMatch) {
+        return false;
+      }
     }
 
     if (modeFilter !== 'all') {
@@ -468,6 +580,16 @@ export function filterAndGroupPresets(presets, options = {}) {
         return false;
       }
     }
+
+    if (scopeFilter === 'dynamic' && !isDynamic) return false;
+    if (scopeFilter === 'static' && isDynamic) return false;
+
+    if (timeframeFilter !== 'all' && pTf !== timeframeFilter) return false;
+
+    if (sideFilter !== 'all' && pSide !== sideFilter) return false;
+
+    if (backtestFilter === 'with_bt' && !hasBt) return false;
+    if (backtestFilter === 'without_bt' && hasBt) return false;
 
     return true;
   });
@@ -479,13 +601,17 @@ export function filterAndGroupPresets(presets, options = {}) {
     activeSessionNames,
     recentlyUsedNames: Array.isArray(recentlyUsedNames) ? recentlyUsedNames : [],
     lastUsedTsByName,
+    recentlyAddedNames: Array.isArray(recentlyAddedNames) ? recentlyAddedNames : [],
+    addedTsByName: addedTsMap,
+    recentlyAddedWindowMs,
+    nowMs,
   };
 
   for (const p of baseFiltered) {
     metaByName.set(p.name, classifyPresetUsage(p, context));
   }
 
-  const comparePresets = (a, b) => {
+  const compareDefault = (a, b) => {
     const metaA = metaByName.get(a.name);
     const metaB = metaByName.get(b.name);
     if (metaA.tier !== metaB.tier) return metaA.tier - metaB.tier;
@@ -503,11 +629,51 @@ export function filterAndGroupPresets(presets, options = {}) {
       if (metaA.lastUsedTs !== metaB.lastUsedTs) return metaB.lastUsedTs - metaA.lastUsedTs;
     }
 
+    if (metaA.tier === 4) {
+      if (metaA.addedTs !== metaB.addedTs) return metaB.addedTs - metaA.addedTs;
+      const idxA = context.recentlyAddedNames.indexOf(a.name);
+      const idxB = context.recentlyAddedNames.indexOf(b.name);
+      if (idxA !== -1 && idxB !== -1 && idxA !== idxB) return idxA - idxB;
+      if (idxA !== -1 && idxB === -1) return -1;
+      if (idxB !== -1 && idxA === -1) return 1;
+    }
+
     return a.name.localeCompare(b.name);
   };
 
+  const compareCustomSort = (a, b) => {
+    const metaA = metaByName.get(a.name);
+    const metaB = metaByName.get(b.name);
+    if (sortBy === 'newest') {
+      if (metaA.addedTs !== metaB.addedTs) return metaB.addedTs - metaA.addedTs;
+      return a.name.localeCompare(b.name);
+    }
+    if (sortBy === 'oldest') {
+      const aTs = metaA.addedTs > 0 ? metaA.addedTs : Number.MAX_SAFE_INTEGER;
+      const bTs = metaB.addedTs > 0 ? metaB.addedTs : Number.MAX_SAFE_INTEGER;
+      if (aTs !== bTs) return aTs - bTs;
+      return a.name.localeCompare(b.name);
+    }
+    if (sortBy === 'name_asc') {
+      return a.name.localeCompare(b.name);
+    }
+    if (sortBy === 'name_desc') {
+      return b.name.localeCompare(a.name);
+    }
+    if (sortBy === 'risk_asc' || sortBy === 'risk_desc') {
+      const rA = Number(a?.config?.risk_pct_per_trade ?? 0);
+      const rB = Number(b?.config?.risk_pct_per_trade ?? 0);
+      if (rA !== rB) return sortBy === 'risk_asc' ? rA - rB : rB - rA;
+      return a.name.localeCompare(b.name);
+    }
+    return compareDefault(a, b);
+  };
+
+  const comparator = sortBy && sortBy !== 'default' ? compareCustomSort : compareDefault;
+
   const groups = {
     active: [],
+    added: [],
     recent: [],
     other: [],
   };
@@ -517,13 +683,15 @@ export function filterAndGroupPresets(presets, options = {}) {
     groups[meta.group].push(p);
   }
 
-  groups.active.sort(comparePresets);
-  groups.recent.sort(comparePresets);
-  groups.other.sort(comparePresets);
+  groups.active.sort(comparator);
+  groups.added.sort(comparator);
+  groups.recent.sort(comparator);
+  groups.other.sort(comparator);
 
   const counts = {
     all: baseFiltered.length,
     active: groups.active.length,
+    added: groups.added.length,
     recent: groups.recent.length,
     other: groups.other.length,
   };
@@ -531,12 +699,16 @@ export function filterAndGroupPresets(presets, options = {}) {
   let items;
   if (usageFilter === 'active') {
     items = groups.active;
+  } else if (usageFilter === 'added') {
+    items = groups.added;
   } else if (usageFilter === 'recent') {
     items = groups.recent;
   } else if (usageFilter === 'other') {
     items = groups.other;
+  } else if (sortBy && sortBy !== 'default') {
+    items = [...baseFiltered].sort(compareCustomSort);
   } else {
-    items = [...groups.active, ...groups.recent, ...groups.other];
+    items = [...groups.active, ...groups.added, ...groups.recent, ...groups.other];
   }
 
   return {

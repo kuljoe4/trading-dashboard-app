@@ -9,6 +9,10 @@ import { coerceAndSanitizeConfig } from '../configConstants'
 import { getViewReductionPct } from '../../../utils/viewMode.js'
 import { dualEngineEnabled } from '../../../utils/engineMode.js'
 import { getAvailableCopyTargetModes, normalizeTradingMode } from '../../../utils/presetModeCopy.js'
+import {
+  countActiveSecondaryPresetFilters,
+  getPresetTimeframeOptions,
+} from '../../../utils/presetFiltering.js'
 import { CopyToModeControl } from '../CopyToModeControl'
 import { PresetItem } from '../PresetItem'
 
@@ -17,6 +21,7 @@ const PastWeekPromotionPanel = lazyWithRetry(() => import('../../PastWeekPromoti
 export const PresetsTab = React.memo(function PresetsTab({
   activeBasePresetName,
   activeGroupExpanded,
+  addedGroupExpanded = true,
   activeVariants,
   addAlert,
   allVisibleSelected = false,
@@ -57,12 +62,17 @@ export const PresetsTab = React.memo(function PresetsTab({
   openPatchOverlay,
   openPresetCompare,
   openSectionId,
+  presetBacktestFilter = 'all',
   presetFiltersExpanded,
   presetPartition,
+  presetScopeFilter = 'all',
   presetSearch,
   presetSearchInputRef,
   presetSearchOpen,
+  presetSideFilter = 'all',
+  presetSortBy = 'default',
   presetTabFilter,
+  presetTimeframeFilter = 'all',
   presetUsageFilter,
   presets,
   presetsLoading = false,
@@ -75,6 +85,7 @@ export const PresetsTab = React.memo(function PresetsTab({
   promotionPanelMode,
   recentExpanded,
   recordRecentlyUsed,
+  resetPresetSecondaryFilters = null,
   runtimeStatusByName = null,
   runtimeSummary = null,
   savePreset,
@@ -85,11 +96,17 @@ export const PresetsTab = React.memo(function PresetsTab({
   sessionActive,
   sessionList,
   setActiveGroupExpanded,
+  setAddedGroupExpanded = () => {},
   setLibraryExpanded,
   setOpenSectionId,
+  setPresetBacktestFilter = () => {},
+  setPresetScopeFilter = () => {},
   setPresetSearch,
   setPresetSearchOpen,
+  setPresetSideFilter = () => {},
+  setPresetSortBy = () => {},
   setPresetTabFilter,
+  setPresetTimeframeFilter = () => {},
   setPresetUsageFilter,
   setPresetToDelete,
   setRecentExpanded,
@@ -103,6 +120,27 @@ export const PresetsTab = React.memo(function PresetsTab({
   viewMode = 'full',
 }) {
   const [presetsSubTab, setPresetsSubTab] = useState('library'); // 'library' | 'reviews'
+  const availableTimeframes = useMemo(() => getPresetTimeframeOptions(presets), [presets]);
+  const activeSecondaryFilterCount = useMemo(() => countActiveSecondaryPresetFilters({
+    modeFilter: presetTabFilter,
+    scopeFilter: presetScopeFilter,
+    timeframeFilter: presetTimeframeFilter,
+    sideFilter: presetSideFilter,
+    backtestFilter: presetBacktestFilter,
+    sortBy: presetSortBy,
+  }), [presetTabFilter, presetScopeFilter, presetTimeframeFilter, presetSideFilter, presetBacktestFilter, presetSortBy]);
+  const handleResetAllSecondaryFilters = () => {
+    if (typeof resetPresetSecondaryFilters === 'function') {
+      resetPresetSecondaryFilters();
+    } else {
+      setPresetTabFilter('all');
+      setPresetScopeFilter('all');
+      setPresetTimeframeFilter('all');
+      setPresetSideFilter('all');
+      setPresetBacktestFilter('all');
+      setPresetSortBy('default');
+    }
+  };
   const isCompactPresetsView = getViewReductionPct(viewMode) >= 50;
   const presetsTotalCount = Array.isArray(presets) ? presets.length : 0;
   const reviewEventsCount = Array.isArray(promotionEvents) ? promotionEvents.length : 0;
@@ -522,19 +560,20 @@ export const PresetsTab = React.memo(function PresetsTab({
                 );
               })()}
 
-              {/* Mobile-First Single-Row Usage Track & Icon-First Mode Filter Trigger */}
-              <div className="flex flex-col gap-1">
+              {/* Mobile-First Single-Row Usage Track & Progressive Filter Drawer */}
+              <div className="flex flex-col gap-1.5">
                 <div className="flex items-stretch sm:items-center gap-1.5">
-                  {/* Segmented Usage Track: All | Active | Recent | Others */}
+                  {/* Segmented Usage Track: All | Active | Added | Recent | Others */}
                   <div
                     role="group"
                     aria-label="Filter presets by usage"
                     data-testid="presets-usage-filter"
-                    className="flex-1 min-w-0 grid grid-cols-4 sm:flex sm:items-center gap-0.5 sm:gap-1 p-0.5 rounded-xl bg-background/65 border border-border/50"
+                    className="flex-1 min-w-0 grid grid-cols-5 sm:flex sm:items-center gap-0.5 sm:gap-1 p-0.5 rounded-xl bg-background/65 border border-border/50"
                   >
                     {[
                       { id: 'all', label: 'All', mobileLabel: 'All', count: presetPartition.counts.all },
                       { id: 'active', label: 'Active', mobileLabel: 'Active', count: presetPartition.counts.active },
+                      { id: 'added', label: 'Recently Added', mobileLabel: 'Added', count: presetPartition.counts.added || 0 },
                       { id: 'recent', label: 'Recently Used', mobileLabel: 'Recent', count: presetPartition.counts.recent },
                       { id: 'other', label: 'Others', mobileLabel: 'Others', count: presetPartition.counts.other },
                     ].map(f => (
@@ -544,13 +583,15 @@ export const PresetsTab = React.memo(function PresetsTab({
                         aria-pressed={presetUsageFilter === f.id}
                         onClick={() => setPresetUsageFilter(f.id)}
                         className={cn(
-                          "min-h-[38px] sm:min-h-0 sm:h-8 px-1 sm:px-2.5 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-0.5 sm:gap-1 cursor-pointer sm:flex-1",
+                          "min-h-[38px] sm:min-h-0 sm:h-8 px-1 sm:px-2 text-[10px] sm:text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-0.5 sm:gap-1 cursor-pointer sm:flex-1",
                           presetUsageFilter === f.id
                             ? f.id === 'active'
                               ? "bg-green/15 text-green border border-green/35"
-                              : f.id === 'recent'
-                                ? "bg-amber/15 text-amber border border-amber/35"
-                                : "bg-surface-elevated text-text border border-border/80"
+                              : f.id === 'added'
+                                ? "bg-accent/15 text-accent border border-accent/35"
+                                : f.id === 'recent'
+                                  ? "bg-amber/15 text-amber border border-amber/35"
+                                  : "bg-surface-elevated text-text border border-border/80"
                             : "text-dim hover:text-text hover:bg-surface/40 border border-transparent"
                         )}
                       >
@@ -563,92 +604,282 @@ export const PresetsTab = React.memo(function PresetsTab({
                     ))}
                   </div>
 
-                  {/* Secondary Mode Filter Toggle (icon-only on mobile, icon + label on sm+) */}
+                  {/* Secondary Filters Toggle (Mode, Scope, TF, Side, Backtest, Sort) */}
                   <button
                     type="button"
                     data-testid="presets-filters-toggle"
                     aria-expanded={presetFiltersExpanded}
-                    aria-label={presetFiltersExpanded ? 'Hide mode filters' : 'Show mode filters'}
-                    title="Filter by trading mode"
+                    aria-label={presetFiltersExpanded ? 'Hide preset filters' : 'Show preset filters'}
+                    title="Filter by mode, scanner scope, timeframe, side, backtest config, or sort order"
                     onClick={handleTogglePresetFilters}
                     className={cn(
                       "min-w-[42px] sm:min-w-0 sm:h-9 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-colors whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                      presetFiltersExpanded || presetTabFilter !== 'all'
+                      presetFiltersExpanded || activeSecondaryFilterCount > 0
                         ? "bg-accent/15 border-accent/40 text-accent"
                         : "bg-background/65 border-border/50 text-dim hover:text-text hover:border-border"
                     )}
                   >
                     <Filter size={12} className="shrink-0" />
                     <span className="hidden sm:inline">Filters</span>
-                    {presetTabFilter !== 'all' && (
-                      <span className="font-mono text-[10px] tabular-nums">1</span>
+                    {activeSecondaryFilterCount > 0 && (
+                      <span className="font-mono text-[10px] tabular-nums">{activeSecondaryFilterCount}</span>
                     )}
                     <ChevronDown size={11} className={cn("hidden sm:inline transition-transform duration-200", presetFiltersExpanded && "rotate-180")} />
                   </button>
                 </div>
 
-                {/* Quiet Active Mode Summary when Collapsed */}
-                {!presetFiltersExpanded && presetTabFilter !== 'all' && (
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dim px-1">
-                    <div className="flex items-center gap-1.5">
-                      <span>
-                        Mode:{' '}
-                        <strong className="text-accent font-semibold">
-                          {presetTabFilter === 'live' ? 'Live' : presetTabFilter === 'testnet' ? 'Testnet' : presetTabFilter === 'paper' ? 'Paper' : 'Variants'}
-                        </strong>
-                      </span>
-                      <span aria-hidden="true" className="opacity-40">·</span>
-                      <span className="tabular-nums">{filteredPresets.length} shown</span>
+                {/* Quiet Active Filter Summary when Collapsed */}
+                {!presetFiltersExpanded && activeSecondaryFilterCount > 0 && (() => {
+                  const summaryParts = [];
+                  if (presetTabFilter !== 'all') {
+                    summaryParts.push(`Mode: ${presetTabFilter === 'live' ? 'Live' : presetTabFilter === 'testnet' ? 'Testnet' : presetTabFilter === 'paper' ? 'Paper' : 'Variants'}`);
+                  }
+                  if (presetScopeFilter !== 'all') {
+                    summaryParts.push(`Scope: ${presetScopeFilter === 'dynamic' ? 'Dynamic' : 'Static'}`);
+                  }
+                  if (presetTimeframeFilter !== 'all') {
+                    summaryParts.push(`TF: ${presetTimeframeFilter}`);
+                  }
+                  if (presetSideFilter !== 'all') {
+                    summaryParts.push(`Side: ${presetSideFilter.toUpperCase()}`);
+                  }
+                  if (presetBacktestFilter !== 'all') {
+                    summaryParts.push(presetBacktestFilter === 'with_bt' ? 'Has Backtest' : 'No Backtest');
+                  }
+                  if (presetSortBy !== 'default') {
+                    const sortLabels = {
+                      newest: 'Newest',
+                      oldest: 'Oldest',
+                      name_asc: 'A–Z',
+                      name_desc: 'Z–A',
+                      risk_asc: 'Risk ↑',
+                      risk_desc: 'Risk ↓',
+                    };
+                    summaryParts.push(`Sort: ${sortLabels[presetSortBy] || presetSortBy}`);
+                  }
+                  return (
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-dim px-1 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className="text-accent font-semibold truncate">{summaryParts.join(' · ')}</span>
+                        <span aria-hidden="true" className="opacity-40">·</span>
+                        <span className="tabular-nums shrink-0">{filteredPresets.length} shown</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleResetAllSecondaryFilters}
+                        className="text-red font-sans font-semibold hover:underline cursor-pointer shrink-0"
+                      >
+                        Reset filters
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setPresetTabFilter('all')}
-                      className="text-red font-sans font-semibold hover:underline cursor-pointer"
-                    >
-                      Reset mode
-                    </button>
-                  </div>
-                )}
+                  );
+                })()}
 
-                {/* Progressive Disclosure: Mode Filter Tabs */}
+                {/* Progressive Disclosure: Multi-Facet Preset Filters Drawer */}
                 <SmoothCollapse isOpen={presetFiltersExpanded}>
-                  <div className="pt-0.5">
-                    <div className="grid grid-cols-3 xs:grid-cols-5 sm:flex sm:flex-wrap sm:items-center gap-1">
-                      {[
-                        { id: 'all', label: 'All', count: Array.isArray(presets) ? presets.length : 0 },
-                        { id: 'live', label: 'Live' },
-                        { id: 'testnet', label: 'Testnet' },
-                        { id: 'paper', label: 'Paper' },
-                        { id: 'variants', label: 'Variants', count: activeVariants.length, isVariantTab: true }
-                      ].map(f => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          aria-pressed={presetTabFilter === f.id}
-                          onClick={() => setPresetTabFilter(f.id)}
-                          className={cn(
-                            "min-h-[38px] sm:min-h-0 sm:h-8 px-2 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 shrink-0 cursor-pointer",
-                            presetTabFilter === f.id
-                              ? f.isVariantTab
-                                ? "bg-accent/20 text-accent border border-accent/40"
-                                : "bg-accent/15 text-accent border border-accent/35"
-                              : "bg-background/45 sm:bg-transparent text-dim hover:text-text hover:bg-surface/50 border border-border/45 sm:border-transparent"
-                          )}
-                        >
-                          <span>{f.label}</span>
-                          {f.count !== undefined && (
-                            <span className={cn(
-                              "text-[10px] font-mono tabular-nums opacity-85",
+                  <div
+                    data-testid="presets-filters-drawer"
+                    className="mt-0.5 p-2.5 rounded-xl border border-border/50 bg-background/45 flex flex-col gap-2.5"
+                  >
+                    {/* Row 1: Trading Mode */}
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Mode</span>
+                      <div className="grid grid-cols-3 xs:grid-cols-5 sm:flex sm:flex-wrap sm:items-center gap-1">
+                        {[
+                          { id: 'all', label: 'All', count: Array.isArray(presets) ? presets.length : 0 },
+                          { id: 'live', label: 'Live' },
+                          { id: 'testnet', label: 'Testnet' },
+                          { id: 'paper', label: 'Paper' },
+                          { id: 'variants', label: 'Variants', count: activeVariants.length, isVariantTab: true }
+                        ].map(f => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            aria-pressed={presetTabFilter === f.id}
+                            onClick={() => setPresetTabFilter(f.id)}
+                            className={cn(
+                              "min-h-[34px] sm:min-h-0 sm:h-7 px-2 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 shrink-0 cursor-pointer",
                               presetTabFilter === f.id
-                                ? (f.isVariantTab ? "text-text" : "text-accent")
-                                : "text-dim"
-                            )}>
-                              ({f.count})
-                            </span>
-                          )}
-                        </button>
-                      ))}
+                                ? f.isVariantTab
+                                  ? "bg-accent/20 text-accent border border-accent/40"
+                                  : "bg-accent/15 text-accent border border-accent/35"
+                                : "bg-background/55 text-dim hover:text-text hover:bg-surface/50 border border-border/45"
+                            )}
+                          >
+                            <span>{f.label}</span>
+                            {f.count !== undefined && (
+                              <span className={cn(
+                                "text-[10px] font-mono tabular-nums opacity-85",
+                                presetTabFilter === f.id
+                                  ? (f.isVariantTab ? "text-text" : "text-accent")
+                                  : "text-dim"
+                              )}>
+                                ({f.count})
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+
+                    {/* Row 2: Scanner Scope + Entry Side */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Scanner Scope</span>
+                        <div className="grid grid-cols-3 sm:flex sm:flex-wrap gap-1" data-testid="presets-scope-filter">
+                          {[
+                            { id: 'all', label: 'All' },
+                            { id: 'dynamic', label: 'Dynamic' },
+                            { id: 'static', label: 'Static' },
+                          ].map(opt => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={presetScopeFilter === opt.id}
+                              onClick={() => setPresetScopeFilter(opt.id)}
+                              className={cn(
+                                "min-h-[34px] sm:min-h-0 sm:h-7 px-2.5 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer",
+                                presetScopeFilter === opt.id
+                                  ? "bg-accent/15 text-accent border border-accent/35"
+                                  : "bg-background/55 text-dim hover:text-text hover:bg-surface/50 border border-border/45"
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Entry Side</span>
+                        <div className="grid grid-cols-4 sm:flex sm:flex-wrap gap-1" data-testid="presets-side-filter">
+                          {[
+                            { id: 'all', label: 'All' },
+                            { id: 'both', label: 'Both' },
+                            { id: 'long', label: 'Long' },
+                            { id: 'short', label: 'Short' },
+                          ].map(opt => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={presetSideFilter === opt.id}
+                              onClick={() => setPresetSideFilter(opt.id)}
+                              className={cn(
+                                "min-h-[34px] sm:min-h-0 sm:h-7 px-2 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer",
+                                presetSideFilter === opt.id
+                                  ? opt.id === 'long'
+                                    ? "bg-green/15 text-green border border-green/35"
+                                    : opt.id === 'short'
+                                      ? "bg-red/15 text-red border border-red/35"
+                                      : "bg-accent/15 text-accent border border-accent/35"
+                                  : "bg-background/55 text-dim hover:text-text hover:bg-surface/50 border border-border/45"
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Row 3: Timeframe (dynamically populated from user's preset library) */}
+                    {availableTimeframes.length > 0 && (
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Timeframe</span>
+                        <div className="flex flex-wrap items-center gap-1" data-testid="presets-timeframe-filter">
+                          {['all', ...availableTimeframes].map(tf => (
+                            <button
+                              key={tf}
+                              type="button"
+                              aria-pressed={presetTimeframeFilter === tf}
+                              onClick={() => setPresetTimeframeFilter(tf)}
+                              className={cn(
+                                "min-h-[32px] sm:min-h-0 sm:h-7 px-2 text-[11px] font-mono font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer",
+                                presetTimeframeFilter === tf
+                                  ? "bg-accent/15 text-accent border border-accent/35"
+                                  : "bg-background/55 text-dim hover:text-text hover:bg-surface/50 border border-border/45"
+                              )}
+                            >
+                              {tf === 'all' ? 'All' : tf}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Row 4: Backtest Config + Sort Order */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Backtest Config</span>
+                        <div className="grid grid-cols-3 sm:flex sm:flex-wrap gap-1" data-testid="presets-backtest-filter">
+                          {[
+                            { id: 'all', label: 'All' },
+                            { id: 'with_bt', label: 'Has Config' },
+                            { id: 'without_bt', label: 'None' },
+                          ].map(opt => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={presetBacktestFilter === opt.id}
+                              onClick={() => setPresetBacktestFilter(opt.id)}
+                              className={cn(
+                                "min-h-[34px] sm:min-h-0 sm:h-7 px-2 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer",
+                                presetBacktestFilter === opt.id
+                                  ? "bg-accent/15 text-accent border border-accent/35"
+                                  : "bg-background/55 text-dim hover:text-text hover:bg-surface/50 border border-border/45"
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-dim">Sort Order</span>
+                        <div className="grid grid-cols-3 sm:flex sm:flex-wrap gap-1" data-testid="presets-sort-filter">
+                          {[
+                            { id: 'default', label: 'Smart' },
+                            { id: 'newest', label: 'Newest' },
+                            { id: 'name_asc', label: 'A–Z' },
+                            { id: 'name_desc', label: 'Z–A' },
+                            { id: 'risk_asc', label: 'Risk ↑' },
+                            { id: 'risk_desc', label: 'Risk ↓' },
+                          ].map(opt => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={presetSortBy === opt.id}
+                              onClick={() => setPresetSortBy(opt.id)}
+                              className={cn(
+                                "min-h-[34px] sm:min-h-0 sm:h-7 px-2 text-[11px] font-semibold rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer",
+                                presetSortBy === opt.id
+                                  ? "bg-accent/15 text-accent border border-accent/35"
+                                  : "bg-background/55 text-dim hover:text-text hover:bg-surface/50 border border-border/45"
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Active Filter Reset Footer */}
+                    {activeSecondaryFilterCount > 0 && (
+                      <div className="pt-2 border-t border-border/35 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-dim font-mono tabular-nums">
+                          {activeSecondaryFilterCount} filter{activeSecondaryFilterCount === 1 ? '' : 's'} active · {filteredPresets.length} shown
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleResetAllSecondaryFilters}
+                          className="text-red font-semibold hover:underline cursor-pointer"
+                        >
+                          Reset all filters
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </SmoothCollapse>
               </div>
@@ -737,11 +968,13 @@ export const PresetsTab = React.memo(function PresetsTab({
                     <p className="max-w-xs leading-relaxed">
                       {presetUsageFilter === 'active'
                         ? 'No active base, variant, or running session presets match these filters.'
-                        : presetUsageFilter === 'recent'
-                          ? 'No recently used presets outside your active ones.'
-                          : presetUsageFilter === 'other'
-                            ? 'All matching presets are already active or recently used.'
-                            : 'No presets match your current search or mode filter.'}
+                        : presetUsageFilter === 'added'
+                          ? 'No recently added or imported presets match these filters (last 7 days).'
+                          : presetUsageFilter === 'recent'
+                            ? 'No recently used presets outside your active ones.'
+                            : presetUsageFilter === 'other'
+                              ? 'All matching presets are already active, recently added, or recently used.'
+                              : 'No presets match your current search or filters.'}
                     </p>
                     <div className="flex items-center gap-2 flex-wrap justify-center">
                       {presetUsageFilter !== 'all' && (
@@ -753,13 +986,13 @@ export const PresetsTab = React.memo(function PresetsTab({
                           Show all groups
                         </button>
                       )}
-                      {presetTabFilter !== 'all' && (
+                      {activeSecondaryFilterCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => setPresetTabFilter('all')}
+                          onClick={handleResetAllSecondaryFilters}
                           className="min-h-[38px] sm:min-h-0 sm:h-8 px-3.5 rounded-xl bg-background border border-border text-text text-xs font-semibold cursor-pointer"
                         >
-                          Reset mode filter
+                          Reset filters
                         </button>
                       )}
                       {presetSearch && (
@@ -830,7 +1063,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                     );
                   };
 
-                  if (presetUsageFilter !== 'all') {
+                  if (presetUsageFilter !== 'all' || (presetSortBy && presetSortBy !== 'default')) {
                     return (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-2.5">
                         {filteredPresets.map(renderPresetRow)}
@@ -847,6 +1080,15 @@ export const PresetsTab = React.memo(function PresetsTab({
                       accentClass: 'text-green',
                       expanded: activeGroupExpanded,
                       onToggle: () => setActiveGroupExpanded((prev) => !prev),
+                    },
+                    {
+                      id: 'added',
+                      title: 'Recently Added',
+                      subtitle: 'New & imported in the last 7 days',
+                      list: presetPartition.groups.added || [],
+                      accentClass: 'text-accent',
+                      expanded: addedGroupExpanded,
+                      onToggle: () => setAddedGroupExpanded((prev) => !prev),
                     },
                     {
                       id: 'recent',

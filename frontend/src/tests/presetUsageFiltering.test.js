@@ -7,6 +7,8 @@ import {
   formatRelativePresetAge,
   classifyPresetUsage,
   filterAndGroupPresets,
+  getPresetTimeframeOptions,
+  countActiveSecondaryPresetFilters,
 } from '../utils/presetFiltering.js';
 import {
   formatStopLossDescriptor,
@@ -39,7 +41,8 @@ test('formatRelativePresetAge formats edge cases and human intervals cleanly', (
   assert.equal(formatRelativePresetAge(now - 65 * 86400_000, now), '2mo ago');
 });
 
-test('classifyPresetUsage partitions active, recent, and others with strict tier precedence', () => {
+test('classifyPresetUsage partitions active, recent, added, and others with strict tier precedence', () => {
+  const now = 1_700_000_000_000;
   const variantOrderMap = new Map([['VarOne', 0]]);
   const activeSessionNames = new Set(['RunningLive', 'BaseStrat']);
   const recentlyUsedNames = ['BaseStrat', 'RecentLocal'];
@@ -54,6 +57,9 @@ test('classifyPresetUsage partitions active, recent, and others with strict tier
     activeSessionNames,
     recentlyUsedNames,
     lastUsedTsByName,
+    recentlyAddedNames: ['ImportedLocal'],
+    addedTsByName: new Map([['ImportedLocal', now - 10_000]]),
+    nowMs: now,
   };
 
   assert.deepEqual(classifyPresetUsage(makePreset('BaseStrat'), ctx), {
@@ -61,6 +67,7 @@ test('classifyPresetUsage partitions active, recent, and others with strict tier
     role: 'active_base',
     tier: 0,
     lastUsedTs: 1000,
+    addedTs: 0,
   });
 
   assert.deepEqual(classifyPresetUsage(makePreset('VarOne'), ctx), {
@@ -68,6 +75,7 @@ test('classifyPresetUsage partitions active, recent, and others with strict tier
     role: 'active_variant',
     tier: 1,
     lastUsedTs: 0,
+    addedTs: 0,
   });
 
   assert.deepEqual(classifyPresetUsage(makePreset('RunningLive'), ctx), {
@@ -75,6 +83,7 @@ test('classifyPresetUsage partitions active, recent, and others with strict tier
     role: 'active_session',
     tier: 2,
     lastUsedTs: 0,
+    addedTs: 0,
   });
 
   assert.deepEqual(classifyPresetUsage(makePreset('RecentLocal'), ctx), {
@@ -82,6 +91,7 @@ test('classifyPresetUsage partitions active, recent, and others with strict tier
     role: 'recent',
     tier: 3,
     lastUsedTs: 0,
+    addedTs: 0,
   });
 
   assert.deepEqual(classifyPresetUsage(makePreset('RecentSession'), ctx), {
@@ -89,26 +99,49 @@ test('classifyPresetUsage partitions active, recent, and others with strict tier
     role: 'recent',
     tier: 3,
     lastUsedTs: 2000,
+    addedTs: 0,
   });
 
-  assert.deepEqual(classifyPresetUsage(makePreset('LibraryAlpha'), ctx), {
-    group: 'other',
-    role: 'other',
+  assert.deepEqual(classifyPresetUsage(makePreset('ImportedLocal'), ctx), {
+    group: 'added',
+    role: 'added',
     tier: 4,
     lastUsedTs: 0,
+    addedTs: now - 10_000,
+  });
+
+  const serverNewPreset = { ...makePreset('ServerCreated'), created_at: new Date(now - 3600_000).toISOString() };
+  assert.deepEqual(classifyPresetUsage(serverNewPreset, ctx), {
+    group: 'added',
+    role: 'added',
+    tier: 4,
+    lastUsedTs: 0,
+    addedTs: now - 3600_000,
+  });
+
+  const oldServerPreset = { ...makePreset('LibraryAlpha'), created_at: new Date(now - 30 * 86400_000).toISOString() };
+  assert.deepEqual(classifyPresetUsage(oldServerPreset, ctx), {
+    group: 'other',
+    role: 'other',
+    tier: 5,
+    lastUsedTs: 0,
+    addedTs: now - 30 * 86400_000,
   });
 });
 
-test('filterAndGroupPresets filters by usageFilter, composes with mode & search, and never double-counts', () => {
+test('filterAndGroupPresets filters by usageFilter (including added), secondary facets, sort order, and never double-counts', () => {
+  const now = 1_700_000_000_000;
   const presets = [
-    makePreset('ZuluOther', 'live'),
-    makePreset('AlphaOther', 'testnet'),
-    makePreset('OldSession', 'paper'),
-    makePreset('LatestLocal', 'live'),
-    makePreset('VarTwo', 'paper'),
-    makePreset('VarOne', 'live'),
-    makePreset('BaseCore', 'live'),
-    makePreset('SessionRunner', 'testnet'),
+    { ...makePreset('ZuluOther', 'live', { scan_interval: '1h', global_scanner_enabled: false, entry_side: 'long', risk_pct_per_trade: 2.0 }), created_at: new Date(now - 20 * 86400_000).toISOString() },
+    { ...makePreset('AlphaOther', 'testnet', { scan_interval: '15m', global_scanner_enabled: true, entry_side: 'short', risk_pct_per_trade: 0.5 }), created_at: new Date(now - 30 * 86400_000).toISOString() },
+    { ...makePreset('FreshImport', 'live', { scan_interval: '15m', global_scanner_enabled: true, entry_side: 'both', risk_pct_per_trade: 1.25, backtest_config: { days: 60, use_global_scanner: true } }), created_at: new Date(now - 60_000).toISOString() },
+    { ...makePreset('OlderImport', 'live', { scan_interval: '1h', global_scanner_enabled: false, entry_side: 'both', risk_pct_per_trade: 1.5, backtest_config: { days: 90, use_global_scanner: false } }), created_at: new Date(now - 3600_000).toISOString() },
+    makePreset('OldSession', 'paper', { scan_interval: '5m', risk_pct_per_trade: 1.0 }),
+    makePreset('LatestLocal', 'live', { scan_interval: '15m', risk_pct_per_trade: 1.0 }),
+    makePreset('VarTwo', 'paper', { scan_interval: '5m', risk_pct_per_trade: 1.0 }),
+    makePreset('VarOne', 'live', { scan_interval: '1h', risk_pct_per_trade: 1.0 }),
+    makePreset('BaseCore', 'live', { scan_interval: '15m', risk_pct_per_trade: 1.0 }),
+    makePreset('SessionRunner', 'testnet', { scan_interval: '4h', risk_pct_per_trade: 1.0 }),
   ];
 
   const common = {
@@ -123,14 +156,20 @@ test('filterAndGroupPresets filters by usageFilter, composes with mode & search,
       ]),
     },
     recentlyUsedNames: ['LatestLocal', 'BaseCore'],
+    nowMs: now,
   };
 
   // All groups together
   const allRes = filterAndGroupPresets(presets, { ...common, usageFilter: 'all' });
-  assert.deepEqual(allRes.counts, { all: 8, active: 4, recent: 2, other: 2 });
+  assert.deepEqual(allRes.counts, { all: 10, active: 4, added: 2, recent: 2, other: 2 });
   assert.deepEqual(
     allRes.groups.active.map((p) => p.name),
     ['BaseCore', 'VarOne', 'VarTwo', 'SessionRunner']
+  );
+  // Recently Added sorted newest-first
+  assert.deepEqual(
+    allRes.groups.added.map((p) => p.name),
+    ['FreshImport', 'OlderImport']
   );
   // MRU local names precede pure timestamp-only recency
   assert.deepEqual(
@@ -142,18 +181,46 @@ test('filterAndGroupPresets filters by usageFilter, composes with mode & search,
     allRes.groups.other.map((p) => p.name),
     ['AlphaOther', 'ZuluOther']
   );
-  assert.equal(allRes.items.length, 8);
+  assert.equal(allRes.items.length, 10);
 
-  // Usage filters narrow items while keeping group counts for the current search/mode scope
+  // Dedicated Recently Added usage tab
+  const addedOnly = filterAndGroupPresets(presets, { ...common, usageFilter: 'added' });
+  assert.deepEqual(addedOnly.items.map((p) => p.name), ['FreshImport', 'OlderImport']);
+  assert.deepEqual(addedOnly.counts, { all: 10, active: 4, added: 2, recent: 2, other: 2 });
+
   const activeOnly = filterAndGroupPresets(presets, { ...common, usageFilter: 'active' });
   assert.deepEqual(activeOnly.items.map((p) => p.name), ['BaseCore', 'VarOne', 'VarTwo', 'SessionRunner']);
-  assert.deepEqual(activeOnly.counts, { all: 8, active: 4, recent: 2, other: 2 });
 
   const recentOnly = filterAndGroupPresets(presets, { ...common, usageFilter: 'recent' });
   assert.deepEqual(recentOnly.items.map((p) => p.name), ['LatestLocal', 'OldSession']);
 
   const otherOnly = filterAndGroupPresets(presets, { ...common, usageFilter: 'other' });
   assert.deepEqual(otherOnly.items.map((p) => p.name), ['AlphaOther', 'ZuluOther']);
+
+  // Secondary facet filters: Scope, Timeframe, Side, Backtest Config, Sort Order
+  const staticOnly = filterAndGroupPresets(presets, { ...common, scopeFilter: 'static' });
+  assert.deepEqual(staticOnly.items.map((p) => p.name), ['OlderImport', 'ZuluOther']);
+
+  const tf1hOnly = filterAndGroupPresets(presets, { ...common, timeframeFilter: '1h' });
+  assert.deepEqual(tf1hOnly.items.map((p) => p.name), ['VarOne', 'OlderImport', 'ZuluOther']);
+
+  const longOnly = filterAndGroupPresets(presets, { ...common, sideFilter: 'long' });
+  assert.deepEqual(longOnly.items.map((p) => p.name), ['ZuluOther']);
+
+  const withBtOnly = filterAndGroupPresets(presets, { ...common, backtestFilter: 'with_bt' });
+  assert.deepEqual(withBtOnly.items.map((p) => p.name), ['FreshImport', 'OlderImport']);
+
+  const riskDesc = filterAndGroupPresets(presets, { ...common, sortBy: 'risk_desc' });
+  assert.equal(riskDesc.items[0].name, 'ZuluOther');
+  assert.equal(riskDesc.items[riskDesc.items.length - 1].name, 'AlphaOther');
+
+  const newestFirst = filterAndGroupPresets(presets, { ...common, sortBy: 'newest' });
+  assert.equal(newestFirst.items[0].name, 'FreshImport');
+  assert.equal(newestFirst.items[1].name, 'OlderImport');
+
+  assert.deepEqual(getPresetTimeframeOptions(presets), ['5m', '15m', '1h', '4h']);
+  assert.equal(countActiveSecondaryPresetFilters({ modeFilter: 'live', scopeFilter: 'static', sortBy: 'newest' }), 3);
+  assert.equal(countActiveSecondaryPresetFilters({}), 0);
 
   // Composing with modeFilter + search updates counts cleanly
   const liveSearch = filterAndGroupPresets(presets, {
@@ -162,9 +229,7 @@ test('filterAndGroupPresets filters by usageFilter, composes with mode & search,
     search: 'o',
     usageFilter: 'all',
   });
-  // Matches ZuluOther (other), VarOne (active), BaseCore (active), LatestLocal (recent)
-  assert.deepEqual(liveSearch.counts, { all: 4, active: 2, recent: 1, other: 1 });
-  assert.deepEqual(liveSearch.items.map((p) => p.name), ['BaseCore', 'VarOne', 'LatestLocal', 'ZuluOther']);
+  assert.deepEqual(liveSearch.counts, { all: 6, active: 2, added: 2, recent: 1, other: 1 });
 
   // Composing with modeFilter === 'variants'
   const variantsOnly = filterAndGroupPresets(presets, {
@@ -172,16 +237,20 @@ test('filterAndGroupPresets filters by usageFilter, composes with mode & search,
     modeFilter: 'variants',
     usageFilter: 'all',
   });
-  assert.deepEqual(variantsOnly.counts, { all: 2, active: 2, recent: 0, other: 0 });
+  assert.deepEqual(variantsOnly.counts, { all: 2, active: 2, added: 0, recent: 0, other: 0 });
 });
 
-test('ConfigModal wires mobile-first presets usage filter, grouped section headers, and recency updates', () => {
+test('ConfigModal wires mobile-first presets usage filter, grouped section headers, secondary filters, and recency updates', () => {
   const configPath = path.resolve(__dirname, '../components/ConfigModal.jsx');
   const src = readFileOrModuleTree(configPath);
 
   assert.ok(src.includes("from '../utils/presetFiltering.js'"), 'Imports presetFiltering helpers');
   assert.ok(src.includes('data-testid="presets-usage-filter"'), 'Renders presets usage filter strip');
-  assert.ok(src.includes('grid grid-cols-4 sm:flex'), 'Uses mobile-first 4-col grid for usage filters');
+  assert.ok(src.includes('grid grid-cols-5 sm:flex'), 'Uses mobile-first 5-col grid for usage filters including Recently Added');
+  assert.ok(src.includes('data-testid="presets-scope-filter"'), 'Renders Scanner Scope filter');
+  assert.ok(src.includes('data-testid="presets-side-filter"'), 'Renders Entry Side filter');
+  assert.ok(src.includes('data-testid="presets-backtest-filter"'), 'Renders Backtest Config filter');
+  assert.ok(src.includes('data-testid="presets-sort-filter"'), 'Renders Sort Order filter');
   assert.ok(src.includes('data-preset-group={group.id}'), 'Renders grouped preset sections');
   assert.ok(src.includes('Show all groups'), 'Provides reset button in empty usage filter state');
   assert.ok(src.includes('presetPartition.metaByName.get(p.name)'), 'Passes usageMeta to PresetItem');

@@ -62,7 +62,7 @@ test('App-wide filter bars enforce mobile-first touch sizing and zero blind hori
 
   const config = readSrc('components/ConfigModal.jsx');
   assert.ok(config.includes('grid grid-cols-3 xs:grid-cols-5 sm:flex'), 'ConfigModal preset filter strip wraps cleanly on mobile');
-  assert.ok(config.includes('data-testid="presets-usage-filter"') && config.includes('grid grid-cols-4 sm:flex'), 'ConfigModal preset usage filter strip fits 4 tabs cleanly on mobile');
+  assert.ok(config.includes('data-testid="presets-usage-filter"') && config.includes('grid grid-cols-5 sm:flex'), 'ConfigModal preset usage filter strip fits 5 tabs cleanly on mobile');
   assert.match(config, /data-testid="presets-usage-filter"[\s\S]{0,1500}min-h-\[38px\] sm:min-h-0 sm:h-8/,
     'ConfigModal segmented usage tabs retain 38px mobile targets');
   assert.match(config, /<InlineSearchBar\s+size="sm"[\s\S]*?testId="presets-search-expanded-bar"/);

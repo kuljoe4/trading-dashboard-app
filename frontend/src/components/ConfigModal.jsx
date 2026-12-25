@@ -560,6 +560,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   const [presetSearch, setPresetSearch] = useState('');
   const [presetSearchOpen, setPresetSearchOpen] = useState(false);
   const [activeGroupExpanded, setActiveGroupExpanded] = usePersistedFilter('presets_group_active_expanded', true);
+  const [addedGroupExpanded, setAddedGroupExpanded] = usePersistedFilter('presets_group_added_expanded', true);
   const [libraryExpanded, setLibraryExpanded] = usePersistedFilter('presets_group_other_expanded', false);
   const [recentExpanded, setRecentExpanded] = usePersistedFilter('presets_group_recent_expanded', false);
   const [searchGroupOverrides, setSearchGroupOverrides] = useState({});
@@ -568,11 +569,24 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, [presetSearch]);
   const [selectedPresetNames, setSelectedPresetNames] = useState(new Set());
   const [presetTabFilter, setPresetTabFilter] = usePersistedFilter('presets_mode_filter', 'all', ['all', 'live', 'testnet', 'paper', 'variants']); // 'all' | 'live' | 'testnet' | 'paper' | 'variants'
-  const [presetUsageFilter, setPresetUsageFilter] = usePersistedFilter('presets_usage_filter', 'all', ['all', 'active', 'recent', 'other']); // 'all' | 'active' | 'recent' | 'other'
+  const [presetUsageFilter, setPresetUsageFilter] = usePersistedFilter('presets_usage_filter', 'all', ['all', 'active', 'added', 'recent', 'other']); // 'all' | 'active' | 'added' | 'recent' | 'other'
+  const [presetScopeFilter, setPresetScopeFilter] = usePersistedFilter('presets_scope_filter', 'all', ['all', 'dynamic', 'static']);
+  const [presetTimeframeFilter, setPresetTimeframeFilter] = usePersistedFilter('presets_timeframe_filter', 'all');
+  const [presetSideFilter, setPresetSideFilter] = usePersistedFilter('presets_side_filter', 'all', ['all', 'both', 'long', 'short']);
+  const [presetBacktestFilter, setPresetBacktestFilter] = usePersistedFilter('presets_backtest_filter', 'all', ['all', 'with_bt', 'without_bt']);
+  const [presetSortBy, setPresetSortBy] = usePersistedFilter('presets_sort_by', 'default', ['default', 'newest', 'oldest', 'name_asc', 'name_desc', 'risk_asc', 'risk_desc']);
   const [presetFiltersExpanded, setPresetFiltersExpanded] = usePersistedFilter('presets_filters_expanded', false);
   const handleTogglePresetFilters = React.useCallback(() => {
     setPresetFiltersExpanded((prev) => !prev);
   }, [setPresetFiltersExpanded]);
+  const resetPresetSecondaryFilters = React.useCallback(() => {
+    setPresetTabFilter('all');
+    setPresetScopeFilter('all');
+    setPresetTimeframeFilter('all');
+    setPresetSideFilter('all');
+    setPresetBacktestFilter('all');
+    setPresetSortBy('default');
+  }, [setPresetTabFilter, setPresetScopeFilter, setPresetTimeframeFilter, setPresetSideFilter, setPresetBacktestFilter, setPresetSortBy]);
   const [recentlyUsedNames, setRecentlyUsedNames] = useState(() => {
     try {
       const stored = localStorage.getItem(engineStorageKey('recently_used_presets'));
@@ -592,6 +606,51 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       return updated;
     });
   }, []);
+
+  const [recentlyAddedEntries, setRecentlyAddedEntries] = useState(() => {
+    try {
+      const stored = localStorage.getItem(engineStorageKey('recently_added_presets'));
+      const parsed = stored ? JSON.parse(stored) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((entry) => entry && typeof entry.name === 'string' && entry.name.trim())
+        : [];
+    } catch (e) {
+      return [];
+    }
+  });
+
+  const recordRecentlyAdded = React.useCallback((namesOrName) => {
+    const incoming = (Array.isArray(namesOrName) ? namesOrName : [namesOrName])
+      .map((n) => String(n || '').trim())
+      .filter(Boolean);
+    if (incoming.length === 0) return;
+    const now = Date.now();
+    setRecentlyAddedEntries((prev) => {
+      const incomingSet = new Set(incoming);
+      const next = [
+        ...incoming.map((name, idx) => ({ name, ts: now + (incoming.length - idx) })),
+        ...(Array.isArray(prev) ? prev.filter((e) => e && !incomingSet.has(e.name)) : []),
+      ].slice(0, 40);
+      try {
+        localStorage.setItem(engineStorageKey('recently_added_presets'), JSON.stringify(next));
+      } catch (e) {}
+      return next;
+    });
+  }, []);
+
+  const { recentlyAddedNames, addedTsByName } = useMemo(() => {
+    const names = [];
+    const tsMap = new Map();
+    for (const entry of recentlyAddedEntries) {
+      if (!entry?.name) continue;
+      names.push(entry.name);
+      const ts = Number(entry.ts || 0);
+      if (Number.isFinite(ts) && ts > 0 && !tsMap.has(entry.name)) {
+        tsMap.set(entry.name, ts);
+      }
+    }
+    return { recentlyAddedNames: names, addedTsByName: tsMap };
+  }, [recentlyAddedEntries]);
   const [showPasteOverlay, setShowPasteOverlay] = useState(false);
   const pasteEditorRef = useRef(null);
   const [pasteValue, setPasteValue] = useState('');
@@ -953,13 +1012,37 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       search: presetSearch,
       modeFilter: presetTabFilter,
       usageFilter: presetUsageFilter,
+      scopeFilter: presetScopeFilter,
+      timeframeFilter: presetTimeframeFilter,
+      sideFilter: presetSideFilter,
+      backtestFilter: presetBacktestFilter,
+      sortBy: presetSortBy,
       activeBasePresetName,
       activeVariants,
       sessionRecency,
       recentlyUsedNames,
+      recentlyAddedNames,
+      addedTsByName,
       runtimeStatusByName,
     });
-  }, [presets, presetSearch, presetTabFilter, presetUsageFilter, activeBasePresetName, activeVariants, sessionRecency, recentlyUsedNames, runtimeStatusByName]);
+  }, [
+    presets,
+    presetSearch,
+    presetTabFilter,
+    presetUsageFilter,
+    presetScopeFilter,
+    presetTimeframeFilter,
+    presetSideFilter,
+    presetBacktestFilter,
+    presetSortBy,
+    activeBasePresetName,
+    activeVariants,
+    sessionRecency,
+    recentlyUsedNames,
+    recentlyAddedNames,
+    addedTsByName,
+    runtimeStatusByName,
+  ]);
 
   const filteredPresets = presetPartition.items;
 
@@ -2790,6 +2873,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             const safe = Array.isArray(prev) ? prev : [];
             return [...safe.filter(p => p && p.name !== newName), savedPreset].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
           });
+          if (!overwrite) {
+            recordRecentlyAdded(newName);
+            setAddedGroupExpanded(true);
+          }
           addAlert({
             level: 'success',
             title: overwrite ? 'Preset Overwritten' : 'Preset Saved',
@@ -2808,7 +2895,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     } else {
       await savePreset(newName, { overwrite });
     }
-  }, [saveModalState.preset, savePreset, addAlert]);
+  }, [saveModalState.preset, savePreset, addAlert, recordRecentlyAdded, setAddedGroupExpanded]);
 
   const duplicatePreset = React.useCallback(async (p) => {
     if (!p?.name) return;
@@ -2824,6 +2911,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           const safe = Array.isArray(prev) ? prev : [];
           return [...safe.filter(x => x && x.name !== copyName), savedPreset].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         });
+        recordRecentlyAdded(copyName);
+        setAddedGroupExpanded(true);
         addAlert({
           level: 'success',
           title: 'Preset Duplicated',
@@ -3489,10 +3578,15 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           const results = await Promise.allSettled(
             preparedItems.map(item => presetsAPI.save(item.name, item.config, { overwrite: false }))
           );
-          const importedCount = results.filter(r => r.status === 'fulfilled').length;
+          const importedNames = preparedItems
+            .filter((_, idx) => results[idx]?.status === 'fulfilled')
+            .map((item) => item.name);
+          const importedCount = importedNames.length;
           const failedCount = preparedItems.length - importedCount;
           await fetchPresets();
           if (importedCount > 0) {
+            recordRecentlyAdded(importedNames);
+            setAddedGroupExpanded(true);
             const renameNote = renamedCount > 0 ? ` (${renamedCount} renamed to avoid overwriting existing presets)` : '';
             addAlert({
               level: failedCount > 0 ? 'warning' : 'success',
@@ -3515,7 +3609,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     };
     reader.readAsText(file);
     e.target.value = '';
-  }, [openSafeImportOverlay, addAlert, fetchPresets, presets]);
+  }, [openSafeImportOverlay, addAlert, fetchPresets, presets, recordRecentlyAdded, setAddedGroupExpanded]);
 
   const toggleSelectPreset = React.useCallback((name) => {
     setSelectedPresetNames(prev => {
@@ -3753,7 +3847,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         const results = await Promise.allSettled(
           prepared.map(item => presetsAPI.save(item.name, item.config, { overwrite: false }))
         );
-        const importedCount = results.filter(r => r.status === 'fulfilled').length;
+        const importedNames = prepared
+          .filter((_, idx) => results[idx]?.status === 'fulfilled')
+          .map((item) => item.name);
+        const importedCount = importedNames.length;
         const firstRejected = results.find(r => r.status === 'rejected');
         await fetchPresets();
         const renameNote = renamedCount > 0 ? ` (${renamedCount} renamed to avoid overwriting existing presets)` : '';
@@ -3766,6 +3863,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             : failReason,
         });
         if (importedCount > 0) {
+          recordRecentlyAdded(importedNames);
+          setAddedGroupExpanded(true);
           setShowPasteOverlay(false);
           setPasteValue('');
           setPasteError(null);
@@ -3791,7 +3890,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       try {
         await presetsAPI.save(safeName, isolatedCfg, { overwrite: false });
         await fetchPresets();
-        recordRecentlyUsed(safeName);
+        recordRecentlyAdded(safeName);
+        setAddedGroupExpanded(true);
         addAlert({
           level: 'success',
           title: 'Saved as New Preset',
@@ -4492,6 +4592,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
             <PresetsTab
               activeBasePresetName={activeBasePresetName}
               activeGroupExpanded={activeGroupExpanded}
+              addedGroupExpanded={addedGroupExpanded}
               activeVariants={activeVariants}
               addAlert={addAlert}
               allVisibleSelected={allVisibleSelected}
@@ -4532,12 +4633,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               openPatchOverlay={openPatchOverlay}
               openPresetCompare={openPresetCompare}
               openSectionId={openSectionId}
+              presetBacktestFilter={presetBacktestFilter}
               presetFiltersExpanded={presetFiltersExpanded}
               presetPartition={presetPartition}
+              presetScopeFilter={presetScopeFilter}
               presetSearch={presetSearch}
               presetSearchInputRef={presetSearchInputRef}
               presetSearchOpen={presetSearchOpen}
+              presetSideFilter={presetSideFilter}
+              presetSortBy={presetSortBy}
               presetTabFilter={presetTabFilter}
+              presetTimeframeFilter={presetTimeframeFilter}
               presetUsageFilter={presetUsageFilter}
               presets={presets}
               presetsLoading={presetsLoading}
@@ -4550,6 +4656,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               promotionPanelMode={promotionPanelMode}
               recentExpanded={recentExpanded}
               recordRecentlyUsed={recordRecentlyUsed}
+              resetPresetSecondaryFilters={resetPresetSecondaryFilters}
               runtimeStatusByName={runtimeStatusByName}
               runtimeSummary={presetRuntimeSummary}
               viewMode={viewMode}
@@ -4561,11 +4668,17 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               sessionActive={sessionActive}
               sessionList={sessionList}
               setActiveGroupExpanded={setActiveGroupExpanded}
+              setAddedGroupExpanded={setAddedGroupExpanded}
               setLibraryExpanded={setLibraryExpanded}
               setOpenSectionId={setOpenSectionId}
+              setPresetBacktestFilter={setPresetBacktestFilter}
+              setPresetScopeFilter={setPresetScopeFilter}
               setPresetSearch={setPresetSearch}
               setPresetSearchOpen={setPresetSearchOpen}
+              setPresetSideFilter={setPresetSideFilter}
+              setPresetSortBy={setPresetSortBy}
               setPresetTabFilter={setPresetTabFilter}
+              setPresetTimeframeFilter={setPresetTimeframeFilter}
               setPresetUsageFilter={setPresetUsageFilter}
               setPresetToDelete={setPresetToDelete}
               setRecentExpanded={setRecentExpanded}

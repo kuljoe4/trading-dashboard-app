@@ -68,8 +68,14 @@ test('ConfigModal Presets panel progressively discloses & persists usage and mod
   );
   assert.ok(
     src.includes("usePersistedFilter('presets_mode_filter', 'all'") &&
-      src.includes("usePersistedFilter('presets_usage_filter', 'all'"),
-    'ConfigModal persists both mode and usage filter selections'
+      src.includes("usePersistedFilter('presets_usage_filter', 'all'") &&
+      src.includes("usePersistedFilter('presets_scope_filter', 'all'") &&
+      src.includes("usePersistedFilter('presets_timeframe_filter', 'all'") &&
+      src.includes("usePersistedFilter('presets_side_filter', 'all'") &&
+      src.includes("usePersistedFilter('presets_backtest_filter', 'all'") &&
+      src.includes("usePersistedFilter('presets_sort_by', 'default'") &&
+      src.includes("usePersistedFilter('presets_group_added_expanded', true)"),
+    'ConfigModal persists mode, usage, scope, timeframe, side, backtest, sort, and Recently Added group selections'
   );
   assert.ok(
     src.includes('data-testid="presets-filters-toggle"') && src.includes('aria-expanded={presetFiltersExpanded}'),
@@ -77,11 +83,11 @@ test('ConfigModal Presets panel progressively discloses & persists usage and mod
   );
   assert.ok(
     src.includes('<SmoothCollapse isOpen={presetFiltersExpanded}>'),
-    'ConfigModal wraps secondary preset mode filters in SmoothCollapse'
+    'ConfigModal wraps secondary preset filters in SmoothCollapse'
   );
   assert.ok(
-    src.includes('!presetFiltersExpanded && presetTabFilter !== \'all\''),
-    'ConfigModal surfaces a quiet active summary + reset when mode filters are collapsed'
+    src.includes('!presetFiltersExpanded && activeSecondaryFilterCount > 0'),
+    'ConfigModal surfaces a quiet active summary + reset when secondary filters are collapsed'
   );
 });
 

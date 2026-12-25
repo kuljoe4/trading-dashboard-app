@@ -10,6 +10,12 @@ import { MotionSegmentedPill, MOTION_EASE } from '../components/ui/SmoothMotion'
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X, List, Grid, Maximize2, Minimize2, Layers, ZoomIn, ZoomOut, RotateCcw, Flame, TrendingUp, TrendingDown, History, SlidersHorizontal, CandlestickChart, Loader2, FlaskConical, GitBranch } from 'lucide-react';
 import { mapPromotionEventsToEquityCurve, clusterEquityCurveMarkers } from '../utils/promotionTimeline';
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js';
+import {
+  computeLinearYAxisTicks,
+  computeDivergingYAxisScale,
+  buildSeriesXAxisLayout,
+  TOD_HOUR_GROUPS,
+} from '../utils/chartAxes.js';
 import { lazyWithRetry } from '../lib/lazy';
 import { sessionAPI } from '../api/client';
 import {
@@ -458,8 +464,27 @@ export const EquityCurve = ({
     return startStr === endStr ? startStr : `${startStr} – ${endStr}`;
   }, [points]);
 
-  // Fixed overhead when header is visible: 80px header + 12px mb-3 + 8px mt-2 = 100px
-  const reservedTotalHeight = hideAxes ? undefined : `${height + 100}px`;
+  const equityYAxis = useMemo(
+    () =>
+      hideAxes
+        ? { step: 1, ticks: [] }
+        : computeLinearYAxisTicks({
+            min: viewMin,
+            max: viewMax,
+            unit: effectiveMode === 'r' ? 'r' : 'usd',
+            signed: true,
+            targetSteps: 3,
+          }),
+    [hideAxes, viewMin, viewMax, effectiveMode]
+  );
+
+  const equityXAxis = useMemo(
+    () => (hideAxes ? { axisUnit: 'Day', ticks: [], groups: [] } : buildSeriesXAxisLayout(points, { maxTicks: 5 })),
+    [hideAxes, points]
+  );
+
+  // Fixed overhead when header + grouped axes are visible: 80px header + 12px mb-3 + 8px mt-2 + 38px X-axis = 138px
+  const reservedTotalHeight = hideAxes ? undefined : `${height + 138}px`;
 
   if (safeData.length < 2) {
     return (
@@ -653,9 +678,37 @@ export const EquityCurve = ({
         </div>
       )}
 
+      <div className={cn("flex items-stretch min-w-0 w-full", hideAxes ? "h-full" : "gap-1.5 sm:gap-2 mt-2")}>
+        {!hideAxes && equityYAxis.ticks.length > 0 && (
+          <div
+            data-testid="equity-y-axis"
+            aria-hidden="true"
+            className="relative w-[48px] sm:w-[54px] shrink-0 font-mono tabular-nums text-[9.5px] sm:text-[10px] leading-none"
+            style={{ height: `${height}px` }}
+          >
+            {equityYAxis.ticks.map((tick, tIdx) => (
+              <span
+                key={`eq-y-${tick.value}-${tIdx}`}
+                style={{ top: `${tick.pctFromTop}%` }}
+                className={cn(
+                  'absolute right-0 whitespace-nowrap text-right pr-0.5',
+                  tick.pctFromTop <= 6
+                    ? 'translate-y-0'
+                    : tick.pctFromTop >= 94
+                      ? '-translate-y-full'
+                      : '-translate-y-1/2',
+                  tick.isZero ? 'text-text/90 font-semibold' : 'text-dim/85 font-medium',
+                )}
+              >
+                {tick.label}
+              </span>
+            ))}
+          </div>
+        )}
+
       <div
         ref={plotRef}
-        className={cn("relative w-full [contain:layout_paint]", hideAxes ? "h-full mt-0" : "mt-2")}
+        className={cn("relative flex-1 min-w-0 [contain:layout_paint]", hideAxes ? "h-full mt-0" : "")}
         style={hideAxes ? undefined : { height: `${height}px` }}
       >
       <svg
@@ -690,14 +743,33 @@ export const EquityCurve = ({
           </filter>
         </defs>
 
-        {/* Grid Lines */}
-        <line x1="0" y1="25" x2="100" y2="25" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
-        <line x1="0" y1="50" x2="100" y2="50" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
-        <line x1="0" y1="75" x2="100" y2="75" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
+        {/* Grid Lines aligned to Y-Axis ticks (or minimal guides when hideAxes) */}
+        {!hideAxes && equityYAxis.ticks.length > 0 ? (
+          equityYAxis.ticks.map((tick, tIdx) => (
+            <line
+              key={`eq-grid-${tick.value}-${tIdx}`}
+              x1="0"
+              y1={tick.pctFromTop}
+              x2="100"
+              y2={tick.pctFromTop}
+              stroke="currentColor"
+              className={tick.isZero ? 'text-border/75' : 'text-border/30'}
+              strokeWidth={tick.isZero ? '0.9' : '0.7'}
+              strokeDasharray={tick.isZero ? undefined : '2.5,2.5'}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))
+        ) : (
+          <>
+            <line x1="0" y1="25" x2="100" y2="25" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
+            <line x1="0" y1="50" x2="100" y2="50" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
+            <line x1="0" y1="75" x2="100" y2="75" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
+          </>
+        )}
 
-        {/* Zero Baseline */}
-        {!hideAxes && (
-          <line x1="0" y1={zeroY} x2="100" y2={zeroY} stroke="currentColor" className="text-border/20" strokeWidth="0.3" strokeDasharray="1,2" />
+        {/* Zero Baseline fallback if 0 wasn't emitted in ticks */}
+        {!hideAxes && !equityYAxis.ticks.some((t) => t.isZero) && zeroY > 0 && zeroY < 100 && (
+          <line x1="0" y1={zeroY} x2="100" y2={zeroY} stroke="currentColor" className="text-border/55" strokeWidth="0.8" strokeDasharray="2,2" vectorEffect="non-scaling-stroke" />
         )}
 
         {/* Drawdown Shading */}
@@ -996,6 +1068,58 @@ export const EquityCurve = ({
         </div>
       )}
       </div>
+      </div>
+
+      {/* Two-Tier Grouped X-Axis for EquityCurve */}
+      {!hideAxes && equityXAxis.ticks.length > 0 && (
+        <div className="mt-1.5 flex flex-col gap-0.5 min-w-0" data-testid="equity-x-axis">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="w-[48px] sm:w-[54px] shrink-0 text-right pr-0.5 font-mono text-[9.5px] font-semibold text-dim/75 tracking-tight">
+              {equityXAxis.axisUnit}
+            </span>
+            <div className="relative flex-1 min-w-0 h-[15px] font-mono tabular-nums text-[9.5px] sm:text-[10px] text-dim font-medium leading-none">
+              {equityXAxis.ticks.map((tick) => (
+                <span
+                  key={tick.key}
+                  style={{ left: `${tick.xPct}%` }}
+                  className={cn(
+                    'absolute top-0.5 whitespace-nowrap',
+                    tick.align === 'start'
+                      ? 'translate-x-0'
+                      : tick.align === 'end'
+                        ? '-translate-x-full'
+                        : '-translate-x-1/2',
+                  )}
+                >
+                  {tick.label}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {equityXAxis.groups.length > 0 && (
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0" data-testid="equity-x-axis-groups">
+              <span className="w-[48px] sm:w-[54px] shrink-0" aria-hidden="true" />
+              <div className="relative flex-1 min-w-0 h-[17px]">
+                {equityXAxis.groups.map((grp, gIdx) => (
+                  <div
+                    key={grp.key}
+                    style={{ left: `${grp.startPct}%`, width: `${grp.widthPct}%` }}
+                    className={cn(
+                      'absolute top-0 bottom-0 border-t border-border/40 pt-0.5 px-0.5 flex items-center justify-center overflow-hidden',
+                      gIdx > 0 && 'border-l border-border/45',
+                    )}
+                  >
+                    <span className="font-mono text-[9.5px] font-medium text-dim/80 tracking-tight leading-tight truncate">
+                      {grp.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Zero-CLS Pre-Reserved Marker Inspection Strip (rendered whenever any lifecycle markers exist & enabled) */}
       {!hideAxes && promotionMarkerCounts.total > 0 && (showPromoMarkers || showConfigMarkers) && (
@@ -1728,12 +1852,11 @@ export const RrOptimizationChart = ({ data = [], recommendedRr = 0 }) => {
   const [hoverData, setHoverData] = useState(null);
   const [hoverPos, setHoverDataPos] = useState(null);
 
-  if (safeData.length < 5) return null;
-
   // BOLT OPTIMIZATION: Fused Single-Pass Calculation for RrOptimizationChart
   // Eliminates safeData.map, Math.max(...) array spreading, and secondary pointsPF map allocation
   const { maxPF, rangePF, pointsPF } = useMemo(() => {
     const len = safeData.length;
+    if (len < 2) return { maxPF: 1, rangePF: 1, pointsPF: [] };
     let max = 1;
     for (let i = 0; i < len; i++) {
       if (safeData[i].profitFactor > max) max = safeData[i].profitFactor;
@@ -1751,6 +1874,31 @@ export const RrOptimizationChart = ({ data = [], recommendedRr = 0 }) => {
   }, [safeData]);
 
   const pathPF = useMemo(() => solveSmoothing(pointsPF), [pointsPF]);
+
+  const rrYAxis = useMemo(
+    () => computeLinearYAxisTicks({ min: 0, max: maxPF, unit: 'pf', signed: false, targetSteps: 3 }),
+    [maxPF]
+  );
+
+  const rrXTicks = useMemo(() => {
+    const len = safeData.length;
+    if (len < 2) return [];
+    const count = Math.min(5, len);
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      const idx = Math.round((i / (count - 1)) * (len - 1));
+      if (out.length > 0 && out[out.length - 1].idx === idx) continue;
+      out.push({
+        idx,
+        xPct: (idx / (len - 1)) * 100,
+        label: Number(safeData[idx]?.threshold || 0).toFixed(1),
+        align: i === 0 ? 'start' : i === count - 1 ? 'end' : 'center',
+      });
+    }
+    return out;
+  }, [safeData]);
+
+  if (safeData.length < 5) return null;
 
   const handleInteraction = (clientX) => {
     if (!containerRef.current || !pointsPF.length) return;
@@ -1773,10 +1921,11 @@ export const RrOptimizationChart = ({ data = [], recommendedRr = 0 }) => {
   };
 
   const currentStats = hoverData || safeData.find(d => d.threshold === recommendedRr) || safeData[Math.floor(safeData.length / 2)];
+  const breakevenPctFromTop = rangePF > 1 ? Math.min(100, Math.max(0, ((rangePF - 1) / rangePF) * 100)) : null;
 
   return (
-    <div className="flex flex-col gap-5 sm:gap-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 min-h-[58px]">
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 min-h-[54px]">
         <div className="flex flex-col gap-0.5">
           <span className="text-[10px] text-dim font-bold uppercase tracking-widest text-left">Edge Optimization Curve</span>
           <div className="flex items-baseline gap-2.5 sm:gap-3">
@@ -1800,81 +1949,167 @@ export const RrOptimizationChart = ({ data = [], recommendedRr = 0 }) => {
         </div>
       </div>
 
-      <div
-        ref={containerRef}
-        onMouseMove={(e) => handleInteraction(e.clientX)}
-        onMouseLeave={() => { setHoverData(null); setHoverDataPos(null); }}
-        onTouchStart={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
-        onTouchMove={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
-        onTouchEnd={() => { setHoverData(null); setHoverDataPos(null); }}
-        className="relative h-[160px] w-full cursor-crosshair select-none touch-pan-y"
-      >
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full overflow-visible">
-          <defs>
-            <linearGradient id="pf-gradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.15" />
-              <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
-            </linearGradient>
-          </defs>
+      <div className="flex flex-col min-w-0">
+        <div className="flex items-stretch gap-1.5 sm:gap-2 min-w-0">
+          {/* Left Y-Axis (Profit Factor) */}
+          <div
+            data-testid="rr-y-axis"
+            aria-hidden="true"
+            className="relative w-[36px] sm:w-[42px] shrink-0 h-[156px] font-mono tabular-nums text-[9.5px] sm:text-[10px] leading-none"
+          >
+            {rrYAxis.ticks.map((tick, tIdx) => (
+              <span
+                key={`rr-y-${tick.value}-${tIdx}`}
+                style={{ top: `${tick.pctFromTop}%` }}
+                className={cn(
+                  'absolute right-0 whitespace-nowrap text-right pr-0.5',
+                  tick.pctFromTop <= 6
+                    ? 'translate-y-0'
+                    : tick.pctFromTop >= 94
+                      ? '-translate-y-full'
+                      : '-translate-y-1/2',
+                  Math.abs(tick.value - 1) < 1e-6 ? 'text-text/90 font-semibold' : 'text-dim/85 font-medium',
+                )}
+              >
+                {tick.label}
+              </span>
+            ))}
+          </div>
 
-          {/* Grid */}
-          <line x1="0" y1="25" x2="100" y2="25" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
-          <line x1="0" y1="50" x2="100" y2="50" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
-          <line x1="0" y1="75" x2="100" y2="75" stroke="currentColor" className="text-border/5" strokeWidth="0.1" />
+          <div
+            ref={containerRef}
+            onMouseMove={(e) => handleInteraction(e.clientX)}
+            onMouseLeave={() => { setHoverData(null); setHoverDataPos(null); }}
+            onTouchStart={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
+            onTouchMove={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
+            onTouchEnd={() => { setHoverData(null); setHoverDataPos(null); }}
+            className="relative h-[156px] flex-1 min-w-0 cursor-crosshair select-none touch-pan-y"
+          >
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full overflow-visible block">
+              <defs>
+                <linearGradient id="pf-gradient" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.15" />
+                  <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
+                </linearGradient>
+              </defs>
 
-          {/* Area */}
-          <path
-            d={`${pathPF} L 100 100 L 0 100 Z`}
-            fill="url(#pf-gradient)"
-            className="transition-all duration-700"
-          />
+              {/* Grid aligned to Y-Axis PF ticks */}
+              {rrYAxis.ticks.map((tick, tIdx) => {
+                const isBreakeven = Math.abs(tick.value - 1) < 1e-6;
+                return (
+                  <line
+                    key={`rr-grid-${tick.value}-${tIdx}`}
+                    x1="0"
+                    y1={tick.pctFromTop}
+                    x2="100"
+                    y2={tick.pctFromTop}
+                    stroke="currentColor"
+                    className={isBreakeven ? 'text-border/70' : 'text-border/30'}
+                    strokeWidth={isBreakeven ? '0.9' : '0.7'}
+                    strokeDasharray={isBreakeven ? undefined : '2.5,2.5'}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                );
+              })}
+              {breakevenPctFromTop !== null && !rrYAxis.ticks.some((t) => Math.abs(t.value - 1) < 1e-6) && (
+                <line
+                  x1="0"
+                  y1={breakevenPctFromTop}
+                  x2="100"
+                  y2={breakevenPctFromTop}
+                  stroke="currentColor"
+                  className="text-border/55"
+                  strokeWidth="0.8"
+                  strokeDasharray="2,2"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
 
-          {/* PF Line */}
-          <path
-            d={pathPF}
-            fill="none"
-            stroke="var(--color-accent)"
-            strokeWidth="0.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="transition-all duration-700"
-          />
+              {/* Area */}
+              <path
+                d={`${pathPF} L 100 100 L 0 100 Z`}
+                fill="url(#pf-gradient)"
+                className="transition-all duration-700"
+              />
 
-          {/* Vertical line at recommended RR */}
-          {!hoverPos && recommendedRr > 0 && (
-            <g>
-              <line
-                x1={((safeData.findIndex(d => d.threshold === recommendedRr) || 0) / (safeData.length - 1)) * 100}
-                y1="0"
-                x2={((safeData.findIndex(d => d.threshold === recommendedRr) || 0) / (safeData.length - 1)) * 100}
-                y2="100"
+              {/* PF Line */}
+              <path
+                d={pathPF}
+                fill="none"
                 stroke="var(--color-accent)"
                 strokeWidth="0.4"
-                strokeDasharray="2,2"
-                className="opacity-40"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="transition-all duration-700"
               />
-              <circle
-                cx={((safeData.findIndex(d => d.threshold === recommendedRr) || 0) / (safeData.length - 1)) * 100}
-                cy={100 - ((safeData.find(d => d.threshold === recommendedRr)?.profitFactor || 0) / (rangePF || 1)) * 100}
-                r="1.5"
-                fill="var(--color-accent)"
-              />
-            </g>
-          )}
 
-          {/* Hover Crosshair */}
-          {hoverPos && (
-            <g>
-              <line x1={hoverPos.x} y1="0" x2={hoverPos.x} y2="100" stroke="var(--color-accent)" strokeWidth="0.3" strokeDasharray="1,2" />
-              <circle cx={hoverPos.x} cy={hoverPos.y} r="2.5" fill="var(--color-accent)" className="animate-pulse"  vectorEffect="non-scaling-stroke" />
-            </g>
-          )}
-        </svg>
+              {/* Vertical line at recommended RR */}
+              {!hoverPos && recommendedRr > 0 && (
+                <g>
+                  <line
+                    x1={((safeData.findIndex(d => d.threshold === recommendedRr) || 0) / (safeData.length - 1)) * 100}
+                    y1="0"
+                    x2={((safeData.findIndex(d => d.threshold === recommendedRr) || 0) / (safeData.length - 1)) * 100}
+                    y2="100"
+                    stroke="var(--color-accent)"
+                    strokeWidth="0.4"
+                    strokeDasharray="2,2"
+                    className="opacity-40"
+                  />
+                  <circle
+                    cx={((safeData.findIndex(d => d.threshold === recommendedRr) || 0) / (safeData.length - 1)) * 100}
+                    cy={100 - ((safeData.find(d => d.threshold === recommendedRr)?.profitFactor || 0) / (rangePF || 1)) * 100}
+                    r="1.5"
+                    fill="var(--color-accent)"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </g>
+              )}
 
-        <div className="absolute inset-x-0 -bottom-6 flex justify-between">
-          <span className="text-[8px] text-dim font-mono font-bold">{Number(safeData[0].threshold || 0).toFixed(1)}R</span>
-          <div className="h-px flex-1 mx-4 bg-border/10 self-center" />
-          <span className="text-[8px] text-dim font-mono font-bold">{Number(safeData[safeData.length - 1].threshold || 0).toFixed(1)}R</span>
+              {/* Hover Crosshair */}
+              {hoverPos && (
+                <g>
+                  <line x1={hoverPos.x} y1="0" x2={hoverPos.x} y2="100" stroke="var(--color-accent)" strokeWidth="0.3" strokeDasharray="1,2" />
+                  <circle cx={hoverPos.x} cy={hoverPos.y} r="2.5" fill="var(--color-accent)" className="animate-pulse" vectorEffect="non-scaling-stroke" />
+                </g>
+              )}
+            </svg>
+          </div>
+        </div>
+
+        {/* Two-Tier Grouped X-Axis for R:R Multiples */}
+        <div className="mt-1.5 flex flex-col gap-0.5 min-w-0" data-testid="rr-x-axis">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="w-[36px] sm:w-[42px] shrink-0 text-right pr-0.5 font-mono text-[9.5px] font-semibold text-dim/75 tracking-tight">
+              R:R
+            </span>
+            <div className="relative flex-1 min-w-0 h-[15px] font-mono tabular-nums text-[9.5px] sm:text-[10px] text-dim font-medium leading-none">
+              {rrXTicks.map((tick) => (
+                <span
+                  key={`rr-x-${tick.idx}`}
+                  style={{ left: `${tick.xPct}%` }}
+                  className={cn(
+                    'absolute top-0.5 whitespace-nowrap',
+                    tick.align === 'start'
+                      ? 'translate-x-0'
+                      : tick.align === 'end'
+                        ? '-translate-x-full'
+                        : '-translate-x-1/2',
+                  )}
+                >
+                  {tick.label}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="w-[36px] sm:w-[42px] shrink-0 text-right pr-0.5 font-mono text-[9px] text-dim/65">
+              PF
+            </span>
+            <div className="flex-1 min-w-0 border-t border-border/40 pt-0.5 text-center font-mono text-[9.5px] text-dim/80 tracking-tight leading-tight">
+              Target Risk-Reward Multiple (R)
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -4926,6 +5161,16 @@ export const HitRateTrend = ({ trades = [], height = 180 }) => {
 
   const pathD = useMemo(() => solveSmoothing(points), [points]);
 
+  const hitRateYAxis = useMemo(
+    () => computeLinearYAxisTicks({ min: viewMin, max: viewMax, unit: 'pct', signed: false, targetSteps: 3 }),
+    [viewMin, viewMax]
+  );
+
+  const hitRateXAxis = useMemo(
+    () => buildSeriesXAxisLayout(points, { maxTicks: 5 }),
+    [points]
+  );
+
   const handleInteraction = (clientX) => {
     if (!containerRef.current || points.length < 2) return;
     const rect = containerRef.current.getBoundingClientRect();
@@ -4953,63 +5198,170 @@ export const HitRateTrend = ({ trades = [], height = 180 }) => {
   }
 
   const latestPoint = hoverData || points[points.length - 1];
+  const plotHeight = Math.max(110, height - 36);
+  const baseline50Y = 100 - ((50 - viewMin) / viewRange) * 100;
+  const show50Line = baseline50Y >= 0 && baseline50Y <= 100;
 
   return (
     <div
-      ref={containerRef}
-      className="relative w-full overflow-hidden select-none"
-      style={{ height: `${height}px` }}
-      onMouseMove={(e) => handleInteraction(e.clientX)}
-      onTouchMove={(e) => e.touches[0] && handleInteraction(e.touches[0].clientX)}
-      onMouseLeave={() => setHoverData(null)}
+      className="flex flex-col min-w-0 w-full select-none"
       role="region"
       aria-label={`Hit Rate Trend chart, latest value ${Number(latestPoint?.hitRate || 0).toFixed(1)}%.`}
     >
-      <div className="absolute top-2 left-2 z-10 flex items-center gap-2 bg-background/80 backdrop-blur-md px-2.5 py-1 rounded-xl border border-border/50 text-xs font-mono shadow-sm">
-        <span className="text-dim text-[10px] uppercase tracking-wider font-sans font-bold">
-          {hoverData ? `Trade #${hoverData.tradeIndex}` : 'Overall Hit Rate'}
-        </span>
-        <span className="font-bold text-accent">
-          {Number(latestPoint?.hitRate || 0).toFixed(1)}%
-        </span>
-        {hoverData && (
-          <span className={cn("text-[9px] font-mono", hoverData.pnl >= 0 ? "text-green" : "text-red")}>
-            ({hoverData.symbol} {fmtUSD(hoverData.pnl)})
+      {/* Compact Top Readout Strip (zero overlap with plot) */}
+      <div className="flex items-center justify-between gap-2 mb-1.5 text-xs font-mono tabular-nums min-h-[22px]">
+        <div className="flex items-center gap-2 min-w-0 truncate">
+          <span className="text-dim text-[10px] uppercase tracking-wider font-sans font-bold">
+            {hoverData ? `Trade #${hoverData.tradeIndex}` : 'Overall Hit Rate'}
           </span>
-        )}
+          <span className="font-bold text-accent">
+            {Number(latestPoint?.hitRate || 0).toFixed(1)}%
+          </span>
+          {hoverData && (
+            <span className={cn("text-[10px] font-mono", hoverData.pnl >= 0 ? "text-green" : "text-red")}>
+              ({hoverData.symbol} {fmtUSD(hoverData.pnl)})
+            </span>
+          )}
+        </div>
+        <span className="text-[9.5px] font-mono text-dim/75 shrink-0">50% Baseline</span>
       </div>
 
-      <div className="absolute top-2 right-2 z-10 flex items-center gap-2 text-[9px] font-mono text-dim/60">
-        <span>50% Baseline</span>
+      <div className="flex items-stretch gap-1.5 sm:gap-2 min-w-0">
+        {/* Left Y-Axis (%) */}
+        <div
+          data-testid="hitrate-y-axis"
+          aria-hidden="true"
+          className="relative w-[36px] sm:w-[42px] shrink-0 font-mono tabular-nums text-[9.5px] sm:text-[10px] leading-none"
+          style={{ height: `${plotHeight}px` }}
+        >
+          {hitRateYAxis.ticks.map((tick, tIdx) => (
+            <span
+              key={`hr-y-${tick.value}-${tIdx}`}
+              style={{ top: `${tick.pctFromTop}%` }}
+              className={cn(
+                'absolute right-0 whitespace-nowrap text-right pr-0.5',
+                tick.pctFromTop <= 6
+                  ? 'translate-y-0'
+                  : tick.pctFromTop >= 94
+                    ? '-translate-y-full'
+                    : '-translate-y-1/2',
+                Math.abs(tick.value - 50) < 1e-6 ? 'text-text/90 font-semibold' : 'text-dim/85 font-medium',
+              )}
+            >
+              {tick.label}
+            </span>
+          ))}
+        </div>
+
+        <div
+          ref={containerRef}
+          className="relative flex-1 min-w-0 overflow-hidden cursor-crosshair touch-pan-y"
+          style={{ height: `${plotHeight}px` }}
+          onMouseMove={(e) => handleInteraction(e.clientX)}
+          onTouchMove={(e) => e.touches[0] && handleInteraction(e.touches[0].clientX)}
+          onMouseLeave={() => setHoverData(null)}
+        >
+          <svg className="w-full h-full overflow-visible block" viewBox="0 0 100 100" preserveAspectRatio="none">
+            {hitRateYAxis.ticks.map((tick, tIdx) => {
+              const isMid = Math.abs(tick.value - 50) < 1e-6;
+              return (
+                <line
+                  key={`hr-grid-${tick.value}-${tIdx}`}
+                  x1="0"
+                  y1={tick.pctFromTop}
+                  x2="100"
+                  y2={tick.pctFromTop}
+                  stroke="currentColor"
+                  className={isMid ? 'text-border/75' : 'text-border/30'}
+                  strokeWidth={isMid ? '0.9' : '0.7'}
+                  strokeDasharray={isMid ? '3,2' : '2.5,2.5'}
+                  vectorEffect="non-scaling-stroke"
+                />
+              );
+            })}
+
+            {show50Line && !hitRateYAxis.ticks.some((t) => Math.abs(t.value - 50) < 1e-6) && (
+              <line
+                x1="0"
+                y1={baseline50Y}
+                x2="100"
+                y2={baseline50Y}
+                stroke="var(--color-border)"
+                strokeWidth="0.9"
+                strokeDasharray="3,2"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+
+            <path
+              d={pathD}
+              fill="none"
+              stroke="var(--color-accent)"
+              strokeWidth="0.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+
+            {latestPoint && (
+              <g>
+                <line x1={latestPoint.x} y1="0" x2={latestPoint.x} y2="100" stroke="var(--color-accent)" strokeWidth="0.4" strokeDasharray="1,2" />
+                <circle cx={latestPoint.x} cy={latestPoint.y} r="2.5" fill="var(--color-accent)" className="animate-pulse" vectorEffect="non-scaling-stroke" />
+              </g>
+            )}
+          </svg>
+        </div>
       </div>
 
-      <svg className="w-full h-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none">
-        <line
-          x1="0"
-          y1={100 - ((50 - viewMin) / viewRange) * 100}
-          x2="100"
-          y2={100 - ((50 - viewMin) / viewRange) * 100}
-          stroke="var(--color-border)"
-          strokeWidth="0.5"
-          strokeDasharray="2,2"
-        />
+      {/* Two-Tier Grouped X-Axis for HitRateTrend */}
+      {hitRateXAxis.ticks.length > 0 && (
+        <div className="mt-1.5 flex flex-col gap-0.5 min-w-0" data-testid="hitrate-x-axis">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="w-[36px] sm:w-[42px] shrink-0 text-right pr-0.5 font-mono text-[9.5px] font-semibold text-dim/75 tracking-tight">
+              {hitRateXAxis.axisUnit}
+            </span>
+            <div className="relative flex-1 min-w-0 h-[15px] font-mono tabular-nums text-[9.5px] sm:text-[10px] text-dim font-medium leading-none">
+              {hitRateXAxis.ticks.map((tick) => (
+                <span
+                  key={tick.key}
+                  style={{ left: `${tick.xPct}%` }}
+                  className={cn(
+                    'absolute top-0.5 whitespace-nowrap',
+                    tick.align === 'start'
+                      ? 'translate-x-0'
+                      : tick.align === 'end'
+                        ? '-translate-x-full'
+                        : '-translate-x-1/2',
+                  )}
+                >
+                  {tick.label}
+                </span>
+              ))}
+            </div>
+          </div>
 
-        <path
-          d={pathD}
-          fill="none"
-          stroke="var(--color-accent)"
-          strokeWidth="0.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-
-        {latestPoint && (
-          <g>
-            <line x1={latestPoint.x} y1="0" x2={latestPoint.x} y2="100" stroke="var(--color-accent)" strokeWidth="0.4" strokeDasharray="1,2" />
-            <circle cx={latestPoint.x} cy={latestPoint.y} r="2.5" fill="var(--color-accent)" className="animate-pulse"  vectorEffect="non-scaling-stroke" />
-          </g>
-        )}
-      </svg>
+          {hitRateXAxis.groups.length > 0 && (
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0" data-testid="hitrate-x-axis-groups">
+              <span className="w-[36px] sm:w-[42px] shrink-0" aria-hidden="true" />
+              <div className="relative flex-1 min-w-0 h-[17px]">
+                {hitRateXAxis.groups.map((grp, gIdx) => (
+                  <div
+                    key={grp.key}
+                    style={{ left: `${grp.startPct}%`, width: `${grp.widthPct}%` }}
+                    className={cn(
+                      'absolute top-0 bottom-0 border-t border-border/40 pt-0.5 px-0.5 flex items-center justify-center overflow-hidden',
+                      gIdx > 0 && 'border-l border-border/45',
+                    )}
+                  >
+                    <span className="font-mono text-[9.5px] font-medium text-dim/80 tracking-tight leading-tight truncate">
+                      {grp.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };
@@ -5023,7 +5375,7 @@ export const TODPerformance = ({ data = [] }) => {
   // BOLT OPTIMIZATION: Single-pass loop-fused data aggregation for TODPerformance
   // Consolidates filtering, max metric lookup, and average positive/negative calculations
   // into a single traversal, eliminating intermediate array allocations (.filter(), .map()).
-  const { validData, maxVal, avgPos, avgNeg, hasRData, effectiveMode } = useMemo(() => {
+  const { validData, avgPos, avgNeg, hasRData, effectiveMode, yScale } = useMemo(() => {
     const safeData = Array.isArray(data) ? data : [];
     const valid = [];
     let anyR = false;
@@ -5040,7 +5392,7 @@ export const TODPerformance = ({ data = [] }) => {
     }
 
     const mode = metricMode === 'avgR' && anyR ? 'avgR' : 'pnl';
-    let max = mode === 'avgR' ? 0.1 : 1;
+    const values = new Array(valid.length);
     let posSum = 0;
     let posCount = 0;
     let negSum = 0;
@@ -5049,26 +5401,23 @@ export const TODPerformance = ({ data = [] }) => {
     for (let i = 0; i < valid.length; i++) {
       const d = valid[i];
       const val = mode === 'avgR' ? Number(d.avgR || 0) : d.pnl;
-      const absVal = Math.abs(val);
-      if (absVal > max) {
-        max = absVal;
-      }
+      values[i] = val;
       if (val > 0) {
         posSum += val;
         posCount++;
       } else if (val < 0) {
-        negSum += absVal;
+        negSum += Math.abs(val);
         negCount++;
       }
     }
 
     return {
       validData: valid,
-      maxVal: max,
       avgPos: posCount > 0 ? posSum / posCount : 0,
       avgNeg: negCount > 0 ? negSum / negCount : 0,
       hasRData: anyR,
       effectiveMode: mode,
+      yScale: computeDivergingYAxisScale(values, { unit: mode === 'avgR' ? 'r' : 'usd' }),
     };
   }, [data, metricMode]);
 
@@ -5081,23 +5430,19 @@ export const TODPerformance = ({ data = [] }) => {
   }
 
   const fmtMetric = (v) => (effectiveMode === 'avgR' ? fmtR(v, 2) : fmtUSD(v));
-  const avgPosHeight = (Math.sqrt(avgPos) / Math.sqrt(maxVal)) * 50;
-  const avgNegHeight = (Math.sqrt(avgNeg) / Math.sqrt(maxVal)) * 50;
+  const valToPctFromTop = (v) => Math.min(100, Math.max(0, ((yScale.max - v) / yScale.span) * 100));
+  const avgPosTopPct = avgPos > 0 ? valToPctFromTop(avgPos) : null;
+  const avgNegTopPct = avgNeg > 0 ? valToPctFromTop(-avgNeg) : null;
 
   const handleInteraction = (clientX) => {
     if (!containerRef.current || !validData.length) return;
     const rect = containerRef.current.getBoundingClientRect();
-    const xPct = (clientX - rect.left) / rect.width;
+    const xPct = Math.min(0.9999, Math.max(0, (clientX - rect.left) / rect.width));
     const hourIndex = Math.min(Math.floor(xPct * validData.length), validData.length - 1);
     const item = validData[hourIndex];
 
-    // Calculate y position for pointer (center of the bar)
     const val = effectiveMode === 'avgR' ? Number(item.avgR || 0) : item.pnl;
-    const isPos = val >= 0;
-    const absVal = Math.abs(val);
-    const scaleFactor = Math.sqrt(absVal) / Math.sqrt(maxVal);
-    const heightPct = absVal === 0 ? 0 : Math.max(6, scaleFactor * 50);
-    const yPct = isPos ? (50 - heightPct / 2) : (50 + heightPct / 2);
+    const yPct = val === 0 ? yScale.zeroPctFromTop : valToPctFromTop(val);
 
     setHoverHour(item);
     setHoverData({ x: (hourIndex + 0.5) * (100 / validData.length), y: yPct });
@@ -5106,33 +5451,44 @@ export const TODPerformance = ({ data = [] }) => {
   const currentHourStats = hoverHour || validData.find(h => h.hour === new Date().getHours()) || validData[0] || { pnl: 0, hour: 0, winRate: 0, wins: 0, total: 0, avgR: 0, rCount: 0 };
   const activeHourVal = effectiveMode === 'avgR' ? Number(currentHourStats?.avgR || 0) : Number(currentHourStats?.pnl || 0);
   const hourHasR = typeof currentHourStats?.avgR === 'number' && Number.isFinite(currentHourStats.avgR) && (currentHourStats.rCount > 0 || currentHourStats.totalR !== 0);
+  const is24HourGrid = validData.length === 24;
 
   return (
-    <div className="flex flex-col gap-5 sm:gap-6" role="region" aria-label="Time of day performance histogram">
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4 min-h-[76px] sm:min-h-[64px]">
+    <div className="flex flex-col gap-4" role="region" aria-label="Time of day performance histogram">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-4 min-h-[68px] sm:min-h-[60px]">
         <div className="flex flex-col gap-0.5 font-mono tabular-nums">
           <span className="text-[10px] font-sans text-dim font-bold uppercase tracking-widest">
             Time-of-Day Performance ({effectiveMode === 'avgR' ? 'Avg R' : 'Local'})
           </span>
           <div className="flex items-baseline gap-2.5 sm:gap-3 flex-wrap">
-             <span className={cn("text-2xl font-bold tracking-tighter", activeHourVal >= 0 ? "text-green" : "text-red")}>
-                {fmtMetric(activeHourVal)}
-             </span>
-             <span className="text-[11px] text-dim font-bold uppercase">{(currentHourStats?.hour || 0)}:00</span>
-             {hourHasR && (
-               <span className="text-[11px] text-dim font-semibold">
-                 {effectiveMode === 'avgR'
-                   ? fmtUSD(currentHourStats?.pnl || 0)
-                   : <>Avg <span className={cn((currentHourStats.avgR || 0) >= 0 ? "text-green/90" : "text-red/90")}>{fmtR(currentHourStats.avgR, 2)}</span></>}
-               </span>
-             )}
+            <span className={cn("text-2xl font-bold tracking-tighter", activeHourVal >= 0 ? "text-green" : "text-red")}>
+              {fmtMetric(activeHourVal)}
+            </span>
+            <span className="text-[11px] text-dim font-bold uppercase">{String(currentHourStats?.hour || 0).padStart(2, '0')}:00</span>
+            {hourHasR && (
+              <span className="text-[11px] text-dim font-semibold">
+                {effectiveMode === 'avgR'
+                  ? fmtUSD(currentHourStats?.pnl || 0)
+                  : <>Avg <span className={cn((currentHourStats.avgR || 0) >= 0 ? "text-green/90" : "text-red/90")}>{fmtR(currentHourStats.avgR, 2)}</span></>}
+              </span>
+            )}
           </div>
-          <div className="min-h-[16px]">
-             {currentHourStats && (
-               <span className="text-[10px] text-dim uppercase">
-                  {Number(currentHourStats.winRate || 0).toFixed(0)}% Win Rate · {currentHourStats.wins || 0}/{currentHourStats.total || 0} Trades
-               </span>
-             )}
+          <div className="min-h-[16px] flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-dim">
+            {currentHourStats && (
+              <span className="uppercase">
+                {Number(currentHourStats.winRate || 0).toFixed(0)}% Win Rate · {currentHourStats.wins || 0}/{currentHourStats.total || 0} Trades
+              </span>
+            )}
+            {avgPos > 0 && (
+              <span className="text-green/85 whitespace-nowrap">
+                Avg+ {fmtMetric(avgPos)}
+              </span>
+            )}
+            {avgNeg > 0 && (
+              <span className="text-red/85 whitespace-nowrap">
+                Avg- {fmtMetric(-avgNeg)}
+              </span>
+            )}
           </div>
         </div>
 
@@ -5165,119 +5521,219 @@ export const TODPerformance = ({ data = [] }) => {
               </button>
             </div>
           )}
-          <div className="flex items-center gap-3 sm:flex-col sm:items-end sm:gap-1">
-            <div className="flex items-center gap-1.5">
-               <div className="w-1.5 h-1.5 rounded-full bg-green" />
-               <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider">Profit</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-               <div className="w-1.5 h-1.5 rounded-full bg-red" />
-               <span className="text-[9.5px] text-dim font-bold uppercase tracking-wider">Loss</span>
-            </div>
+          <div className="flex items-center gap-3 sm:flex-col sm:items-end sm:gap-1 text-[9.5px] text-dim font-semibold">
+            <span className="text-green/90">Profit ↑</span>
+            <span className="text-red/90">Loss ↓</span>
           </div>
         </div>
       </div>
 
-      <div
-        ref={containerRef}
-        onMouseMove={(e) => handleInteraction(e.clientX)}
-        onMouseLeave={() => { setHoverHour(null); setHoverData(null); }}
-        onTouchStart={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
-        onTouchMove={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
-        onTouchEnd={() => { setHoverHour(null); setHoverData(null); }}
-        className="relative h-[140px] md:h-[120px] cursor-crosshair select-none touch-pan-y"
-      >
-        <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
-          {hoverData && (
-            <g>
-              <line
-                x1={hoverData.x} y1="0" x2={hoverData.x} y2="100"
-                stroke="var(--color-accent)" strokeWidth="0.5" strokeDasharray="1,2" className="opacity-60"
-              />
-              <circle
-                cx={hoverData.x}
-                cy={hoverData.y}
-                r="3"
-                fill="var(--color-accent)"
-                className="animate-pulse"
-               vectorEffect="non-scaling-stroke" />
-            </g>
-          )}
-        </svg>
+      {/* Main Plot: Left Y-Axis Rail + Linear Diverging Hourly Bars */}
+      <div className="flex flex-col min-w-0">
+        <div className="flex items-stretch gap-1.5 sm:gap-2 min-w-0">
+          <div
+            data-testid="tod-y-axis"
+            aria-hidden="true"
+            className="relative w-[48px] sm:w-[54px] shrink-0 h-[142px] md:h-[132px] font-mono tabular-nums text-[9.5px] sm:text-[10px] leading-none"
+          >
+            {yScale.ticks.map((tick, tIdx) => (
+              <span
+                key={`tod-y-${tick.value}-${tIdx}`}
+                style={{ top: `${tick.pctFromTop}%` }}
+                className={cn(
+                  'absolute right-0 -translate-y-1/2 whitespace-nowrap text-right pr-0.5',
+                  tick.isZero
+                    ? 'text-text/90 font-semibold'
+                    : yScale.isAllZero
+                      ? 'text-dim/55 font-normal'
+                      : 'text-dim/85 font-medium',
+                )}
+              >
+                {tick.label}
+              </span>
+            ))}
+          </div>
 
-        <div className="absolute inset-x-0 top-0 bottom-6">
-          {/* Zero baseline */}
-          <div className="absolute left-0 right-0 h-px bg-border/40 z-0 top-1/2 -translate-y-1/2" />
-
-          {/* Average Range Shading */}
-          {avgPos > 0 && avgNeg > 0 && (
-            <div
-              className="absolute left-0 right-0 bg-accent/5 z-0 pointer-events-none"
-              style={{
-                top: `calc(50% - ${avgPosHeight}%)`,
-                bottom: `calc(50% - ${avgNegHeight}%)`
-              }}
-            />
-          )}
-
-          {/* Average Lines */}
-          {avgPos > 0 && (
-            <div
-              className="absolute left-0 right-0 border-t border-green/25 z-20 pointer-events-none"
-              style={{ bottom: `calc(50% + ${avgPosHeight}%)` }}
-            >
-              <span className="absolute right-0 -top-4 text-[8.5px] font-mono tabular-nums text-green/80 bg-surface/90 px-1 rounded font-bold uppercase tracking-tight">Avg + {fmtMetric(avgPos)}</span>
+          <div
+            ref={containerRef}
+            onMouseMove={(e) => handleInteraction(e.clientX)}
+            onMouseLeave={() => { setHoverHour(null); setHoverData(null); }}
+            onTouchStart={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
+            onTouchMove={(e) => e.touches?.[0] && handleInteraction(e.touches[0].clientX)}
+            onTouchEnd={() => { setHoverHour(null); setHoverData(null); }}
+            className="relative flex-1 min-w-0 h-[142px] md:h-[132px] cursor-crosshair select-none touch-pan-y"
+          >
+            {/* Horizontal Y-Axis Gridlines + Crisp $0 / 0R Baseline */}
+            <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
+              {yScale.ticks.map((tick, tIdx) => (
+                <div
+                  key={`tod-grid-${tick.value}-${tIdx}`}
+                  style={{ top: `${tick.pctFromTop}%` }}
+                  className={cn(
+                    'absolute inset-x-0 border-t',
+                    tick.isZero ? 'border-border/85 z-10' : 'border-dashed border-border/35',
+                  )}
+                />
+              ))}
+              {avgPosTopPct !== null && (
+                <div
+                  style={{ top: `${avgPosTopPct}%` }}
+                  className="absolute inset-x-0 border-t border-dashed border-green/35 z-10"
+                />
+              )}
+              {avgNegTopPct !== null && (
+                <div
+                  style={{ top: `${avgNegTopPct}%` }}
+                  className="absolute inset-x-0 border-t border-dashed border-red/35 z-10"
+                />
+              )}
             </div>
-          )}
-          {avgNeg > 0 && (
-            <div
-              className="absolute left-0 right-0 border-b border-red/25 z-20 pointer-events-none"
-              style={{ top: `calc(50% + ${avgNegHeight}%)` }}
-            >
-              <span className="absolute right-0 -bottom-4 text-[8.5px] font-mono tabular-nums text-red/80 bg-surface/90 px-1 rounded font-bold uppercase tracking-tight">Avg - {fmtMetric(effectiveMode === 'avgR' ? -avgNeg : avgNeg)}</span>
-            </div>
-          )}
 
-          <div className="absolute inset-0 flex items-stretch justify-between gap-0.5">
-            {validData.map((h) => {
-              const val = effectiveMode === 'avgR' ? Number(h.avgR || 0) : h.pnl;
-              const isPos = val >= 0;
-              const absVal = Math.abs(val);
-              const scaleFactor = Math.sqrt(absVal) / Math.sqrt(maxVal);
-              const heightPct = absVal === 0 ? 0 : Math.max(6, scaleFactor * 50);
-
-              return (
-                <div key={h.hour} className="flex-1 relative group z-10">
-                  <div
-                    role="img"
-                    aria-label={`${h.hour}:00, ${isPos ? 'positive' : 'negative'} performance, ${fmtMetric(val)}, ${Number(h.winRate || 0).toFixed(0)}% win rate`}
-                    className={cn(
-                      "absolute left-0 right-0 transition-all duration-300 opacity-60",
-                      isPos
-                        ? "bg-green border-t border-green/40 rounded-t-[2px]"
-                        : "bg-red border-b border-red/40 rounded-b-[2px]",
-                      hoverHour?.hour === h.hour && "opacity-100 ring-1 ring-accent/40"
-                    )}
-                    style={{
-                      height: `${heightPct}%`,
-                      top: '50%',
-                      transform: isPos ? 'translateY(-100%)' : 'translateY(0)'
-                    }}
+            {/* Hover Crosshair SVG */}
+            <svg className="absolute inset-0 w-full h-full pointer-events-none z-20" viewBox="0 0 100 100" preserveAspectRatio="none">
+              {hoverData && (
+                <g>
+                  <line
+                    x1={hoverData.x} y1="0" x2={hoverData.x} y2="100"
+                    stroke="var(--color-accent)" strokeWidth="0.5" strokeDasharray="1,2" className="opacity-65"
                   />
-                </div>
-              );
-            })}
+                  <circle
+                    cx={hoverData.x}
+                    cy={hoverData.y}
+                    r="3"
+                    fill="var(--color-accent)"
+                    className="animate-pulse"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </g>
+              )}
+            </svg>
+
+            {/* 24 Hourly Diverging Bars */}
+            <div className="absolute inset-0 flex items-stretch gap-px sm:gap-0.5 z-10">
+              {validData.map((h, idx) => {
+                const val = effectiveMode === 'avgR' ? Number(h.avgR || 0) : h.pnl;
+                const isFlat = Math.abs(val) < 1e-9;
+                const isPos = val > 0;
+                const isActive = hoverHour?.hour === h.hour;
+                const isSessionStart = is24HourGrid && idx > 0 && idx % 6 === 0;
+                const maxAllowedPct = isPos ? yScale.zeroPctFromTop : (100 - yScale.zeroPctFromTop);
+                const rawBarPct = yScale.span > 0 ? (Math.abs(val) / yScale.span) * 100 : 0;
+                const barHeightPct = isFlat ? 0 : Math.min(maxAllowedPct, Math.max(3, rawBarPct));
+
+                return (
+                  <div
+                    key={h.hour}
+                    className={cn(
+                      'flex-1 relative flex justify-center transition-colors duration-150',
+                      isSessionStart && 'border-l border-border/25',
+                      isActive && 'bg-surface-elevated/45',
+                    )}
+                  >
+                    {isFlat ? (
+                      <div
+                        style={{ top: `${yScale.zeroPctFromTop}%` }}
+                        className={cn(
+                          'absolute -translate-y-1/2 w-[55%] h-[2px] rounded-full',
+                          isActive ? 'bg-accent/85' : 'bg-border/65',
+                        )}
+                      />
+                    ) : isPos ? (
+                      <div
+                        role="img"
+                        aria-label={`${h.hour}:00, positive performance, ${fmtMetric(val)}, ${Number(h.winRate || 0).toFixed(0)}% win rate`}
+                        style={{
+                          bottom: `${100 - yScale.zeroPctFromTop}%`,
+                          height: `${barHeightPct}%`,
+                        }}
+                        className={cn(
+                          'absolute w-[78%] rounded-t-[3px] rounded-b-[1px] bg-gradient-to-t from-accent/75 to-green transition-opacity duration-150',
+                          isActive ? 'opacity-100 ring-1 ring-green/50' : 'opacity-80',
+                        )}
+                      />
+                    ) : (
+                      <div
+                        role="img"
+                        aria-label={`${h.hour}:00, negative performance, ${fmtMetric(val)}, ${Number(h.winRate || 0).toFixed(0)}% win rate`}
+                        style={{
+                          top: `${yScale.zeroPctFromTop}%`,
+                          height: `${barHeightPct}%`,
+                        }}
+                        className={cn(
+                          'absolute w-[78%] rounded-b-[3px] rounded-t-[1px] bg-gradient-to-b from-red/75 to-red transition-opacity duration-150',
+                          isActive ? 'opacity-100 ring-1 ring-red/50' : 'opacity-80',
+                        )}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
-        <div className="absolute inset-x-0 bottom-0 h-6 flex justify-between gap-0.5 pointer-events-none">
-          {validData.map((h) => (
-            <div key={h.hour} className="flex-1 flex flex-col items-center justify-center">
-              <span className="text-[7px] text-dim font-mono font-bold text-center hidden sm:block">{h.hour}</span>
-              <span className="text-[7px] text-dim font-mono font-bold text-center block sm:hidden">
-                {h.hour % 3 === 0 ? h.hour : ''}
-              </span>
+
+        {/* Two-Tier Grouped X-Axis: Hr + Clean 3h/6h Ticks + Day-Part Group Spans */}
+        <div className="mt-1.5 flex flex-col gap-0.5 min-w-0" data-testid="tod-x-axis">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="w-[48px] sm:w-[54px] shrink-0 text-right pr-0.5 font-mono text-[9.5px] font-semibold text-dim/75 tracking-tight">
+              Hr
+            </span>
+            <div className="flex flex-1 min-w-0 gap-px sm:gap-0.5">
+              {validData.map((h, idx) => {
+                const isActive = hoverHour?.hour === h.hour;
+                const showDesktopTick = !is24HourGrid || h.hour % 3 === 0;
+                const showMobileTick = !is24HourGrid || h.hour % 6 === 0;
+                const isSessionStart = is24HourGrid && idx > 0 && idx % 6 === 0;
+                return (
+                  <div
+                    key={`tod-x-${h.hour}`}
+                    className={cn(
+                      'flex-1 min-w-0 flex items-center justify-center font-mono tabular-nums text-[9.5px] leading-none py-0.5',
+                      isSessionStart && 'border-l border-border/25',
+                      isActive ? 'text-text font-bold' : 'text-dim font-medium',
+                    )}
+                  >
+                    {isActive ? (
+                      <span className="whitespace-nowrap">{h.hour}</span>
+                    ) : (
+                      <>
+                        <span className="hidden sm:inline whitespace-nowrap">
+                          {showDesktopTick ? h.hour : <span className="text-dim/35" aria-hidden="true">·</span>}
+                        </span>
+                        <span className="inline sm:hidden whitespace-nowrap">
+                          {showMobileTick ? h.hour : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          ))}
+          </div>
+
+          {is24HourGrid && (
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0" data-testid="tod-x-axis-groups">
+              <span className="w-[48px] sm:w-[54px] shrink-0" aria-hidden="true" />
+              <div className="grid grid-cols-4 flex-1 min-w-0">
+                {TOD_HOUR_GROUPS.map((grp, gIdx) => (
+                  <div
+                    key={grp.key}
+                    className={cn(
+                      'border-t border-border/40 pt-0.5 px-0.5 flex items-center justify-center min-w-0',
+                      gIdx > 0 && 'border-l border-border/45',
+                    )}
+                  >
+                    <span className="hidden sm:inline font-mono text-[9.5px] font-medium text-dim/80 tracking-tight leading-tight truncate">
+                      {grp.label}
+                    </span>
+                    <span className="inline sm:hidden font-mono text-[9px] font-medium text-dim/80 tracking-tight leading-tight truncate">
+                      {grp.shortLabel}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

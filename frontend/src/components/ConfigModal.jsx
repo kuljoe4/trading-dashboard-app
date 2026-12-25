@@ -634,6 +634,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       try {
         localStorage.setItem(engineStorageKey('recently_added_presets'), JSON.stringify(next));
       } catch (e) {}
+      if (typeof window !== 'undefined') {
+        setTimeout(() => window.dispatchEvent(new CustomEvent('presets:updated')), 0);
+      }
       return next;
     });
   }, []);
@@ -2082,6 +2085,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           setHasPendingSessionChanges(true);
         }
         recordRecentlyUsed(name);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('presets:updated'));
+        }
         if (isEdit && !isEditingVariant) {
           setHasPendingSessionChanges(true);
         }

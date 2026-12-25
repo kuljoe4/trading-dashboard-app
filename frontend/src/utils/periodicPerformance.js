@@ -406,3 +406,301 @@ export function filterHistorySessions({
   };
 }
 
+/**
+ * Picks the most readable periodic bucket granularity for a backtest horizon in days.
+ */
+export function resolveDefaultBacktestPeriodicTimeframe(days = 14) {
+  const n = Number(days);
+  if (!Number.isFinite(n) || n <= 7) return '7D';
+  if (n <= 14) return '14D';
+  if (n <= 35) return '4W';
+  if (n <= 190) return '6M';
+  return '1Y';
+}
+
+/**
+ * Anchors periodic buckets to the end of the simulated backtest window so saved / historical runs
+ * populate bars accurately instead of drifting past Date.now().
+ */
+export function resolveBacktestPeriodicAnchorTs(trades = [], equityCurve = [], fallbackNow = Date.now()) {
+  let maxTs = 0;
+  if (Array.isArray(trades)) {
+    for (let i = 0; i < trades.length; i++) {
+      const ts = getTradeExitMs(trades[i]);
+      if (ts > maxTs) maxTs = ts;
+    }
+  }
+  if (maxTs <= 0 && Array.isArray(equityCurve) && equityCurve.length > 0) {
+    for (let i = equityCurve.length - 1; i >= 0; i--) {
+      const pt = equityCurve[i];
+      const raw = pt?.ts ?? pt?.time ?? pt?.timestamp ?? 0;
+      const parsed = typeof raw === 'number' ? raw : Date.parse(String(raw));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        maxTs = parsed < 1e12 ? parsed * 1000 : parsed;
+        break;
+      }
+    }
+  }
+  return maxTs > 0 ? maxTs : fallbackNow;
+}
+
+const AXIS_MONTH_SHORT = Object.freeze(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+const AXIS_WEEKDAY_SHORT = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+
+/**
+ * Formats a Y-axis USD tick into a compact, non-truncating signed string
+ * (e.g. "+$1.5k", "-$400", "+$2.50", "$0").
+ */
+export function formatCompactAxisUSD(value, step = 1) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || Math.abs(n) < 1e-9) return '$0';
+  const sign = n > 0 ? '+' : '-';
+  const abs = Math.abs(n);
+
+  if (abs >= 1_000_000) {
+    const scaled = abs / 1_000_000;
+    const str = scaled >= 100
+      ? String(Math.round(scaled))
+      : scaled.toFixed(2).replace(/\.?0+$/, '');
+    return `${sign}$${str}M`;
+  }
+  if (abs >= 1_000) {
+    const scaled = abs / 1_000;
+    const str = scaled >= 100
+      ? String(Math.round(scaled))
+      : scaled.toFixed(2).replace(/\.?0+$/, '');
+    return `${sign}$${str}k`;
+  }
+
+  const roundedMicro = Math.round(abs * 1e6) / 1e6;
+  const isWhole = Number.isInteger(roundedMicro);
+  if (isWhole && step >= 1) {
+    return `${sign}$${Math.round(abs)}`;
+  }
+  if (isWhole && abs >= 1) {
+    return `${sign}$${Math.round(abs)}`;
+  }
+  return `${sign}$${abs.toFixed(2)}`;
+}
+
+function resolveNiceAxisStep(roughStep) {
+  const safe = Math.max(Number(roughStep) || 0, 1e-4);
+  const exp = Math.floor(Math.log10(safe));
+  const mag = Math.pow(10, exp);
+  const norm = safe / mag;
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  return niceNorm * mag;
+}
+
+/**
+ * Computes a clean signed zero-baseline Y-axis scale (3–5 evenly spaced nice ticks,
+ * always anchored on $0) for Periodic Performance diverging bars.
+ */
+export function computePeriodicYAxisScale(buckets = []) {
+  let rawMax = 0;
+  let rawMin = 0;
+
+  if (Array.isArray(buckets)) {
+    for (let i = 0; i < buckets.length; i++) {
+      const val = Number(buckets[i]?.pnl || 0);
+      if (!Number.isFinite(val)) continue;
+      if (val > rawMax) rawMax = val;
+      if (val < rawMin) rawMin = val;
+    }
+  }
+
+  if (rawMax === 0 && rawMin === 0) {
+    return {
+      min: 0,
+      max: 100,
+      span: 100,
+      step: 50,
+      zeroPctFromTop: 100,
+      isAllZero: true,
+      ticks: [
+        { value: 100, pctFromTop: 0, label: '+$100', isZero: false },
+        { value: 50, pctFromTop: 50, label: '+$50', isZero: false },
+        { value: 0, pctFromTop: 100, label: '$0', isZero: true },
+      ],
+    };
+  }
+
+  const rawSpan = Math.max(rawMax - rawMin, 1e-4);
+  let step = resolveNiceAxisStep(rawSpan / 3);
+  let max = rawMax > 0 ? Math.ceil((rawMax - 1e-9) / step) * step : 0;
+  let min = rawMin < 0 ? -Math.ceil((Math.abs(rawMin) - 1e-9) / step) * step : 0;
+  let stepsCount = Math.round((max - min) / step);
+
+  for (let guard = 0; guard < 4 && stepsCount > 4; guard++) {
+    step = resolveNiceAxisStep(step * 1.15);
+    max = rawMax > 0 ? Math.ceil((rawMax - 1e-9) / step) * step : 0;
+    min = rawMin < 0 ? -Math.ceil((Math.abs(rawMin) - 1e-9) / step) * step : 0;
+    stepsCount = Math.round((max - min) / step);
+  }
+
+  if (stepsCount < 2) {
+    step = step / 2;
+    max = rawMax > 0 ? Math.ceil((rawMax - 1e-9) / step) * step : 0;
+    min = rawMin < 0 ? -Math.ceil((Math.abs(rawMin) - 1e-9) / step) * step : 0;
+    stepsCount = Math.max(2, Math.round((max - min) / step));
+  }
+
+  const span = Math.max(max - min, 1e-6);
+  const ticks = [];
+  for (let k = stepsCount; k >= 0; k--) {
+    const rawVal = min + k * step;
+    const val = Math.abs(rawVal) < step * 1e-6 ? 0 : Number(rawVal.toFixed(6));
+    const pctFromTop = Math.min(100, Math.max(0, ((max - val) / span) * 100));
+    ticks.push({
+      value: val,
+      pctFromTop,
+      label: formatCompactAxisUSD(val, step),
+      isZero: val === 0,
+    });
+  }
+
+  const zeroPctFromTop = Math.min(100, Math.max(0, (max / span) * 100));
+  return {
+    min,
+    max,
+    span,
+    step,
+    zeroPctFromTop,
+    isAllZero: false,
+    ticks,
+  };
+}
+
+/**
+ * Builds a two-tier grouped X-axis layout for Periodic Performance charts:
+ * - Left axis unit ("Day" | "Wk" | "Mo")
+ * - Compact primary ticks ("19", "20" / "1", "2", "3", "4" / "Jul", "Aug")
+ * - Proportional contiguous parent group spans (Months for Day/Wk, Years for Mo)
+ */
+export function buildPeriodicXAxisLayout(buckets = [], timeframe = '7D') {
+  const safeBuckets = Array.isArray(buckets) ? buckets : [];
+  const kind = (timeframe === '7D' || timeframe === '14D')
+    ? 'day'
+    : (timeframe === '4W' || timeframe === '8W')
+      ? 'week'
+      : 'month';
+  const axisUnit = kind === 'day' ? 'Day' : kind === 'week' ? 'Wk' : 'Mo';
+
+  if (safeBuckets.length === 0) {
+    return { kind, axisUnit, ticks: [], groups: [] };
+  }
+
+  const yearsSet = new Set();
+  for (let i = 0; i < safeBuckets.length; i++) {
+    const ms = Number(safeBuckets[i]?.startMs);
+    if (Number.isFinite(ms) && ms > 0) {
+      yearsSet.add(new Date(ms).getFullYear());
+    }
+  }
+  const hasMultiYear = yearsSet.size > 1;
+
+  const rawEntries = safeBuckets.map((b, idx) => {
+    const startMs = Number(b?.startMs);
+    const endMs = Number(b?.endMs);
+    const startD = Number.isFinite(startMs) && startMs > 0 ? new Date(startMs) : new Date();
+    const endD = Number.isFinite(endMs) && endMs > 0 ? new Date(endMs) : startD;
+
+    if (kind === 'day') {
+      const monthShort = AXIS_MONTH_SHORT[startD.getMonth()];
+      const dayNum = startD.getDate();
+      const shortYear = String(startD.getFullYear()).slice(-2);
+      return {
+        id: b?.id || `day-${idx}`,
+        tickLabel: String(dayNum),
+        compactTickLabel: String(dayNum),
+        groupKey: `${startD.getFullYear()}-${startD.getMonth()}`,
+        groupBaseLabel: hasMultiYear ? `${monthShort} '${shortYear}` : monthShort,
+        fullYear: startD.getFullYear(),
+        detailTitle: `${monthShort} ${dayNum}`,
+        detailSub: AXIS_WEEKDAY_SHORT[startD.getDay()],
+      };
+    }
+
+    if (kind === 'week') {
+      const startMonth = AXIS_MONTH_SHORT[startD.getMonth()];
+      const endMonth = AXIS_MONTH_SHORT[endD.getMonth()];
+      const shortYear = String(startD.getFullYear()).slice(-2);
+      const rangeStr = startD.getMonth() === endD.getMonth()
+        ? `${startMonth} ${startD.getDate()}–${endD.getDate()}`
+        : `${startMonth} ${startD.getDate()}–${endMonth} ${endD.getDate()}`;
+      return {
+        id: b?.id || `week-${idx}`,
+        tickLabel: String(idx + 1),
+        compactTickLabel: String(idx + 1),
+        groupKey: `${startD.getFullYear()}-${startD.getMonth()}`,
+        groupBaseLabel: hasMultiYear ? `${startMonth} '${shortYear}` : startMonth,
+        fullYear: startD.getFullYear(),
+        detailTitle: `Wk ${idx + 1}`,
+        detailSub: rangeStr,
+      };
+    }
+
+    const monthShort = AXIS_MONTH_SHORT[startD.getMonth()];
+    return {
+      id: b?.id || `month-${idx}`,
+      tickLabel: monthShort,
+      compactTickLabel: safeBuckets.length >= 12 ? monthShort[0] : monthShort,
+      groupKey: String(startD.getFullYear()),
+      groupBaseLabel: String(startD.getFullYear()),
+      fullYear: startD.getFullYear(),
+      detailTitle: monthShort,
+      detailSub: String(startD.getFullYear()),
+    };
+  });
+
+  // Merge contiguous buckets sharing the same parent groupKey
+  const groups = [];
+  const groupStartSet = new Set();
+  for (let i = 0; i < rawEntries.length; i++) {
+    const entry = rawEntries[i];
+    const prev = groups[groups.length - 1];
+    if (prev && prev.key === entry.groupKey) {
+      prev.count += 1;
+    } else {
+      groupStartSet.add(i);
+      groups.push({
+        key: entry.groupKey,
+        label: entry.groupBaseLabel,
+        fullYear: entry.fullYear,
+        startIdx: i,
+        count: 1,
+      });
+    }
+  }
+
+  // If Day/Wk sits inside a single month, display "Dec 2026" for full date context
+  if (kind !== 'month' && groups.length === 1 && !hasMultiYear) {
+    groups[0].label = `${groups[0].label} ${groups[0].fullYear}`;
+  }
+
+  const ticks = rawEntries.map((entry, idx) => {
+    const isEdge = idx === 0 || idx === rawEntries.length - 1;
+    const isGroupBoundary = groupStartSet.has(idx);
+    // On dense daily views (14D), allow ultra-narrow screens (< sm) to thin odd interior ticks
+    const hideOnCompact = kind === 'day' && rawEntries.length >= 12 && !isEdge && !isGroupBoundary && (idx % 2 === 1);
+    return {
+      id: entry.id,
+      tickLabel: entry.tickLabel,
+      compactTickLabel: entry.compactTickLabel,
+      isGroupStart: isGroupBoundary && idx > 0,
+      hideOnCompact,
+      detailTitle: entry.detailTitle,
+      detailSub: entry.detailSub,
+    };
+  });
+
+  return {
+    kind,
+    axisUnit,
+    ticks,
+    groups: groups.map(({ key, label, startIdx, count }) => ({ key, label, startIdx, count })),
+  };
+}
+
+
+

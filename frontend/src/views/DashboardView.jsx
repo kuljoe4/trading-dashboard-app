@@ -6,7 +6,8 @@ import { shallow } from 'zustand/shallow'
 import { pnlColor, pnlClass, fmtUSD, C, safeNum } from '../lib/theme'
 import { calculateProximity, calculateOpportunityProximity } from '../lib/formatters'
 import { calculatePerformanceMetrics } from '../lib/analytics'
-import { resolveAdaptivePeriodicLimit, isClosedValidTrade, computePeriodicBuckets, computePeriodBadges } from '../utils/periodicPerformance'
+import { resolveAdaptivePeriodicLimit, isClosedValidTrade, computePeriodicBuckets, computePeriodBadges, buildPeriodicXAxisLayout } from '../utils/periodicPerformance'
+import { PeriodicBarChartCanvas } from '../components/charts/PeriodicBarChartCanvas'
 import { formatTakeProfitDescriptor } from '../utils/strategySummary.js'
 import { isGatingState, formatGateBadgeLabel } from '../utils/gating.js'
 import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
@@ -239,7 +240,8 @@ const MonthlyRevenueChart = React.memo(({
     return computePeriodicBuckets({ trades: filteredHistory, timeframe, nowTs: nowTick });
   }, [filteredHistory, timeframe, nowTick]);
 
-  const { buckets, maxVal } = periodicData;
+  const { buckets } = periodicData;
+  const xAxisMeta = useMemo(() => buildPeriodicXAxisLayout(buckets, timeframe), [buckets, timeframe]);
   // BOLT OPTIMIZATION: Fused totalRevenue & periodTradesCount calculation
   let totalRevenue = 0;
   let periodTradesCount = 0;
@@ -498,14 +500,16 @@ const MonthlyRevenueChart = React.memo(({
             );
           }
 
+          const activeTickMeta = activeIdx !== null ? xAxisMeta.ticks[activeIdx] : null;
           const activePct = balance > 0 ? (activeBucket.pnl / balance) * 100 : 0;
 
           return (
             <>
               <div className="flex items-center gap-2 min-w-0 leading-tight">
                 <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", activeBucket.pnl > 0 ? "bg-green" : activeBucket.pnl < 0 ? "bg-red" : "bg-accent")} />
-                <span className="font-bold uppercase tracking-wide text-text text-[11px] truncate">
-                  {activeBucket.label} <span className="text-dim font-medium">({activeBucket.subLabel})</span>
+                <span className="font-bold tracking-wide text-text text-[11px] truncate">
+                  {activeTickMeta ? activeTickMeta.detailTitle : activeBucket.label}{' '}
+                  <span className="text-dim font-medium">({activeTickMeta ? activeTickMeta.detailSub : activeBucket.subLabel})</span>
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-medium tabular-nums leading-tight">
@@ -525,105 +529,17 @@ const MonthlyRevenueChart = React.memo(({
         })()}
             </div>
 
-      {/* Bar Canvas Container with Responsive Scroll */}
-      <div className="relative pt-3 pb-1 w-full overflow-x-auto no-scrollbar">
-        {/* Background Gridlines */}
-        <div className="absolute inset-x-0 top-10 bottom-10 flex flex-col justify-between pointer-events-none opacity-25">
-          <div className="border-b border-dashed border-border/60 w-full" />
-          <div className="border-b border-dashed border-border/60 w-full" />
-          <div className="border-b border-dashed border-border/60 w-full" />
-        </div>
-
-        <div className="flex items-end justify-between h-[196px] px-0.5 sm:px-2 relative z-10 gap-1 sm:gap-2.5 min-w-[280px]">
-          {buckets.map((b, idx) => {
-            const isFlat = b.pnl === 0;
-            const isPos = b.pnl > 0;
-            const heightPct = isFlat ? 3 : Math.min(100, Math.max(8, (Math.abs(b.pnl) / maxVal) * 100));
-            const isHovered = hoveredIndex === idx;
-            const isSelected = selectedIndex === idx;
-            const isActive = isHovered || isSelected;
-            const winRate = b.tradesCount > 0 ? Math.round((b.winCount / b.tradesCount) * 100) : 0;
-            const barPct = balance > 0 ? (b.pnl / balance) * 100 : 0;
-
-            const tooltipCard = (
-              <div className="flex flex-col items-center text-center py-0.5 px-1 font-mono tabular-nums">
-                <span className="text-[11px] font-bold uppercase text-accent tracking-wide">{b.label} ({b.subLabel})</span>
-                <span className={cn("text-xs font-bold my-0.5", pnlClass(b.pnl))}>{b.pnl >= 0 ? '+' : ''}{fmtUSD(b.pnl)} ({barPct >= 0 ? '+' : ''}{barPct.toFixed(2)}%)</span>
-                <span className="text-[10.5px] text-dim font-medium">{b.tradesCount} trades ({winRate}% WR)</span>
-              </div>
-            );
-            return (
-              <Tooltip
-                key={b.id}
-                content={tooltipCard}
-              >
-                <div
-                  className={cn(
-                    "flex-1 min-w-[22px] max-w-[56px] flex flex-col items-center h-full justify-end group relative cursor-pointer rounded-xl transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none p-1",
-                    isActive && "bg-surface-elevated/60"
-                  )}
-                  onMouseEnter={() => setHoveredIndex(idx)}
-                  onMouseLeave={() => setHoveredIndex(null)}
-                  onClick={(e) => {
-                    if (shouldIgnoreTapClick(e)) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      return;
-                    }
-                    setSelectedIndex(prev => prev === idx ? null : idx);
-                  }}
-                  tabIndex={0}
-                  role="region"
-                  aria-label={`${b.label} (${b.subLabel}): ${fmtUSD(b.pnl)} (${barPct >= 0 ? '+' : ''}${barPct.toFixed(2)}%), ${b.tradesCount} trades, win rate ${winRate}%`}
-                >
-                  {/* Bar Value Annotation on Top (constant font weight & size = zero reflow on hover) */}
-                  <div className={cn(
-                    "text-[10px] font-mono font-semibold mb-1.5 transition-opacity duration-150 leading-tight truncate w-full text-center flex flex-col items-center gap-0.5 tabular-nums",
-                    isActive ? "opacity-100" : "opacity-85",
-                    isFlat ? "text-dim" : pnlClass(b.pnl)
-                  )}>
-                    <span className="truncate w-full">{isFlat ? '$0' : fmtUSD(b.pnl)}</span>
-                    <span className="text-[9.5px] opacity-85 font-normal">({barPct >= 0 ? '+' : ''}{barPct.toFixed(1)}%)</span>
-                  </div>
-
-                  {/* Bar Container */}
-                  <div className={cn(
-                    "w-full max-w-[44px] h-[126px] [contain:layout_style] flex items-end justify-center rounded-lg bg-background/40 p-1 border transition-colors duration-150",
-                    isActive ? "border-accent/50 bg-background/60" : "border-border/35"
-                  )}>
-                    <motion.div
-                      initial={{ height: 0 }}
-                      animate={{ height: `${heightPct}%` }}
-                      transition={{ duration: 0.34, ease: MOTION_EASE.outExpo }}
-                      className={cn(
-                        "w-full rounded-[5px] transition-colors duration-150 relative overflow-hidden",
-                        isFlat
-                          ? "bg-border/60"
-                          : isPos
-                            ? cn("bg-gradient-to-t from-accent/85 to-green border-t border-border/30", isActive && "brightness-110")
-                            : cn("bg-gradient-to-t from-red/85 to-red border-t border-border/30", isActive && "brightness-110")
-                      )}
-                    />
-                  </div>
-
-                  {/* Label (constant font-semibold = zero horizontal glyph jitter on hover) */}
-                  <div className="flex flex-col items-center mt-2 leading-tight w-full">
-                    <span className={cn(
-                      "text-[10.5px] sm:text-[11px] font-semibold uppercase tracking-wide transition-colors duration-150 font-mono truncate w-full text-center",
-                      isActive ? "text-text" : "text-dim"
-                    )}>
-                      {b.label}
-                    </span>
-                    <span className="text-[10px] text-dim font-mono hidden sm:inline truncate w-full text-center">
-                      {b.subLabel}
-                    </span>
-                  </div>
-                </div>
-              </Tooltip>
-            );
-          })}
-        </div>
-      </div>
+      {/* Shared Periodic Bar Canvas with Y-Axis Scale & Two-Tier Grouped X-Axis */}
+      <PeriodicBarChartCanvas
+        buckets={buckets}
+        timeframe={timeframe}
+        balanceBase={balance}
+        hoveredIndex={hoveredIndex}
+        selectedIndex={selectedIndex}
+        onHoverChange={setHoveredIndex}
+        onSelectIndex={(idx) => setSelectedIndex(prev => (prev === idx ? null : idx))}
+        testId="dashboard-periodic-bar-canvas"
+      />
       </SmoothCollapse>
     </div>
   );

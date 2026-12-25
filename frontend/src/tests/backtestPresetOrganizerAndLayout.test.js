@@ -14,6 +14,11 @@ import {
 } from '../utils/backtestAnalysisExport.js';
 import { computeBacktestComparison } from '../utils/backtestComparison.js';
 import { sanitizeSessionConfig, sanitizeBacktestConfig } from '../api/client.js';
+import {
+  computePeriodicBuckets,
+  resolveDefaultBacktestPeriodicTimeframe,
+  resolveBacktestPeriodicAnchorTs,
+} from '../utils/periodicPerformance.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -100,6 +105,54 @@ describe('Backtest Preset Organizer, Preset Backtest Configs, Copy Export & Resu
     assert.ok(byMode.options.some((o) => o.group.startsWith('Paper Mode')));
     assert.ok(byMode.options.some((o) => o.group.startsWith('Live Mode')));
     assert.ok(byMode.options.some((o) => o.group.startsWith('Testnet Mode')));
+  });
+
+  it('separates Recently Added presets into their own filter tab and top group (newest added first)', () => {
+    const presetsWithNew = [
+      ...samplePresets,
+      {
+        name: 'Imported Older',
+        created_at: new Date(nowMs - 2 * 3600_000).toISOString(),
+        config: { scan_interval: '15m', risk_pct_per_trade: 0.75, trading_mode: 'paper', enabled_signals: ['ema_dual'] },
+      },
+      {
+        name: 'Pasted Just Now',
+        config: { scan_interval: '5m', risk_pct_per_trade: 1.0, trading_mode: 'paper', enabled_signals: ['macd_pbc'] },
+      },
+    ];
+
+    const addedTsByName = new Map([['Pasted Just Now', nowMs - 120_000]]);
+    const allView = organizeBacktestPresets(presetsWithNew, {
+      filter: 'all',
+      groupBy: 'recency',
+      activeBaseLabel: '15m Active Base',
+      recentlyUsedNames: ['Alpha Old'],
+      recentlyAddedNames: ['Pasted Just Now'],
+      addedTsByName,
+      nowMs,
+    });
+
+    assert.equal(allView.counts.added, 2);
+    // Recently Added must appear right at the top of the dropdown, never mixed into other groups
+    assert.equal(allView.options[0].value, 'Pasted Just Now');
+    assert.equal(allView.options[0].group, 'Recently Added (2)');
+    assert.ok(allView.options[0].description.includes('Added '));
+    assert.equal(allView.options[1].value, 'Imported Older');
+    assert.equal(allView.options[1].group, 'Recently Added (2)');
+
+    const addedOnly = organizeBacktestPresets(presetsWithNew, {
+      filter: 'added',
+      groupBy: 'recency',
+      activeBaseLabel: '15m Active Base',
+      recentlyAddedNames: ['Pasted Just Now'],
+      addedTsByName,
+      nowMs,
+    });
+    assert.deepEqual(
+      addedOnly.options.map((o) => o.value),
+      ['Pasted Just Now', 'Imported Older'],
+    );
+    assert.ok(addedOnly.options.every((o) => o.group === 'Recently Added (2)'));
   });
 
   it('sanitizes and normalizes preset backtest_config (including camelCase aliases) while stripping unknown keys', () => {
@@ -300,7 +353,8 @@ describe('Backtest Preset Organizer, Preset Backtest Configs, Copy Export & Resu
     const diffSrc = fs.readFileSync(path.resolve(__dirname, '../components/BacktestDiffCard.jsx'), 'utf8');
 
     assert.ok(selectSrc.includes('searchable = false'), 'BrandedSelect must support searchable prop');
-    assert.ok(panelSrc.includes('bt-preset-filter-') && panelSrc.includes("id: 'recent'"), 'BacktestPanel must provide Recent preset filter');
+    assert.ok(panelSrc.includes('bt-preset-filter-') && panelSrc.includes("id: 'added'") && panelSrc.includes("id: 'recent'"), 'BacktestPanel must provide Added and Recent preset filters');
+    assert.ok(panelSrc.includes('loadRecentlyAddedPresetEntries') && panelSrc.includes('presets:updated'), 'BacktestPanel must load and live-sync recently added presets');
     assert.ok(panelSrc.includes('bt-preset-group-by'), 'BacktestPanel must provide Group By selector');
     assert.ok(panelSrc.includes('bt-selected-pairs-strip'), 'BacktestPanel must render dense selected pairs chip strip');
     assert.ok(panelSrc.includes('bt-pairs-expand-toggle'), 'BacktestPanel must collapse large selected pair lists');
@@ -310,6 +364,32 @@ describe('Backtest Preset Organizer, Preset Backtest Configs, Copy Export & Resu
     assert.ok(panelSrc.includes('bt-save-preset-bt-config'), 'BacktestPanel must allow saving backtest settings onto presets');
     assert.ok(panelSrc.includes('bt-pin-target-select'), 'BacktestPanel must let users see and choose the exact Watchlist pin destination');
     assert.ok(panelSrc.includes('bt-pin-baseline-btn') && panelSrc.includes('<BacktestDiffCard'), 'BacktestPanel must wire Before/After results diff');
+    assert.ok(panelSrc.includes('<BacktestPeriodicPerformanceCard'), 'BacktestPanel must render Periodic Performance chart for backtest results');
+    assert.ok(panelSrc.includes('xl:grid-cols-12') && panelSrc.includes('lg:grid-cols-12'), 'BacktestPanel must optimize vertical space via 2-column desktop setup and side-by-side chart layout');
     assert.ok(diffSrc.includes('bt-results-diff-card') && diffSrc.includes('bt-copy-diff-btn'), 'BacktestDiffCard must render diff card and copy diff button');
+  });
+
+  it('computes Backtest Periodic Performance granularity and end-window anchor for historical runs', () => {
+    assert.equal(resolveDefaultBacktestPeriodicTimeframe(7), '7D');
+    assert.equal(resolveDefaultBacktestPeriodicTimeframe(14), '14D');
+    assert.equal(resolveDefaultBacktestPeriodicTimeframe(30), '4W');
+    assert.equal(resolveDefaultBacktestPeriodicTimeframe(90), '6M');
+    assert.equal(resolveDefaultBacktestPeriodicTimeframe(365), '1Y');
+
+    // Saved backtest from 2 months ago must anchor to its last trade exit_ts, not Date.now()
+    const historicalEnd = Date.UTC(2026, 9, 15, 18, 0, 0);
+    const trades = [
+      { exit_ts: historicalEnd - 2 * 86400_000, pnl: 120 },
+      { exit_ts: historicalEnd - 86400_000, pnl: -40 },
+      { exit_ts: historicalEnd, pnl: 85 },
+    ];
+    const anchor = resolveBacktestPeriodicAnchorTs(trades, [], nowMs);
+    assert.equal(anchor, historicalEnd);
+
+    const { buckets } = computePeriodicBuckets({ trades, timeframe: '7D', nowTs: anchor });
+    const totalPnl = buckets.reduce((acc, b) => acc + b.pnl, 0);
+    const totalCount = buckets.reduce((acc, b) => acc + b.tradesCount, 0);
+    assert.equal(totalPnl, 165);
+    assert.equal(totalCount, 3);
   });
 });

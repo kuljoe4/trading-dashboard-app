@@ -34,6 +34,7 @@ import {
 } from '../utils/backtestHistory.js'
 import {
   loadRecentlyUsedPresetNames,
+  loadRecentlyAddedPresetEntries,
   recordRecentlyUsedPresetName,
   organizeBacktestPresets,
 } from '../utils/backtestPresetOrganizer.js'
@@ -53,6 +54,7 @@ import { computeBacktestComparison } from '../utils/backtestComparison.js'
 import { buildBacktestEquityCurveSeries, analyzeBacktestIntegrity } from '../utils/backtestDiagnostics.js'
 import { BacktestDiffCard } from './BacktestDiffCard'
 import { SavedBacktestHistoryPanel } from './backtest/SavedBacktestHistoryPanel'
+import { BacktestPeriodicPerformanceCard } from './backtest/BacktestPeriodicPerformanceCard'
 import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, AlertTriangle, Search,
@@ -127,9 +129,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const [loadingPresets, setLoadingPresets] = useState(false)
   const [selectedPresetName, setSelectedPresetName] = useState('')
   const [selectedVariantIndex, setSelectedVariantIndex] = useState(0)
-  const [presetFilter, setPresetFilter] = useState('all') // 'all' | 'recent' | 'active'
+  const [presetFilter, setPresetFilter] = useState('all') // 'all' | 'added' | 'recent' | 'active'
   const [presetGroupBy, setPresetGroupBy] = useState('recency') // 'recency' | 'timeframe' | 'mode'
   const [recentlyUsedPresets, setRecentlyUsedPresets] = useState(() => loadRecentlyUsedPresetNames())
+  const [recentlyAddedPresets, setRecentlyAddedPresets] = useState(() => loadRecentlyAddedPresetEntries())
   const [savingPresetBtConfig, setSavingPresetBtConfig] = useState(false)
 
   // Vertical Density & Collapse Controls
@@ -313,23 +316,48 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     }
   }, [])
 
-  // Fetch presets on mount
+  // Fetch presets on mount and live-sync when presets are added/updated in ConfigModal
   useEffect(() => {
     let isMounted = true
-    setLoadingPresets(true)
-    presetsAPI.list()
-      .then((res) => {
-        if (!isMounted) return
-        const list = Array.isArray(res.data) ? res.data : []
-        setPresets(list)
-      })
-      .catch((err) => {
-        console.warn('Failed to load strategy presets for backtest:', err)
-      })
-      .finally(() => {
-        if (isMounted) setLoadingPresets(false)
-      })
-    return () => { isMounted = false }
+    const refreshPresets = ({ showLoading = false } = {}) => {
+      if (showLoading) setLoadingPresets(true)
+      setRecentlyAddedPresets(loadRecentlyAddedPresetEntries())
+      setRecentlyUsedPresets(loadRecentlyUsedPresetNames())
+      presetsAPI.list()
+        .then((res) => {
+          if (!isMounted) return
+          const list = Array.isArray(res.data) ? res.data : []
+          setPresets(list)
+        })
+        .catch((err) => {
+          console.warn('Failed to load strategy presets for backtest:', err)
+        })
+        .finally(() => {
+          if (isMounted && showLoading) setLoadingPresets(false)
+        })
+    }
+
+    refreshPresets({ showLoading: true })
+
+    const handlePresetsUpdated = () => refreshPresets({ showLoading: false })
+    const handleStorage = (e) => {
+      if (!e?.key || e.key.includes('recently_added_presets') || e.key.includes('recently_used_presets')) {
+        setRecentlyAddedPresets(loadRecentlyAddedPresetEntries())
+        setRecentlyUsedPresets(loadRecentlyUsedPresetNames())
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('presets:updated', handlePresetsUpdated)
+      window.addEventListener('storage', handleStorage)
+    }
+    return () => {
+      isMounted = false
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('presets:updated', handlePresetsUpdated)
+        window.removeEventListener('storage', handleStorage)
+      }
+    }
   }, [])
 
   const activeVariantLabels = useMemo(
@@ -344,17 +372,28 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       activeBaseLabel: config?.strategy_label || null,
       activeVariantLabels,
       recentlyUsedNames: recentlyUsedPresets,
+      recentlyAddedNames: recentlyAddedPresets.names,
+      addedTsByName: recentlyAddedPresets.addedTsByName,
       savedRuns,
     }),
-    [presets, presetFilter, presetGroupBy, config?.strategy_label, activeVariantLabels, recentlyUsedPresets, savedRuns]
+    [presets, presetFilter, presetGroupBy, config?.strategy_label, activeVariantLabels, recentlyUsedPresets, recentlyAddedPresets, savedRuns]
   )
 
-  // Default to the most recently used/tested/updated preset once presets load
+  // Default to the most recently used/tested/updated preset once presets load,
+  // and keep selection aligned when switching to a specific filter tab (e.g. Added)
   useEffect(() => {
     if (!selectedPresetName && organizedPresets.defaultPresetName) {
       setSelectedPresetName(organizedPresets.defaultPresetName)
+      return
     }
-  }, [selectedPresetName, organizedPresets.defaultPresetName])
+    if (
+      presetFilter !== 'all'
+      && organizedPresets.options.length > 0
+      && !organizedPresets.options.some((o) => o.value === selectedPresetName)
+    ) {
+      setSelectedPresetName(organizedPresets.options[0].value)
+    }
+  }, [selectedPresetName, presetFilter, organizedPresets.defaultPresetName, organizedPresets.options])
 
   const handleSelectPreset = useCallback((nextName) => {
     setSelectedPresetName(nextName)
@@ -1223,16 +1262,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const hiddenPairCount = Math.max(0, selectedSymbols.length - visibleSelectedSymbols.length)
 
   return (
-    <div className="flex flex-col gap-3.5 sm:gap-4 w-full max-w-[1200px] min-w-0 mx-auto">
-      {/* Main Setup Card — Compact 3-Step Flow (Collapsible once results exist) */}
-      <div className="w-full min-w-0 bg-surface border border-border rounded-2xl p-3.5 sm:p-4 md:p-5 flex flex-col gap-3.5 overflow-hidden">
+    <div className="flex flex-col gap-2.5 sm:gap-3 w-full max-w-[1200px] min-w-0 mx-auto">
+      {/* Main Setup Card — Compact 3-Step Flow (2-Col Desktop Split, Collapsible once results exist) */}
+      <div className="w-full min-w-0 bg-surface border border-border rounded-2xl p-3 sm:p-3.5 md:p-4 flex flex-col gap-2.5 overflow-hidden">
         {/* Compact Card Header */}
         <div className={cn(
           'flex items-center justify-between gap-2 min-w-0',
-          !setupCollapsed && 'pb-2.5 border-b border-border/50'
+          !setupCollapsed && 'pb-2 border-b border-border/50'
         )}>
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <BarChart3 size={16} className="text-accent shrink-0" />
+            <BarChart3 size={15} className="text-accent shrink-0" />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 min-w-0">
                 <h2 className="text-sm sm:text-base font-bold text-text tracking-tight truncate">
@@ -1258,7 +1297,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 type="button"
                 onClick={handleRunBacktest}
                 disabled={isExecuting || selectedSymbols.length === 0}
-                className="min-h-[32px] px-2.5 rounded-lg bg-accent text-on-accent hover:bg-accent-light text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                className="min-h-[30px] px-2.5 rounded-lg bg-accent text-on-accent hover:bg-accent-light text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 <Play size={11} fill="currentColor" />
                 <span>Re-run</span>
@@ -1270,7 +1309,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 data-testid="bt-toggle-setup"
                 onClick={() => setSetupCollapsed((v) => !v)}
                 aria-expanded={!setupCollapsed}
-                className="min-h-[32px] px-2.5 rounded-lg border border-border/70 bg-background/60 hover:border-border-hover text-[11px] font-semibold text-dim hover:text-text inline-flex items-center gap-1 cursor-pointer transition-colors"
+                className="min-h-[30px] px-2.5 rounded-lg border border-border/70 bg-background/60 hover:border-border-hover text-[11px] font-semibold text-dim hover:text-text inline-flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <span>{setupCollapsed ? 'Edit Setup' : 'Compact'}</span>
                 <ChevronDown size={13} className={cn('transition-transform duration-200', !setupCollapsed && 'rotate-180')} />
@@ -1279,10 +1318,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           </div>
         </div>
 
-        <SmoothCollapse isOpen={!setupCollapsed} duration={0.22} innerClassName="flex flex-col gap-3.5 sm:gap-4">
+        <SmoothCollapse isOpen={!setupCollapsed} duration={0.22} innerClassName="flex flex-col gap-2.5 sm:gap-3">
+          {/* Desktop 2-Column Split for Step 1 (Strategy) & Step 2 (Pairs) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:gap-4 items-start min-w-0">
           {/* STEP 1: CHOOSE STRATEGY */}
-          <section className="flex flex-col gap-2.5 min-w-0" aria-labelledby="bt-step-strategy">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+          <section className="lg:col-span-6 flex flex-col gap-2 min-w-0" aria-labelledby="bt-step-strategy">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 min-w-0">
               <h3 id="bt-step-strategy" className="text-xs sm:text-sm font-semibold text-text">
                 1. Choose Strategy
               </h3>
@@ -1365,6 +1406,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                       >
                         {[
                           { id: 'all', label: `All (${organizedPresets.counts.all})` },
+                          { id: 'added', label: `Added (${organizedPresets.counts.added})` },
                           { id: 'recent', label: `Recent (${organizedPresets.counts.recent})` },
                           { id: 'active', label: `Active (${organizedPresets.counts.active})` },
                         ].map((tab) => {
@@ -1378,14 +1420,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               disabled={isEmpty}
                               onClick={() => setPresetFilter(tab.id)}
                               className={cn(
-                                'px-2 py-1 min-h-[26px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                                'px-2 py-0.5 min-h-[28px] sm:min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1',
                                 isCurrent
                                   ? 'bg-accent/15 text-accent'
-                                  : 'text-dim hover:text-text',
+                                  : tab.id === 'added' && !isEmpty
+                                    ? 'text-accent/85 hover:text-accent'
+                                    : 'text-dim hover:text-text',
                                 isEmpty && 'opacity-40 cursor-not-allowed'
                               )}
                             >
-                              {tab.label}
+                              <span>{tab.label}</span>
                             </button>
                           )
                         })}
@@ -1418,7 +1462,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                       size="md"
                       searchable
                       searchPlaceholder="Search presets by name, TF, or signal…"
-                      emptyMessage={presetFilter === 'all' ? 'No presets available' : `No ${presetFilter} presets found`}
+                      emptyMessage={
+                        presetFilter === 'all'
+                          ? 'No presets available'
+                          : presetFilter === 'added'
+                            ? 'No recently added presets (last 7 days)'
+                            : `No ${presetFilter} presets found`
+                      }
                       value={selectedPresetName}
                       onChange={(e) => handleSelectPreset(e.target.value)}
                       options={organizedPresets.options}
@@ -1449,14 +1499,14 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             )}
 
             {/* Compact Strategy Rules Snapshot */}
-            <div className="rounded-xl bg-background/50 border border-border/60 px-3 py-2.5 flex flex-col gap-2 min-w-0">
+            <div className="rounded-xl bg-background/45 border border-border/55 px-2.5 py-2 flex flex-col gap-1.5 min-w-0">
               <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-xs font-semibold text-text truncate">{strategyTitle}</span>
                   <span aria-hidden="true" className="text-dim/50 shrink-0">·</span>
                   <span className="text-[11px] text-dim whitespace-nowrap shrink-0">{strategySourceTag}</span>
                 </div>
-                <div className="flex items-center gap-2 font-mono text-[11px] shrink-0">
+                <div className="flex items-center gap-1.5 font-mono text-[11px] shrink-0">
                   <span className="text-dim tabular-nums">{targetStrategyConfig.risk_pct_per_trade ?? 1.0}% · {scanInterval}</span>
                   <span className="font-semibold text-accent whitespace-nowrap">
                     {formatSideLabel(targetStrategyConfig.entry_side)}
@@ -1466,7 +1516,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     data-testid="bt-copy-snapshot-btn"
                     onClick={handleCopyStrategySnapshot}
                     title="Copy strategy rules & importable JSON snapshot to share for analysis"
-                    className="font-sans px-2 py-0.5 min-h-[24px] rounded-md border border-border/70 bg-surface hover:border-accent/50 hover:text-accent text-[10.5px] font-semibold text-dim inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                    className="font-sans px-2 py-0.5 min-h-[22px] rounded-md border border-border/70 bg-surface hover:border-accent/50 hover:text-accent text-[10.5px] font-semibold text-dim inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                   >
                     {copiedTarget === 'snapshot' ? <Check size={11} className="text-green" /> : <Copy size={11} />}
                     <span>{copiedTarget === 'snapshot' ? 'Copied' : 'Copy Snapshot'}</span>
@@ -1474,7 +1524,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] border-t border-border/35 pt-1.5 min-w-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] border-t border-border/35 pt-1 min-w-0">
                 <div className="flex items-baseline gap-1.5 min-w-0">
                   <span className="text-dim shrink-0">SL:</span>
                   <span className="font-mono font-semibold text-text tabular-nums truncate" title={stopLossDesc.fullText}>
@@ -1490,7 +1540,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </div>
 
               {signalItems.length > 0 && (
-                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] border-t border-border/35 pt-1.5 min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] border-t border-border/35 pt-1 min-w-0">
                   <span className="text-dim shrink-0">
                     Signals ({targetStrategyConfig.signal_logic === 'any' ? 'Any' : 'All'}):
                   </span>
@@ -1509,7 +1559,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           </section>
 
           {/* STEP 2: SELECT PAIRS TO TEST (Dense Chip Strip + Collapsible Overflow) */}
-          <section className="flex flex-col gap-2.5 pt-3.5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-symbols">
+          <section className="lg:col-span-6 flex flex-col gap-2 pt-2.5 border-t border-border/50 lg:pt-0 lg:border-t-0 lg:border-l lg:border-border/50 lg:pl-4 min-w-0" aria-labelledby="bt-step-symbols">
             <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <h3 id="bt-step-symbols" className="text-xs sm:text-sm font-semibold text-text">
@@ -1632,9 +1682,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               inputRef={symbolSearchRef}
             />
           </section>
+          </div>
 
-          {/* STEP 3: SIMULATION SETTINGS (Single-Row 3-Column Grid + Inline Scanner Switch) */}
-          <section className="flex flex-col gap-2.5 pt-3.5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-settings">
+          {/* STEP 3: SIMULATION SETTINGS (Unified Single-Row Desktop Grid + Inline Scanner Switch) */}
+          <section className="flex flex-col gap-2 pt-2.5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-settings">
             <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <h3 id="bt-step-settings" className="text-xs sm:text-sm font-semibold text-text">
@@ -1653,7 +1704,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     <button
                       type="button"
                       onClick={() => applyBacktestDefaultsFromConfig(targetStrategyConfig)}
-                      className="min-h-[26px] px-2 rounded-lg border border-border/70 bg-background/50 hover:border-border-hover text-[11px] font-medium text-dim hover:text-text inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                      className="min-h-[24px] px-2 rounded-lg border border-border/70 bg-background/50 hover:border-border-hover text-[11px] font-medium text-dim hover:text-text inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
                     >
                       <RotateCcw size={11} />
                       <span>Reset</span>
@@ -1666,7 +1717,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     onClick={handleSaveBacktestConfigToPreset}
                     title="Save current period, capital, interval, pairs, and scanner gate directly into this preset so it auto-loads next time"
                     className={cn(
-                      'min-h-[26px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors',
+                      'min-h-[24px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors',
                       presetBacktestConfigMatches
                         ? 'border-green/35 bg-green/10 text-green cursor-default'
                         : 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/15 cursor-pointer disabled:opacity-50'
@@ -1685,8 +1736,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-2 sm:gap-3 min-w-0">
-              <div className="flex flex-col gap-1 min-w-0">
+            <div className="grid grid-cols-3 lg:grid-cols-12 gap-2 sm:gap-2.5 items-end min-w-0">
+              <div className="flex flex-col gap-1 lg:col-span-3 min-w-0">
                 <label htmlFor="bt-duration" className="text-[11px] font-medium text-dim truncate">
                   Period
                 </label>
@@ -1695,7 +1746,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   size="sm"
                   value={days}
                   onChange={(e) => setDays(Number(e.target.value))}
-                  className="min-h-[36px] font-mono px-2 sm:px-2.5"
+                  className="min-h-[34px] font-mono px-2 sm:px-2.5"
                 >
                   {periodOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -1703,7 +1754,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </BrandedSelect>
               </div>
 
-              <div className="flex flex-col gap-1 min-w-0">
+              <div className="flex flex-col gap-1 lg:col-span-3 min-w-0">
                 <label htmlFor="bt-balance" className="text-[11px] font-medium text-dim truncate">
                   Capital ($)
                 </label>
@@ -1712,13 +1763,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   type="number"
                   value={startingBalance}
                   onChange={(e) => setStartingBalance(Number(e.target.value))}
-                  className="w-full min-h-[36px] bg-surface/95 border border-border/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-lg px-2 sm:px-2.5 py-1 text-xs font-mono font-semibold text-text tabular-nums hover:border-border-hover focus:border-accent focus:outline-none"
+                  className="w-full min-h-[34px] bg-surface/95 border border-border/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-lg px-2 sm:px-2.5 py-1 text-xs font-mono font-semibold text-text tabular-nums hover:border-border-hover focus:border-accent focus:outline-none"
                   min={10}
                   max={10000000}
                 />
               </div>
 
-              <div className="flex flex-col gap-1 min-w-0">
+              <div className="flex flex-col gap-1 lg:col-span-2 min-w-0">
                 <label htmlFor="bt-interval" className="text-[11px] font-medium text-dim truncate">
                   Interval
                 </label>
@@ -1734,7 +1785,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                       setDays(365)
                     }
                   }}
-                  className="min-h-[36px] font-mono px-2 sm:px-2.5"
+                  className="min-h-[34px] font-mono px-2 sm:px-2.5"
                 >
                   <option value="1m">1m</option>
                   <option value="3m">3m</option>
@@ -1752,47 +1803,47 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   <option value="1w">1w</option>
                 </BrandedSelect>
               </div>
-            </div>
 
-            {/* Compact Single-Row Scanner Gate Switch */}
-            <div className="flex items-center justify-between gap-2.5 rounded-xl bg-background/45 border border-border/50 px-3 py-2 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-xs font-semibold text-text truncate">Scanner Gate</span>
-                <Tooltip content="When enabled, simulates the live momentum scanner gate before checking entry signals. Disable to test your entry signals directly on every candle.">
-                  <span className="text-dim hover:text-text cursor-help inline-flex shrink-0">
-                    <Info size={12} />
+              {/* Inline Scanner Gate Switch (sits on same row on desktop, full-width compact bar on mobile) */}
+              <div className="col-span-3 lg:col-span-4 flex items-center justify-between gap-2 rounded-lg bg-background/45 border border-border/50 px-2.5 min-h-[34px] py-1 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-semibold text-text whitespace-nowrap">Scanner Gate</span>
+                  <Tooltip content="When enabled, simulates the live momentum scanner gate before checking entry signals. Disable to test your entry signals directly on every candle.">
+                    <span className="text-dim hover:text-text cursor-help inline-flex shrink-0">
+                      <Info size={12} />
+                    </span>
+                  </Tooltip>
+                  <span className="text-[11px] text-dim font-mono truncate">
+                    · {useGlobalScanner
+                      ? `${targetStrategyConfig.scan_pct_threshold ?? 2.0}%/${targetStrategyConfig.scan_lookback || 3}c`
+                      : 'Direct'}
                   </span>
-                </Tooltip>
-                <span className="text-[11px] text-dim font-mono truncate">
-                  · {useGlobalScanner
-                    ? `${targetStrategyConfig.scan_pct_threshold ?? 2.0}% / ${targetStrategyConfig.scan_lookback || 3}c`
-                    : 'Direct signals'}
-                </span>
-              </div>
+                </div>
 
-              <button
-                type="button"
-                role="switch"
-                aria-checked={useGlobalScanner}
-                aria-label="Toggle Momentum Scanner Pre-Filter"
-                onClick={() => setUseGlobalScanner((v) => !v)}
-                className={cn(
-                  'inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
-                  useGlobalScanner
-                    ? 'bg-accent border-accent/90 shadow-inner'
-                    : 'bg-surface-elevated border-border-hover/75 hover:border-accent/50'
-                )}
-              >
-                <span className={cn(
-                  'block h-4 w-4 rounded-full bg-on-accent shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]',
-                  useGlobalScanner ? 'translate-x-[20px]' : 'translate-x-[2px]'
-                )} />
-              </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={useGlobalScanner}
+                  aria-label="Toggle Momentum Scanner Pre-Filter"
+                  onClick={() => setUseGlobalScanner((v) => !v)}
+                  className={cn(
+                    'inline-flex h-[20px] w-9 shrink-0 items-center rounded-full border transition-all duration-200 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                    useGlobalScanner
+                      ? 'bg-accent border-accent/90 shadow-inner'
+                      : 'bg-surface-elevated border-border-hover/75 hover:border-accent/50'
+                  )}
+                >
+                  <span className={cn(
+                    'block h-3.5 w-3.5 rounded-full bg-on-accent shadow-sm transition-transform duration-200 ease-[var(--ease-out-expo)]',
+                    useGlobalScanner ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                  )} />
+                </button>
+              </div>
             </div>
           </section>
 
           {/* Compact Primary Action Footer */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-border/50 min-w-0">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2.5 border-t border-border/50 min-w-0">
             <div className="text-[11px] text-dim leading-snug min-w-0 truncate">
               {selectedSymbols.length > 0 ? (
                 <span>
@@ -1812,7 +1863,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               onClick={handleRunBacktest}
               disabled={isExecuting || selectedSymbols.length === 0}
               className={cn(
-                'w-full sm:w-auto min-h-[40px] sm:min-h-[38px] px-5 rounded-xl text-xs font-bold tracking-wide transition-[background-color,transform,opacity] duration-200 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                'w-full sm:w-auto min-h-[38px] sm:min-h-[34px] px-5 rounded-xl text-xs font-bold tracking-wide transition-[background-color,transform,opacity] duration-200 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                 isExecuting
                   ? 'bg-accent/50 text-on-accent cursor-wait'
                   : selectedSymbols.length === 0
@@ -1862,26 +1913,26 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         onDownloadBundle={handleDownloadReviewBundle}
       />
 
-      {/* Pre-Run Empty State — explains what the user will see after clicking Run Backtest */}
-      {!isExecuting && !results && !executionErr && (
-        <div className="bg-surface/60 border border-border/60 rounded-2xl p-5 sm:p-6 flex flex-col gap-3 min-w-0">
-          <h3 className="text-sm font-semibold text-text">What you’ll see after running</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 text-xs text-dim">
-            <div className="space-y-1">
+      {/* Pre-Run Empty State — shown only for first-time users without saved runs */}
+      {!isExecuting && !results && !executionErr && savedRuns.length === 0 && (
+        <div className="bg-surface/60 border border-border/60 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-2 min-w-0">
+          <h3 className="text-xs sm:text-sm font-semibold text-text">What you’ll see after running</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 text-xs text-dim">
+            <div className="space-y-0.5">
               <div className="font-semibold text-text">Performance Summary</div>
-              <p className="leading-relaxed">
+              <p className="leading-snug">
                 Net profit, win rate, profit factor, max drawdown, and balance curve over your chosen period.
               </p>
             </div>
-            <div className="space-y-1">
-              <div className="font-semibold text-text">Best & Worst Pairs</div>
-              <p className="leading-relaxed">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-text">Best &amp; Worst Pairs</div>
+              <p className="leading-snug">
                 Per-pair breakdown highlighting top performers so you can pin winning pairs to your Static Watchlist.
               </p>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               <div className="font-semibold text-text">Trade-by-Trade Replay</div>
-              <p className="leading-relaxed">
+              <p className="leading-snug">
                 Inspect every simulated trade with entry/exit prices, R:R achieved, and an interactive candlestick chart.
               </p>
             </div>
@@ -1978,12 +2029,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
-          className="flex flex-col gap-4 min-w-0 [contain:layout_style]"
+          className="flex flex-col gap-3 min-w-0 [contain:layout_style]"
         >
           {/* Compact Results Action Bar: Copy for Analysis & Before/After Diff */}
           <div
             data-testid="bt-results-toolbar"
-            className="bg-surface border border-border rounded-2xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0"
+            className="bg-surface border border-border rounded-2xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-xs font-bold text-text truncate">
@@ -2092,7 +2143,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             <div
               data-testid="bt-integrity-banner"
               className={cn(
-                'rounded-2xl border px-3.5 py-3 flex flex-col gap-2.5 min-w-0',
+                'rounded-2xl border px-3 py-2 flex flex-col gap-1.5 min-w-0',
                 backtestIntegrity.hasHighSeverity
                   ? 'border-red/35 bg-red/8'
                   : backtestIntegrity.hasMediumSeverity
@@ -2100,10 +2151,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     : 'border-border bg-surface/80'
               )}
             >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 min-w-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <AlertTriangle
-                    size={15}
+                    size={14}
                     className={cn(
                       'shrink-0',
                       backtestIntegrity.hasHighSeverity
@@ -2119,7 +2170,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </div>
 
                 {backtestIntegrity.forceClosedTradesCount > 0 && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums shrink-0">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums shrink-0">
                     <span className="text-dim">
                       Closed-only:{' '}
                       <strong className={cn('font-semibold', pnlClass(backtestIntegrity.closedOnlyPnl))}>
@@ -2138,9 +2189,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 )}
               </div>
 
-              <div className="flex flex-col gap-1.5 border-t border-border/35 pt-2">
+              <div className="flex flex-col gap-1 border-t border-border/35 pt-1.5">
                 {backtestIntegrity.warnings.map((w) => (
-                  <div key={w.id} className="text-xs leading-relaxed min-w-0">
+                  <div key={w.id} className="text-[11.5px] leading-snug min-w-0">
                     <span
                       className={cn(
                         'font-semibold',
@@ -2158,7 +2209,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           )}
 
           {/* KPI Cards Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-3 min-w-0">
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-2 sm:gap-2.5 min-w-0">
             <Tooltip content="Total simulated net profit or loss after fees compared to starting capital.">
               <div className="h-full">
                 <StatCard
@@ -2248,36 +2299,48 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </Tooltip>
           </div>
 
-          {/* Equity Curve & Drawdown Chart */}
-          <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0 overflow-hidden">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <h3 className="text-sm font-semibold text-text">Equity Curve</h3>
-                <span className="text-xs text-dim font-mono tabular-nums">
-                  {usesMarkToMarket ? 'Mark-to-market equity · ' : ''}{equityCurveData.length || 0} snapshots · {results.totalTrades} simulated trades
-                </span>
+          {/* Equity Curve & Periodic Performance — Side-by-Side on Desktop, Stacked on Mobile */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch min-w-0">
+            <div className="xl:col-span-7 bg-surface border border-border rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 min-w-0 overflow-hidden h-full">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                  <h3 className="text-sm font-semibold text-text">Equity Curve</h3>
+                  <span className="text-[11px] text-dim font-mono tabular-nums">
+                    {usesMarkToMarket ? 'Mark-to-market · ' : ''}{equityCurveData.length || 0} snapshots · {results.totalTrades} trades
+                  </span>
+                </div>
+
+                {onApplyConfig && (
+                  <button
+                    type="button"
+                    onClick={() => onApplyConfig(targetStrategyConfig)}
+                    className="min-h-[34px] sm:min-h-[30px] px-3 py-1 bg-accent/15 border border-accent/35 text-accent hover:bg-accent/25 rounded-lg text-xs font-semibold transition-[background-color,border-color,color] duration-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Check size={13} />
+                    Apply Strategy to Session
+                  </button>
+                )}
               </div>
 
-              {onApplyConfig && (
-                <button
-                  type="button"
-                  onClick={() => onApplyConfig(targetStrategyConfig)}
-                  className="min-h-[38px] sm:min-h-[32px] px-3.5 py-1.5 bg-accent/15 border border-accent/35 text-accent hover:bg-accent/25 rounded-xl text-xs font-semibold transition-[background-color,border-color,color] duration-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Check size={14} />
-                  Apply Strategy to Session
-                </button>
-              )}
+              <div className="w-full min-w-0">
+                <EquityCurve
+                  data={equityCurveData}
+                  height={220}
+                  avgR={btAvgR}
+                  totalR={btTotalR}
+                  rCount={btRCount}
+                  totalTrades={btTotalTrades}
+                />
+              </div>
             </div>
 
-            <div className="w-full pt-1 min-w-0">
-              <EquityCurve
-                data={equityCurveData}
-                height={220}
-                avgR={btAvgR}
-                totalR={btTotalR}
-                rCount={btRCount}
-                totalTrades={btTotalTrades}
+            <div className="xl:col-span-5 min-w-0">
+              <BacktestPeriodicPerformanceCard
+                trades={results.trades}
+                equityCurve={equityCurveData}
+                startingBalance={results.startingBalance || startingBalance || 10000}
+                days={currentRunRecord?.days || days}
+                runKey={activeSavedRunId || `${results.totalTrades}-${results.executionTimeMs}`}
               />
             </div>
           </div>
@@ -2297,16 +2360,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
           {/* Symbol Performance Breakdown */}
           {results.symbolPerformance && results.symbolPerformance.length > 0 && (
-            <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-3.5 min-w-0 overflow-hidden">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
-                <div className="min-w-0">
+            <div className="bg-surface border border-border rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 min-w-0 overflow-hidden">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
                   <h3 className="text-sm font-semibold text-text">Performance by Pair</h3>
-                  <p className="text-xs text-dim font-mono tabular-nums mt-0.5">
-                    {recommendedPairCount} of {results.symbolPerformance.length} pair{results.symbolPerformance.length === 1 ? '' : 's'} recommended
-                  </p>
+                  <span className="text-[11px] text-dim font-mono tabular-nums">
+                    {recommendedPairCount}/{results.symbolPerformance.length} recommended
+                  </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <div className="inline-flex items-center gap-1.5 min-w-0">
                     <span className="text-[11px] font-medium text-dim whitespace-nowrap">Pin to</span>
                     <BrandedSelect
@@ -2320,7 +2383,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         setPinTargetId(e.target.value)
                         setLastPinFeedback(null)
                       }}
-                      className="w-auto min-w-[140px] max-w-[230px] min-h-[30px] bg-background/70 text-[11px]"
+                      className="w-auto min-w-[140px] max-w-[230px] min-h-[28px] bg-background/70 text-[11px]"
                     >
                       {pinTargets.map((t) => (
                         <option key={t.id} value={t.id}>
@@ -2337,21 +2400,21 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                       disabled={pinningSymbol !== null}
                       onClick={() => handlePinSymbolsToWatchlist(recommendedUnpinned)}
                       title={`Adds ${recommendedUnpinned.length} recommended pair(s) to ${selectedPinTarget?.locationHint || 'Static Watchlist'}`}
-                      className="min-h-[32px] sm:min-h-[30px] px-3 py-1 rounded-lg bg-green/12 border border-green/35 text-green hover:bg-green/20 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                      className="min-h-[30px] sm:min-h-[28px] px-2.5 py-0.5 rounded-lg bg-green/12 border border-green/35 text-green hover:bg-green/20 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
-                      <Plus size={13} />
+                      <Plus size={12} />
                       <span>Pin {recommendedUnpinned.length} Recommended</span>
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Clear Watchlist Destination Hint & Pin Confirmation */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px] text-dim px-2.5 py-1.5 rounded-xl bg-background/45 border border-border/45 min-w-0">
+              {/* Clean Single-Line Watchlist Destination Hint & Pin Confirmation */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px] text-dim min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <Info size={12} className="text-accent shrink-0" />
+                  <Info size={11} className="text-accent shrink-0" />
                   <span className="truncate">
-                    Pinned pairs are saved to <strong className="text-text font-semibold">{selectedPinTarget?.locationHint}</strong> ({activeWatchlistSet.size} pinned)
+                    Pinned pairs save to <strong className="text-text font-semibold">{selectedPinTarget?.locationHint}</strong> ({activeWatchlistSet.size} pinned)
                   </span>
                 </div>
                 {lastPinFeedback && (
@@ -2445,33 +2508,33 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 )}
               </div>
 
-              {/* Desktop Table */}
+              {/* Desktop Table (capped to top 8 rows by default to avoid vertical scroll walls) */}
               <div className="hidden sm:block overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono min-w-[520px]">
                   <thead>
                     <tr className="border-b border-border/50 text-dim text-[11px] font-sans font-semibold">
-                      <th className="py-2.5 pr-3">Pair</th>
-                      <th className="py-2.5 px-3 text-right">Trades</th>
-                      <th className="py-2.5 px-3 text-right">Win Rate</th>
-                      <th className="py-2.5 px-3 text-right">Total P&L</th>
-                      <th className="py-2.5 px-3 text-right">Profit Factor</th>
-                      <th className="py-2.5 px-3">Assessment</th>
-                      <th className="py-2.5 pl-3 text-right">Watchlist</th>
+                      <th className="py-1.5 pr-3">Pair</th>
+                      <th className="py-1.5 px-3 text-right">Trades</th>
+                      <th className="py-1.5 px-3 text-right">Win Rate</th>
+                      <th className="py-1.5 px-3 text-right">Total P&L</th>
+                      <th className="py-1.5 px-3 text-right">Profit Factor</th>
+                      <th className="py-1.5 px-3">Assessment</th>
+                      <th className="py-1.5 pl-3 text-right">Watchlist</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/30">
-                    {results.symbolPerformance.map((sym) => {
+                    {(showAllPerfPairs ? results.symbolPerformance : results.symbolPerformance.slice(0, 8)).map((sym) => {
                       const alreadyPinned = activeWatchlistSet.has(sym.symbol)
                       return (
                         <tr key={sym.symbol} className="hover:bg-background/40 transition-colors">
-                          <td className="py-2.5 pr-3 font-bold text-text">{sym.symbol}</td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">{sym.totalTrades}</td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">{sym.winRate}%</td>
-                          <td className={cn('py-2.5 px-3 text-right tabular-nums font-bold', pnlClass(sym.totalPnl))}>
+                          <td className="py-1.5 pr-3 font-bold text-text">{sym.symbol}</td>
+                          <td className="py-1.5 px-3 text-right tabular-nums">{sym.totalTrades}</td>
+                          <td className="py-1.5 px-3 text-right tabular-nums">{sym.winRate}%</td>
+                          <td className={cn('py-1.5 px-3 text-right tabular-nums font-bold', pnlClass(sym.totalPnl))}>
                             {fmtUSD(sym.totalPnl)}
                           </td>
-                          <td className="py-2.5 px-3 text-right tabular-nums">{sym.profitFactor}</td>
-                          <td className="py-2.5 px-3 font-sans">
+                          <td className="py-1.5 px-3 text-right tabular-nums">{sym.profitFactor}</td>
+                          <td className="py-1.5 px-3 font-sans">
                             {sym.isRecommended ? (
                               <span className="inline-flex items-center gap-1 text-xs font-semibold text-green">
                                 <CheckCircle2 size={12} /> Recommended
@@ -2486,7 +2549,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               <span className="text-xs text-dim">Underperforming</span>
                             )}
                           </td>
-                          <td className="py-2.5 pl-3 text-right font-sans">
+                          <td className="py-1.5 pl-3 text-right font-sans">
                             {alreadyPinned ? (
                               <div className="inline-flex items-center justify-end gap-1.5">
                                 <span className="text-[11px] text-green font-semibold inline-flex items-center gap-0.5">
@@ -2508,7 +2571,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                 disabled={pinningSymbol !== null}
                                 onClick={() => handlePinSymbolsToWatchlist([sym.symbol])}
                                 title={`Pin ${sym.symbol} to ${selectedPinTarget?.locationHint || 'Static Watchlist'}`}
-                                className="px-2 py-1 rounded-md border border-border/70 bg-background/50 hover:border-accent/45 hover:text-accent text-xs font-medium text-text transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                className="px-2 py-0.5 rounded-md border border-border/70 bg-background/50 hover:border-accent/45 hover:text-accent text-[11px] font-medium text-text transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                               >
                                 {pinningSymbol === sym.symbol ? 'Pinning...' : '+ Pin'}
                               </button>
@@ -2519,13 +2582,27 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     })}
                   </tbody>
                 </table>
+                {results.symbolPerformance.length > 8 && (
+                  <div className="pt-2 border-t border-border/40 flex items-center justify-between text-[11px]">
+                    <span className="text-dim font-mono tabular-nums">
+                      Showing {showAllPerfPairs ? results.symbolPerformance.length : 8} of {results.symbolPerformance.length} pairs
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllPerfPairs((v) => !v)}
+                      className="text-accent hover:underline font-semibold cursor-pointer"
+                    >
+                      {showAllPerfPairs ? 'Show top 8 pairs' : `Show all ${results.symbolPerformance.length} pairs`}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
 
           {/* Trade Log View & Candlestick Modal */}
-          <div className="bg-surface border border-border rounded-2xl p-4 sm:p-5 md:p-6 flex flex-col gap-4 min-w-0 overflow-hidden">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
+          <div className="bg-surface border border-border rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 min-w-0 overflow-hidden">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 min-w-0">
               <div className="flex items-baseline gap-2 min-w-0">
                 <h3 className="text-sm font-semibold text-text">Simulated Trade Log</h3>
                 <span className="text-xs font-mono tabular-nums text-dim">
@@ -2697,7 +2774,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             ) : (
               <>
                 {/* Mobile Scannable Trade Cards (zero horizontal scrolling, crisp formatted prices) */}
-                <div className="flex flex-col gap-2 sm:hidden max-h-[520px] overflow-y-auto pr-0.5">
+                <div className="flex flex-col gap-1.5 sm:hidden max-h-[460px] overflow-y-auto pr-0.5">
                   {visibleTrades.map((trade) => {
                     const isSelected = selectedTradeForChart?.id === trade.id
                     const holdStr = fmtDurationMs(trade.holding_duration_ms || (trade.exit_ts && trade.entry_ts ? trade.exit_ts - trade.entry_ts : 0))
@@ -2721,7 +2798,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                           }
                         }}
                         className={cn(
-                          'rounded-xl border p-3 flex flex-col gap-1.5 transition-colors cursor-pointer touch-manipulation min-w-0',
+                          'rounded-xl border px-2.5 py-2 flex flex-col gap-1 transition-colors cursor-pointer touch-manipulation min-w-0',
                           isSelected
                             ? 'bg-accent/10 border-accent/45'
                             : 'bg-background/45 border-border/50 sm:active:bg-background/70'
@@ -2775,23 +2852,23 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   })}
                 </div>
 
-                {/* Desktop Full Table */}
-                <div className="hidden sm:block overflow-x-auto max-h-[460px] overflow-y-auto">
+                {/* Desktop High-Density Table */}
+                <div className="hidden sm:block overflow-x-auto max-h-[420px] overflow-y-auto">
                   <table className="w-full text-left text-xs font-mono min-w-[760px]">
                     <thead className="sticky top-0 bg-surface border-b border-border/50 text-dim text-[11px] font-sans font-semibold z-10">
                       <tr>
-                        <th className="py-2.5 pr-3">Pair</th>
-                        <th className="py-2.5 px-3">Side</th>
-                        <th className="py-2.5 px-3">Entry Time</th>
-                        <th className="py-2.5 px-3 text-right">Entry</th>
-                        <th className="py-2.5 px-3">Exit Time</th>
-                        <th className="py-2.5 px-3 text-right">Exit</th>
-                        <th className="py-2.5 px-3 text-right">Duration</th>
-                        <th className="py-2.5 px-3 text-right">P&L ($)</th>
-                        <th className="py-2.5 px-3 text-right">P&L (%)</th>
-                        <th className="py-2.5 px-3 text-right">R:R</th>
-                        <th className="py-2.5 px-3">Exit Reason</th>
-                        <th className="py-2.5 pl-3 text-center">Chart</th>
+                        <th className="py-1.5 pr-3">Pair</th>
+                        <th className="py-1.5 px-2.5">Side</th>
+                        <th className="py-1.5 px-2.5">Entry Time</th>
+                        <th className="py-1.5 px-2.5 text-right">Entry</th>
+                        <th className="py-1.5 px-2.5">Exit Time</th>
+                        <th className="py-1.5 px-2.5 text-right">Exit</th>
+                        <th className="py-1.5 px-2.5 text-right">Duration</th>
+                        <th className="py-1.5 px-2.5 text-right">P&L ($)</th>
+                        <th className="py-1.5 px-2.5 text-right">P&L (%)</th>
+                        <th className="py-1.5 px-2.5 text-right">R:R</th>
+                        <th className="py-1.5 px-2.5">Exit Reason</th>
+                        <th className="py-1.5 pl-2.5 text-center">Chart</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/25">
@@ -2813,10 +2890,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               setSelectedTradeForChart(trade)
                             }}
                           >
-                            <td className="py-2.5 pr-3 font-bold text-text group-hover:text-accent transition-colors">
+                            <td className="py-1.5 pr-3 font-bold text-text group-hover:text-accent transition-colors">
                               {trade.symbol}
                             </td>
-                            <td className="py-2.5 px-3">
+                            <td className="py-1.5 px-2.5">
                               <span className={cn(
                                 'text-[11px] font-bold inline-flex items-center gap-0.5',
                                 trade.direction === 'LONG' ? 'text-green' : 'text-red'
@@ -2825,27 +2902,27 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                 {trade.direction}
                               </span>
                             </td>
-                            <td className="py-2.5 px-3 text-dim text-[11px] whitespace-nowrap tabular-nums">
+                            <td className="py-1.5 px-2.5 text-dim text-[11px] whitespace-nowrap tabular-nums">
                               {fmtDateTime(trade.entry_ts)}
                             </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums font-semibold">{fmtPrice(trade.entry_price)}</td>
-                            <td className="py-2.5 px-3 text-dim text-[11px] whitespace-nowrap tabular-nums">
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-semibold">{fmtPrice(trade.entry_price)}</td>
+                            <td className="py-1.5 px-2.5 text-dim text-[11px] whitespace-nowrap tabular-nums">
                               {fmtDateTime(trade.exit_ts)}
                             </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums font-semibold">{fmtPrice(trade.exit_price)}</td>
-                            <td className="py-2.5 px-3 text-right text-dim text-[11px] whitespace-nowrap tabular-nums">
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-semibold">{fmtPrice(trade.exit_price)}</td>
+                            <td className="py-1.5 px-2.5 text-right text-dim text-[11px] whitespace-nowrap tabular-nums">
                               {fmtDurationMs(trade.holding_duration_ms || (trade.exit_ts && trade.entry_ts ? trade.exit_ts - trade.entry_ts : 0))}
                             </td>
-                            <td className={cn('py-2.5 px-3 text-right tabular-nums font-bold', pnlClass(trade.pnl))}>
+                            <td className={cn('py-1.5 px-2.5 text-right tabular-nums font-bold', pnlClass(trade.pnl))}>
                               {fmtUSD(trade.pnl)}
                             </td>
-                            <td className={cn('py-2.5 px-3 text-right tabular-nums font-bold', pnlClass(trade.pnl_pct))}>
+                            <td className={cn('py-1.5 px-2.5 text-right tabular-nums font-bold', pnlClass(trade.pnl_pct))}>
                               {trade.pnl_pct >= 0 ? '+' : ''}{trade.pnl_pct}%
                             </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-accent">
+                            <td className="py-1.5 px-2.5 text-right tabular-nums font-semibold text-accent">
                               {trade.rr > 0 ? `+${trade.rr}R` : `${trade.rr}R`}
                             </td>
-                            <td className="py-2.5 px-3 text-dim truncate max-w-[150px] font-sans" title={trade.exit_reason}>
+                            <td className="py-1.5 px-2.5 text-dim truncate max-w-[150px] font-sans" title={trade.exit_reason}>
                               <span className={cn(
                                 'text-[11px] font-medium truncate block',
                                 trade.exit_reason?.includes('SL')
@@ -2857,7 +2934,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                 {trade.exit_reason?.replace(/_/g, ' ') || 'Closed'}
                               </span>
                             </td>
-                            <td className="py-2.5 pl-3 text-center">
+                            <td className="py-1.5 pl-2.5 text-center">
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2865,13 +2942,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                   setSelectedTradeForChart(isSelected ? null : trade)
                                 }}
                                 className={cn(
-                                  'p-1.5 rounded-lg border transition-[background-color,border-color,color] duration-200 cursor-pointer inline-flex items-center justify-center',
+                                  'p-1 rounded-md border transition-[background-color,border-color,color] duration-200 cursor-pointer inline-flex items-center justify-center',
                                   isSelected ? 'bg-accent text-on-accent border-accent' : 'bg-background border-border/50 text-dim hover:text-accent hover:border-accent/40'
                                 )}
                                 title="Inspect trade chart"
                                 aria-label={`Inspect candlestick chart for ${trade.symbol}`}
                               >
-                                <BarChart3 size={13} />
+                                <BarChart3 size={12} />
                               </button>
                             </td>
                           </tr>

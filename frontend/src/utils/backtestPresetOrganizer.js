@@ -1,5 +1,9 @@
 import { engineStorageKey } from './engineMode.js';
-import { formatRelativePresetAge } from './presetFiltering.js';
+import {
+  extractPresetCreatedTs,
+  formatRelativePresetAge,
+  RECENTLY_ADDED_WINDOW_MS,
+} from './presetFiltering.js';
 
 const RECENT_UPDATED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -37,6 +41,30 @@ export function loadRecentlyUsedPresetNames() {
   }
 }
 
+export function loadRecentlyAddedPresetEntries() {
+  const names = [];
+  const addedTsByName = new Map();
+  try {
+    if (typeof localStorage === 'undefined') return { names, addedTsByName };
+    const stored = localStorage.getItem(engineStorageKey('recently_added_presets'));
+    const parsed = stored ? JSON.parse(stored) : [];
+    if (!Array.isArray(parsed)) return { names, addedTsByName };
+    for (const entry of parsed) {
+      if (!entry || typeof entry.name !== 'string') continue;
+      const clean = entry.name.trim();
+      if (!clean) continue;
+      if (!names.includes(clean)) names.push(clean);
+      const ts = Number(entry.ts || 0);
+      if (Number.isFinite(ts) && ts > 0 && !addedTsByName.has(clean)) {
+        addedTsByName.set(clean, ts);
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return { names, addedTsByName };
+}
+
 export function recordRecentlyUsedPresetName(name) {
   const clean = String(name || '').trim();
   if (!clean) return loadRecentlyUsedPresetNames();
@@ -54,19 +82,23 @@ export function recordRecentlyUsedPresetName(name) {
 
 /**
  * Organizes saved presets for the Backtest selector with:
+ *  - Dedicated Recently Added tracking (matching Config Presets: newly created/imported or created_at <= 7d)
  *  - Multi-signal recency (recently backtested, recently used in Config/Backtest, recently updated)
- *  - Quick filters ('all' | 'recent' | 'active')
+ *  - Quick filters ('all' | 'added' | 'recent' | 'active')
  *  - Grouping modes ('recency' | 'timeframe' | 'mode')
  *  - Rich metadata lines & searchable keywords for BrandedSelect
  */
 export function organizeBacktestPresets(
   presets,
   {
-    filter = 'all', // 'all' | 'recent' | 'active'
+    filter = 'all', // 'all' | 'added' | 'recent' | 'active'
     groupBy = 'recency', // 'recency' | 'timeframe' | 'mode'
     activeBaseLabel = null,
     activeVariantLabels = [],
     recentlyUsedNames = [],
+    recentlyAddedNames = [],
+    addedTsByName = null,
+    recentlyAddedWindowMs = RECENTLY_ADDED_WINDOW_MS,
     savedRuns = [],
     nowMs = Date.now(),
   } = {},
@@ -89,6 +121,20 @@ export function organizeBacktestPresets(
       recentUseRankMap.set(clean, idx);
     }
   });
+
+  const recentAddedRankMap = new Map();
+  (Array.isArray(recentlyAddedNames) ? recentlyAddedNames : []).forEach((n, idx) => {
+    const clean = String(n || '').trim();
+    if (clean && !recentAddedRankMap.has(clean)) {
+      recentAddedRankMap.set(clean, idx);
+    }
+  });
+
+  const addedTsMap = addedTsByName instanceof Map
+    ? addedTsByName
+    : (addedTsByName && typeof addedTsByName === 'object'
+      ? new Map(Object.entries(addedTsByName))
+      : new Map());
 
   // Map preset name or strategy_label -> latest backtest timestamp
   const lastTestedByKey = new Map();
@@ -133,9 +179,17 @@ export function organizeBacktestPresets(
       ? recentUseRankMap.get(name)
       : (strategyLabel && recentUseRankMap.has(strategyLabel) ? recentUseRankMap.get(strategyLabel) : -1);
 
+    const addedTs = extractPresetCreatedTs(preset, addedTsMap);
+    const recentAddedRank = recentAddedRankMap.has(name)
+      ? recentAddedRankMap.get(name)
+      : (strategyLabel && recentAddedRankMap.has(strategyLabel) ? recentAddedRankMap.get(strategyLabel) : -1);
+    const isWithinAddedWindow = addedTs > 0 && (nowMs - addedTs) <= recentlyAddedWindowMs;
+    const isRecentlyAdded = recentAddedRank !== -1 || isWithinAddedWindow;
+
     const updatedTs = Math.max(
       parseTimestampMs(preset.updated_at),
       parseTimestampMs(preset.created_at),
+      addedTs,
     );
     const isRecentlyUpdated = updatedTs > 0 && (nowMs - updatedTs) <= RECENT_UPDATED_WINDOW_MS;
     const isUsedOrTested = lastTestedTs > 0 || recentUseRank !== -1;
@@ -143,7 +197,16 @@ export function organizeBacktestPresets(
 
     // Build concise human-readable recency suffix
     let recencyNote = null;
-    if (lastTestedTs > 0) {
+    if (isRecentlyAdded) {
+      const addedAge = addedTs > 0 ? formatRelativePresetAge(addedTs, nowMs) : null;
+      const addedLabel = addedAge ? `Added ${addedAge}` : 'Recently added';
+      if (lastTestedTs > 0) {
+        const testedAge = formatRelativePresetAge(lastTestedTs, nowMs);
+        recencyNote = `${addedLabel} · ${testedAge ? `Tested ${testedAge}` : 'Tested'}`;
+      } else {
+        recencyNote = addedLabel;
+      }
+    } else if (lastTestedTs > 0) {
       const age = formatRelativePresetAge(lastTestedTs, nowMs);
       recencyNote = age ? `Tested ${age}` : 'Recently tested';
     } else if (recentUseRank !== -1) {
@@ -184,6 +247,7 @@ export function organizeBacktestPresets(
       signalsText,
       hasBacktestConfig ? 'backtest config preset bt' : '',
       isActive ? 'active running current' : '',
+      isRecentlyAdded ? 'added new newly imported created' : '',
       isRecent ? 'recent latest' : '',
       lastTestedTs > 0 ? 'tested backtest' : '',
     ]
@@ -203,9 +267,12 @@ export function organizeBacktestPresets(
       isActive,
       isActiveBase,
       isActiveVariant,
+      isRecentlyAdded,
       isUsedOrTested,
       isRecentlyUpdated,
       isRecent,
+      addedTs,
+      recentAddedRank,
       lastTestedTs,
       recentUseRank,
       updatedTs,
@@ -225,18 +292,35 @@ export function organizeBacktestPresets(
     return a.name.localeCompare(b.name);
   };
 
+  // Sort comparator: newest added first
+  const compareByAdded = (a, b) => {
+    if (a.addedTs !== b.addedTs) return b.addedTs - a.addedTs;
+    const aRanked = a.recentAddedRank !== -1;
+    const bRanked = b.recentAddedRank !== -1;
+    if (aRanked !== bRanked) return aRanked ? -1 : 1;
+    if (aRanked && bRanked && a.recentAddedRank !== b.recentAddedRank) {
+      return a.recentAddedRank - b.recentAddedRank;
+    }
+    return compareByRecency(a, b);
+  };
+
   const counts = {
     all: enriched.length,
+    added: enriched.filter((e) => e.isRecentlyAdded).length,
     recent: enriched.filter((e) => e.isRecent).length,
     active: enriched.filter((e) => e.isActive).length,
   };
 
   let filtered = enriched;
-  if (filter === 'recent') {
+  if (filter === 'added') {
+    filtered = enriched.filter((e) => e.isRecentlyAdded);
+  } else if (filter === 'recent') {
     filtered = enriched.filter((e) => e.isRecent);
   } else if (filter === 'active') {
     filtered = enriched.filter((e) => e.isActive);
   }
+
+  const bucketComparator = filter === 'added' ? compareByAdded : compareByRecency;
 
   // Group and order items according to groupBy
   let groupedEntries = [];
@@ -252,7 +336,7 @@ export function organizeBacktestPresets(
       return diff !== 0 ? diff : a.localeCompare(b);
     });
     for (const tf of sortedTfs) {
-      const bucket = byTf.get(tf).sort(compareByRecency);
+      const bucket = byTf.get(tf).sort(bucketComparator);
       for (const item of bucket) {
         groupedEntries.push({
           ...item,
@@ -274,7 +358,7 @@ export function organizeBacktestPresets(
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     });
     for (const mode of sortedModes) {
-      const bucket = byMode.get(mode).sort(compareByRecency);
+      const bucket = byMode.get(mode).sort(bucketComparator);
       for (const item of bucket) {
         groupedEntries.push({
           ...item,
@@ -282,20 +366,31 @@ export function organizeBacktestPresets(
         });
       }
     }
+  } else if (filter === 'added') {
+    const sortedAdded = [...filtered].sort(compareByAdded);
+    for (const item of sortedAdded) {
+      groupedEntries.push({
+        ...item,
+        group: `Recently Added (${sortedAdded.length})`,
+      });
+    }
   } else {
-    // Default: 'recency' grouping
+    // Default: 'recency' grouping — keep Recently Added clearly separated at the top so newly added presets are easy to find & test
+    const recentlyAddedBucket = [];
     const activeBucket = [];
     const usedOrTestedBucket = [];
     const recentlyUpdatedBucket = [];
     const otherBucket = [];
 
     for (const item of filtered) {
-      if (item.isActive) activeBucket.push(item);
+      if (item.isRecentlyAdded && !item.isActive) recentlyAddedBucket.push(item);
+      else if (item.isActive) activeBucket.push(item);
       else if (item.isUsedOrTested) usedOrTestedBucket.push(item);
       else if (item.isRecentlyUpdated) recentlyUpdatedBucket.push(item);
       else otherBucket.push(item);
     }
 
+    recentlyAddedBucket.sort(compareByAdded);
     activeBucket.sort((a, b) => {
       if (a.isActiveBase !== b.isActiveBase) return a.isActiveBase ? -1 : 1;
       return compareByRecency(a, b);
@@ -310,6 +405,7 @@ export function organizeBacktestPresets(
       }
     };
 
+    if (recentlyAddedBucket.length > 0) pushBucket(recentlyAddedBucket, 'Recently Added');
     if (activeBucket.length > 0) pushBucket(activeBucket, 'Active in Session');
     if (usedOrTestedBucket.length > 0) pushBucket(usedOrTestedBucket, 'Recently Used & Tested');
     if (recentlyUpdatedBucket.length > 0) pushBucket(recentlyUpdatedBucket, 'Recently Updated');
@@ -328,6 +424,7 @@ export function organizeBacktestPresets(
   const overallSorted = [...enriched].sort((a, b) => {
     if (a.isUsedOrTested !== b.isUsedOrTested) return a.isUsedOrTested ? -1 : 1;
     if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    if (a.isRecentlyAdded !== b.isRecentlyAdded) return a.isRecentlyAdded ? -1 : 1;
     return compareByRecency(a, b);
   });
 

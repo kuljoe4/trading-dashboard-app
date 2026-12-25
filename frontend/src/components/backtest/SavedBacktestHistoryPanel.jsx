@@ -74,7 +74,7 @@ const SavedRunRow = React.memo(function SavedRunRow({
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-2 py-2 px-2 rounded-lg transition-colors min-w-0 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:56px]',
+        'flex items-center justify-between gap-2 py-1.5 px-2 rounded-lg transition-colors min-w-0 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:48px]',
         isChecked
           ? 'bg-accent/12'
           : isActive
@@ -356,7 +356,7 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
   }
 
   return (
-    <div className="bg-surface border border-border rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-col gap-2 min-w-0 [contain:layout_style]">
+    <div className="bg-surface border border-border rounded-2xl px-3 py-2 sm:px-3.5 sm:py-2.5 flex flex-col gap-1.5 min-w-0 [contain:layout_style]">
       {/* Header Row */}
       <div className="flex items-center justify-between gap-2 min-w-0">
         <button
@@ -500,7 +500,7 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
               <SmoothCollapse isOpen={filtersOpen} duration={0.18}>
                 <div
                   data-testid="bt-history-filters-drawer"
-                  className="rounded-xl bg-background/50 border border-border/50 p-2.5 flex flex-col gap-2 text-[11px]"
+                  className="rounded-xl bg-background/50 border border-border/50 p-2 flex flex-col gap-1.5 text-[11px]"
                 >
                   {/* Timeframe (dynamic from history) */}
                   {filterOptions.timeframes.length > 1 && (
@@ -649,7 +649,7 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
           {/* Selection & Review Bundle Export Bar */}
           <div
             data-testid="bt-bundle-selection-bar"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-background/55 border border-border/50 px-2.5 py-1.5 min-w-0"
+            className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-background/55 border border-border/50 px-2.5 py-1 min-w-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               <button
@@ -724,7 +724,7 @@ export const SavedBacktestHistoryPanel = React.memo(function SavedBacktestHistor
           </div>
 
           {/* Windowed Run List (Renders 12 rows initially with CSS content-visibility containment) */}
-          <div className="divide-y divide-border/50 max-h-[320px] overflow-y-auto -mx-1 px-1">
+          <div className="divide-y divide-border/50 max-h-[280px] overflow-y-auto -mx-1 px-1">
             {visibleItems.length === 0 ? (
               <div className="py-5 text-center flex flex-col items-center gap-2">
                 <span className="text-xs text-dim">

@@ -628,6 +628,11 @@ export class BacktestService {
       if (baseRes.httpStatus) lastFetchHttpStatus = baseRes.httpStatus;
       if (baseRes.errorMessage) lastFetchError = baseRes.errorMessage;
 
+      // Keep the native cache immutable. Exits and final liquidation must also
+      // respect the requested last candle, not just the entry gate.
+      if (windowEndTs !== null) {
+        baseRes.candles = baseRes.candles.filter(c => c.time <= windowEndTs);
+      }
       if (baseRes.candles.length > baseWarmup) {
         symbolCandlesMap.set(symbol, baseRes.candles);
         symbolWarmupMap.set(symbol, baseWarmup);
@@ -775,6 +780,12 @@ export class BacktestService {
       symbolCandlesMap,
       symbolWarmupMap,
     );
+
+    // The fetch includes two buffer bars beyond indicator warm-up. Anchor
+    // every symbol to one common horizon even if some histories are shorter.
+    const requestedBars = Math.ceil(days * 86_400_000 / intervalMs);
+    const lastReplayBar = timelineTimestamps[timelineTimestamps.length - 1] ?? 0;
+    const entryStartTs = windowStartTs ?? (lastReplayBar - (requestedBars - 1) * intervalMs);
 
     // 4. Run Event-Driven Candle Simulation
     let balance = startingBalance;
@@ -1217,7 +1228,7 @@ export class BacktestService {
 
           // B. Evaluate Entry Signal if position slot available
           const inReplayWindow =
-            (windowStartTs === null || currentTs >= windowStartTs) &&
+            currentTs >= entryStartTs &&
             (windowEndTs === null || currentTs <= windowEndTs);
 
           let isScannerCandidate = true;

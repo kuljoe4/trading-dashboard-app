@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import api, { initializeAuth, presetsAPI } from '../api/client.js';
 import {
   normalizeTradingMode,
@@ -9,6 +10,10 @@ import {
   stripTrailingModeSuffix,
   buildModeConvertedPresetPayload,
 } from '../utils/presetModeCopy.js';
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const FRONTEND_ROOT = path.resolve(TEST_DIR, '..');
+const frontendPath = (...parts) => path.join(FRONTEND_ROOT, ...parts);
 
 test('getAvailableCopyTargetModes handles single-engine and dual-engine modes accurately', () => {
   const singlePaper = getAvailableCopyTargetModes({ currentMode: 'paper', isDualEngine: false });
@@ -152,9 +157,9 @@ test('presetsAPI routes list and save to the requested target engine in dual-eng
 });
 
 test('PresetItem, PresetsTab, and ConfigModal wire CopyToModeControl for presets, variants, and bulk selection', () => {
-  const presetItemSrc = fs.readFileSync(path.resolve(process.cwd(), 'frontend/src/components/config/PresetItem.jsx'), 'utf8');
-  const presetsTabSrc = fs.readFileSync(path.resolve(process.cwd(), 'frontend/src/components/config/tabs/PresetsTab.jsx'), 'utf8');
-  const configModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'frontend/src/components/ConfigModal.jsx'), 'utf8');
+  const presetItemSrc = fs.readFileSync(frontendPath('components/config/PresetItem.jsx'), 'utf8');
+  const presetsTabSrc = fs.readFileSync(frontendPath('components/config/tabs/PresetsTab.jsx'), 'utf8');
+  const configModalSrc = fs.readFileSync(frontendPath('components/ConfigModal.jsx'), 'utf8');
 
   assert.ok(presetItemSrc.includes('preset-item-copy-mode-'), 'PresetItem must render Copy to Mode control');
   assert.ok(presetsTabSrc.includes('presets-tools-copy-to-mode'), 'PresetsTab Tools drawer must render Copy to Mode control');

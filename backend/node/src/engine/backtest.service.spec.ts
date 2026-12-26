@@ -53,7 +53,7 @@ describe('BacktestService', () => {
         rawCandles.push([
           now - (20 - i) * 300000,
           '100',
-          i % 2 === 0 ? '105' : '102',
+          String(105 + i),
           '98',
           (100 + i).toString(),
           '1000',
@@ -76,6 +76,8 @@ describe('BacktestService', () => {
     config.symbols = ['BTCUSDT'];
     config.scan_interval = '5m';
     config.risk_pct_per_trade = 1.0;
+    config.sl_distance_pct = 2; // Exercise fills above the fee-drag threshold.
+    config.global_scanner_enabled = false;
 
     const result = await service.runBacktest({
       config,
@@ -92,6 +94,28 @@ describe('BacktestService', () => {
     expect(result.winRate).toBeGreaterThanOrEqual(0);
     expect(result.totalFees).toBeGreaterThanOrEqual(0);
     expect(result.executionTimeMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('keeps buffer bars out of the selected day and exits inside the end cutoff', async () => {
+    const start = Date.UTC(2026, 0, 1);
+    const hour = 3600000;
+    const candles = Array.from({length: 48}, (_, i) => ({
+      time: start + i * hour, open: 100, high: 100.1, low: 99.9, close: 100, volume: 10,
+    }));
+    jest.spyOn(service as any, 'fetchHistoricalCandles').mockImplementation(async () => ({candles}));
+    const config = Object.assign(new SessionConfig(), {
+      scan_interval: '1h', entry_side: 'long', sl_distance_pct: 2, risk_pct_per_trade: 1,
+    });
+    const endTs = start + 39 * hour;
+    const dto = {config, symbols: ['BTCUSDT'], days: 1, useGlobalScanner: false, endTs};
+    const panel = await service.runBacktest(dto);
+    const bounded = await service.runBacktest({...dto, startTs: start + 16 * hour});
+    expect(panel.trades.length).toBeGreaterThan(0);
+    expect(panel.trades).toEqual(bounded.trades);
+    expect(panel.trades[0].entry_ts).toBe(start + 16 * hour);
+    expect(panel.trades.every(t => t.exit_ts <= endTs)).toBe(true);
+    expect(panel.trades[panel.trades.length - 1].exit_ts).toBe(endTs);
+    expect(candles.length).toBe(48);
   });
 
   it.each([

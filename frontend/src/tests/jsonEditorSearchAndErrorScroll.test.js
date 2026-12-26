@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   findTextMatches,
   findJsonKeyValueRange,
@@ -11,6 +12,10 @@ import {
   getLineRangeAtOffset,
   getLineRangeByNumber,
 } from '../utils/jsonEditorSearch.js';
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const FRONTEND_ROOT = path.resolve(TEST_DIR, '..');
+const frontendPath = (...parts) => path.join(FRONTEND_ROOT, ...parts);
 
 const SAMPLE_CONFIG = JSON.stringify(
   {
@@ -139,11 +144,11 @@ test('formatJsonText formats minified JSON and rejects invalid JSON safely', () 
 
 test('ConfigModal Safe Import Studio wires SearchableJsonEditor with search, error-line scroll, and format preservation', () => {
   const configModalSrc = fs.readFileSync(
-    path.resolve(process.cwd(), 'frontend/src/components/ConfigModal.jsx'),
+    frontendPath('components/ConfigModal.jsx'),
     'utf8'
   );
   const editorSrc = fs.readFileSync(
-    path.resolve(process.cwd(), 'frontend/src/components/SearchableJsonEditor.jsx'),
+    frontendPath('components/SearchableJsonEditor.jsx'),
     'utf8'
   );
 

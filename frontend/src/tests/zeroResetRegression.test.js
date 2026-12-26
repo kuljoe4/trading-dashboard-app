@@ -3,6 +3,7 @@ import { describe, test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   useTradingStore,
   resolveSafeBalance,
@@ -11,6 +12,11 @@ import {
   resolveVariantStats,
   createEmptyLastKnownPnl,
 } from '../store/trading.js';
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(TEST_DIR, '../../..');
+const frontendPath = (...parts) => path.join(REPO_ROOT, 'frontend', ...parts);
+const backendPath = (...parts) => path.join(REPO_ROOT, 'backend', ...parts);
 
 describe('Zero-Resetting Prevention Across Events & Transitions', () => {
   beforeEach(() => {
@@ -328,7 +334,7 @@ describe('Zero-Resetting Prevention Across Events & Transitions', () => {
   });
 
   test('DashboardView recomputes totalActivePnl after restoring per-label PnL and uses firstNonZero', () => {
-    const dashboardSrc = fs.readFileSync(path.resolve('frontend/src/views/DashboardView.jsx'), 'utf8');
+    const dashboardSrc = fs.readFileSync(frontendPath('src/views/DashboardView.jsx'), 'utf8');
     assert.match(dashboardSrc, /const firstNonZero = \(\.\.\.vals\) =>/);
     assert.match(dashboardSrc, /const normalizeStrategyLabel = \(rawLabel, baseLabel, enabledVariantLabels\) =>/);
     assert.match(dashboardSrc, /if \(restoredAnyLabelPnl\) \{\s*let recomputedTotal = 0;[\s\S]*?totPnl = recomputedTotal;/);
@@ -336,8 +342,8 @@ describe('Zero-Resetting Prevention Across Events & Transitions', () => {
   });
 
   test('BacktestPanel KPI sub-labels stay concise and AdaptiveRiskVisualizer folds Kelly f* inline', () => {
-    const backtestSrc = fs.readFileSync(path.resolve('frontend/src/components/BacktestPanel.jsx'), 'utf8');
-    const adaptiveSrc = fs.readFileSync(path.resolve('frontend/src/components/AdaptiveRiskVisualizer.jsx'), 'utf8');
+    const backtestSrc = fs.readFileSync(frontendPath('src/components/BacktestPanel.jsx'), 'utf8');
+    const adaptiveSrc = fs.readFileSync(frontendPath('src/components/AdaptiveRiskVisualizer.jsx'), 'utf8');
     assert.match(backtestSrc, /subValue=\{`\$\{results\.wins\}W \/ \$\{results\.losses\}L · \$\{results\.totalTrades\}T`\}/);
     assert.match(backtestSrc, /Base \$\$\{Number\(results\.startingBalance \|\| 0\)\.toLocaleString/);
     assert.match(adaptiveSrc, /Cap \{\(activeBucket\.effectiveMaxTotalRiskPct \?\? s\.baseMaxTotalRiskPct\)\.toFixed\(1\)\}%[\s\S]*?f\* \{activeBucket\.fullKellyPct\.toFixed\(1\)\}%[\s\S]*?<\/span>/);
@@ -544,19 +550,19 @@ describe('Zero-Resetting Prevention Across Events & Transitions', () => {
   });
 
   test('store and backend zero-price guards remain intact', () => {
-    const storeSrc = fs.readFileSync(path.resolve('frontend/src/store/trading.js'), 'utf8');
+    const storeSrc = fs.readFileSync(frontendPath('src/store/trading.js'), 'utf8');
     assert.match(storeSrc, /const prevPrewarmStrategyId = base\.strategyId;[\s\S]*?const isSamePrewarmSession = Boolean\(sid && prevPrewarmStrategyId && sid === prevPrewarmStrategyId\);/);
     assert.match(storeSrc, /hasEmptyResumeClosureEvidence/);
     assert.match(storeSrc, /isUnconfirmedEmptyResumeStatus/);
 
-    const tickerSrc = fs.readFileSync(path.resolve('backend/node/src/engine/ticker_cache.service.ts'), 'utf8');
+    const tickerSrc = fs.readFileSync(backendPath('node/src/engine/ticker_cache.service.ts'), 'utf8');
     assert.match(tickerSrc, /Number\.isFinite\(mp\) && mp > 0\) return mp/);
     assert.match(tickerSrc, /Number\.isFinite\(p\) && p > 0 \? p : null/);
 
-    const broadcasterSrc = fs.readFileSync(path.resolve('backend/node/src/engine/engine-broadcaster.service.ts'), 'utf8');
+    const broadcasterSrc = fs.readFileSync(backendPath('node/src/engine/engine-broadcaster.service.ts'), 'utf8');
     assert.match(broadcasterSrc, /currentPrice <= 0\) && prevTrade && prevTrade\.current_price > 0/);
 
-    const tsSrc = fs.readFileSync(path.resolve('backend/node/src/engine/trading_session.service.ts'), 'utf8');
+    const tsSrc = fs.readFileSync(backendPath('node/src/engine/trading_session.service.ts'), 'utf8');
     assert.match(tsSrc, /Number\(cachedPrice\) > 0 \? Number\(cachedPrice\) : undefined/);
   });
 

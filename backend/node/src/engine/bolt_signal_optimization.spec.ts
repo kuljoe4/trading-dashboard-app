@@ -169,19 +169,19 @@ describe('SignalEngineService Optimization Benchmark', () => {
     // Needs at least period + 1 candles
     const dualCandles = Array.from({ length: 25 }, (_, j) => ({ time: j * 60000, open: 100, high: 105, low: 95, close: 100 + j, volume: 1000 }));
     for (let i = 0; i < 1000; i++) {
-        // Change the last candle to create unique cache keys
-        dualCandles[dualCandles.length - 1] = { time: 1000000 + i, open: 100, high: 105, low: 95, close: 100 + i, volume: 1000 };
+        // Change the completed target candle to create unique cache keys
+        dualCandles[dualCandles.length - 2] = { time: 1000000 + i, open: 100, high: 105, low: 95, close: 100 + i, volume: 1000 };
         // @ts-expect-error accessing private property for tests - calculateEMALastTwoAt populates emaDualCache
-        signalEngine.calculateEMALastTwoAt(dualCandles, dualCandles.length - 1, period, interval, symbol);
+        signalEngine.calculateEMALastTwoAt(dualCandles, dualCandles.length - 2, period, interval, symbol);
     }
 
     // @ts-expect-error accessing private property for tests
     expect(signalEngine.emaDualCache.size).toBe(1000);
 
     // Trigger eviction
-    dualCandles[dualCandles.length - 1] = { time: 2000000, open: 100, high: 105, low: 95, close: 1100, volume: 1000 };
+    dualCandles[dualCandles.length - 2] = { time: 2000000, open: 100, high: 105, low: 95, close: 1100, volume: 1000 };
     // @ts-expect-error accessing private property for tests
-    signalEngine.calculateEMALastTwoAt(dualCandles, dualCandles.length - 1, period, interval, symbol);
+    signalEngine.calculateEMALastTwoAt(dualCandles, dualCandles.length - 2, period, interval, symbol);
 
     // @ts-expect-error accessing private property for tests
     expect(signalEngine.emaDualCache.size).toBe(901);

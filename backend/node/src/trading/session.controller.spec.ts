@@ -109,18 +109,18 @@ describe("SessionController", () => {
   describe("getHistory", () => {
     it("should allow undefined/no sessionId", async () => {
       await controller.getHistory(undefined);
-      expect(sessionService.getHistory).toHaveBeenCalledWith(undefined, undefined, false, undefined);
+      expect(sessionService.getHistory).toHaveBeenCalledWith(undefined, undefined, false, undefined, true);
     });
 
     it('should allow "all"', async () => {
       await controller.getHistory("all");
-      expect(sessionService.getHistory).toHaveBeenCalledWith("all", undefined, false, undefined);
+      expect(sessionService.getHistory).toHaveBeenCalledWith("all", undefined, false, undefined, true);
     });
 
     it("should allow valid UUID", async () => {
       const uuid = "550e8400-e29b-41d4-a716-446655440000";
       await controller.getHistory(uuid);
-      expect(sessionService.getHistory).toHaveBeenCalledWith(uuid, undefined, false, undefined);
+      expect(sessionService.getHistory).toHaveBeenCalledWith(uuid, undefined, false, undefined, true);
     });
 
     it("should reject invalid sessionId format", async () => {
@@ -141,6 +141,7 @@ describe("SessionController", () => {
         500,
         false,
         "1797378814841:trade-abc",
+        true,
       );
       expect(new LimitPipe(1000).transform("1000", { type: 'query' } as any)).toBe(1000);
     });

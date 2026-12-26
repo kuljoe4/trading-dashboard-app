@@ -134,8 +134,8 @@ describe('MTF warmup recovery, SL lookback readiness, and signal requiredCandles
       'Indicator warm-up in progress (0/70 candles on 5m for macd_impulse)',
     );
 
-    expect(queueBackfill).toHaveBeenCalledWith('DELLUSDT', '5m');
-    expect(queueBackfill).toHaveBeenCalledWith('DELLUSDT', '15m');
+    expect(queueBackfill).toHaveBeenCalledWith('DELLUSDT', '5m', 70);
+    expect(queueBackfill).toHaveBeenCalledWith('DELLUSDT', '15m', undefined);
     expect(queueBackfill).toHaveBeenCalledTimes(2);
   });
 

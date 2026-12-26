@@ -25,7 +25,7 @@ describe('SignalEngineService Cache Eviction', () => {
     for (let i = 0; i < 1100; i++) {
       const symbol = `SYM${i}`;
       // @ts-expect-error accessing private property for tests
-      signalEngine.calculateEMAAt(candles, candles.length - 1, period, interval, symbol);
+      signalEngine.calculateEMAAt(candles, candles.length - 2, period, interval, symbol);
     }
 
     // Access internal cache for verification
@@ -43,7 +43,8 @@ describe('SignalEngineService Cache Eviction', () => {
   it('should evict items from emaDualCache when it exceeds 1000 entries', () => {
     const candles = [
       { time: 1000, open: 100, high: 105, low: 95, close: 100, volume: 1000 },
-      { time: 2000, open: 100, high: 105, low: 95, close: 101, volume: 1000 }
+      { time: 2000, open: 100, high: 105, low: 95, close: 101, volume: 1000 },
+      { time: 3000, open: 100, high: 105, low: 95, close: 102, volume: 1000 }
     ];
     const period = 1;
     const interval = '1m';
@@ -69,9 +70,9 @@ describe('SignalEngineService Cache Eviction', () => {
       { time: 3000, open: 101, high: 106, low: 96, close: 102, volume: 1000 },
     ];
     // @ts-expect-error accessing private property for tests
-    signalEngine.calculateEMAAt(candles, 2, 2, '1m', 'BTCUSDT');
+    signalEngine.calculateEMAAt(candles, 1, 2, '1m', 'BTCUSDT');
     // @ts-expect-error accessing private property for tests
-    signalEngine.calculateEMAAt(candles, 2, 2, '1m', 'STALEUSDT');
+    signalEngine.calculateEMAAt(candles, 1, 2, '1m', 'STALEUSDT');
 
     signalEngine.pruneCaches(new Set(['BTCUSDT']));
 

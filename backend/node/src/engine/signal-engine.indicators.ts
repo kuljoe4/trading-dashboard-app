@@ -150,7 +150,7 @@ export function calculateEMAAt(
 
   const result = { value: ema, insufficientData };
   if (cacheKey && !isLiveUpdate) {
-    if (ctx.caches.emaCache.size > 1000 && !ctx.caches.emaCache.has(cacheKey)) {
+    if (ctx.caches.emaCache.size >= 1000 && !ctx.caches.emaCache.has(cacheKey)) {
       const iter = ctx.caches.emaCache.keys();
       for (let i = 0; i < 100; i++) {
         const next = iter.next();
@@ -239,7 +239,7 @@ export function calculateEMALastTwoAt(
   if (Number.isNaN(prevEma)) return null;
   const result: { values: [number, number]; insufficientData: boolean } = { values: [prevEma, ema], insufficientData };
   if (cacheKey && !isLiveUpdate) {
-    if (ctx.caches.emaDualCache.size > 1000 && !ctx.caches.emaDualCache.has(cacheKey)) {
+    if (ctx.caches.emaDualCache.size >= 1000 && !ctx.caches.emaDualCache.has(cacheKey)) {
       const iter = ctx.caches.emaDualCache.keys();
       for (let i = 0; i < 100; i++) {
         const next = iter.next();

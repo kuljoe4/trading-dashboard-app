@@ -84,6 +84,18 @@ export function formatStopLossDescriptor(cfg = {}) {
     };
   }
 
+  if (slType === 'bnf_wick') {
+    const buf = fmtNum(cfg?.signal_params?.bnf_sl_buffer_pct ?? cfg?.bnf_sl_buffer_pct ?? 0.5);
+    return {
+      type: slType,
+      shortLabel: 'Wick SL',
+      fullLabel: 'BNF Signal Wick Low',
+      valueText: `-${buf}% buf`,
+      compactText: `Wick -${buf}%`,
+      fullText: `BNF Wick Low (-${buf}% buffer)`,
+    };
+  }
+
   if (slType === 'trailing') {
     const dist = cfg?.trailing_stop_type === 'rr'
       ? `${fmtNum(cfg?.trailing_stop_rr ?? 1)}R`

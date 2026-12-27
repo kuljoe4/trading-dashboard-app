@@ -499,6 +499,11 @@ export function computeSlForCandidate(
       extreme = isLong ? Math.min(extreme, ohlc[i].low) : Math.max(extreme, ohlc[i].high);
     }
     rawDistPct = (Math.abs(entryPrice - extreme) / entryPrice) * 100;
+  } else if (slType === 'bnf_wick' && Array.isArray(ohlc) && ohlc.length > 0) {
+    const sigBar = ohlc.length >= 2 ? ohlc[ohlc.length - 2] : ohlc[ohlc.length - 1];
+    const bufPct = Math.max(0, Number(cfg?.signal_params?.bnf_sl_buffer_pct ?? cfg?.bnf_sl_buffer_pct ?? 0.5));
+    const wickTip = isLong ? sigBar.low * (1 - bufPct / 100) : sigBar.high * (1 + bufPct / 100);
+    rawDistPct = entryPrice > 0 ? (Math.abs(entryPrice - wickTip) / entryPrice) * 100 : slDistCfg;
   }
 
   let effectiveDistPct = rawDistPct;

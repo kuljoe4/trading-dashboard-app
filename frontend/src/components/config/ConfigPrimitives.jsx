@@ -217,7 +217,8 @@ export const SignalListWithCollapse = React.memo(({
           key === 'adx' ||
           key === 'vwap_filter' ||
           key === 'efficiency_ratio' ||
-          key === 'choppiness'
+          key === 'choppiness' ||
+          key === 'bnf_ma_exit'
         );
       }
       if (categoryFilter === 'breakout') {
@@ -225,7 +226,9 @@ export const SignalListWithCollapse = React.memo(({
           key.includes('breakout') ||
           key.includes('knife') ||
           key === 'noise_band' ||
-          key === 'atr_percentile'
+          key === 'atr_percentile' ||
+          key === 'bnf_deviation' ||
+          key === 'ma_compression'
         );
       }
       return true;

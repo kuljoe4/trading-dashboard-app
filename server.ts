@@ -33,6 +33,8 @@ import {
   computeSessionAnalytics as computeSessionAnalyticsHelper,
 } from './dev-server/diagnostics';
 import { executeLightweightBacktest as executeLightweightBacktestHelper } from './dev-server/backtest';
+import { runBnfUniverseScan } from './dev-server/bnf-universe';
+import { BnfMarketRegime, BnfVolatilityTier } from './backend/node/src/engine/bnf-mean-reversion.util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -706,6 +708,251 @@ const state = {
           use_global_scanner: true,
           symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'SUIUSDT', 'DOGEUSDT', 'AVAXUSDT'],
         },
+      },
+    },
+    {
+      id: 'bnf-mean-rev-25',
+      name: 'BNF Mean-Reversion (25-MA, -20%)',
+      config: {
+        strategy_label: 'BNF Mean-Reversion (25-MA, -20%)',
+        scan_interval: '1d',
+        entry_side: 'long',
+        enabled_signals: ['bnf_deviation'],
+        exit_signals: ['bnf_ma_exit'],
+        signal_logic: 'all',
+        signal_timeframes: { bnf_deviation: '1d', bnf_ma_exit: '1d' },
+        signal_params: {
+          bnf_ma_period: 25,
+          bnf_deviation_threshold: 20,
+          bnf_market_regime: 'bull',
+          bnf_volatility_tier: 'mega_cap',
+          bnf_use_regime_adjust: true,
+          bnf_min_rvol: 1.5,
+          bnf_min_wick_pct: 35,
+          bnf_steady_body_max_pct: 35,
+          bnf_sl_buffer_pct: 0.5,
+          bnf_exit_target_dev_pct: -1.0,
+          bnf_early_stall_band_pct: 3.5,
+          bnf_eval_mode: 'completed',
+        },
+        sl_type: 'bnf_wick',
+        sl_min_pct: 1.5,
+        sl_max_pct: 15.0,
+        sl_out_of_bounds_action: 'reject',
+        tp_mode: 'fixed',
+        tp_ratio: 1.6,
+        risk_pct_per_trade: 1.0,
+        max_open_trades: 4,
+        max_total_risk_pct: 5.0,
+      },
+    },
+    {
+      id: 'bnf-bear-panic-30',
+      name: 'BNF Bear Panic Deep Dive (25-MA, -30%)',
+      config: {
+        strategy_label: 'BNF Bear Panic Deep Dive (25-MA, -30%)',
+        scan_interval: '1d',
+        entry_side: 'long',
+        enabled_signals: ['bnf_deviation'],
+        exit_signals: ['bnf_ma_exit'],
+        signal_logic: 'all',
+        signal_timeframes: { bnf_deviation: '1d', bnf_ma_exit: '1d' },
+        signal_params: {
+          bnf_ma_period: 25,
+          bnf_deviation_threshold: 20,
+          bnf_market_regime: 'bear',
+          bnf_volatility_tier: 'standard',
+          bnf_use_regime_adjust: true,
+          bnf_min_rvol: 1.8,
+          bnf_min_wick_pct: 40,
+          bnf_steady_body_max_pct: 30,
+          bnf_sl_buffer_pct: 0.5,
+          bnf_exit_target_dev_pct: -1.5,
+          bnf_early_stall_band_pct: 4.0,
+          bnf_eval_mode: 'completed',
+        },
+        sl_type: 'bnf_wick',
+        sl_min_pct: 2.0,
+        sl_max_pct: 18.0,
+        sl_out_of_bounds_action: 'reject',
+        tp_mode: 'fixed',
+        tp_ratio: 2.0,
+        risk_pct_per_trade: 1.0,
+        max_open_trades: 3,
+        max_total_risk_pct: 3.0,
+      },
+    },
+    {
+      id: 'bnf-us-swing-20',
+      name: 'BNF US Swing (20-MA, -20%)',
+      config: {
+        strategy_label: 'BNF US Swing (20-MA, -20%)',
+        scan_interval: '1d',
+        entry_side: 'long',
+        enabled_signals: ['bnf_deviation'],
+        exit_signals: ['bnf_ma_exit'],
+        signal_logic: 'all',
+        signal_timeframes: { bnf_deviation: '1d', bnf_ma_exit: '1d' },
+        signal_params: {
+          bnf_ma_period: 20,
+          bnf_deviation_threshold: 20,
+          bnf_market_regime: 'bull',
+          bnf_volatility_tier: 'mega_cap',
+          bnf_use_regime_adjust: true,
+          bnf_min_rvol: 1.5,
+          bnf_min_wick_pct: 35,
+          bnf_steady_body_max_pct: 35,
+          bnf_sl_buffer_pct: 0.5,
+          bnf_exit_target_dev_pct: 0.0,
+          bnf_early_stall_band_pct: 3.0,
+          bnf_eval_mode: 'completed',
+        },
+        sl_type: 'bnf_wick',
+        sl_min_pct: 1.5,
+        sl_max_pct: 12.0,
+        sl_out_of_bounds_action: 'reject',
+        tp_mode: 'fixed',
+        tp_ratio: 1.6,
+        risk_pct_per_trade: 1.0,
+        max_open_trades: 4,
+        max_total_risk_pct: 4.0,
+      },
+    },
+    {
+      id: 'squeeze-btc-1d-sma',
+      name: 'MA-Compression Runner (1D 20/50 SMA)',
+      config: {
+        strategy_label: 'MA-Compression Runner (1D 20/50 SMA)',
+        scan_interval: '1d',
+        entry_side: 'long',
+        enabled_signals: ['ma_compression'],
+        exit_signals: ['ma_compression'],
+        signal_logic: 'all',
+        signal_timeframes: { ma_compression: '1d' },
+        signal_params: {
+          ma_comp_type: 'sma',
+          ma_comp_fast: 20,
+          ma_comp_slow: 50,
+          ma_comp_box_bars: 10,
+          ma_comp_max_spread_pct: 2.0,
+          ma_comp_max_slope_pct: 1.5,
+          ma_comp_max_prior_vol_ratio: 0.95,
+          ma_comp_min_rvol: 1.4,
+          ma_comp_exit_buffer_pct: 0.5,
+          ma_comp_sl_buffer_pct: 0.3,
+          ma_comp_eval_mode: 'completed',
+        },
+        sl_type: 'pct',
+        sl_distance_pct: 1.5,
+        sl_min_pct: 1.0,
+        sl_max_pct: 6.0,
+        sl_out_of_bounds_action: 'reject',
+        tp_mode: 'exp_rr_seq',
+        tp_ratio: 10.0,
+        live_rr_sequence: [2.0, 4.0, 8.0, 15.0],
+        exit_rr_sequence: [0.0, 1.5, 4.0, 8.0],
+        max_fee_drag_pct: 5,
+        anti_whipsaw_sl_only: true,
+        anti_whipsaw_candle_delay: 2,
+        risk_pct_per_trade: 0.75,
+        max_open_trades: 4,
+        max_total_risk_pct: 3.0,
+      },
+    },
+    {
+      id: 'squeeze-mtf-5m-ema',
+      name: 'MTF Squeeze Sniper (4H Coil + 5m EMA)',
+      config: {
+        strategy_label: 'MTF Squeeze Sniper (4H Coil + 5m EMA)',
+        scan_interval: '5m',
+        entry_side: 'long',
+        enabled_signals: ['ma_compression', 'ema_dual', 'relative_volume'],
+        exit_signals: ['ma_compression'],
+        signal_logic: 'all',
+        signal_timeframes: { ma_compression: '4h', ema_dual: '5m', relative_volume: '5m' },
+        signal_params: {
+          ma_comp_type: 'ema',
+          ma_comp_fast: 20,
+          ma_comp_slow: 50,
+          ma_comp_box_bars: 10,
+          ma_comp_max_spread_pct: 1.8,
+          ma_comp_max_slope_pct: 1.2,
+          ma_comp_max_prior_vol_ratio: 0.9,
+          ma_comp_min_rvol: 1.4,
+          ma_comp_exit_buffer_pct: 0.4,
+          ma_comp_sl_buffer_pct: 0.3,
+          ma_comp_eval_mode: 'completed',
+          entry_ema_fast: 9,
+          entry_ema_slow: 21,
+          rvol_period: 20,
+          rvol_min_multiplier: 1.5,
+          rvol_mode: 'completed',
+        },
+        sl_type: 'pct',
+        sl_distance_pct: 0.9,
+        sl_min_pct: 0.6,
+        sl_max_pct: 2.5,
+        sl_out_of_bounds_action: 'reject',
+        tp_mode: 'exp_rr_seq',
+        tp_ratio: 12.0,
+        live_rr_sequence: [2.0, 4.0, 8.0, 16.0],
+        exit_rr_sequence: [0.0, 1.5, 4.0, 9.0],
+        max_fee_drag_pct: 10,
+        anti_whipsaw_sl_only: true,
+        anti_whipsaw_candle_delay: 3,
+        time_stop_enabled: true,
+        time_stop_candles: 24,
+        time_stop_min_mfe_r: 0.4,
+        risk_pct_per_trade: 0.5,
+        max_open_trades: 4,
+        max_total_risk_pct: 2.0,
+      },
+    },
+    {
+      id: 'squeeze-htf-1h-ema',
+      name: 'Anti-Chop Trend Runner (1H EMA 20/50)',
+      config: {
+        strategy_label: 'Anti-Chop Trend Runner (1H EMA 20/50)',
+        scan_interval: '1h',
+        entry_side: 'both',
+        enabled_signals: ['ma_compression', 'choppiness'],
+        exit_signals: ['ma_compression'],
+        signal_logic: 'all',
+        signal_timeframes: { ma_compression: '1h', choppiness: '1h' },
+        signal_params: {
+          ma_comp_type: 'ema',
+          ma_comp_fast: 20,
+          ma_comp_slow: 50,
+          ma_comp_box_bars: 10,
+          ma_comp_max_spread_pct: 1.8,
+          ma_comp_max_slope_pct: 1.5,
+          ma_comp_max_prior_vol_ratio: 0.95,
+          ma_comp_min_rvol: 1.4,
+          ma_comp_exit_buffer_pct: 0.35,
+          ma_comp_sl_buffer_pct: 0.3,
+          ma_comp_eval_mode: 'completed',
+          chop_period: 14,
+          chop_max_threshold: 50,
+          chop_mode: 'completed',
+        },
+        sl_type: 'pct',
+        sl_distance_pct: 1.2,
+        sl_min_pct: 0.8,
+        sl_max_pct: 3.5,
+        sl_out_of_bounds_action: 'reject',
+        tp_mode: 'exp_rr_seq',
+        tp_ratio: 8.0,
+        live_rr_sequence: [1.5, 3.0, 6.0, 10.0],
+        exit_rr_sequence: [0.0, 0.9, 2.5, 5.5],
+        max_fee_drag_pct: 8,
+        anti_whipsaw_sl_only: true,
+        anti_whipsaw_candle_delay: 2,
+        time_stop_enabled: true,
+        time_stop_candles: 18,
+        time_stop_min_mfe_r: 0.4,
+        risk_pct_per_trade: 0.5,
+        max_open_trades: 4,
+        max_total_risk_pct: 2.0,
       },
     },
   ],
@@ -1976,7 +2223,13 @@ function loadSessionStateFromDisk() {
         if (state.config.strategy_label) state.strategyLabel = state.config.strategy_label;
       }
       if (Array.isArray(saved.presets)) {
-        state.presets = saved.presets;
+        const optionalDefaultPresets = state.presets.filter(p => {
+          const id = String(p?.id || '');
+          return id.startsWith('bnf-') || id.startsWith('squeeze-');
+        });
+        const existingIds = new Set(saved.presets.map((p: any) => p?.id));
+        const missingOptional = optionalDefaultPresets.filter(p => !existingIds.has(p.id));
+        state.presets = [...saved.presets, ...missingOptional];
       }
       if (saved.uiPreferences && typeof saved.uiPreferences === 'object' && !Array.isArray(saved.uiPreferences)) {
         const storedOrder = sanitizeDevConfigSectionOrder(saved.uiPreferences.config_section_order, false);
@@ -3217,8 +3470,84 @@ app.get('/session', (req, res, next) => {
   res.json((state as any).activeSession || { status: 'idle', active: false });
 });
 
+app.get('/api/bnf/scan', (req, res) => {
+  try {
+    const q = req.query || {};
+    const result = runBnfUniverseScan(prices, {
+      maPeriod: q.maPeriod ? Number(q.maPeriod) : undefined,
+      baseThresholdPct: q.baseThresholdPct ? Number(q.baseThresholdPct) : undefined,
+      marketRegime: typeof q.marketRegime === 'string' ? (q.marketRegime as BnfMarketRegime) : undefined,
+      volatilityTier: typeof q.volatilityTier === 'string' ? (q.volatilityTier as BnfVolatilityTier | 'auto') : 'auto',
+      useRegimeAdjustments: q.useRegimeAdjustments !== 'false',
+      minRvol: q.minRvol ? Number(q.minRvol) : undefined,
+      minLowerWickPct: q.minLowerWickPct ? Number(q.minLowerWickPct) : undefined,
+      slBufferPct: q.slBufferPct !== undefined ? Number(q.slBufferPct) : undefined,
+      exitTargetDevPct: q.exitTargetDevPct !== undefined ? Number(q.exitTargetDevPct) : undefined,
+      timeframe: typeof q.timeframe === 'string' ? q.timeframe : '1d',
+      leaderSurgePct: q.leaderSurgePct ? Number(q.leaderSurgePct) : undefined,
+    });
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to execute BNF scan' });
+  }
+});
+
+app.post('/api/bnf/paper-order', (req, res) => {
+  const { symbol, entryPrice, stopLossPrice, targetPrice, quantity, notional, maxRiskDollars, strategyLabel } = req.body || {};
+  const sym = String(symbol || '').trim().toUpperCase();
+  const entry = Number(entryPrice);
+  const sl = Number(stopLossPrice);
+  const tp = Number(targetPrice);
+  const qty = Number(quantity);
+
+  if (!sym || !Number.isFinite(entry) || entry <= 0 || !Number.isFinite(sl) || sl <= 0 || !Number.isFinite(qty) || qty <= 0) {
+    return res.status(400).json({ error: 'Valid symbol, entryPrice, stopLossPrice, and quantity are required.' });
+  }
+
+  const ts = Date.now();
+  const riskDist = Math.abs(entry - sl);
+  const trade = {
+    id: `bnf-paper-${sym}-${ts}`,
+    sessionId: state.strategyId || 'default-session',
+    symbol: sym,
+    side: 'LONG',
+    direction: 'long',
+    entry_price: entry,
+    current_price: entry,
+    mark_price: entry,
+    last_price: entry,
+    sl_price: sl,
+    current_sl: sl,
+    initial_sl: sl,
+    initial_sl_price: sl,
+    tp_price: Number.isFinite(tp) && tp > 0 ? tp : undefined,
+    quantity: Number(qty.toFixed(qty >= 1 ? 4 : 6)),
+    notional: Number((Number(notional) || entry * qty).toFixed(2)),
+    risk_usdt: Number((Number(maxRiskDollars) || riskDist * qty).toFixed(2)),
+    pnl: 0,
+    pnl_pct: 0,
+    rr: 0,
+    max_rr: 0,
+    max_rr_achieved: 0,
+    min_rr: 0,
+    min_rr_achieved: 0,
+    status: 'OPEN',
+    paper_mode: true,
+    trading_mode: 'paper',
+    strategy_label: String(strategyLabel || 'BNF Mean-Reversion (25-MA)'),
+    timestamp: ts,
+  };
+
+  state.activeTrades.unshift(trade);
+  saveSessionStateToDisk();
+  addLog(`[BNF Paper Entry] Opened LONG ${sym} @ ${entry} · SL ${sl} · TP ${tp || 'MA'} · Qty ${trade.quantity}`, 'info');
+  broadcast({ type: 'trade', event: 'opened', symbol: sym, trade });
+  broadcast({ type: 'status', ...getStatusSnapshot() });
+  return res.json({ success: true, trade });
+});
+
 // Guard API route prefixes so unmatched API endpoints return JSON 404 instead of SPA HTML
-const API_ROUTE_PREFIXES = ['/session/', '/settings/', '/monitoring/', '/presets/', '/auth/', '/health'];
+const API_ROUTE_PREFIXES = ['/session/', '/settings/', '/monitoring/', '/presets/', '/auth/', '/health', '/api/'];
 app.use((req, res, next) => {
   const accept = String(req.headers.accept || '');
   const reqPath = req.path || '';

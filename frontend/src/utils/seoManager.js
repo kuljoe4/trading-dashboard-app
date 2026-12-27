@@ -22,6 +22,11 @@ export const SEO_ROUTE_META = {
     description:
       'Evaluate closed futures trades with 25R MFE curves, breakeven dynamics, oscillation rates, and optional strategy-aware Multi-R Verdicts.',
   },
+  bnf: {
+    title: 'BNF Mean-Reversion Desk – Momentum Engine',
+    description:
+      'Screen oversold assets by 25/20-day moving average deviation, detect selling exhaustion wicks, size risk from the lower wick, and track sector laggards.',
+  },
   settings: {
     title: 'System Settings, SEO & Guide Books – Momentum Engine',
     description:

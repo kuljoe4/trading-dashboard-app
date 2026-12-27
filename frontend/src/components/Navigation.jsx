@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { SystemMetrics } from './SystemMetrics'
-import { LayoutDashboard, Briefcase, History, Settings as SettingsIcon, ChevronLeft, ChevronRight, Zap, Plus, Keyboard, BookOpen, Download } from 'lucide-react'
+import { LayoutDashboard, Briefcase, History, Settings as SettingsIcon, ChevronLeft, ChevronRight, Zap, Plus, Keyboard, BookOpen, Download, Crosshair } from 'lucide-react'
 import { shallow } from 'zustand/shallow'
 import { useTradingStore } from '../store/trading'
 import { cn, Tooltip } from './ui/primitives'
@@ -19,6 +19,8 @@ const preloadView = (path) => {
     import('../views/TradeDetailView').catch(() => {});
   } else if (path === '/history') {
     import('../views/HistoryView').catch(() => {});
+  } else if (path === '/bnf') {
+    import('../views/BnfStrategyView').catch(() => {});
   } else if (path === '/settings') {
     import('../views/SettingsView').catch(() => {});
   }
@@ -58,6 +60,7 @@ const NAV_ITEMS = [
   { path: '/', label: 'Cockpit', icon: LayoutDashboard, shortcut: '1/C' },
   { path: '/trades', label: 'Trades', icon: Briefcase, shortcut: '2/T' },
   { path: '/history', label: 'History', icon: History, shortcut: '3/H' },
+  { path: '/bnf', label: 'BNF Desk', icon: Crosshair, shortcut: '5/B' },
   { path: '/settings', label: 'Settings', icon: SettingsIcon, shortcut: '4' },
 ]
 
@@ -391,6 +394,7 @@ export const BottomNav = ({ selected, activeRoute }) => {
           { path: '/', label: reductionPct >= 50 ? 'Home' : (simplified ? 'Overview' : 'Cockpit'), icon: LayoutDashboard },
           { path: '/trades', label: 'Trades', icon: Briefcase },
           { path: '/history', label: 'History', icon: History },
+          { path: '/bnf', label: 'BNF', icon: Crosshair },
           { path: '/settings', label: 'Settings', icon: SettingsIcon },
         ].map(item => {
           const active = isActive(item.path)

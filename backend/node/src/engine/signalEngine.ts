@@ -74,6 +74,9 @@ import {
   relativeVolumeSignal as relativeVolumeSignalHelper,
   momentumPullbackSignal as momentumPullbackSignalHelper,
   vwapFilterSignal as vwapFilterSignalHelper,
+  bnfDeviationSignal as bnfDeviationSignalHelper,
+  bnfMaExitSignal as bnfMaExitSignalHelper,
+  maCompressionSignal as maCompressionSignalHelper,
 } from './signal-engine.filters';
 
 export { ExtendedHistoryProvider, SignalDetail };
@@ -185,6 +188,9 @@ export class SignalEngineService implements SignalEngineContext {
     relative_volume: this.relativeVolumeSignal.bind(this),
     momentum_pullback: this.momentumPullbackSignal.bind(this),
     vwap_filter: this.vwapFilterSignal.bind(this),
+    bnf_deviation: this.bnfDeviationSignal.bind(this),
+    bnf_ma_exit: this.bnfMaExitSignal.bind(this),
+    ma_compression: this.maCompressionSignal.bind(this),
   };
 
   constructor(public readonly klineStore: KlineStoreService) {}
@@ -812,6 +818,18 @@ export class SignalEngineService implements SignalEngineContext {
 
   public vwapFilterSignal(symbol: string, config: SessionConfig, interval: string, direction?: 'LONG' | 'SHORT', purpose: 'entry' | 'exit' = 'entry', candlesOverride?: Candle[], minimal = false, signalType: string = 'vwap_filter') {
     return vwapFilterSignalHelper(this, symbol, config, interval, direction, purpose, candlesOverride, minimal, signalType);
+  }
+
+  public bnfDeviationSignal(symbol: string, config: any, interval: string, side: 'LONG' | 'SHORT' = 'LONG', purpose: 'entry' | 'exit' = 'entry', candlesOverride?: Candle[], minimal = false, signalType: string = 'bnf_deviation') {
+    return bnfDeviationSignalHelper(this, symbol, config, interval, side, purpose, candlesOverride, minimal, signalType);
+  }
+
+  public bnfMaExitSignal(symbol: string, config: any, interval: string, side: 'LONG' | 'SHORT' = 'LONG', purpose: 'entry' | 'exit' = 'exit', candlesOverride?: Candle[], minimal = false, signalType: string = 'bnf_ma_exit') {
+    return bnfMaExitSignalHelper(this, symbol, config, interval, side, purpose, candlesOverride, minimal, signalType);
+  }
+
+  public maCompressionSignal(symbol: string, config: any, interval: string, side: 'LONG' | 'SHORT' = 'LONG', purpose: 'entry' | 'exit' = 'entry', candlesOverride?: Candle[], minimal = false, signalType: string = 'ma_compression') {
+    return maCompressionSignalHelper(this, symbol, config, interval, side, purpose, candlesOverride, minimal, signalType);
   }
 
   public pruneCaches(activeSymbols?: Set<string>) {

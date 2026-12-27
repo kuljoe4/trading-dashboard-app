@@ -35,6 +35,7 @@ const SettingsView = lazyWithRetry(() => import('./views/SettingsView').then(m =
 const HistoryView = lazyWithRetry(() => import('./views/HistoryView').then(m => ({ default: m.HistoryView })));
 const TradesView = lazyWithRetry(() => import('./views/TradesView'));
 const TradeDetailView = lazyWithRetry(() => import('./views/TradeDetailView'));
+const BnfStrategyView = lazyWithRetry(() => import('./views/BnfStrategyView').then(m => ({ default: m.BnfStrategyView })));
 const GuideBookModal = lazyWithRetry(() => import('./components/GuideBookModal').then(m => ({ default: m.GuideBookModal })));
 
 // Route parsing handled by getViewFromHash from ./utils/navigation.js
@@ -43,6 +44,7 @@ const LoadingView = ({ view = 'cockpit' }) => {
   if (view === 'trades') return <TradesSkeleton />;
   if (view === 'history') return <HistorySkeleton />;
   if (view === 'settings') return <SettingsSkeleton />;
+  if (view === 'bnf') return <TradesSkeleton />;
   if (view.startsWith('trade/')) return <TradeDetailSkeleton />;
   if (view.startsWith('strategy/')) return <StrategyDetailSkeleton />;
   return <DashboardSkeleton />;
@@ -316,6 +318,7 @@ const App = () => {
       if (e.key === '2' || e.key.toLowerCase() === 't') navigateTo('#/trades');
       if (e.key === '3' || e.key.toLowerCase() === 'h') navigateTo('#/history');
       if (e.key === '4') navigateTo('#/settings');
+      if (e.key === '5' || e.key.toLowerCase() === 'b') navigateTo('#/bnf');
       if (e.key.toLowerCase() === 's') window.dispatchEvent(new Event('toggle-scanner'));
       if (e.key.toLowerCase() === 'v' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
@@ -475,6 +478,7 @@ const App = () => {
       case 'cockpit': return <DashboardView />;
       case 'trades': return <TradesView />;
       case 'history': return <HistoryView />;
+      case 'bnf': return <BnfStrategyView />;
       case 'settings': return <SettingsView />;
       default: return <DashboardView />;
     }

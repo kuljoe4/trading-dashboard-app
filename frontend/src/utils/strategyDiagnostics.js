@@ -33,6 +33,9 @@ export const SIGNAL_LABELS = {
   atr_percentile: 'ATR Percentile',
   relative_volume: 'Relative Volume',
   vwap_filter: 'VWAP Filter',
+  bnf_deviation: 'BNF MA Deviation',
+  bnf_ma_exit: 'BNF MA Exit',
+  ma_compression: 'MA-Compression Squeeze',
 };
 
 export function getBaseSignalType(signalType) {
@@ -218,6 +221,23 @@ export function getSignalParamsSummary(config = {}, sigKey, purpose = 'entry') {
     const maxB = p('mp_pullback_max_bars', 8);
     const capAtr = p('mp_max_ema_atr_dist', 2.0);
     tokens.push(`Imp(${imp}) → PB(${minB}–${maxB}b) → EMA(${emaP}) · ≤${capAtr} ATR`);
+  } else if (baseType === 'bnf_deviation') {
+    const ma = p('bnf_ma_period', 25);
+    const thr = p('bnf_deviation_threshold', 20);
+    const rvol = p('bnf_min_rvol', 1.5);
+    const wick = p('bnf_min_wick_pct', 35);
+    tokens.push(`MA(${ma}) ≤ -${thr}% · RVOL≥${rvol}x · Wick≥${wick}%`);
+  } else if (baseType === 'bnf_ma_exit') {
+    const ma = p('bnf_ma_period', 25);
+    const target = p('bnf_exit_target_dev_pct', -1.0);
+    tokens.push(`MA(${ma}) ≥ ${target}%`);
+  } else if (baseType === 'ma_compression') {
+    const type = String(p('ma_comp_type', 'ema')).toUpperCase();
+    const fast = p('ma_comp_fast', 20);
+    const slow = p('ma_comp_slow', 50);
+    const spread = p('ma_comp_max_spread_pct', 2.0);
+    const rvol = p('ma_comp_min_rvol', 1.4);
+    tokens.push(`${type}(${fast}/${slow}) ≤${spread}% · RVOL≥${rvol}x`);
   } else if (baseType === 'adx') {
     const per = p('adx_period', 14);
     const thr = p('adx_min_threshold', 23);

@@ -185,6 +185,9 @@ export const SIGNALS = [
   ['atr_percentile', 'ATR Percentile Band', 'Volatility window filter passing only when current ATR percentile sits inside [min–max] (e.g. 30–90).'],
   ['relative_volume', 'Relative Volume (RVOL)', 'Entry volume confirmation requiring current candle volume >= multiplier x rolling average (e.g. 1.3x).'],
   ['vwap_filter', 'VWAP Trend / Pullback Filter', 'Institutional fair-value filter: require price on VWAP trend side, within pullback band, or fresh VWAP reclaim.'],
+  ['bnf_deviation', 'BNF MA Deviation', 'Mean-reversion swing entry: >=20% below 25/20-day MA with volume spike & wick/steady selling exhaustion.'],
+  ['bnf_ma_exit', 'BNF MA Reversion Exit', 'Primary exit target near the 25/20-day MA (0% deviation) with early momentum-stall exit detection.'],
+  ['ma_compression', 'MA-Compression Squeeze (EMA/SMA)', 'Optional volatility squeeze breakout: tight flat fast/slow MA ribbon + dry prior volume + breakout RVOL. As exit, trails behind the fast MA.'],
 ]
 
 export const getBaseSignalType = (signalType) => {
@@ -501,6 +504,62 @@ export const getSignalParamsSchema = (sigKey, baseType, isEntry = true, isExit =
     ], {}, 'Evaluation Mode');
   }
 
+  if (baseType === 'bnf_deviation') {
+    addParam('bnf_ma_period', 'number', 25, null, { min: 5, max: 200, step: 1 }, 'MA Period (25 JP / 20 US)');
+    addParam('bnf_deviation_threshold', 'number', 20, null, { min: 2, max: 80, step: 1 }, 'Base Deviation %');
+    addParam('bnf_market_regime', 'text', 'bull', [
+      { value: 'bull', label: 'Bull Market (+0% -> -20%)' },
+      { value: 'neutral', label: 'Neutral (+5% -> -25%)' },
+      { value: 'bear', label: 'Bear Market (+10% -> -30%)' },
+      { value: 'panic', label: 'Deep Panic (+15% -> -35%)' },
+    ], {}, 'Market Sentiment');
+    addParam('bnf_volatility_tier', 'text', 'mega_cap', [
+      { value: 'mega_cap', label: 'Mega-Cap / BTC (+0%)' },
+      { value: 'standard', label: 'Standard Equity/Alt (+3%)' },
+      { value: 'high_vol', label: 'High-Vol Biotech/Crypto (+10%)' },
+    ], {}, 'Volatility Tier');
+    addParam('bnf_use_regime_adjust', 'boolean', true, null, {}, 'Apply Regime/Vol Adjustments');
+    addParam('bnf_min_rvol', 'number', 1.5, null, { min: 0.5, max: 10, step: 0.1 }, 'Min Volume Spike (RVOL x)');
+    addParam('bnf_min_wick_pct', 'number', 35, null, { min: 5, max: 90, step: 5 }, 'Min Lower Wick %');
+    addParam('bnf_steady_body_max_pct', 'number', 35, null, { min: 5, max: 80, step: 5 }, 'Steady Absorption Max Body %');
+    addParam('bnf_sl_buffer_pct', 'number', 0.5, null, { min: 0, max: 5, step: 0.1 }, 'SL Buffer Below Wick %');
+    addParam('bnf_exit_target_dev_pct', 'number', 0, null, { min: -10, max: 5, step: 0.5 }, 'Target Deviation % (0=MA)');
+    addParam('bnf_eval_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Close of Signal Day' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Confirmation Mode');
+  }
+
+  if (baseType === 'bnf_ma_exit') {
+    addParam('bnf_ma_period', 'number', 25, null, { min: 5, max: 200, step: 1 }, 'MA Period (25 JP / 20 US)');
+    addParam('bnf_exit_target_dev_pct', 'number', -1.0, null, { min: -15, max: 10, step: 0.5 }, 'Exit Deviation %');
+    addParam('bnf_early_stall_band_pct', 'number', 3.5, null, { min: 0.5, max: 15, step: 0.5 }, 'Early Stall Band %');
+    addParam('bnf_eval_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
+  if (baseType === 'ma_compression') {
+    addParam('ma_comp_type', 'text', 'ema', [
+      { value: 'ema', label: 'EMA (Faster, responsive)' },
+      { value: 'sma', label: 'SMA (Smoother, fewer fakeouts)' },
+    ], {}, 'MA Type');
+    addParam('ma_comp_fast', 'number', 20, null, { min: 3, max: 200, step: 1 }, 'Fast MA Period');
+    addParam('ma_comp_slow', 'number', 50, null, { min: 5, max: 400, step: 1 }, 'Slow MA Period');
+    addParam('ma_comp_box_bars', 'number', 10, null, { min: 3, max: 60, step: 1 }, 'Compression Box Bars');
+    addParam('ma_comp_max_spread_pct', 'number', 2.0, null, { min: 0.1, max: 20, step: 0.1 }, 'Max MA Spread %');
+    addParam('ma_comp_max_slope_pct', 'number', 1.5, null, { min: 0, max: 15, step: 0.1 }, 'Max Slow MA Slope % (0=Off)');
+    addParam('ma_comp_max_prior_vol_ratio', 'number', 0.95, null, { min: 0, max: 3, step: 0.05 }, 'Max Prior Vol Ratio (0=Off)');
+    addParam('ma_comp_min_rvol', 'number', 1.4, null, { min: 0, max: 10, step: 0.1 }, 'Min Breakout RVOL (0=Off)');
+    addParam('ma_comp_exit_buffer_pct', 'number', 0.25, null, { min: 0, max: 5, step: 0.05 }, 'Exit Trail Buffer %');
+    addParam('ma_comp_sl_buffer_pct', 'number', 0.3, null, { min: 0, max: 5, step: 0.05 }, 'Structural SL Buffer %');
+    addParam('ma_comp_eval_mode', 'text', 'completed', [
+      { value: 'completed', label: 'Completed Candle' },
+      { value: 'live', label: 'Live Forming Candle' },
+    ], {}, 'Evaluation Mode');
+  }
+
   return schema;
 };
 
@@ -598,6 +657,29 @@ export const TOOLTIPS = {
   rvol_period: "Lookback bars for baseline average volume (default 20).",
   rvol_min_multiplier: "Minimum volume multiple relative to average required at entry (e.g. 1.3x).",
   rvol_mode: "Completed Candle evaluates on last closed bar; Live Forming Candle updates mid-bar.",
+  bnf_ma_period: "BNF anchor moving average period (25 for Japan/daily swing, 20 equivalent for US markets).",
+  bnf_deviation_threshold: "Base negative deviation threshold % below the MA before regime/volatility adjustments (default 20%).",
+  bnf_market_regime: "Market sentiment adjustment: Bull (-20%), Neutral (-25%), Bear (-30%), Deep Panic (-35%).",
+  bnf_volatility_tier: "Asset volatility adjustment: Mega-Cap (+0%), Standard (+3%), High-Vol biotech/crypto (+10%).",
+  bnf_use_regime_adjust: "When enabled, adds sentiment and volatility depth buffers automatically to the base threshold.",
+  bnf_min_rvol: "Minimum volume spike multiple vs average baseline confirming buyer absorption of panic selling.",
+  bnf_min_wick_pct: "Minimum lower wick length as % of total candle range to confirm intraday reversal rejection.",
+  bnf_steady_body_max_pct: "Maximum candle body % of range for the steady-price absorption alternative when volume rises.",
+  bnf_sl_buffer_pct: "Safety buffer % placed below the signal candle's lower wick tip for strict stop-loss invalidation.",
+  bnf_exit_target_dev_pct: "Target deviation % from the MA where mean-reversion profits are harvested (0% = exact MA touch).",
+  bnf_early_stall_band_pct: "Distance % from the MA inside which stalling momentum triggers an early profit-taking exit.",
+  bnf_eval_mode: "Close of Signal Day avoids intrabar wicks being erased before the session closes.",
+  ma_comp_type: "Choose EMA (reacts faster for LTF entries) or SMA (smoother, matches the classic 20/50 1D BTC squeeze and resists wick shakeouts).",
+  ma_comp_fast: "Fast moving average period for both compression measurement and trend-runner exit trailing (default 20).",
+  ma_comp_slow: "Slow moving average period for ribbon convergence check (default 50).",
+  ma_comp_box_bars: "Number of prior bars forming the tight consolidation box before the breakout bar.",
+  ma_comp_max_spread_pct: "Maximum % gap allowed between fast and slow MA inside the coil (lower = tighter squeeze).",
+  ma_comp_max_slope_pct: "Maximum % slope of the slow MA confirming a flat base instead of a steep waterfall (0 = disabled).",
+  ma_comp_max_prior_vol_ratio: "Requires average box volume relative to baseline to be at or below this ratio (dry volume before break; 0 = disabled).",
+  ma_comp_min_rvol: "Minimum breakout candle volume relative to compression box average confirming real participation (0 = disabled).",
+  ma_comp_exit_buffer_pct: "Buffer % beyond the fast MA before the HTF runner exit triggers, helping avoid single-wick shakeouts.",
+  ma_comp_sl_buffer_pct: "Buffer % below/above the breakout candle or box low/high for the suggested structural stop.",
+  ma_comp_eval_mode: "Completed candle close prevents mid-bar fakeouts from firing.",
 };
 
 export const computePresetDiff = (current, saved) => {
@@ -915,7 +997,7 @@ export const coerceAndSanitizeConfig = (rawConfig, isNestedVariant = false) => {
         'ma_period', 'ema_period', 'entry_ema_period', 'exit_ema_period',
         'entry_ema_fast', 'entry_ema_slow', 'exit_ema_fast', 'exit_ema_slow',
         'ema_dual_', 'engulfing_', 'macd_', 'supertrend_', 'htf_breakout_', 'trigger_candle_exit_',
-        'er_', 'noise_band_', 'adx_', 'chop_', 'ema_slope_', 'atr_pct_', 'rvol_', 'mp_', 'vwap_',
+        'er_', 'noise_band_', 'adx_', 'chop_', 'ema_slope_', 'atr_pct_', 'rvol_', 'mp_', 'vwap_', 'bnf_', 'ma_comp_',
       ];
       return schemaRoots.some(prefix => paramKey === prefix || paramKey.startsWith(prefix));
     };

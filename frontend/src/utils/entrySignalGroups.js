@@ -46,6 +46,7 @@ export const ENTRY_SIGNAL_GROUPS = [
       'momentum_pct',
       'engulfing',
       'knife_catch',
+      'bnf_deviation',
     ],
   },
   {
@@ -61,6 +62,7 @@ export const ENTRY_SIGNAL_GROUPS = [
       'ema_price_cross',
       'ma',
       'supertrend',
+      'bnf_ma_exit',
     ],
   },
   {
@@ -68,7 +70,7 @@ export const ENTRY_SIGNAL_GROUPS = [
     label: 'Breakout Triggers',
     shortLabel: 'Breakouts',
     exclusive: false,
-    signals: ['breakout_hl', 'htf_breakout', 'trigger_candle_exit'],
+    signals: ['breakout_hl', 'htf_breakout', 'trigger_candle_exit', 'ma_compression'],
   },
 ];
 

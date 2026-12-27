@@ -12,6 +12,16 @@ import {
   computeWeightedSignalScore,
 } from '../backend/node/src/engine/regime-pullback.util';
 import {
+  computeBnfDeviation,
+  computeBnfMaExit,
+  BnfMarketRegime,
+  BnfVolatilityTier,
+} from '../backend/node/src/engine/bnf-mean-reversion.util';
+import {
+  computeMaCompression,
+  MaCompressionType,
+} from '../backend/node/src/engine/ma-compression.util';
+import {
   PriceInfo,
   SERVER_KLINE_INTERVAL_MS,
   serverErHysteresisCache,
@@ -779,6 +789,127 @@ export function getScannerOpportunities(
           vwap_reclaimed: vRes.reclaimed,
           timeframe: iv,
           description: vRes.reason,
+        };
+      } else if (baseType === 'bnf_deviation') {
+        const maPeriod = Math.max(5, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_ma_period', 25)), 10) || 25);
+        const baseThresholdPct = Math.abs(Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_deviation_threshold', 20)) || 20);
+        const rawRegime = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_market_regime', 'bull'));
+        const marketRegime = (['bull', 'neutral', 'bear', 'panic'].includes(rawRegime) ? rawRegime : 'bull') as BnfMarketRegime;
+        const rawVol = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_volatility_tier', 'mega_cap'));
+        const volatilityTier = (['mega_cap', 'standard', 'high_vol'].includes(rawVol) ? rawVol : 'mega_cap') as BnfVolatilityTier;
+        const useRegime = resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_use_regime_adjust', true) !== false;
+        const minRvol = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_min_rvol', 1.5)) || 1.5;
+        const minWick = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_min_wick_pct', 35)) || 35;
+        const slBuf = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_sl_buffer_pct', 0.5));
+        const evalMode = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_eval_mode', 'completed')) === 'live' ? 'live' : 'completed';
+        const iv = resolveSigIv();
+        const cArr = getRegimeCandles(iv, maPeriod + 5);
+        const bRes = computeBnfDeviation(cArr, {
+          maPeriod,
+          baseThresholdPct,
+          marketRegime,
+          volatilityTier,
+          useRegimeAdjustments: useRegime,
+          minRvol,
+          minLowerWickPct: minWick,
+          slBufferPct: Number.isFinite(slBuf) ? slBuf : 0.5,
+          mode: evalMode,
+          side: sideUpper as 'LONG' | 'SHORT',
+        });
+        signalsMap[sigKey] = {
+          label: `BNF MA(${maPeriod}) Dev`,
+          metric: 'bnf_deviation',
+          fired: bRes.fired,
+          status: bRes.fired ? 'fired' : bRes.oversoldPassed ? 'approaching' : 'blocked',
+          insufficientData: !bRes.sufficientData,
+          value: bRes.deviationPct,
+          threshold: bRes.effectiveThresholdPct,
+          unit: '%',
+          sma: bRes.sma,
+          deviation_pct: bRes.deviationPct,
+          effective_threshold_pct: bRes.effectiveThresholdPct,
+          rvol: bRes.rvol,
+          lower_wick_pct: bRes.lowerWickPct,
+          exhaustion_confirmed: bRes.exhaustionConfirmed,
+          oversold_passed: bRes.oversoldPassed,
+          stage: bRes.stage,
+          stage_label: bRes.stageLabel,
+          sl_price: bRes.slPrice,
+          sl_distance_pct: bRes.slDistancePct,
+          target_price: bRes.targetPrice,
+          reward_to_risk: bRes.rewardToRisk,
+          timeframe: iv,
+          description: bRes.reason,
+        };
+      } else if (baseType === 'bnf_ma_exit') {
+        const maPeriod = Math.max(5, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_ma_period', 25)), 10) || 25);
+        const targetDev = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_exit_target_dev_pct', -1.0));
+        const stallBand = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'bnf_early_stall_band_pct', 3.5));
+        const iv = resolveSigIv();
+        const cArr = getRegimeCandles(iv, maPeriod + 5);
+        const eRes = computeBnfMaExit(cArr, sideUpper as 'LONG' | 'SHORT', {
+          maPeriod,
+          targetDeviationPct: Number.isFinite(targetDev) ? targetDev : -1.0,
+          earlyStallBandPct: Number.isFinite(stallBand) ? stallBand : 3.5,
+        });
+        signalsMap[sigKey] = {
+          label: `BNF MA(${maPeriod}) Exit`,
+          metric: 'bnf_ma_exit',
+          fired: eRes.shouldExit,
+          status: eRes.shouldExit ? 'fired' : 'approaching',
+          value: eRes.deviationPct,
+          threshold: eRes.targetDeviationPct,
+          unit: '%',
+          sma: eRes.sma,
+          momentum_state: eRes.momentumState,
+          exit_action: eRes.exitAction,
+          timeframe: iv,
+          description: eRes.reason,
+        };
+      } else if (baseType === 'ma_compression') {
+        const rawType = String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_type', 'ema'));
+        const maType: MaCompressionType = rawType === 'sma' ? 'sma' : 'ema';
+        const fastPeriod = Math.max(3, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_fast', 20)), 10) || 20);
+        const slowPeriod = Math.max(fastPeriod + 2, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_slow', 50)), 10) || 50);
+        const boxLookback = Math.max(3, parseInt(String(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_box_bars', 10)), 10) || 10);
+        const maxSpreadPct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_max_spread_pct', 2.0));
+        const maxSlowSlopePct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_max_slope_pct', 1.5));
+        const maxPriorVolRatio = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_max_prior_vol_ratio', 0.95));
+        const minBreakoutRvol = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_min_rvol', 1.4));
+        const slBufferPct = Number(resolveCfgSignalParam(targetConfig, sigKey, baseType, 'ma_comp_sl_buffer_pct', 0.3));
+        const iv = resolveSigIv();
+        const cArr = getRegimeCandles(iv, Math.max(slowPeriod + 6, boxLookback + 20));
+        const mRes = computeMaCompression(cArr, sideUpper as 'LONG' | 'SHORT', 'entry', {
+          maType,
+          fastPeriod,
+          slowPeriod,
+          boxLookback,
+          maxSpreadPct: Number.isFinite(maxSpreadPct) ? maxSpreadPct : 2.0,
+          maxSlowSlopePct: Number.isFinite(maxSlowSlopePct) ? maxSlowSlopePct : 1.5,
+          maxPriorVolRatio: Number.isFinite(maxPriorVolRatio) ? maxPriorVolRatio : 0.95,
+          minBreakoutRvol: Number.isFinite(minBreakoutRvol) ? minBreakoutRvol : 1.4,
+          slBufferPct: Number.isFinite(slBufferPct) ? slBufferPct : 0.3,
+        });
+        signalsMap[sigKey] = {
+          label: `${maType.toUpperCase()}(${fastPeriod}/${slowPeriod}) Squeeze`,
+          metric: 'ma_compression',
+          fired: mRes.fired,
+          status: mRes.fired ? 'fired' : mRes.compressed ? 'approaching' : 'blocked',
+          insufficientData: !mRes.sufficientData,
+          value: mRes.spreadPct,
+          threshold: mRes.maxSpreadPct,
+          unit: '%',
+          fast_ma: mRes.fastMa,
+          slow_ma: mRes.slowMa,
+          spread_pct: mRes.spreadPct,
+          box_high: mRes.boxHigh,
+          box_low: mRes.boxLow,
+          rvol: mRes.rvol,
+          stage: mRes.stage,
+          sl_price: mRes.slPrice,
+          sl_distance_pct: mRes.slDistancePct,
+          timeframe: iv,
+          description: mRes.reason,
         };
       } else if (!signalsMap[sigKey]) {
         const sigFired = scannerFired && Math.abs(item.momentum) >= thresh * 1.1;

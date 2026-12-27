@@ -16,6 +16,16 @@ import {
   computeMomentumPullback,
   computeVwapFilter,
 } from './regime-pullback.util';
+import {
+  computeBnfDeviation,
+  computeBnfMaExit,
+  BnfMarketRegime,
+  BnfVolatilityTier,
+} from './bnf-mean-reversion.util';
+import {
+  computeMaCompression,
+  MaCompressionType,
+} from './ma-compression.util';
 import { SignalDetail, SignalEngineContext } from './signal-engine.types';
 import { parseIntervalToMs } from './macd_pullback_limit';
 
@@ -1454,3 +1464,236 @@ export function vwapFilterSignal(
     timeframe: interval,
   };
 }
+
+export function bnfDeviationSignal(
+  ctx: SignalEngineContext,
+  symbol: string,
+  config: any,
+  interval: string,
+  side: 'LONG' | 'SHORT' = 'LONG',
+  purpose: 'entry' | 'exit' = 'entry',
+  candlesOverride?: Candle[],
+  minimal = false,
+  signalType = 'bnf_deviation',
+): SignalDetail | boolean {
+  if (purpose === 'exit') {
+    return bnfMaExitSignal(ctx, symbol, config, interval, side, purpose, candlesOverride, minimal, signalType);
+  }
+
+  const params: any = config.signal_params || {};
+  const maPeriod = Math.max(5, parseInt(String(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_ma_period', 25)), 10) || 25);
+  const baseThresholdPct = Math.abs(Number(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_deviation_threshold', 20)) || 20);
+  const rawRegime = String(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_market_regime', 'bull'));
+  const marketRegime: BnfMarketRegime = (['bull', 'neutral', 'bear', 'panic'].includes(rawRegime) ? rawRegime : 'bull') as BnfMarketRegime;
+  const rawVolTier = String(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_volatility_tier', 'mega_cap'));
+  const volatilityTier: BnfVolatilityTier = (['mega_cap', 'standard', 'high_vol'].includes(rawVolTier) ? rawVolTier : 'mega_cap') as BnfVolatilityTier;
+  const useRegimeAdjustments = ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_use_regime_adjust', true) !== false;
+  const minRvol = Number(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_min_rvol', 1.5)) || 1.5;
+  const minLowerWickPct = Number(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_min_wick_pct', 35)) || 35;
+  const steadyBodyMaxPct = Number(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_steady_body_max_pct', 35)) || 35;
+  const slBufferPct = Number(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_sl_buffer_pct', 0.5));
+  const exitTargetDeviationPct = Number(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_exit_target_dev_pct', 0));
+  const mode: 'completed' | 'live' = String(ctx.resolveSignalParam(params, signalType, 'bnf_deviation', 'bnf_eval_mode', 'completed')) === 'live' ? 'live' : 'completed';
+
+  const candles = candlesOverride || ctx.klineStore.getRawCandles(symbol, interval);
+  const res = computeBnfDeviation(candles, {
+    maPeriod,
+    baseThresholdPct,
+    marketRegime,
+    volatilityTier,
+    useRegimeAdjustments,
+    minRvol,
+    minLowerWickPct,
+    steadyBodyMaxPct,
+    slBufferPct: Number.isFinite(slBufferPct) ? slBufferPct : 0.5,
+    exitTargetDeviationPct: Number.isFinite(exitTargetDeviationPct) ? exitTargetDeviationPct : 0,
+    mode,
+    side,
+  });
+
+  if (!res.sufficientData) {
+    if (minimal) return false;
+    return {
+      fired: false,
+      status: 'approaching',
+      value: 0,
+      threshold: res.effectiveThresholdPct,
+      unit: '%',
+      metric: 'bnf_deviation',
+      insufficientData: true,
+      description: res.reason,
+    };
+  }
+
+  if (minimal) return res.fired;
+
+  return {
+    fired: res.fired,
+    status: res.fired ? 'fired' : res.oversoldPassed ? 'approaching' : 'blocked',
+    value: res.deviationPct,
+    threshold: res.effectiveThresholdPct,
+    unit: '%',
+    metric: 'bnf_deviation',
+    description: res.reason,
+    ma_period: res.maPeriod,
+    sma: res.sma,
+    deviation_pct: res.deviationPct,
+    effective_threshold_pct: res.effectiveThresholdPct,
+    oversold_passed: res.oversoldPassed,
+    rvol: res.rvol,
+    min_rvol: res.minRvol,
+    volume_spike_passed: res.volumeSpikePassed,
+    lower_wick_pct: res.lowerWickPct,
+    wick_passed: res.wickRejectionPassed,
+    steady_passed: res.steadyAbsorptionPassed,
+    exhaustion_confirmed: res.exhaustionConfirmed,
+    stage: res.stage,
+    stage_label: res.stageLabel,
+    sl_price: res.slPrice,
+    sl_distance_pct: res.slDistancePct,
+    target_price: res.targetPrice,
+    target_upside_pct: res.targetUpsidePct,
+    reward_to_risk: res.rewardToRisk,
+    timeframe: interval,
+  };
+}
+
+export function bnfMaExitSignal(
+  ctx: SignalEngineContext,
+  symbol: string,
+  config: any,
+  interval: string,
+  side: 'LONG' | 'SHORT' = 'LONG',
+  _purpose: 'entry' | 'exit' = 'exit',
+  candlesOverride?: Candle[],
+  minimal = false,
+  signalType = 'bnf_ma_exit',
+): SignalDetail | boolean {
+  const params: any = config.signal_params || {};
+  const maPeriod = Math.max(5, parseInt(String(ctx.resolveSignalParam(params, signalType, 'bnf_ma_exit', 'bnf_ma_period', 25)), 10) || 25);
+  const targetDevPct = Number(ctx.resolveSignalParam(params, signalType, 'bnf_ma_exit', 'bnf_exit_target_dev_pct', -1.0));
+  const earlyStallBandPct = Number(ctx.resolveSignalParam(params, signalType, 'bnf_ma_exit', 'bnf_early_stall_band_pct', 3.5));
+  const mode: 'completed' | 'live' = String(ctx.resolveSignalParam(params, signalType, 'bnf_ma_exit', 'bnf_eval_mode', 'completed')) === 'live' ? 'live' : 'completed';
+
+  const candles = candlesOverride || ctx.klineStore.getRawCandles(symbol, interval);
+  const res = computeBnfMaExit(candles, side, {
+    maPeriod,
+    targetDeviationPct: Number.isFinite(targetDevPct) ? targetDevPct : -1.0,
+    earlyStallBandPct: Number.isFinite(earlyStallBandPct) ? earlyStallBandPct : 3.5,
+    mode,
+  });
+
+  if (!res.sufficientData) {
+    if (minimal) return false;
+    return {
+      fired: false,
+      status: 'approaching',
+      value: 0,
+      threshold: targetDevPct,
+      unit: '%',
+      metric: 'bnf_ma_exit',
+      insufficientData: true,
+      description: res.reason,
+    };
+  }
+
+  if (minimal) return res.shouldExit;
+
+  return {
+    fired: res.shouldExit,
+    status: res.shouldExit ? 'fired' : 'approaching',
+    value: res.deviationPct,
+    threshold: res.targetDeviationPct,
+    unit: '%',
+    metric: 'bnf_ma_exit',
+    description: res.reason,
+    sma: res.sma,
+    deviation_pct: res.deviationPct,
+    momentum_slope_pct: res.momentumSlopePct,
+    momentum_state: res.momentumState,
+    exit_action: res.exitAction,
+    timeframe: interval,
+  };
+}
+
+export function maCompressionSignal(
+  ctx: SignalEngineContext,
+  symbol: string,
+  config: any,
+  interval: string,
+  side: 'LONG' | 'SHORT' = 'LONG',
+  purpose: 'entry' | 'exit' = 'entry',
+  candlesOverride?: Candle[],
+  minimal = false,
+  signalType = 'ma_compression',
+): SignalDetail | boolean {
+  const params: any = config.signal_params || {};
+  const rawType = String(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_type', 'ema'));
+  const maType: MaCompressionType = rawType === 'sma' ? 'sma' : 'ema';
+  const fastPeriod = Math.max(3, parseInt(String(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_fast', 20)), 10) || 20);
+  const slowPeriod = Math.max(fastPeriod + 2, parseInt(String(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_slow', 50)), 10) || 50);
+  const boxLookback = Math.max(3, parseInt(String(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_box_bars', 10)), 10) || 10);
+  const maxSpreadPct = Number(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_max_spread_pct', 2.0));
+  const maxSlowSlopePct = Number(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_max_slope_pct', 1.5));
+  const maxPriorVolRatio = Number(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_max_prior_vol_ratio', 0.95));
+  const minBreakoutRvol = Number(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_min_rvol', 1.4));
+  const exitBufferPct = Number(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_exit_buffer_pct', 0.25));
+  const slBufferPct = Number(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_sl_buffer_pct', 0.3));
+  const mode: 'completed' | 'live' = String(ctx.resolveSignalParam(params, signalType, 'ma_compression', 'ma_comp_eval_mode', 'completed')) === 'live' ? 'live' : 'completed';
+
+  const candles = candlesOverride || ctx.klineStore.getRawCandles(symbol, interval);
+  const res = computeMaCompression(candles, side, purpose, {
+    maType,
+    fastPeriod,
+    slowPeriod,
+    boxLookback,
+    maxSpreadPct: Number.isFinite(maxSpreadPct) ? maxSpreadPct : 2.0,
+    maxSlowSlopePct: Number.isFinite(maxSlowSlopePct) ? maxSlowSlopePct : 1.5,
+    maxPriorVolRatio: Number.isFinite(maxPriorVolRatio) ? maxPriorVolRatio : 0.95,
+    minBreakoutRvol: Number.isFinite(minBreakoutRvol) ? minBreakoutRvol : 1.4,
+    exitBufferPct: Number.isFinite(exitBufferPct) ? exitBufferPct : 0.25,
+    slBufferPct: Number.isFinite(slBufferPct) ? slBufferPct : 0.3,
+    mode,
+  });
+
+  if (!res.sufficientData) {
+    if (minimal) return false;
+    return {
+      fired: false,
+      status: 'approaching',
+      value: 0,
+      threshold: maxSpreadPct,
+      unit: '%',
+      metric: 'ma_compression',
+      insufficientData: true,
+      description: res.reason,
+    };
+  }
+
+  if (minimal) return res.fired;
+
+  return {
+    fired: res.fired,
+    status: res.fired ? 'fired' : res.compressed ? 'approaching' : 'blocked',
+    rejected: purpose === 'entry' && !res.compressed,
+    value: purpose === 'exit' ? res.price : res.spreadPct,
+    threshold: purpose === 'exit' ? res.fastMa : res.maxSpreadPct,
+    unit: purpose === 'exit' ? '' : '%',
+    metric: 'ma_compression',
+    description: res.reason,
+    ma_type: res.maType,
+    fast_ma: res.fastMa,
+    slow_ma: res.slowMa,
+    spread_pct: res.spreadPct,
+    box_high: res.boxHigh,
+    box_low: res.boxLow,
+    prior_vol_ratio: res.priorVolRatio,
+    rvol: res.rvol,
+    stage: res.stage,
+    sl_price: res.slPrice,
+    sl_distance_pct: res.slDistancePct,
+    timeframe: interval,
+  };
+}
+
+

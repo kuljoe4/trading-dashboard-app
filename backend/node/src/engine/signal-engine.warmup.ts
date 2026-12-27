@@ -174,6 +174,13 @@ export function getRequiredWarmup(ctx: SignalEngineContext, config: SessionConfi
       const anchor = String(resolveParam(signalType, baseType, 'vwap_anchor', 'utc_day'));
       const rp = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'vwap_rolling_period', 50)), 10) || 50);
       maxReq = Math.max(maxReq, anchor === 'rolling' ? Math.min(rp, 25) + 2 : 5);
+    } else if (baseType === 'bnf_deviation' || baseType === 'bnf_ma_exit') {
+      const p = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'bnf_ma_period', 25)), 10) || 25);
+      maxReq = Math.max(maxReq, p + 2);
+    } else if (baseType === 'ma_compression') {
+      const slow = Math.max(10, parseInt(String(resolveParam(signalType, baseType, 'ma_comp_slow', 50)), 10) || 50);
+      const box = Math.max(3, parseInt(String(resolveParam(signalType, baseType, 'ma_comp_box_bars', 10)), 10) || 10);
+      maxReq = Math.max(maxReq, Math.max(slow + 5, box + 25));
     }
   };
 
@@ -308,6 +315,13 @@ export function getRequiredWarmupForSignal(
     const anchor = String(resolveParam(signalType, baseType, 'vwap_anchor', 'utc_day'));
     const rp = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'vwap_rolling_period', 50)), 10) || 50);
     return anchor === 'rolling' ? Math.min(rp, 25) + 2 : 5;
+  } else if (baseType === 'bnf_deviation' || baseType === 'bnf_ma_exit') {
+    const p = Math.max(5, parseInt(String(resolveParam(signalType, baseType, 'bnf_ma_period', 25)), 10) || 25);
+    return p + 2;
+  } else if (baseType === 'ma_compression') {
+    const slow = Math.max(10, parseInt(String(resolveParam(signalType, baseType, 'ma_comp_slow', 50)), 10) || 50);
+    const box = Math.max(3, parseInt(String(resolveParam(signalType, baseType, 'ma_comp_box_bars', 10)), 10) || 10);
+    return Math.max(slow + 5, box + 25);
   }
   return Math.max((config.scan_lookback || 3) + 1, 2);
 }

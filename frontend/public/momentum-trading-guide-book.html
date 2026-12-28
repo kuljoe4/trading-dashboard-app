@@ -244,6 +244,7 @@
 <li><a href="#troubleshooting"><span class="toc-num">06</span><span>Troubleshooting &amp; Status Reference</span></a></li>
 <li><a href="#what-if"><span class="toc-num">07</span><span>What-If Timelines &amp; Candlestick Diff Replay</span></a></li>
 <li><a href="#lln-low-risk"><span class="toc-num">08</span><span>Law of Large Numbers, Low Risk &amp; Expectancy Math</span></a></li>
+<li><a href="#bnf-guide"><span class="toc-num">09</span><span>BNF Mean-Reversion &amp; MA Compression Playbook</span></a></li>
       </ul>
     </nav>
 
@@ -514,6 +515,54 @@
           <h3>8.8 Operational Checklist for Applying LLN + Very Low Risk</h3>
           
           <ol class="steps"><li>Verify gross expectancy is comfortably positive after realistic fees (target Paper Profit Factor ≥ 1.25–1.50 before scaling Live).</li><li>Size trades in the 0.25%–0.50% risk band (or enable Fractional Kelly at 0.25×) so volatility drag ½·f²·σ_R² stays negligible relative to f·μ_R.</li><li>Respect SL floors (sl_min_pct) on tight timeframes so taker fees and spread do not consume &gt;10–15% of 1R per trade.</li><li>Spread the low risk budget across multiple low-correlation setups (max_slots + Anti-Whipsaw) to harvest independent samples faster.</li><li>Track realized R̄_N and Z_N across 200–300+ trades in History → Analytics rather than reacting to 10-trade variance clusters.</li></ol>
+          
+          
+        </div>
+    </article>
+<article id="bnf-guide" class="chapter">
+      <div class="chapter-kicker">Chapter 09</div>
+      <h2>BNF Mean-Reversion &amp; MA Compression Playbook</h2>
+      <p class="chapter-summary">Complete 4-step panic-dip execution process, backward risk sizing, sector laggards, optional MA-compression squeeze presets, and fee-drag protection.</p>
+      <div class="section">
+          <h3>9.1 The 4-Step BNF Execution Process</h3>
+          <p>Inspired by Takashi Kotegawa (BNF), this short-term mean-reversion method relies purely on price action and distance from a moving average (25-day MA for JP/crypto, 20-day MA for US equities). Trades are typically held from one day to a week at most.</p>
+<p>Never buy solely because price hits an oversold threshold — wait for selling exhaustion confirmation, cap downside immediately below the signal candle’s lower wick, and detach once price snaps back toward the moving average.</p>
+          <ol class="steps"><li>Filter for oversold candidates: look for a deviation rate of -20% or lower below the 25-day (or 20-day) MA, adjusting deeper in bear/panic markets (-30% to -35%) and for high-volatility names.</li><li>Wait for selling exhaustion: require a sudden volume spike paired with either a long lower wick (buyers rejecting lower prices) or price stabilizing on rising volume. Prefer entering near the candle close so intraday flushes cannot erase the wick.</li><li>Set strict stop-loss and size backward: place the stop just below the signal candle’s lower wick (sl_type: bnf_wick). Calculate position notional backward from your max dollar risk and stop distance.</li><li>Take profits near the MA: use the 25-day / 20-day MA (deviation near 0%) as the primary exit (exit_signals: bnf_ma_exit). Hold briefly only if momentum surges cleanly; cut early if the bounce stalls.</li></ol>
+          
+          
+        </div>
+<div class="section">
+          <h3>9.2 Regime Thresholds &amp; Optional Presets</h3>
+          <p>All BNF and MA-Compression features are 100% optional and never alter your active default strategy unless you explicitly apply or import a preset from Cockpit → New/Edit Strategy → Presets → Others.</p>
+          
+          <div class="table-wrap"><table><thead><tr><th>Preset ID</th><th>Signal / Exit</th><th>Timeframe</th><th>Best Use Case</th></tr></thead><tbody><tr><td>bnf-mean-rev-25</td><td>bnf_deviation / bnf_ma_exit (bnf_wick SL)</td><td>1D</td><td>Balanced bull/normal panic dips (-20% from 25-MA).</td></tr><tr><td>bnf-bear-panic-30</td><td>bnf_deviation / bnf_ma_exit (bnf_wick SL)</td><td>1D</td><td>Deep bear-market capitulation (-30% to -35% flush).</td></tr><tr><td>bnf-us-swing-20</td><td>bnf_deviation / bnf_ma_exit (bnf_wick SL)</td><td>1D</td><td>US-style 20-MA swing mean-reversion setups.</td></tr><tr><td>squeeze-btc-1d-sma</td><td>ma_compression (SMA) entry &amp; trail exit</td><td>1D</td><td>Multi-week base breakout when SMAs coil tightly.</td></tr><tr><td>squeeze-mtf-5m-ema</td><td>ma_compression (4H) + ema_dual + rvol (5m)</td><td>4H / 5m</td><td>MTF breakout trigger with HTF compression filter.</td></tr><tr><td>squeeze-htf-1h-ema</td><td>ma_compression (EMA) + choppiness</td><td>1H</td><td>Intraday trend launch filtering out choppy ranges.</td></tr></tbody></table></div>
+          
+        </div>
+<div class="section">
+          <h3>9.3 Worked Example: Backward Sizing &amp; Asymmetric Expectancy</h3>
+          
+          
+          
+          <div class="example-box">
+              <div class="example-title">Sizing a Panic-Dip Entry Backward from the Lower Wick</div>
+              <div class="example-meta">Account: $100,000 · Max Risk: 1% ($1,000) · Stop Distance: 8% below entry</div>
+              <div class="table-wrap"><table><thead><tr><th>Metric</th><th>Calculation</th><th>Result</th></tr></thead><tbody><tr><td>Dollar Risk (1R)</td><td>$100,000 × 1%</td><td>$1,000</td></tr><tr><td>Position Notional</td><td>$1,000 ÷ 0.08</td><td>$12,500</td></tr><tr><td>Avg Loss (Stopped)</td><td>Exit immediately below wick low</td><td>-$1,000 (-1.0R)</td></tr><tr><td>Avg Win (MA Snapback)</td><td>Mean-reversion target near 0% dev</td><td>+$1,600 (+1.6R)</td></tr><tr><td>Expectancy @ 50% WR</td><td>(0.5 × $1,600) − (0.5 × $1,000)</td><td>+$300 / trade (+0.30R)</td></tr></tbody></table></div>
+              <p class="example-note"><strong>Note:</strong> Strings of small losses are normal when fading sharp drops. Profitability comes from keeping losers strictly capped at 1R while winners reach 1.5R+ toward the moving average.</p>
+            </div>
+        </div>
+<div class="section">
+          <h3>9.4 Sector Laggards, Fee Drag &amp; Capital Guards</h3>
+          <p>Sector Laggards tab: when a leader in a correlated sector (semis, banks, autos, crypto L1s) surges sharply, look for a lagging peer in the exact same group that has not rallied yet to capture sympathy catch-up moves.</p>
+<p>Avoiding death by chop and fee drag on tight timeframes (like 5m): micro-stops magnify round-trip taker fees and spread relative to 1R. Use the Guards button in the BNF Desk header to open Config → Risk → Capital Guards and configure max_fee_drag_pct, total_sl_guard_usdt, and sl_min_pct / sl_max_pct.</p>
+<p>For squeeze breakouts, combine a higher-timeframe ma_compression filter with lower-timeframe triggers rather than running raw 5m entries inside flat ranges.</p>
+          
+          
+          
+        </div>
+<div class="section">
+          <h3>9.5 Using the BNF Desk &amp; Pine Screener</h3>
+          
+          <ol class="steps"><li>Open BNF Desk (nav shortcut 5 or B) and use the collapsible Filters bar to set MA Period (25 JP / 20 US), Market Regime (Bull/Neutral/Bear/Panic), Timeframe, Deviation %, Min Volume Spike, and Min Lower Wick %.</li><li>Review only symbols flagged Exhaustion Ready; treat Oversold · Wait as watchlist candidates only — avoid catching falling knives without absorption.</li><li>Switch to Sector Laggards to inspect surging sectors and their lagging peers, and use Payoff &amp; Sizing to model stop distance, position size, and expectancy before placing an order.</li><li>Copy the generated script from the Pine Screener tab into TradingView on a 1D chart to screen external universes such as S&amp;P 500 or Nasdaq 100.</li></ol>
           
           
         </div>

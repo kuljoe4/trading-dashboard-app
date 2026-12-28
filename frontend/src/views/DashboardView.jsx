@@ -2217,8 +2217,27 @@ export function DashboardView({ initialStrategy }) {
   }, [config]);
 
   useEffect(() => {
-    const onOpenSettings = () => handleEditPrimary();
+    const applyTarget = (detail) => {
+      if (detail?.tab) {
+        try {
+          localStorage.setItem(
+            'config_last_edited_location',
+            JSON.stringify({ tab: detail.tab, sectionId: detail.sectionId || null })
+          );
+        } catch {}
+      }
+      handleEditPrimary();
+    };
+    const onOpenSettings = (e) => applyTarget(e?.detail);
     window.addEventListener('open-strategy-settings', onOpenSettings);
+    try {
+      const pendingRaw = sessionStorage.getItem('pending_open_config_location');
+      if (pendingRaw) {
+        sessionStorage.removeItem('pending_open_config_location');
+        const parsed = JSON.parse(pendingRaw);
+        setTimeout(() => applyTarget(parsed), 0);
+      }
+    } catch {}
     return () => window.removeEventListener('open-strategy-settings', onOpenSettings);
   }, [handleEditPrimary]);
   const handleSelectPrimary = React.useCallback(() => {

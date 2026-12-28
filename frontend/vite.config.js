@@ -122,6 +122,7 @@ export default defineConfig({
     allowedHosts: true,
     proxy: disableProxy ? false : {
       '/paper-engine': { target, ws: true, changeOrigin: true },
+      '/api': { target, changeOrigin: true, bypass: htmlBypass },
       '/session': { target, ws: true, changeOrigin: true, bypass: htmlBypass },
       '/settings': { target, changeOrigin: true, bypass: htmlBypass },
       '/monitoring': { target, changeOrigin: true, bypass: htmlBypass },

@@ -101,7 +101,7 @@ api.interceptors.response.use(
     if (isHtml || (contentType.includes('text/html') && typeof response.data === 'string')) {
       const url = response.config?.url || 'endpoint';
       const msg = `API response for ${url} returned HTML instead of JSON. The backend route or reverse proxy may be misconfigured.`;
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && !response.config?.silentNonJson) {
         window.dispatchEvent(new CustomEvent('system-api-error', {
           detail: {
             type: 'non-json',

@@ -13,6 +13,9 @@ import {
   CheckCircle2,
   Clock,
   Minus,
+  ShieldCheck,
+  ChevronDown,
+  BookOpen,
 } from 'lucide-react';
 import api from '../api/client';
 import { shallow } from 'zustand/shallow';
@@ -25,6 +28,7 @@ import {
   formatAssetPrice,
   formatCompactUsd,
 } from '../utils/bnfMath';
+import { runBnfClientUniverseScan } from '../utils/bnfUniverseClient';
 import { navigateTo } from '../utils/navigation.js';
 
 const TABS = [
@@ -371,6 +375,21 @@ export const BnfStrategyView = () => {
   const [copiedLevels, setCopiedLevels] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [applyingPreset, setApplyingPreset] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
+
+  const openRiskGuards = useCallback(() => {
+    const target = { tab: 'risk', sectionId: 'risk_guards' };
+    try {
+      localStorage.setItem('config_last_edited_location', JSON.stringify(target));
+      sessionStorage.setItem('pending_open_config_location', JSON.stringify(target));
+    } catch {}
+    navigateTo('#/');
+    window.dispatchEvent(new CustomEvent('open-strategy-settings', { detail: target }));
+  }, []);
+
+  const openGuide = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('open-guide-book', { detail: { sectionId: 'bnf-guide' } }));
+  }, []);
 
   const notify = useCallback(
     (level, title, message) => {
@@ -413,29 +432,38 @@ export const BnfStrategyView = () => {
   const fetchScan = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const res = await api.get('/api/bnf/scan', {
-        params: {
-          maPeriod,
-          baseThresholdPct,
-          marketRegime,
-          volatilityTier,
-          minRvol,
-          minLowerWickPct,
-          slBufferPct,
-          timeframe,
-          leaderSurgePct,
-          useRegimeAdjustments: 'true',
-        },
-      });
-      const data = res.data || { summary: null, candidates: [], sectorGroups: [] };
-      setScanData(data);
+    const params = {
+      maPeriod,
+      baseThresholdPct,
+      marketRegime,
+      volatilityTier,
+      minRvol,
+      minLowerWickPct,
+      slBufferPct,
+      timeframe,
+      leaderSurgePct,
+      useRegimeAdjustments: 'true',
+    };
+    const applyScanResult = (data) => {
+      const normalized = data && Array.isArray(data.candidates)
+        ? data
+        : { summary: null, candidates: [], sectorGroups: [] };
+      setScanData(normalized);
       setSelectedSymbol((prev) => {
-        if (prev && data.candidates.some((c) => c.symbol === prev)) return prev;
-        return data.candidates[0]?.symbol || null;
+        if (prev && normalized.candidates.some((c) => c.symbol === prev)) return prev;
+        return normalized.candidates[0]?.symbol || null;
       });
-    } catch (e) {
-      setError(e?.response?.data?.error || e?.message || 'Unable to run BNF scan.');
+    };
+    try {
+      const res = await api.get('/api/bnf/scan', { params, silentNonJson: true });
+      if (res.data && Array.isArray(res.data.candidates)) {
+        applyScanResult(res.data);
+      } else {
+        applyScanResult(runBnfClientUniverseScan(params));
+      }
+    } catch {
+      // Fallback to pure in-browser BNF scanner when the backend does not expose /api/bnf/scan
+      applyScanResult(runBnfClientUniverseScan(params));
     } finally {
       setLoading(false);
     }
@@ -590,19 +618,19 @@ export const BnfStrategyView = () => {
   const summary = scanData.summary;
 
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-6 pt-4 pb-24 lg:pb-12 space-y-6">
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-6 pt-3 pb-20 lg:pb-8 space-y-3">
       {notice && (
         <div
           role="status"
           aria-live="polite"
           className={cn(
-            'flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border text-xs',
+            'flex items-center justify-between gap-3 px-3 py-2 rounded-lg border text-xs',
             notice.level === 'error'
               ? 'border-red/35 bg-red/10 text-red'
               : 'border-green/35 bg-green/10 text-green',
           )}
         >
-          <span className="font-medium">
+          <span className="font-medium truncate">
             {notice.title}: {notice.message}
           </span>
           <button
@@ -614,58 +642,87 @@ export const BnfStrategyView = () => {
           </button>
         </div>
       )}
-      {/* Header matching Momentum Engine surface styling */}
-      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-border">
+      {/* Compact header */}
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-border">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-text">
-            BNF Mean-Reversion Desk
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-text leading-tight">
+            <span className="sm:hidden">BNF Desk</span>
+            <span className="hidden sm:inline">BNF Mean-Reversion Desk</span>
           </h1>
-          <p className="text-xs sm:text-sm text-dim mt-1">
-            Price-action swing screener · {maPeriod}-day MA deviation · Selling exhaustion · Backward risk sizing
+          <p className="text-[11px] sm:text-xs text-dim mt-0.5 truncate">
+            {maPeriod}-day MA deviation · Selling exhaustion · Backward sizing
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={openGuide}
+            title="Open BNF Mean-Reversion Guide (Chapter 09) [G]"
+            aria-label="Open BNF Strategy Guide"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-text bg-surface border border-border rounded-lg hover:bg-surface-elevated hover:border-accent/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <BookOpen size={13} className="text-accent shrink-0" />
+            <span>Guide</span>
+          </button>
+          <button
+            type="button"
+            onClick={openRiskGuards}
+            title="Open Config → Risk → Capital Guards (Fee Drag & SL Guard)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-text bg-surface border border-border rounded-lg hover:bg-surface-elevated hover:border-accent/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ShieldCheck size={13} className="text-accent shrink-0" />
+            <span>Guards</span>
+          </button>
           <button
             type="button"
             onClick={fetchScan}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-text bg-surface border border-border rounded-lg hover:bg-surface-elevated transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-text bg-surface border border-border rounded-lg hover:bg-surface-elevated transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
             <span>Rescan</span>
           </button>
           <button
             type="button"
             onClick={handleApplyPreset}
             disabled={applyingPreset}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-on-accent bg-accent rounded-lg hover:bg-accent-light transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-on-accent bg-accent rounded-lg hover:bg-accent-light transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
-            <span>{applyingPreset ? 'Applying...' : 'Apply BNF Preset'}</span>
+            <span>{applyingPreset ? 'Applying...' : 'Apply Preset'}</span>
           </button>
         </div>
       </header>
 
-      {/* Summary metrics row — flat hairline dividers, zero nested boxes */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* Compact summary metrics strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 bg-surface border border-border rounded-xl lg:divide-x divide-border/60 overflow-hidden">
         {[
-          { label: 'Universe Scanned', value: summary ? summary.totalScanned : '—', meta: `${timeframe.toUpperCase()} · MA(${maPeriod})` },
-          { label: 'Exhaustion Ready', value: summary ? summary.exhaustionReadyCount : '—', meta: 'Deviation + Vol + Wick', tone: 'text-green' },
-          { label: 'Oversold · Wait', value: summary ? summary.oversoldWaitCount : '—', meta: 'Do not catch falling knife', tone: 'text-amber' },
+          { label: 'Universe', value: summary ? summary.totalScanned : '—', meta: `${timeframe.toUpperCase()} · MA(${maPeriod})` },
+          { label: 'Exhaustion Ready', value: summary ? summary.exhaustionReadyCount : '—', meta: 'Dev + Vol + Wick', tone: 'text-green' },
+          { label: 'Oversold · Wait', value: summary ? summary.oversoldWaitCount : '—', meta: 'Avoid falling knife', tone: 'text-amber' },
           { label: 'Sector Laggards', value: summary ? summary.sectorLaggardCount : '—', meta: `${summary?.activeSurgeSectors ?? 0} surging sector${summary?.activeSurgeSectors === 1 ? '' : 's'}`, tone: 'text-accent-light' },
-        ].map((kpi) => (
-          <div key={kpi.label} className="bg-surface border border-border rounded-xl px-4 py-3">
-            <div className="text-xs text-dim">{kpi.label}</div>
-            <div className={cn('text-2xl font-bold font-mono tabular-nums mt-0.5', kpi.tone || 'text-text')}>
+        ].map((kpi, idx) => (
+          <div
+            key={kpi.label}
+            className={cn(
+              'px-3 py-2 flex items-center justify-between gap-2 min-w-0',
+              idx >= 2 ? 'border-t lg:border-t-0 border-border/60' : '',
+              idx % 2 === 1 ? 'border-l lg:border-l-0 border-border/60' : '',
+            )}
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] text-dim truncate">{kpi.label}</div>
+              <div className="text-[10.5px] text-dim/75 truncate hidden sm:block">{kpi.meta}</div>
+            </div>
+            <div className={cn('text-lg sm:text-xl font-bold font-mono tabular-nums shrink-0', kpi.tone || 'text-text')}>
               {kpi.value}
             </div>
-            <div className="text-[11px] text-dim mt-0.5">{kpi.meta}</div>
           </div>
         ))}
       </div>
 
-      {/* Interactive segmented tab switcher */}
-      <div className="flex items-center gap-1 p-1 bg-surface border border-border rounded-lg overflow-x-auto no-scrollbar w-fit max-w-full">
+      {/* Compact segmented tab switcher */}
+      <div className="grid grid-cols-2 sm:flex sm:items-center gap-0.5 p-0.5 bg-surface border border-border rounded-lg w-full sm:w-fit">
         {TABS.map((t) => {
           const active = activeTab === t.id;
           return (
@@ -674,11 +731,11 @@ export const BnfStrategyView = () => {
               type="button"
               onClick={() => setActiveTab(t.id)}
               className={cn(
-                'inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                'inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer',
                 active ? 'bg-accent text-on-accent' : 'text-dim hover:text-text hover:bg-surface-elevated',
               )}
             >
-              <t.icon size={14} />
+              <t.icon size={13} className="shrink-0" />
               <span>{t.label}</span>
             </button>
           );
@@ -686,7 +743,7 @@ export const BnfStrategyView = () => {
       </div>
 
       {error && (
-        <div className="bg-surface border border-red/40 text-red text-xs rounded-lg px-4 py-3 flex items-center justify-between gap-3">
+        <div className="bg-surface border border-red/40 text-red text-xs rounded-lg px-3 py-2 flex items-center justify-between gap-3">
           <span>{error}</span>
           <button type="button" onClick={fetchScan} className="underline whitespace-nowrap cursor-pointer">
             Retry
@@ -696,10 +753,30 @@ export const BnfStrategyView = () => {
 
       {/* TAB 1: 4-STEP SCREENER & EXECUTION DESK */}
       {activeTab === 'screener' && (
-        <div className="space-y-6">
-          {/* Parameter Toolbar */}
-          <section className="bg-surface border border-border rounded-xl p-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="space-y-3">
+          {/* Compact collapsible parameter toolbar */}
+          <section className="bg-surface border border-border rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-surface-elevated/40 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0 text-xs">
+                <SlidersHorizontal size={13} className="text-dim shrink-0" />
+                <span className="font-semibold text-text shrink-0">Filters</span>
+                <span className="text-[11px] font-mono text-dim truncate">
+                  MA({maPeriod}) · {marketRegime.toUpperCase()} · {timeframe.toUpperCase()} · -{baseThresholdPct}% · {minRvol.toFixed(1)}x · W{minLowerWickPct}%
+                </span>
+              </div>
+              <ChevronDown
+                size={14}
+                className={cn('text-dim shrink-0 transition-transform duration-200', filtersOpen ? 'rotate-180' : 'rotate-0')}
+              />
+            </button>
+            {filtersOpen && (
+              <div className="px-3 pb-3 pt-2 border-t border-border/60">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
               {/* MA Period */}
               <div>
                 <label className="block text-xs text-dim mb-1.5">MA Period</label>
@@ -720,10 +797,10 @@ export const BnfStrategyView = () => {
                 </div>
               </div>
 
-              {/* Market Sentiment */}
+              {/* Market Sentiment — 2x2 grid on narrow phones so all 4 buttons fit cleanly */}
               <div className="md:col-span-2 lg:col-span-2">
                 <label className="block text-xs text-dim mb-1.5">Market Sentiment Threshold</label>
-                <div className="flex items-center gap-1 p-0.5 bg-background border border-border rounded-lg">
+                <div className="grid grid-cols-2 sm:flex sm:items-center gap-1 p-0.5 bg-background border border-border rounded-lg">
                   {REGIME_OPTIONS.map((r) => (
                     <button
                       key={r.value}
@@ -777,44 +854,46 @@ export const BnfStrategyView = () => {
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4 pt-4 border-t border-border/60">
-              <div>
-                <label className="flex justify-between text-xs text-dim mb-1" htmlFor="bnf-base-dev">
-                  <span>Base Deviation</span>
-                  <span className="font-mono tabular-nums text-text">-{baseThresholdPct}%</span>
+              <div className="flex flex-col justify-between gap-1.5 min-w-0">
+                <label className="flex items-baseline justify-between gap-2 text-xs text-dim whitespace-nowrap" htmlFor="bnf-base-dev">
+                  <span className="truncate">Base Deviation</span>
+                  <span className="font-mono tabular-nums text-text shrink-0">-{baseThresholdPct}%</span>
                 </label>
                 <input id="bnf-base-dev" type="range" min="10" max="40" step="1" value={baseThresholdPct} onChange={(e) => setBaseThresholdPct(Number(e.target.value))} className="w-full" />
               </div>
-              <div>
-                <label className="flex justify-between text-xs text-dim mb-1" htmlFor="bnf-min-rvol">
-                  <span>Min Volume Spike</span>
-                  <span className="font-mono tabular-nums text-text">{minRvol.toFixed(1)}x</span>
+              <div className="flex flex-col justify-between gap-1.5 min-w-0">
+                <label className="flex items-baseline justify-between gap-2 text-xs text-dim whitespace-nowrap" htmlFor="bnf-min-rvol">
+                  <span className="truncate">Volume Spike</span>
+                  <span className="font-mono tabular-nums text-text shrink-0">{minRvol.toFixed(1)}x</span>
                 </label>
                 <input id="bnf-min-rvol" type="range" min="1" max="3.5" step="0.1" value={minRvol} onChange={(e) => setMinRvol(Number(e.target.value))} className="w-full" />
               </div>
-              <div>
-                <label className="flex justify-between text-xs text-dim mb-1" htmlFor="bnf-min-wick">
-                  <span>Min Lower Wick</span>
-                  <span className="font-mono tabular-nums text-text">{minLowerWickPct}%</span>
+              <div className="flex flex-col justify-between gap-1.5 min-w-0">
+                <label className="flex items-baseline justify-between gap-2 text-xs text-dim whitespace-nowrap" htmlFor="bnf-min-wick">
+                  <span className="truncate">Lower Wick</span>
+                  <span className="font-mono tabular-nums text-text shrink-0">{minLowerWickPct}%</span>
                 </label>
                 <input id="bnf-min-wick" type="range" min="15" max="70" step="5" value={minLowerWickPct} onChange={(e) => setMinLowerWickPct(Number(e.target.value))} className="w-full" />
               </div>
-              <div>
-                <label className="flex justify-between text-xs text-dim mb-1" htmlFor="bnf-sl-buf">
-                  <span>SL Buffer Below Wick</span>
-                  <span className="font-mono tabular-nums text-text">{slBufferPct.toFixed(1)}%</span>
+              <div className="flex flex-col justify-between gap-1.5 min-w-0">
+                <label className="flex items-baseline justify-between gap-2 text-xs text-dim whitespace-nowrap" htmlFor="bnf-sl-buf">
+                  <span className="truncate">SL Buffer</span>
+                  <span className="font-mono tabular-nums text-text shrink-0">{slBufferPct.toFixed(1)}%</span>
                 </label>
                 <input id="bnf-sl-buf" type="range" min="0" max="3" step="0.1" value={slBufferPct} onChange={(e) => setSlBufferPct(Number(e.target.value))} className="w-full" />
               </div>
             </div>
+              </div>
+            )}
           </section>
 
           {/* Main Grid: Screener Table */}
           <section className="bg-surface border border-border rounded-xl overflow-hidden">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-b border-border">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 border-b border-border">
               <div className="text-sm font-semibold text-text">
                 Step 1 & 2 · Oversold Deviation Screener
               </div>
-              <div className="flex items-center gap-1 p-0.5 bg-background border border-border rounded-lg overflow-x-auto no-scrollbar">
+              <div className="grid grid-cols-2 sm:flex sm:items-center gap-1 p-0.5 bg-background border border-border rounded-lg">
                 {[
                   { id: 'all', label: 'All' },
                   { id: 'EXHAUSTION_READY', label: 'Exhaustion Ready' },
@@ -826,7 +905,7 @@ export const BnfStrategyView = () => {
                     type="button"
                     onClick={() => setStageFilter(f.id)}
                     className={cn(
-                      'px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                      'px-2.5 py-1.5 sm:py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer text-center',
                       stageFilter === f.id ? 'bg-surface-elevated text-text' : 'text-dim hover:text-text',
                     )}
                   >
@@ -853,20 +932,7 @@ export const BnfStrategyView = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {loading && filteredCandidates.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="py-10 text-center text-dim">
-                        Scanning universe for MA({maPeriod}) deviation setups...
-                      </td>
-                    </tr>
-                  ) : filteredCandidates.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="py-10 text-center text-dim">
-                        No symbols match the selected stage filter. Lower the threshold or switch to All.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredCandidates.map((row) => {
+                  {filteredCandidates.map((row) => {
                       const selected = selectedAsset?.symbol === row.symbol;
                       const st = STAGE_LABEL_MAP[row.stage] || STAGE_LABEL_MAP.EXTENDED;
                       return (
@@ -918,11 +984,19 @@ export const BnfStrategyView = () => {
                           </td>
                         </tr>
                       );
-                    })
-                  )}
+                    })}
                 </tbody>
               </table>
             </div>
+            {loading && filteredCandidates.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-dim">
+                Scanning universe for MA({maPeriod}) deviation setups...
+              </div>
+            ) : filteredCandidates.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-dim">
+                No symbols match the selected stage filter. Lower the threshold or switch to All.
+              </div>
+            ) : null}
           </section>
 
           {/* Selected Asset: Steps 2, 3, 4 Execution Desk */}

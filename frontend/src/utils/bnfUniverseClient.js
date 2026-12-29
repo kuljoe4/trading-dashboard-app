@@ -328,7 +328,41 @@ export function runBnfClientUniverseScan(query = {}) {
     baseThresholdPct,
     updatedAt: nowMs,
     source: 'local',
+    dataOrigin: 'synthetic',
   };
 
   return { summary, candidates, sectorGroups };
+}
+
+/**
+ * A successful HTTP response is not proof that its candles came from a market.
+ * Older untagged servers remain browsable, but cannot submit paper orders.
+ */
+export function getBnfScanOrigin(scanData) {
+  const summary = scanData?.summary;
+  if (summary?.dataOrigin === 'synthetic' || summary?.source === 'local') return 'synthetic';
+  if (summary?.dataOrigin === 'market') return 'market';
+  return 'unknown';
+}
+
+export function canUseBnfOrderLevels(scanData, loading = false) {
+  return !loading && getBnfScanOrigin(scanData) === 'market' && (scanData?.candidates?.length ?? 0) > 0;
+}
+
+export async function fetchBnfScan(requestScan, params) {
+  try {
+    const response = await requestScan(params);
+    if (Array.isArray(response?.data?.candidates)) return response.data;
+  } catch {
+    // An unavailable API is a demo-only experience, not a market-data source.
+  }
+  return runBnfClientUniverseScan(params);
+}
+
+/** Guard the actual POST, in addition to disabling the view's action button. */
+export async function submitBnfPaperOrder(scanData, loading, postOrder, payload) {
+  if (!canUseBnfOrderLevels(scanData, loading)) {
+    throw new Error('Paper orders require a market-data scan.');
+  }
+  return postOrder(payload);
 }

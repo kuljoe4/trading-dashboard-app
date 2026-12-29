@@ -306,6 +306,8 @@ export function runBnfUniverseScan(
     marketRegime,
     baseThresholdPct,
     updatedAt: nowMs,
+    // All candles are generated, even if anchored to a current quote.
+    dataOrigin: 'synthetic' as const,
   };
 
   return { summary, candidates, sectorGroups };

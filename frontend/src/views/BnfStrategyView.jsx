@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   RefreshCw,
   Copy,
@@ -20,7 +20,7 @@ import {
 import api from '../api/client';
 import { shallow } from 'zustand/shallow';
 import { useTradingStore } from '../store/trading';
-import { cn } from '../components/ui/primitives';
+import { cn, BrandedSelect } from '../components/ui/primitives';
 import {
   computeBnfClientPositionSize,
   computeBnfPayoffProjection,
@@ -28,7 +28,7 @@ import {
   formatAssetPrice,
   formatCompactUsd,
 } from '../utils/bnfMath';
-import { runBnfClientUniverseScan } from '../utils/bnfUniverseClient';
+import { canUseBnfOrderLevels, fetchBnfScan, getBnfScanOrigin, submitBnfPaperOrder } from '../utils/bnfUniverseClient';
 import { navigateTo } from '../utils/navigation.js';
 
 const TABS = [
@@ -369,6 +369,9 @@ export const BnfStrategyView = () => {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [scanData, setScanData] = useState({ summary: null, candidates: [], sectorGroups: [] });
+  const scanRequestRef = useRef(0);
+  const scanOrigin = getBnfScanOrigin(scanData);
+  const canSubmitPaperOrder = canUseBnfOrderLevels(scanData, loading);
   const [selectedSymbol, setSelectedSymbol] = useState(null);
   const [stageFilter, setStageFilter] = useState('all');
   const [copiedPine, setCopiedPine] = useState(false);
@@ -430,6 +433,7 @@ export const BnfStrategyView = () => {
   const [payoffTrades, setPayoffTrades] = useState(100);
 
   const fetchScan = useCallback(async () => {
+    const requestId = ++scanRequestRef.current;
     setLoading(true);
     setError(null);
     const params = {
@@ -455,22 +459,24 @@ export const BnfStrategyView = () => {
       });
     };
     try {
-      const res = await api.get('/api/bnf/scan', { params, silentNonJson: true });
-      if (res.data && Array.isArray(res.data.candidates)) {
-        applyScanResult(res.data);
-      } else {
-        applyScanResult(runBnfClientUniverseScan(params));
-      }
+      const result = await fetchBnfScan(
+        (query) => api.get('/api/bnf/scan', { params: query, silentNonJson: true }),
+        params,
+      );
+      if (scanRequestRef.current === requestId) applyScanResult(result);
     } catch {
-      // Fallback to pure in-browser BNF scanner when the backend does not expose /api/bnf/scan
-      applyScanResult(runBnfClientUniverseScan(params));
+      if (scanRequestRef.current === requestId) {
+        applyScanResult(null);
+        setError('Unable to load BNF scan results.');
+      }
     } finally {
-      setLoading(false);
+      if (scanRequestRef.current === requestId) setLoading(false);
     }
   }, [maPeriod, baseThresholdPct, marketRegime, volatilityTier, minRvol, minLowerWickPct, slBufferPct, timeframe, leaderSurgePct]);
 
   useEffect(() => {
     fetchScan();
+    return () => { scanRequestRef.current += 1; };
   }, [fetchScan]);
 
   const filteredCandidates = useMemo(() => {
@@ -575,8 +581,9 @@ export const BnfStrategyView = () => {
   };
 
   const handleCopyLevels = async () => {
-    if (!selectedAsset || !positionPlan?.valid) return;
-    const text = `${selectedAsset.symbol} BNF Plan | Entry: ${formatAssetPrice(selectedAsset.price)} | Wick SL: ${formatAssetPrice(selectedAsset.slPrice)} (-${positionPlan.stopDistancePct.toFixed(2)}%) | MA(${maPeriod}) Target: ${formatAssetPrice(selectedAsset.targetPrice)} | Risk: $${positionPlan.maxRiskDollars.toFixed(0)} | Size: $${positionPlan.positionNotional.toFixed(0)} (${positionPlan.quantity} units)`;
+    if (loading || !selectedAsset || !positionPlan?.valid) return;
+    const prefix = scanOrigin === 'synthetic' ? 'DEMO (simulated prices) | ' : scanOrigin === 'unknown' ? 'UNVERIFIED DATA | ' : '';
+    const text = `${prefix}${selectedAsset.symbol} BNF Plan | Entry: ${formatAssetPrice(selectedAsset.price)} | Wick SL: ${formatAssetPrice(selectedAsset.slPrice)} (-${positionPlan.stopDistancePct.toFixed(2)}%) | MA(${maPeriod}) Target: ${formatAssetPrice(selectedAsset.targetPrice)} | Risk: $${positionPlan.maxRiskDollars.toFixed(0)} | Size: $${positionPlan.positionNotional.toFixed(0)} (${positionPlan.quantity} units)`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedLevels(true);
@@ -588,10 +595,10 @@ export const BnfStrategyView = () => {
   };
 
   const handleOpenPaperPosition = async () => {
-    if (!selectedAsset || !positionPlan?.valid) return;
+    if (!selectedAsset || !positionPlan?.valid || submittingOrder || !canSubmitPaperOrder) return;
     setSubmittingOrder(true);
     try {
-      const res = await api.post('/api/bnf/paper-order', {
+      const res = await submitBnfPaperOrder(scanData, loading, (payload) => api.post('/api/bnf/paper-order', payload), {
         symbol: selectedAsset.symbol,
         entryPrice: selectedAsset.price,
         stopLossPrice: selectedAsset.slPrice,
@@ -694,6 +701,17 @@ export const BnfStrategyView = () => {
         </div>
       </header>
 
+      {scanOrigin !== 'market' && (scanData.summary || scanData.candidates.length > 0) && (
+        <div role="status" className="border border-amber/40 bg-amber/10 text-amber text-xs rounded-lg px-3 py-2 flex items-center justify-between gap-3">
+          <span>
+            <strong>{scanOrigin === 'synthetic' ? 'Demo data: simulated prices and candles.' : 'Unverified scan source.'}</strong>
+            {' '}Paper orders are disabled until a market-data scan is available.
+          </span>
+          <button type="button" onClick={fetchScan} disabled={loading} className="underline whitespace-nowrap cursor-pointer disabled:opacity-60">
+            Retry scan
+          </button>
+        </div>
+      )}
       {/* Compact summary metrics strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 bg-surface border border-border rounded-xl lg:divide-x divide-border/60 overflow-hidden">
         {[
@@ -820,16 +838,15 @@ export const BnfStrategyView = () => {
               {/* Volatility Tier */}
               <div>
                 <label className="block text-xs text-dim mb-1.5" htmlFor="bnf-vol-tier">Volatility Tier</label>
-                <select
+                <BrandedSelect
                   id="bnf-vol-tier"
+                  aria-label="Volatility Tier"
                   value={volatilityTier}
-                  onChange={(e) => setVolatilityTier(e.target.value)}
-                  className="w-full h-[34px] px-2.5 text-xs bg-background border border-border rounded-lg text-text focus:outline-none focus:border-accent"
-                >
-                  {VOL_OPTIONS.map((v) => (
-                    <option key={v.value} value={v.value}>{v.label}</option>
-                  ))}
-                </select>
+                  onValueChange={setVolatilityTier}
+                  options={VOL_OPTIONS}
+                  className="w-full"
+                  size="sm"
+                />
               </div>
 
               {/* Timeframe */}
@@ -1196,7 +1213,7 @@ export const BnfStrategyView = () => {
                   <button
                     type="button"
                     onClick={handleOpenPaperPosition}
-                    disabled={submittingOrder || !positionPlan?.valid}
+                    disabled={submittingOrder || !positionPlan?.valid || !canSubmitPaperOrder}
                     className="flex-1 py-2.5 px-4 text-xs font-semibold text-on-accent bg-accent rounded-lg hover:bg-accent-light transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
                   >
                     {submittingOrder ? 'Placing Paper Order...' : 'Open Paper Position'}
@@ -1204,6 +1221,7 @@ export const BnfStrategyView = () => {
                   <button
                     type="button"
                     onClick={handleCopyLevels}
+                    disabled={loading || !positionPlan?.valid}
                     className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3.5 text-xs font-medium text-text bg-background border border-border rounded-lg hover:bg-surface-elevated transition-colors whitespace-nowrap cursor-pointer"
                   >
                     {copiedLevels ? <Check size={14} className="text-green" /> : <Copy size={14} />}

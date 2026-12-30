@@ -59,6 +59,12 @@ import { SavedBacktestHistoryPanel } from './backtest/SavedBacktestHistoryPanel'
 import { BacktestPeriodicPerformanceCard } from './backtest/BacktestPeriodicPerformanceCard'
 import { BacktestBatchLeaderboard } from './backtest/BacktestBatchLeaderboard'
 import {
+  BacktestMobilePresetSheet,
+  groupPresetOptions,
+  getTimelineDotClass,
+  getTimelineTextClass,
+} from './backtest/BacktestMobilePresetSheet'
+import {
   MAX_BATCH_PRESETS,
   planBatchExecutionQueue,
   extractBatchRowSummary,
@@ -448,10 +454,15 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     const opts = organizedPresets.options || []
     if (!q) return opts
     return opts.filter((o) => {
-      const hay = `${o.label || ''} ${o.description || ''} ${o.keywords || ''}`.toLowerCase()
+      const hay = `${o.label || ''} ${o.meta || ''} ${o.recencyNote || ''} ${o.description || ''} ${o.keywords || ''} ${o.group || ''}`.toLowerCase()
       return hay.includes(q)
     })
   }, [organizedPresets.options, batchPresetSearch])
+
+  const batchVisibleGroups = useMemo(
+    () => groupPresetOptions(batchVisibleOptions),
+    [batchVisibleOptions]
+  )
 
   const selectedBatchPresetObjects = useMemo(() => {
     if (batchPresetNames.length === 0) return []
@@ -1816,18 +1827,18 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   </div>
                 ) : (
                   <>
-                    {/* Compact Filter & Group Bar */}
-                    <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+                    {/* Compact Filter & Group Bar (Mobile-optimized 2-row stack, single-row on desktop) */}
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 min-w-0">
                       <div
-                        className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/60 border border-border/50"
+                        className="grid grid-cols-4 sm:inline-flex sm:items-center gap-0.5 p-0.5 rounded-lg bg-background/60 border border-border/50 w-full sm:w-auto"
                         role="group"
                         aria-label="Filter backtest presets"
                       >
                         {[
-                          { id: 'all', label: `All (${organizedPresets.counts.all})` },
-                          { id: 'added', label: `Added (${organizedPresets.counts.added})` },
-                          { id: 'recent', label: `Recent (${organizedPresets.counts.recent})` },
-                          { id: 'active', label: `Active (${organizedPresets.counts.active})` },
+                          { id: 'all', label: `All (${organizedPresets.counts.all})`, mobileLabel: 'All', count: organizedPresets.counts.all },
+                          { id: 'added', label: `Added (${organizedPresets.counts.added})`, mobileLabel: 'Added', count: organizedPresets.counts.added },
+                          { id: 'recent', label: `Recent (${organizedPresets.counts.recent})`, mobileLabel: 'Recent', count: organizedPresets.counts.recent },
+                          { id: 'active', label: `Active (${organizedPresets.counts.active})`, mobileLabel: 'Active', count: organizedPresets.counts.active },
                         ].map((tab) => {
                           const isCurrent = presetFilter === tab.id
                           const isEmpty = tab.id !== 'all' && organizedPresets.counts[tab.id] === 0
@@ -1839,7 +1850,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               disabled={isEmpty}
                               onClick={() => setPresetFilter(tab.id)}
                               className={cn(
-                                'px-2 py-0.5 min-h-[28px] sm:min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1',
+                                'px-1.5 sm:px-2 py-0.5 min-h-[32px] sm:min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1',
                                 isCurrent
                                   ? 'bg-accent/15 text-accent'
                                   : tab.id === 'added' && !isEmpty
@@ -1848,13 +1859,15 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                 isEmpty && 'opacity-40 cursor-not-allowed'
                               )}
                             >
-                              <span>{tab.label}</span>
+                              <span className="hidden sm:inline">{tab.label}</span>
+                              <span className="sm:hidden">{tab.mobileLabel}</span>
+                              <span className="sm:hidden text-[10px] font-mono tabular-nums opacity-80">{tab.count}</span>
                             </button>
                           )
                         })}
                       </div>
 
-                      <div className="inline-flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
                         {/* Single vs Multi-Preset Batch Mode Switch */}
                         <div
                           className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/60 border border-border/50"
@@ -1866,7 +1879,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                             data-testid="bt-preset-mode-single"
                             onClick={() => setPresetSelectionMode('single')}
                             className={cn(
-                              'px-2 py-0.5 min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                              'px-2.5 sm:px-2 py-0.5 min-h-[28px] sm:min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer',
                               presetSelectionMode === 'single' ? 'bg-accent text-on-accent' : 'text-dim hover:text-text'
                             )}
                           >
@@ -1883,7 +1896,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               })
                             }}
                             className={cn(
-                              'px-2 py-0.5 min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                              'px-2.5 sm:px-2 py-0.5 min-h-[28px] sm:min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer',
                               presetSelectionMode === 'batch' ? 'bg-accent text-on-accent' : 'text-dim hover:text-text'
                             )}
                           >
@@ -1892,7 +1905,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         </div>
 
                         <div className="inline-flex items-center gap-1 shrink-0">
-                          <Clock size={11} className="text-dim hidden sm:inline" />
+                          <Clock size={11} className="text-dim" />
                           <span className="text-[10.5px] font-medium text-dim">Group</span>
                           <BrandedSelect
                             id="bt-preset-group-by"
@@ -1902,7 +1915,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                             align="end"
                             value={presetGroupBy}
                             onChange={(e) => setPresetGroupBy(e.target.value)}
-                            className="w-auto min-w-[92px] min-h-[26px] bg-background/70 text-[11px]"
+                            className="w-auto min-w-[92px] min-h-[28px] sm:min-h-[26px] bg-background/70 text-[11px]"
                           >
                             <option value="recency">Recency</option>
                             <option value="timeframe">Timeframe</option>
@@ -1913,25 +1926,48 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     </div>
 
                     {presetSelectionMode === 'single' ? (
-                      <BrandedSelect
-                        id="bt-preset-select"
-                        data-testid="bt-preset-select"
-                        aria-label="Saved Preset"
-                        size="md"
-                        searchable
-                        searchPlaceholder="Search presets by name, TF, or signal…"
-                        emptyMessage={
-                          presetFilter === 'all'
-                            ? 'No presets available'
-                            : presetFilter === 'added'
-                              ? 'No recently added presets (last 7 days)'
-                              : `No ${presetFilter} presets found`
-                        }
-                        value={selectedPresetName}
-                        onChange={(e) => handleSelectPreset(e.target.value)}
-                        options={organizedPresets.options}
-                        className="min-h-[38px]"
-                      />
+                      <>
+                        {/* Mobile-optimized full-height bottom-sheet recency timeline picker */}
+                        <BacktestMobilePresetSheet
+                          options={organizedPresets.options}
+                          counts={organizedPresets.counts}
+                          filter={presetFilter}
+                          onFilterChange={setPresetFilter}
+                          groupBy={presetGroupBy}
+                          onGroupByChange={setPresetGroupBy}
+                          value={selectedPresetName}
+                          onSelect={handleSelectPreset}
+                          emptyMessage={
+                            presetFilter === 'all'
+                              ? 'No presets available'
+                              : presetFilter === 'added'
+                                ? 'No recently added presets (last 7 days)'
+                                : `No ${presetFilter} presets found`
+                          }
+                        />
+                        {/* Desktop searchable grouped dropdown */}
+                        <div className="hidden sm:block">
+                          <BrandedSelect
+                            id="bt-preset-select"
+                            data-testid="bt-preset-select"
+                            aria-label="Saved Preset"
+                            size="md"
+                            searchable
+                            searchPlaceholder="Search presets by name, TF, or signal…"
+                            emptyMessage={
+                              presetFilter === 'all'
+                                ? 'No presets available'
+                                : presetFilter === 'added'
+                                  ? 'No recently added presets (last 7 days)'
+                                  : `No ${presetFilter} presets found`
+                            }
+                            value={selectedPresetName}
+                            onChange={(e) => handleSelectPreset(e.target.value)}
+                            options={organizedPresets.options}
+                            className="min-h-[38px]"
+                          />
+                        </div>
+                      </>
                     ) : (
                       <div
                         data-testid="bt-batch-preset-picker"
@@ -1947,68 +1983,105 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               onChange={(e) => setBatchPresetSearch(e.target.value)}
                               placeholder="Filter presets to queue…"
                               aria-label="Filter presets for batch backtest"
-                              className="w-full min-h-[28px] pl-7 pr-2.5 py-1 text-xs bg-surface border border-border/70 rounded-lg text-text placeholder:text-dim focus:border-accent focus:outline-none"
+                              className="w-full min-h-[32px] sm:min-h-[28px] pl-7 pr-2.5 py-1 text-xs bg-surface border border-border/70 rounded-lg text-text placeholder:text-dim focus:border-accent focus:outline-none"
                             />
                           </div>
-                          <div className="flex items-center gap-1.5 text-[11px] shrink-0">
+                          <div className="flex items-center justify-between sm:justify-end gap-1.5 text-[11px] shrink-0">
                             <span className="font-mono tabular-nums text-dim whitespace-nowrap">
                               {batchPresetNames.length}/{MAX_BATCH_PRESETS}
                             </span>
-                            <button
-                              type="button"
-                              onClick={handleSelectVisibleBatchPresets}
-                              disabled={batchVisibleOptions.length === 0 || batchPresetNames.length >= MAX_BATCH_PRESETS}
-                              className="px-2 py-0.5 rounded-md border border-border/70 bg-surface text-dim hover:text-text hover:border-border-hover font-semibold cursor-pointer whitespace-nowrap disabled:opacity-40"
-                            >
-                              Select visible
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleClearBatchPresets}
-                              disabled={batchPresetNames.length === 0}
-                              className="px-2 py-0.5 rounded-md border border-border/70 bg-surface text-dim hover:text-text hover:border-border-hover font-semibold cursor-pointer whitespace-nowrap disabled:opacity-40"
-                            >
-                              Clear
-                            </button>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={handleSelectVisibleBatchPresets}
+                                disabled={batchVisibleOptions.length === 0 || batchPresetNames.length >= MAX_BATCH_PRESETS}
+                                className="px-2 py-1 sm:py-0.5 rounded-md border border-border/70 bg-surface text-dim hover:text-text hover:border-border-hover font-semibold cursor-pointer whitespace-nowrap disabled:opacity-40"
+                              >
+                                Select visible
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleClearBatchPresets}
+                                disabled={batchPresetNames.length === 0}
+                                className="px-2 py-1 sm:py-0.5 rounded-md border border-border/70 bg-surface text-dim hover:text-text hover:border-border-hover font-semibold cursor-pointer whitespace-nowrap disabled:opacity-40"
+                              >
+                                Clear
+                              </button>
+                            </div>
                           </div>
                         </div>
 
-                        {/* Compact Scrollable Multi-Select Checklist */}
-                        <div className="max-h-[196px] overflow-y-auto divide-y divide-border/35">
+                        {/* Grouped Recency Timeline Checklist */}
+                        <div className="max-h-[260px] sm:max-h-[220px] overflow-y-auto overscroll-contain p-2 space-y-2.5">
                           {batchVisibleOptions.length === 0 ? (
                             <div className="px-3 py-4 text-xs text-dim text-center">
                               No presets match the current filter.
                             </div>
                           ) : (
-                            batchVisibleOptions.map((opt) => {
-                              const checked = batchPresetNames.includes(opt.value)
-                              return (
-                                <label
-                                  key={opt.value}
-                                  className={cn(
-                                    'px-2.5 py-1.5 flex items-center gap-2.5 cursor-pointer transition-colors min-w-0',
-                                    checked ? 'bg-accent/10' : 'hover:bg-surface-elevated/45'
-                                  )}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => toggleBatchPreset(opt.value)}
-                                    className="w-3.5 h-3.5 rounded accent-accent shrink-0 cursor-pointer"
+                            batchVisibleGroups.map((group) => (
+                              <div key={group.groupLabel} className="space-y-1">
+                                <div className="flex items-center gap-1.5 px-1">
+                                  <Clock size={10} className="text-dim shrink-0" />
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-dim">
+                                    {group.groupLabel}
+                                  </span>
+                                </div>
+                                <div className="relative pl-4 space-y-1">
+                                  <span
+                                    aria-hidden="true"
+                                    className="absolute left-[5px] top-2.5 bottom-2.5 w-px bg-border/75"
                                   />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="text-xs font-semibold text-text truncate">
-                                      {opt.label}
-                                    </div>
-                                    {opt.description && (
-                                      <div className="text-[10.5px] text-dim font-mono truncate">
-                                        {opt.description}
-                                      </div>
-                                    )}
-                                  </div>
-                                </label>
-                              )
-                            })
+                                  {group.items.map((opt) => {
+                                    const checked = batchPresetNames.includes(opt.value)
+                                    return (
+                                      <label
+                                        key={`${group.groupLabel}-${opt.value}`}
+                                        className={cn(
+                                          'relative px-2.5 py-2 sm:py-1.5 rounded-lg border flex items-start gap-2.5 cursor-pointer transition-colors min-w-0',
+                                          checked
+                                            ? 'bg-accent/10 border-accent/40'
+                                            : 'bg-surface/40 border-border/45 hover:bg-surface-elevated/45'
+                                        )}
+                                      >
+                                        <span
+                                          aria-hidden="true"
+                                          className={cn(
+                                            'absolute -left-[14px] top-3 w-2 h-2 rounded-full ring-2 ring-background',
+                                            getTimelineDotClass(opt.timelineKind)
+                                          )}
+                                        />
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => toggleBatchPreset(opt.value)}
+                                          className="w-4 h-4 sm:w-3.5 sm:h-3.5 mt-0.5 rounded accent-accent shrink-0 cursor-pointer"
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                          <div className="text-xs font-semibold text-text leading-snug break-words">
+                                            {opt.label}
+                                          </div>
+                                          {opt.recencyNote && (
+                                            <div
+                                              className={cn(
+                                                'text-[10.5px] font-mono tabular-nums font-medium mt-0.5 leading-tight',
+                                                getTimelineTextClass(opt.timelineKind)
+                                              )}
+                                            >
+                                              {opt.recencyNote}
+                                            </div>
+                                          )}
+                                          {(opt.meta || opt.description) && (
+                                            <div className="text-[10px] text-dim font-mono leading-snug mt-0.5">
+                                              {opt.meta || opt.description}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </label>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            ))
                           )}
                         </div>
 

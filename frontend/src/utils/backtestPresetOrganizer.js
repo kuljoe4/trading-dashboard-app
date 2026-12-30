@@ -228,11 +228,32 @@ export function organizeBacktestPresets(
       ? `BT${btDays ? ` ${btDays}d` : ''}${btSymsCount > 0 ? `/${btSymsCount}p` : ''}`
       : null;
 
-    const descParts = [timeframe, `${riskPct}% risk`, modeLabel];
-    if (btSummary) descParts.push(btSummary);
-    if (isActiveBase) descParts.push('Active Base');
-    else if (isActiveVariant) descParts.push('Active Variant');
+    const metaParts = [timeframe, `${riskPct}% risk`, modeLabel];
+    if (btSummary) metaParts.push(btSummary);
+    if (isActiveBase) metaParts.push('Active Base');
+    else if (isActiveVariant) metaParts.push('Active Variant');
+    const meta = metaParts.join(' · ');
+
+    const descParts = [...metaParts];
     if (recencyNote) descParts.push(recencyNote);
+
+    const timelineKind = isRecentlyAdded
+      ? 'added'
+      : isActive
+        ? 'active'
+        : lastTestedTs > 0
+          ? 'tested'
+          : recentUseRank !== -1
+            ? 'used'
+            : isRecentlyUpdated
+              ? 'updated'
+              : 'other';
+
+    const recencyTs = timelineKind === 'added'
+      ? Math.max(addedTs, lastTestedTs, updatedTs)
+      : timelineKind === 'tested'
+        ? lastTestedTs
+        : Math.max(updatedTs, addedTs);
 
     const label = strategyLabel && strategyLabel !== name
       ? `${name} — ${strategyLabel}`
@@ -258,6 +279,10 @@ export function organizeBacktestPresets(
       preset,
       name,
       label,
+      meta,
+      recencyNote,
+      recencyTs,
+      timelineKind,
       description: descParts.join(' · '),
       keywords,
       timeframe,
@@ -415,6 +440,14 @@ export function organizeBacktestPresets(
   const options = groupedEntries.map((entry) => ({
     value: entry.name,
     label: entry.label,
+    meta: entry.meta,
+    recencyNote: entry.recencyNote,
+    recencyTs: entry.recencyTs,
+    timelineKind: entry.timelineKind,
+    timeframe: entry.timeframe,
+    modeLabel: entry.modeLabel,
+    isActive: entry.isActive,
+    isRecentlyAdded: entry.isRecentlyAdded,
     description: entry.description,
     group: entry.group,
     keywords: entry.keywords,

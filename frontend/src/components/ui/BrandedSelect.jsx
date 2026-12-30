@@ -93,6 +93,9 @@ const normalizeOptionsToGroups = (options, children) => {
               value: opt.value !== undefined && opt.value !== null ? String(opt.value) : '',
               label: opt.label !== undefined && opt.label !== null ? String(opt.label) : String(opt.value ?? ''),
               description: opt.description,
+              meta: opt.meta,
+              recencyNote: opt.recencyNote,
+              timelineKind: opt.timelineKind,
               keywords: opt.keywords,
               disabled: Boolean(opt.disabled),
               group: opt.group || null,
@@ -401,10 +404,47 @@ export const BrandedSelect = React.forwardRef(
                         >
                           <div className="flex flex-col min-w-0 flex-1">
                             <span className="truncate leading-snug">{item.label}</span>
-                            {item.description && (
-                              <span className="text-[10px] text-dim font-mono font-normal truncate mt-0.5">
-                                {item.description}
-                              </span>
+                            {item.meta ? (
+                              <>
+                                <span className="text-[10px] text-dim font-mono font-normal truncate mt-0.5">
+                                  {item.meta}
+                                </span>
+                                {item.recencyNote && (
+                                  <span
+                                    className={cn(
+                                      'inline-flex items-center gap-1 text-[10px] font-mono tabular-nums font-medium mt-0.5',
+                                      item.timelineKind === 'added'
+                                        ? 'text-accent'
+                                        : item.timelineKind === 'active'
+                                          ? 'text-green'
+                                          : item.timelineKind === 'tested' || item.timelineKind === 'used'
+                                            ? 'text-amber'
+                                            : 'text-dim/90',
+                                    )}
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className={cn(
+                                        'w-1.5 h-1.5 rounded-full shrink-0',
+                                        item.timelineKind === 'added'
+                                          ? 'bg-accent'
+                                          : item.timelineKind === 'active'
+                                            ? 'bg-green'
+                                            : item.timelineKind === 'tested' || item.timelineKind === 'used'
+                                              ? 'bg-amber'
+                                              : 'bg-dim/50',
+                                      )}
+                                    />
+                                    <span className="whitespace-normal leading-tight">{item.recencyNote}</span>
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              item.description && (
+                                <span className="text-[10px] text-dim font-mono font-normal truncate mt-0.5">
+                                  {item.description}
+                                </span>
+                              )
                             )}
                           </div>
                           <DropdownMenu.ItemIndicator className="shrink-0 flex items-center justify-center">

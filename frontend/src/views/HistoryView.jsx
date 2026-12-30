@@ -41,6 +41,8 @@ import { isSimplifiedMode, getViewReductionPct, getSimplifiedHistoryInitialLimit
 import { goBack } from '../utils/navigation.js'
 import { SimplifiedHistoryView } from '../components/simplified/SimplifiedHistoryView'
 
+import { TradeDetailDrawerHost } from '../components/TradeDetailDrawerHost'
+
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const SlSensitivityPanel = lazyWithRetry(() => import('../components/SlSensitivityPanel').then(m => ({ default: m.SlSensitivityPanel })))
 const AdaptiveRiskVisualizer = lazyWithRetry(() => import('../components/AdaptiveRiskVisualizer'))
@@ -1265,16 +1267,22 @@ export const HistoryView = () => {
           }}
           onSelectTrade={handleInspectTrade}
         />
-        <React.Suspense fallback={selectedTrade ? <ModalDrawerSkeleton /> : null}>
+        <TradeDetailDrawerHost
+          isOpen={!!selectedTrade}
+          trade={selectedTrade}
+          onClose={handleCloseInspectTrade}
+          fallback={<ModalDrawerSkeleton inline />}
+        >
           {selectedTrade && (
             <TradeDetailModal
+              embedded
               trade={selectedTrade}
               isOpen={!!selectedTrade}
               onClose={handleCloseInspectTrade}
               readOnly={true}
             />
           )}
-        </React.Suspense>
+        </TradeDetailDrawerHost>
       </>
     )
   }
@@ -2676,16 +2684,22 @@ export const HistoryView = () => {
         </div>
         )}
         </SmoothSwap>
-      <React.Suspense fallback={selectedTrade ? <ModalDrawerSkeleton /> : null}>
+      <TradeDetailDrawerHost
+        isOpen={!!selectedTrade}
+        trade={selectedTrade}
+        onClose={handleCloseInspectTrade}
+        fallback={<ModalDrawerSkeleton inline />}
+      >
         {selectedTrade && (
           <TradeDetailModal
+            embedded
             trade={selectedTrade}
             isOpen={!!selectedTrade}
             onClose={handleCloseInspectTrade}
             onTradeClose={async () => {}}
           />
         )}
-      </React.Suspense>
+      </TradeDetailDrawerHost>
     </div>
   )
 }

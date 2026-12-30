@@ -1052,22 +1052,28 @@ export const StartupChecklistSkeleton = ({ count = 6 }) => (
 /**
  * Lightweight centered drawer/modal skeleton for lazy TradeDetailModal suspense.
  */
-export const ModalDrawerSkeleton = () => (
+export const ModalDrawerSkeleton = ({ inline = false } = {}) => (
   <div
-    className="fixed inset-x-0 bottom-0 top-[6dvh] lg:inset-x-auto lg:left-1/2 lg:-translate-x-1/2 lg:top-[6dvh] lg:bottom-[6dvh] lg:w-full lg:max-w-[1140px] z-[101] bg-background border border-border/70 rounded-t-[32px] lg:rounded-3xl p-5 flex flex-col gap-4 shadow-2xl"
+    className={
+      inline
+        ? "w-full flex flex-col gap-4 py-1"
+        : "fixed inset-x-0 bottom-0 top-[6dvh] lg:inset-x-auto lg:left-1/2 lg:-translate-x-1/2 lg:top-[6dvh] lg:bottom-[6dvh] lg:w-full lg:max-w-[1140px] z-[101] bg-background border border-border/70 rounded-t-[32px] lg:rounded-3xl p-5 flex flex-col gap-4 shadow-2xl"
+    }
     role="status"
     aria-busy="true"
     aria-label="Loading trade details"
   >
-    <div className="flex items-center justify-between border-b border-border/30 pb-3">
-      <div className="flex items-center gap-3">
-        <div className="space-y-1">
-          <div className="text-xs font-bold uppercase tracking-wider text-text">Position Telemetry</div>
-          <SkeletonBlock className="w-36 h-2.5 rounded opacity-65" />
+    {!inline && (
+      <div className="flex items-center justify-between border-b border-border/30 pb-3">
+        <div className="flex items-center gap-3">
+          <div className="space-y-1">
+            <div className="text-xs font-bold uppercase tracking-wider text-text">Position Telemetry</div>
+            <SkeletonBlock className="w-36 h-2.5 rounded opacity-65" />
+          </div>
         </div>
+        <span className="px-2 py-1 rounded-lg border border-border/50 text-xs text-dim">ESC</span>
       </div>
-      <span className="px-2 py-1 rounded-lg border border-border/50 text-xs text-dim">ESC</span>
-    </div>
+    )}
     <div className="grid grid-cols-2 lg:grid-cols-4 auto-rows-fr items-stretch gap-3">
       <StaticMetricSkeletonCard label="Unrealized P&L" valueWidth="w-20" />
       <StaticMetricSkeletonCard label="Reward : Risk" valueWidth="w-16" />

@@ -28,7 +28,7 @@ import {
   formatAssetPrice,
   formatCompactUsd,
 } from '../utils/bnfMath';
-import { canUseBnfOrderLevels, fetchBnfScan, getBnfScanOrigin, submitBnfPaperOrder } from '../utils/bnfUniverseClient';
+import { canUseBnfOrderLevels, fetchBnfScan, getBnfScanOrigin, runBnfClientUniverseScan, submitBnfPaperOrder } from '../utils/bnfUniverseClient';
 import { navigateTo } from '../utils/navigation.js';
 
 const TABS = [
@@ -410,6 +410,9 @@ export const BnfStrategyView = () => {
     return () => clearTimeout(t);
   }, [notice]);
 
+  // Opt-in data source: defaults to local 'demo' (0 network/API cost until user picks 'live')
+  const [sourceMode, setSourceMode] = useState('demo');
+
   // Screener controls
   const [maPeriod, setMaPeriod] = useState(25);
   const [baseThresholdPct, setBaseThresholdPct] = useState(20);
@@ -432,7 +435,8 @@ export const BnfStrategyView = () => {
   const [payoffAvgWin, setPayoffAvgWin] = useState(1600);
   const [payoffTrades, setPayoffTrades] = useState(100);
 
-  const fetchScan = useCallback(async () => {
+  const fetchScan = useCallback(async ({ forceRefresh = false, overrideSource } = {}) => {
+    const activeSource = overrideSource || sourceMode;
     const requestId = ++scanRequestRef.current;
     setLoading(true);
     setError(null);
@@ -447,6 +451,8 @@ export const BnfStrategyView = () => {
       timeframe,
       leaderSurgePct,
       useRegimeAdjustments: 'true',
+      source: activeSource,
+      ...(activeSource === 'live' && forceRefresh ? { refresh: 'true' } : {}),
     };
     const applyScanResult = (data) => {
       const normalized = data && Array.isArray(data.candidates)
@@ -459,20 +465,37 @@ export const BnfStrategyView = () => {
       });
     };
     try {
-      const result = await fetchBnfScan(
-        (query) => api.get('/api/bnf/scan', { params: query, silentNonJson: true }),
-        params,
-      );
-      if (scanRequestRef.current === requestId) applyScanResult(result);
-    } catch {
+      if (activeSource === 'demo') {
+        // Strictly local synthetic preview: 0 backend requests, 0 Binance weight
+        const localDemo = runBnfClientUniverseScan(params);
+        if (scanRequestRef.current === requestId) applyScanResult(localDemo);
+        return;
+      }
+
+      const result = await api.get('/api/bnf/scan', { params, silentNonJson: true });
+      const payload = result?.data;
+      if (!Array.isArray(payload?.candidates)) {
+        throw new Error('Unexpected response format from /api/bnf/scan.');
+      }
       if (scanRequestRef.current === requestId) {
-        applyScanResult(null);
-        setError('Unable to load BNF scan results.');
+        applyScanResult(payload);
+      }
+    } catch (e) {
+      if (scanRequestRef.current === requestId) {
+        const msg =
+          e?.response?.data?.error ||
+          e?.response?.data?.message ||
+          e?.message ||
+          'Unable to load live Binance Futures candles.';
+        setError(msg);
+        if (activeSource === 'live') {
+          applyScanResult(null);
+        }
       }
     } finally {
       if (scanRequestRef.current === requestId) setLoading(false);
     }
-  }, [maPeriod, baseThresholdPct, marketRegime, volatilityTier, minRvol, minLowerWickPct, slBufferPct, timeframe, leaderSurgePct]);
+  }, [sourceMode, maPeriod, baseThresholdPct, marketRegime, volatilityTier, minRvol, minLowerWickPct, slBufferPct, timeframe, leaderSurgePct]);
 
   useEffect(() => {
     fetchScan();
@@ -662,6 +685,37 @@ export const BnfStrategyView = () => {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap">
+          <div
+            role="group"
+            aria-label="BNF scan data source"
+            className="inline-flex items-center p-0.5 bg-surface border border-border rounded-lg shrink-0"
+          >
+            {[
+              { id: 'demo', label: 'Demo' },
+              { id: 'live', label: 'Live Crypto' },
+            ].map((opt) => {
+              const active = sourceMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSourceMode(opt.id)}
+                  aria-pressed={active}
+                  title={opt.id === 'demo' ? 'Local simulated demo data (0 API calls)' : 'On-demand cached Binance Futures candles'}
+                  className={cn(
+                    'px-2 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer',
+                    active
+                      ? opt.id === 'live'
+                        ? 'bg-green/15 text-green border border-green/35'
+                        : 'bg-surface-elevated text-text'
+                      : 'text-dim hover:text-text',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
             onClick={openGuide}
@@ -683,7 +737,7 @@ export const BnfStrategyView = () => {
           </button>
           <button
             type="button"
-            onClick={fetchScan}
+            onClick={() => fetchScan({ forceRefresh: sourceMode === 'live' })}
             disabled={loading}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-text bg-surface border border-border rounded-lg hover:bg-surface-elevated transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
@@ -702,13 +756,49 @@ export const BnfStrategyView = () => {
       </header>
 
       {scanOrigin !== 'market' && (scanData.summary || scanData.candidates.length > 0) && (
-        <div role="status" className="border border-amber/40 bg-amber/10 text-amber text-xs rounded-lg px-3 py-2 flex items-center justify-between gap-3">
+        <div role="status" className="border border-amber/40 bg-amber/10 text-amber text-xs rounded-lg px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
           <span>
             <strong>{scanOrigin === 'synthetic' ? 'Demo data: simulated prices and candles.' : 'Unverified scan source.'}</strong>
             {' '}Paper orders are disabled until a market-data scan is available.
           </span>
-          <button type="button" onClick={fetchScan} disabled={loading} className="underline whitespace-nowrap cursor-pointer disabled:opacity-60">
-            Retry scan
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSourceMode('live')}
+              disabled={loading}
+              className="font-semibold underline whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              Scan Live Crypto
+            </button>
+            <button
+              type="button"
+              onClick={() => fetchScan({ forceRefresh: sourceMode === 'live' })}
+              disabled={loading}
+              className="underline whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              Retry scan
+            </button>
+          </div>
+        </div>
+      )}
+      {scanOrigin === 'market' && scanData.summary && (
+        <div role="status" className="border border-green/30 bg-green/10 text-green text-xs rounded-lg px-3 py-1.5 flex items-center justify-between gap-3 flex-wrap">
+          <span>
+            <strong>Live Binance Futures</strong>
+            {' · '}
+            {scanData.summary.totalScanned}/{scanData.summary.universeSize ?? scanData.summary.totalScanned} pairs
+            {' · '}
+            {scanData.summary.cached ? 'Cached' : `Fetched (${scanData.summary.restRequestsMade ?? 0} req)`}
+            {scanData.summary.updatedAt ? ` · ${new Date(scanData.summary.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+            {scanData.summary.warning ? ` · ${scanData.summary.warning}` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => fetchScan({ forceRefresh: true })}
+            disabled={loading}
+            className="underline whitespace-nowrap cursor-pointer disabled:opacity-60"
+          >
+            Refresh candles
           </button>
         </div>
       )}
@@ -761,11 +851,22 @@ export const BnfStrategyView = () => {
       </div>
 
       {error && (
-        <div className="bg-surface border border-red/40 text-red text-xs rounded-lg px-3 py-2 flex items-center justify-between gap-3">
+        <div className="bg-surface border border-red/40 text-red text-xs rounded-lg px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
           <span>{error}</span>
-          <button type="button" onClick={fetchScan} className="underline whitespace-nowrap cursor-pointer">
-            Retry
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {sourceMode === 'live' && (
+              <button
+                type="button"
+                onClick={() => setSourceMode('demo')}
+                className="underline whitespace-nowrap cursor-pointer text-dim hover:text-text"
+              >
+                Use Demo
+              </button>
+            )}
+            <button type="button" onClick={() => fetchScan({ forceRefresh: sourceMode === 'live' })} className="underline whitespace-nowrap cursor-pointer">
+              Retry
+            </button>
+          </div>
         </div>
       )}
 

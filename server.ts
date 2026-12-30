@@ -34,6 +34,7 @@ import {
 } from './dev-server/diagnostics';
 import { executeLightweightBacktest as executeLightweightBacktestHelper } from './dev-server/backtest';
 import { runBnfUniverseScan } from './dev-server/bnf-universe';
+import { fetchLiveBnfCryptoScan } from './backend/node/src/engine/bnf-live-scanner.util';
 import { BnfMarketRegime, BnfVolatilityTier } from './backend/node/src/engine/bnf-mean-reversion.util';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -3470,14 +3471,15 @@ app.get('/session', (req, res, next) => {
   res.json((state as any).activeSession || { status: 'idle', active: false });
 });
 
-app.get('/api/bnf/scan', (req, res) => {
+app.get('/api/bnf/scan', async (req, res) => {
   try {
     const q = req.query || {};
-    const result = runBnfUniverseScan(prices, {
+    const source = String(q.source || 'demo').toLowerCase();
+    const scanQuery = {
       maPeriod: q.maPeriod ? Number(q.maPeriod) : undefined,
       baseThresholdPct: q.baseThresholdPct ? Number(q.baseThresholdPct) : undefined,
       marketRegime: typeof q.marketRegime === 'string' ? (q.marketRegime as BnfMarketRegime) : undefined,
-      volatilityTier: typeof q.volatilityTier === 'string' ? (q.volatilityTier as BnfVolatilityTier | 'auto') : 'auto',
+      volatilityTier: typeof q.volatilityTier === 'string' ? (q.volatilityTier as BnfVolatilityTier | 'auto') : 'auto' as const,
       useRegimeAdjustments: q.useRegimeAdjustments !== 'false',
       minRvol: q.minRvol ? Number(q.minRvol) : undefined,
       minLowerWickPct: q.minLowerWickPct ? Number(q.minLowerWickPct) : undefined,
@@ -3485,10 +3487,24 @@ app.get('/api/bnf/scan', (req, res) => {
       exitTargetDevPct: q.exitTargetDevPct !== undefined ? Number(q.exitTargetDevPct) : undefined,
       timeframe: typeof q.timeframe === 'string' ? q.timeframe : '1d',
       leaderSurgePct: q.leaderSurgePct ? Number(q.leaderSurgePct) : undefined,
-    });
+    };
+
+    if (source === 'live') {
+      const result = await fetchLiveBnfCryptoScan({
+        ...scanQuery,
+        refresh: q.refresh === 'true' || q.refresh === '1',
+      });
+      return res.json(result);
+    }
+
+    const result = runBnfUniverseScan(prices, scanQuery);
     return res.json(result);
   } catch (err: any) {
-    return res.status(500).json({ error: err?.message || 'Failed to execute BNF scan' });
+    const status = Number(err?.statusCode) === 503 ? 503 : 500;
+    return res.status(status).json({
+      error: err?.message || 'Failed to execute BNF scan',
+      code: err?.code || 'BNF_SCAN_ERROR',
+    });
   }
 });
 
@@ -3500,8 +3516,14 @@ app.post('/api/bnf/paper-order', (req, res) => {
   const tp = Number(targetPrice);
   const qty = Number(quantity);
 
-  if (!sym || !Number.isFinite(entry) || entry <= 0 || !Number.isFinite(sl) || sl <= 0 || !Number.isFinite(qty) || qty <= 0) {
-    return res.status(400).json({ error: 'Valid symbol, entryPrice, stopLossPrice, and quantity are required.' });
+  if (
+    !/^[A-Z0-9]{2,20}$/.test(sym) ||
+    !Number.isFinite(entry) || entry <= 0 ||
+    !Number.isFinite(sl) || sl <= 0 ||
+    sl >= entry ||
+    !Number.isFinite(qty) || qty <= 0
+  ) {
+    return res.status(400).json({ error: 'Valid symbol, entryPrice > stopLossPrice > 0, and quantity > 0 are required.' });
   }
 
   const ts = Date.now();

@@ -61,6 +61,8 @@ const preloadActiveTradeCard = () => {
   import('../components/ActiveTradeCard').catch(() => {});
 };
 
+import { TradeDetailDrawerHost } from '../components/TradeDetailDrawerHost'
+
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
   import('../components/TradeDetailModal').catch(() => {});
@@ -4832,16 +4834,22 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       )}
       </SmoothSwap>
 
-      <Suspense fallback={selectedTrade ? <ModalDrawerSkeleton /> : null}>
+      <TradeDetailDrawerHost
+        isOpen={!!selectedTrade}
+        trade={selectedTrade}
+        onClose={() => setSelectedTradeId(null)}
+        fallback={<ModalDrawerSkeleton inline />}
+      >
         {selectedTrade && (
           <TradeDetailModal
+            embedded
             isOpen={!!selectedTrade}
             onClose={() => setSelectedTradeId(null)}
             trade={selectedTrade}
             onTradeClose={handleCloseTrade}
           />
         )}
-      </Suspense>
+      </TradeDetailDrawerHost>
 
     </div>
   )

@@ -33,6 +33,7 @@ import { SessionController } from './session.controller';
 import { SettingsController } from './settings.controller';
 import { MonitoringController } from './monitoring.controller';
 import { PresetsController } from './presets.controller';
+import { BnfController } from './bnf.controller';
 import { ApiKeyGuard } from '../lib/api-key.guard';
 import { BinanceClientFactory } from '../lib/binanceClientFactory';
 import { MonitoringService } from '../engine/monitoring.service';
@@ -50,7 +51,7 @@ import { SmartOptimizerService } from '../engine/smart-optimizer.service';
     ConfigModule,
     TypeOrmModule.forFeature([SessionEntity, TradeEntity, LogEntity, SettingsEntity, AuditLogEntity, BalanceHistoryEntity, StrategyPresetEntity, KlineEntity]),
   ],
-  controllers: [SessionController, SettingsController, MonitoringController, PresetsController],
+  controllers: [SessionController, SettingsController, MonitoringController, PresetsController, BnfController],
   providers: [
     SignalEngineService,
     RiskEngineService,

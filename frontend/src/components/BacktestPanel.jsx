@@ -1435,29 +1435,6 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     }
   }, [savedRuns, addAlert])
 
-  const handleCopyBatchTable = useCallback(async ({ sortKey, sortDir } = {}) => {
-    if (!batchState?.rows?.length) return
-    const md = buildBatchLeaderboardMarkdown(batchState.rows, {
-      symbols: batchState.symbols,
-      days: batchState.days,
-      daysLabel: batchState.daysLabel,
-      startingBalance: batchState.startingBalance,
-      sortKey,
-      sortDir,
-    })
-    const ok = await copyTextToClipboard(md)
-    if (ok) {
-      triggerCopyFeedback('batch-table')
-      addAlert({
-        level: 'success',
-        title: 'Leaderboard Copied',
-        message: `Copied ${batchState.rows.length}-preset Markdown comparison table to clipboard.`,
-      })
-    } else {
-      addAlert({ level: 'error', title: 'Copy Failed', message: 'Unable to write batch table to clipboard.' })
-    }
-  }, [batchState, triggerCopyFeedback, addAlert])
-
   const handleToggleSavedRunsExpanded = useCallback(() => {
     setSavedRunsExpanded((v) => !v)
   }, [])
@@ -1569,6 +1546,29 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       setCopiedTarget(null)
     }, 2200)
   }, [])
+
+  const handleCopyBatchTable = useCallback(async ({ sortKey, sortDir } = {}) => {
+    if (!batchState?.rows?.length) return
+    const md = buildBatchLeaderboardMarkdown(batchState.rows, {
+      symbols: batchState.symbols,
+      days: batchState.days,
+      daysLabel: batchState.daysLabel,
+      startingBalance: batchState.startingBalance,
+      sortKey,
+      sortDir,
+    })
+    const ok = await copyTextToClipboard(md)
+    if (ok) {
+      triggerCopyFeedback('batch-table')
+      addAlert({
+        level: 'success',
+        title: 'Leaderboard Copied',
+        message: `Copied ${batchState.rows.length}-preset Markdown comparison table to clipboard.`,
+      })
+    } else {
+      addAlert({ level: 'error', title: 'Copy Failed', message: 'Unable to write batch table to clipboard.' })
+    }
+  }, [batchState, triggerCopyFeedback, addAlert])
 
   const handleCopyStrategySnapshot = useCallback(async () => {
     const text = buildStrategySnapshotReport({

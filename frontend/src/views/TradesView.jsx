@@ -19,6 +19,8 @@ import { isSimplifiedMode, getViewReductionPct } from '../utils/viewMode.js'
 import { goBack } from '../utils/navigation.js'
 import { SimplifiedTradesView } from '../components/simplified/SimplifiedTradesView'
 
+import { TradeDetailDrawerHost } from '../components/TradeDetailDrawerHost'
+
 const TradeDetailModal = lazyWithRetry(() => import('../components/TradeDetailModal').then(m => ({ default: m.TradeDetailModal })))
 const preloadTradeDetailModal = () => {
   import('../components/TradeDetailModal').catch(() => {});
@@ -214,16 +216,22 @@ const TradesView = () => {
           onCloseTrade={handleCloseTrade}
           onSelectTrade={(t) => setSelectedTradeId(t.id || t.symbol)}
         />
-        <Suspense fallback={selectedTrade ? <ModalDrawerSkeleton /> : null}>
+        <TradeDetailDrawerHost
+          isOpen={!!selectedTrade}
+          trade={selectedTrade}
+          onClose={() => setSelectedTradeId(null)}
+          fallback={<ModalDrawerSkeleton inline />}
+        >
           {selectedTrade && (
             <TradeDetailModal
+              embedded
               isOpen={!!selectedTrade}
               onClose={() => setSelectedTradeId(null)}
               trade={selectedTrade}
               onTradeClose={handleCloseTrade}
             />
           )}
-        </Suspense>
+        </TradeDetailDrawerHost>
       </>
     )
   }
@@ -595,16 +603,22 @@ const TradesView = () => {
         );
       })()}
 
-      <Suspense fallback={selectedTrade ? <ModalDrawerSkeleton /> : null}>
+      <TradeDetailDrawerHost
+        isOpen={!!selectedTrade}
+        trade={selectedTrade}
+        onClose={() => setSelectedTradeId(null)}
+        fallback={<ModalDrawerSkeleton inline />}
+      >
         {selectedTrade && (
           <TradeDetailModal
+            embedded
             isOpen={!!selectedTrade}
             onClose={() => setSelectedTradeId(null)}
             trade={selectedTrade}
             onTradeClose={handleCloseTrade}
           />
         )}
-      </Suspense>
+      </TradeDetailDrawerHost>
     </div>
   )
 }

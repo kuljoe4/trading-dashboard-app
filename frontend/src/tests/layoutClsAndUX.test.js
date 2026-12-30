@@ -411,8 +411,10 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
 
     assert.ok(
       !historyViewSource.includes('<React.Suspense fallback={null}>\n      <Sidebar') &&
-      historyViewSource.includes('<ModalDrawerSkeleton />') &&
-      tradesViewSource.includes('<ModalDrawerSkeleton />') &&
+      historyViewSource.includes('<TradeDetailDrawerHost') &&
+      historyViewSource.includes('<ModalDrawerSkeleton inline />') &&
+      tradesViewSource.includes('<TradeDetailDrawerHost') &&
+      tradesViewSource.includes('<ModalDrawerSkeleton inline />') &&
       backtestSource.includes('<BacktestResultsSkeleton />') &&
       settingsSource.includes('<StartupChecklistSkeleton') &&
       indexHtmlSource.includes('boot-shell'),

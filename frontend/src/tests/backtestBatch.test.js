@@ -115,5 +115,8 @@ describe('Multi-Preset Batch Backtest Utilities & UI Wiring', () => {
     assert.ok(panelSrc.includes('bt-batch-preset-picker'));
     assert.ok(panelSrc.includes('BacktestBatchLeaderboard'));
     assert.ok(panelSrc.includes('handleRunBatchBacktest'));
+    const triggerIdx = panelSrc.indexOf('const triggerCopyFeedback = useCallback');
+    const copyBatchIdx = panelSrc.indexOf('const handleCopyBatchTable = useCallback');
+    assert.ok(triggerIdx > 0 && copyBatchIdx > triggerIdx, 'triggerCopyFeedback must be declared before handleCopyBatchTable');
   });
 });

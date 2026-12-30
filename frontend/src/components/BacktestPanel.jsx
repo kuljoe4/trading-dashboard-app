@@ -57,6 +57,14 @@ import { BacktestClosestMatchesCard } from './backtest/BacktestClosestMatchesCar
 import { BacktestRejectionsCard } from './backtest/BacktestRejectionsCard'
 import { SavedBacktestHistoryPanel } from './backtest/SavedBacktestHistoryPanel'
 import { BacktestPeriodicPerformanceCard } from './backtest/BacktestPeriodicPerformanceCard'
+import { BacktestBatchLeaderboard } from './backtest/BacktestBatchLeaderboard'
+import {
+  MAX_BATCH_PRESETS,
+  planBatchExecutionQueue,
+  extractBatchRowSummary,
+  sortBatchRows,
+  buildBatchLeaderboardMarkdown,
+} from '../utils/backtestBatch.js'
 import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, AlertTriangle, Search,
@@ -136,6 +144,14 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const [recentlyUsedPresets, setRecentlyUsedPresets] = useState(() => loadRecentlyUsedPresetNames())
   const [recentlyAddedPresets, setRecentlyAddedPresets] = useState(() => loadRecentlyAddedPresetEntries())
   const [savingPresetBtConfig, setSavingPresetBtConfig] = useState(false)
+
+  // Multi-Preset Batch Backtest State (sequential concurrency=1 runner sharing backend kline cache)
+  const [presetSelectionMode, setPresetSelectionMode] = useState('single') // 'single' | 'batch'
+  const [batchPresetNames, setBatchPresetNames] = useState([])
+  const [batchPresetSearch, setBatchPresetSearch] = useState('')
+  const [batchUsePresetIntervals, setBatchUsePresetIntervals] = useState(false)
+  const [batchState, setBatchState] = useState(null)
+  const batchRunRecordsRef = useRef(new Map())
 
   // Vertical Density & Collapse Controls
   const [setupCollapsed, setSetupCollapsed] = useState(false)
@@ -424,6 +440,62 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     }
     return config
   }, [config, strategyType, selectedPresetObj, selectedVariantIndex])
+
+  const isBatchMode = strategyType === 'preset' && presetSelectionMode === 'batch'
+
+  const batchVisibleOptions = useMemo(() => {
+    const q = batchPresetSearch.trim().toLowerCase()
+    const opts = organizedPresets.options || []
+    if (!q) return opts
+    return opts.filter((o) => {
+      const hay = `${o.label || ''} ${o.description || ''} ${o.keywords || ''}`.toLowerCase()
+      return hay.includes(q)
+    })
+  }, [organizedPresets.options, batchPresetSearch])
+
+  const selectedBatchPresetObjects = useMemo(() => {
+    if (batchPresetNames.length === 0) return []
+    const byName = new Map(presets.map((p) => [p.name, p]))
+    return batchPresetNames.map((n) => byName.get(n)).filter(Boolean)
+  }, [batchPresetNames, presets])
+
+  const batchPlan = useMemo(
+    () => planBatchExecutionQueue(selectedBatchPresetObjects, scanInterval, batchUsePresetIntervals),
+    [selectedBatchPresetObjects, scanInterval, batchUsePresetIntervals]
+  )
+
+  const toggleBatchPreset = useCallback((name) => {
+    if (!name) return
+    setBatchPresetNames((prev) => {
+      if (prev.includes(name)) return prev.filter((n) => n !== name)
+      if (prev.length >= MAX_BATCH_PRESETS) {
+        addAlert({
+          level: 'warn',
+          title: 'Batch Limit Reached',
+          message: `Up to ${MAX_BATCH_PRESETS} presets can be queued per batch run to keep memory and rate limits light.`,
+        })
+        return prev
+      }
+      return [...prev, name]
+    })
+  }, [addAlert])
+
+  const handleSelectVisibleBatchPresets = useCallback(() => {
+    const visibleNames = batchVisibleOptions.map((o) => o.value).filter(Boolean)
+    if (visibleNames.length === 0) return
+    setBatchPresetNames((prev) => {
+      const merged = [...prev]
+      for (const name of visibleNames) {
+        if (merged.length >= MAX_BATCH_PRESETS) break
+        if (!merged.includes(name)) merged.push(name)
+      }
+      return merged
+    })
+  }, [batchVisibleOptions])
+
+  const handleClearBatchPresets = useCallback(() => {
+    setBatchPresetNames([])
+  }, [])
 
   const resolvedPresetDefaults = useMemo(
     () => resolvePresetBacktestSettings(targetStrategyConfig, TOP_DEFAULT_SYMBOLS),
@@ -929,6 +1001,272 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     scheduleProgressUpdate,
   ])
 
+  // Execute Multi-Preset Batch Backtest sequentially (concurrency = 1) grouped by interval
+  // so presets sharing timeframes reuse the backend's 10-min superset kline cache with zero extra REST calls.
+  const handleRunBatchBacktest = useCallback(async () => {
+    if (selectedSymbols.length === 0) {
+      setExecutionErr('Select at least one pair in Step 2 before running a batch backtest.')
+      return
+    }
+    if (batchPlan.queue.length === 0) {
+      setExecutionErr('Select at least one preset in Step 1 before running a batch backtest.')
+      return
+    }
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+    }
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
+    const queue = batchPlan.queue
+    const batchDays = Number(days) || 14
+    const batchBalance = Number(startingBalance) || 10000
+    const batchSymbols = [...selectedSymbols]
+    const daysLabel = formatDurationLabel(batchDays)
+
+    batchRunRecordsRef.current = new Map()
+    setIsExecuting(true)
+    setExecutionErr(null)
+    setSetupCollapsed(true)
+    setLastPinFeedback(null)
+
+    const initialRows = queue.map((item, idx) => ({
+      queueIndex: idx,
+      presetName: item.name,
+      effectiveInterval: item.effectiveInterval,
+      signalsLabel: '',
+      status: idx === 0 ? 'running' : 'queued',
+      error: null,
+      savedRunId: null,
+      elapsedMs: 0,
+      totalTrades: 0,
+      totalPnl: 0,
+      returnPct: 0,
+      profitFactor: 0,
+      winRate: 0,
+      maxDrawdownPct: 0,
+      avgR: 0,
+      expectancy: 0,
+    }))
+
+    setBatchState({
+      running: true,
+      rows: initialRows,
+      currentIndex: 0,
+      currentPresetName: queue[0].name,
+      currentPresetPct: 2,
+      currentMessage: `Starting ${queue[0].name} (${queue[0].effectiveInterval})…`,
+      symbols: batchSymbols,
+      symbolsCount: batchSymbols.length,
+      days: batchDays,
+      daysLabel,
+      startingBalance: batchBalance,
+      uniqueIntervals: batchPlan.uniqueIntervals,
+    })
+
+    const completedRows = []
+    let latestSavedHistory = null
+    let lastProgressUpdateTs = 0
+
+    try {
+      for (let idx = 0; idx < queue.length; idx++) {
+        if (controller.signal.aborted) break
+
+        const item = queue[idx]
+        const presetCfg = item.preset?.config || config
+        const effectiveConfig = {
+          ...presetCfg,
+          strategy_label: presetCfg?.strategy_label || item.name,
+          scan_interval: item.effectiveInterval,
+        }
+
+        const itemStart = Date.now()
+        setBatchState((prev) => {
+          if (!prev) return prev
+          const nextRows = prev.rows.map((r, rIdx) =>
+            rIdx === idx ? { ...r, status: 'running', error: null } : r
+          )
+          return {
+            ...prev,
+            currentIndex: idx,
+            currentPresetName: item.name,
+            currentPresetPct: 3,
+            currentMessage: `Fetching / reusing ${item.effectiveInterval} candles…`,
+            rows: nextRows,
+          }
+        })
+
+        try {
+          const payload = {
+            config: effectiveConfig,
+            scanInterval: item.effectiveInterval,
+            symbols: batchSymbols,
+            days: batchDays,
+            startingBalance: batchBalance,
+            useGlobalScanner,
+            presetId: item.name,
+          }
+
+          const onPresetProgress = (frame) => {
+            const now = Date.now()
+            if (now - lastProgressUpdateTs < 120 && frame?.pct < 99) return
+            lastProgressUpdateTs = now
+            const norm = normalizeStreamProgress(frame)
+            setBatchState((prev) => {
+              if (!prev || !prev.running || prev.currentIndex !== idx) return prev
+              return {
+                ...prev,
+                currentPresetPct: Math.max(3, Math.min(99, Math.round(norm?.pct ?? prev.currentPresetPct ?? 5))),
+                currentMessage: norm?.message || prev.currentMessage,
+              }
+            })
+          }
+
+          const data = typeof sessionAPI.backtestStream === 'function'
+            ? await sessionAPI.backtestStream(payload, {
+                signal: controller.signal,
+                onProgress: onPresetProgress,
+              })
+            : (await sessionAPI.backtest(payload, { signal: controller.signal })).data
+
+          if (controller.signal.aborted) break
+
+          const elapsedMs = Date.now() - itemStart
+          const runMeta = {
+            strategyLabel: item.name,
+            sourceType: 'preset',
+            symbols: batchSymbols,
+            days: batchDays,
+            scanInterval: item.effectiveInterval,
+            startingBalance: batchBalance,
+            useGlobalScanner,
+            config: effectiveConfig,
+          }
+
+          const updatedHistory = saveBacktestRun({ ...runMeta, result: data })
+          latestSavedHistory = updatedHistory
+          const savedId = updatedHistory[0]?.id || `batch-${idx}-${Date.now()}`
+          const fullRecord = {
+            ...(updatedHistory[0] || {}),
+            id: savedId,
+            ...runMeta,
+            result: data,
+          }
+          batchRunRecordsRef.current.set(savedId, fullRecord)
+          setSavedRuns(updatedHistory)
+          setRecentlyUsedPresets(recordRecentlyUsedPresetName(item.name))
+
+          const summaryRow = {
+            queueIndex: idx,
+            ...extractBatchRowSummary({
+              presetName: item.name,
+              effectiveInterval: item.effectiveInterval,
+              config: effectiveConfig,
+              result: data,
+              savedRunId: savedId,
+              elapsedMs,
+              startingBalance: batchBalance,
+            }),
+          }
+          completedRows.push(summaryRow)
+
+          setBatchState((prev) => {
+            if (!prev) return prev
+            const nextRows = prev.rows.map((r, rIdx) => (rIdx === idx ? summaryRow : r))
+            return { ...prev, currentPresetPct: 100, rows: nextRows }
+          })
+        } catch (err) {
+          if (controller.signal.aborted || err?.name === 'AbortError' || err?.code === 'ERR_CANCELED') {
+            break
+          }
+          const msg = err?.response?.data?.message || err?.message || 'Backtest failed'
+          setBatchState((prev) => {
+            if (!prev) return prev
+            const nextRows = prev.rows.map((r, rIdx) =>
+              rIdx === idx ? { ...r, status: 'error', error: msg } : r
+            )
+            return { ...prev, rows: nextRows }
+          })
+        }
+
+        // Brief yield so browser paints row update and keeps UI responsive
+        if (idx < queue.length - 1 && !controller.signal.aborted) {
+          await new Promise((resolve) => setTimeout(resolve, 60))
+        }
+      }
+
+      const wasAborted = controller.signal.aborted
+      setBatchState((prev) => {
+        if (!prev) return prev
+        const finalRows = prev.rows.map((r) =>
+          r.status === 'queued' || r.status === 'running'
+            ? { ...r, status: wasAborted ? 'cancelled' : r.status }
+            : r
+        )
+        return {
+          ...prev,
+          running: false,
+          currentPresetPct: 100,
+          currentMessage: null,
+          rows: finalRows,
+        }
+      })
+
+      if (completedRows.length > 0) {
+        const ranked = sortBatchRows(completedRows, 'totalPnl', 'desc')
+        const topRow = ranked[0]
+        const topRecord = topRow?.savedRunId
+          ? (batchRunRecordsRef.current.get(topRow.savedRunId) || (latestSavedHistory || []).find((r) => r.id === topRow.savedRunId))
+          : null
+        if (topRecord?.result) {
+          setResults(topRecord.result)
+          setActiveSavedRunId(topRecord.id)
+          setActiveRunMeta({
+            strategyLabel: topRecord.strategyLabel,
+            sourceType: 'preset',
+            symbols: topRecord.symbols,
+            days: topRecord.days,
+            scanInterval: topRecord.scanInterval,
+            startingBalance: topRecord.startingBalance,
+            useGlobalScanner: topRecord.useGlobalScanner,
+            config: topRecord.config,
+          })
+          setSelectedTradeForChart(null)
+          setShowAllPerfPairs(false)
+        }
+        addAlert({
+          level: wasAborted ? 'info' : 'success',
+          title: wasAborted ? 'Batch Stopped' : 'Batch Backtest Complete',
+          message: `Completed ${completedRows.length}/${queue.length} preset${queue.length === 1 ? '' : 's'} — top ranked: ${topRow.presetName} (${fmtUSD(topRow.totalPnl)}).`,
+        })
+      } else if (!wasAborted) {
+        setExecutionErr('All presets in the batch failed to execute. Check settings or try fewer pairs.')
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+      }
+      setIsExecuting(false)
+      setLiveProgress(null)
+    }
+  }, [
+    selectedSymbols,
+    batchPlan,
+    days,
+    startingBalance,
+    useGlobalScanner,
+    config,
+    addAlert,
+  ])
+
+  const handlePrimaryRunAction = useCallback(() => {
+    if (isBatchMode) {
+      return handleRunBatchBacktest()
+    }
+    return handleRunBacktest()
+  }, [isBatchMode, handleRunBatchBacktest, handleRunBacktest])
+
   // Format date helper
   const fmtDateTime = (ts) => {
     if (!ts) return '-'
@@ -1075,6 +1413,50 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     if (run.startingBalance) setStartingBalance(run.startingBalance)
     if (typeof run.useGlobalScanner === 'boolean') setUseGlobalScanner(run.useGlobalScanner)
   }, [])
+
+  const handleInspectBatchRow = useCallback((row) => {
+    if (!row?.savedRunId) return
+    const record = batchRunRecordsRef.current.get(row.savedRunId) || savedRuns.find((r) => r.id === row.savedRunId)
+    if (record?.result) {
+      handleLoadSavedRun(record)
+    }
+  }, [savedRuns, handleLoadSavedRun])
+
+  const handlePinBatchRow = useCallback((row) => {
+    if (!row?.savedRunId) return
+    const record = batchRunRecordsRef.current.get(row.savedRunId) || savedRuns.find((r) => r.id === row.savedRunId)
+    if (record?.result) {
+      setBaselineRun(record)
+      addAlert({
+        level: 'info',
+        title: 'Baseline Pinned',
+        message: `Pinned "${row.presetName}" as Baseline A. Click Inspect on another preset row to view the Before → After diff.`,
+      })
+    }
+  }, [savedRuns, addAlert])
+
+  const handleCopyBatchTable = useCallback(async ({ sortKey, sortDir } = {}) => {
+    if (!batchState?.rows?.length) return
+    const md = buildBatchLeaderboardMarkdown(batchState.rows, {
+      symbols: batchState.symbols,
+      days: batchState.days,
+      daysLabel: batchState.daysLabel,
+      startingBalance: batchState.startingBalance,
+      sortKey,
+      sortDir,
+    })
+    const ok = await copyTextToClipboard(md)
+    if (ok) {
+      triggerCopyFeedback('batch-table')
+      addAlert({
+        level: 'success',
+        title: 'Leaderboard Copied',
+        message: `Copied ${batchState.rows.length}-preset Markdown comparison table to clipboard.`,
+      })
+    } else {
+      addAlert({ level: 'error', title: 'Copy Failed', message: 'Unable to write batch table to clipboard.' })
+    }
+  }, [batchState, triggerCopyFeedback, addAlert])
 
   const handleToggleSavedRunsExpanded = useCallback(() => {
     setSavedRunsExpanded((v) => !v)
@@ -1316,13 +1698,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </h2>
                 {setupCollapsed && (
                   <span className="hidden sm:inline text-xs text-dim font-mono truncate">
-                    · {strategyTitle} · {selectedSymbols.length}p · {formatDurationLabel(days)} · {scanInterval}
+                    · {isBatchMode ? `Batch (${batchPlan.queue.length} presets)` : strategyTitle} · {selectedSymbols.length}p · {formatDurationLabel(days)} · {isBatchMode && batchUsePresetIntervals ? 'Own TFs' : scanInterval}
                   </span>
                 )}
               </div>
               {setupCollapsed && (
                 <div className="sm:hidden text-[11px] text-dim font-mono truncate mt-0.5">
-                  {strategyTitle} · {selectedSymbols.length}p · {formatDurationLabel(days)} · {scanInterval}
+                  {isBatchMode ? `Batch (${batchPlan.queue.length})` : strategyTitle} · {selectedSymbols.length}p · {formatDurationLabel(days)} · {isBatchMode && batchUsePresetIntervals ? 'Own TFs' : scanInterval}
                 </div>
               )}
             </div>
@@ -1332,12 +1714,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             {setupCollapsed && (
               <button
                 type="button"
-                onClick={handleRunBacktest}
-                disabled={isExecuting || selectedSymbols.length === 0}
+                onClick={handlePrimaryRunAction}
+                disabled={isExecuting || selectedSymbols.length === 0 || (isBatchMode && batchPlan.queue.length === 0)}
                 className="min-h-[30px] px-2.5 rounded-lg bg-accent text-on-accent hover:bg-accent-light text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 <Play size={11} fill="currentColor" />
-                <span>Re-run</span>
+                <span>{isBatchMode ? `Re-run Batch (${batchPlan.queue.length})` : 'Re-run'}</span>
               </button>
             )}
             {(results || isExecuting) && (
@@ -1472,45 +1854,183 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         })}
                       </div>
 
-                      <div className="inline-flex items-center gap-1.5 shrink-0">
-                        <Clock size={11} className="text-dim hidden sm:inline" />
-                        <span className="text-[10.5px] font-medium text-dim">Group</span>
-                        <BrandedSelect
-                          id="bt-preset-group-by"
-                          data-testid="bt-preset-group-by"
-                          aria-label="Group presets by"
-                          size="xs"
-                          align="end"
-                          value={presetGroupBy}
-                          onChange={(e) => setPresetGroupBy(e.target.value)}
-                          className="w-auto min-w-[96px] min-h-[26px] bg-background/70 text-[11px]"
+                      <div className="inline-flex items-center gap-1.5 shrink-0 flex-wrap">
+                        {/* Single vs Multi-Preset Batch Mode Switch */}
+                        <div
+                          className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/60 border border-border/50"
+                          role="group"
+                          aria-label="Preset backtest selection mode"
                         >
-                          <option value="recency">Recency</option>
-                          <option value="timeframe">Timeframe</option>
-                          <option value="mode">Mode</option>
-                        </BrandedSelect>
+                          <button
+                            type="button"
+                            data-testid="bt-preset-mode-single"
+                            onClick={() => setPresetSelectionMode('single')}
+                            className={cn(
+                              'px-2 py-0.5 min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                              presetSelectionMode === 'single' ? 'bg-accent text-on-accent' : 'text-dim hover:text-text'
+                            )}
+                          >
+                            Single
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="bt-preset-mode-batch"
+                            onClick={() => {
+                              setPresetSelectionMode('batch')
+                              setBatchPresetNames((prev) => {
+                                if (prev.length > 0) return prev
+                                return selectedPresetName ? [selectedPresetName] : []
+                              })
+                            }}
+                            className={cn(
+                              'px-2 py-0.5 min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                              presetSelectionMode === 'batch' ? 'bg-accent text-on-accent' : 'text-dim hover:text-text'
+                            )}
+                          >
+                            Batch{batchPresetNames.length > 0 ? ` (${batchPresetNames.length})` : ''}
+                          </button>
+                        </div>
+
+                        <div className="inline-flex items-center gap-1 shrink-0">
+                          <Clock size={11} className="text-dim hidden sm:inline" />
+                          <span className="text-[10.5px] font-medium text-dim">Group</span>
+                          <BrandedSelect
+                            id="bt-preset-group-by"
+                            data-testid="bt-preset-group-by"
+                            aria-label="Group presets by"
+                            size="xs"
+                            align="end"
+                            value={presetGroupBy}
+                            onChange={(e) => setPresetGroupBy(e.target.value)}
+                            className="w-auto min-w-[92px] min-h-[26px] bg-background/70 text-[11px]"
+                          >
+                            <option value="recency">Recency</option>
+                            <option value="timeframe">Timeframe</option>
+                            <option value="mode">Mode</option>
+                          </BrandedSelect>
+                        </div>
                       </div>
                     </div>
 
-                    <BrandedSelect
-                      id="bt-preset-select"
-                      data-testid="bt-preset-select"
-                      aria-label="Saved Preset"
-                      size="md"
-                      searchable
-                      searchPlaceholder="Search presets by name, TF, or signal…"
-                      emptyMessage={
-                        presetFilter === 'all'
-                          ? 'No presets available'
-                          : presetFilter === 'added'
-                            ? 'No recently added presets (last 7 days)'
-                            : `No ${presetFilter} presets found`
-                      }
-                      value={selectedPresetName}
-                      onChange={(e) => handleSelectPreset(e.target.value)}
-                      options={organizedPresets.options}
-                      className="min-h-[38px]"
-                    />
+                    {presetSelectionMode === 'single' ? (
+                      <BrandedSelect
+                        id="bt-preset-select"
+                        data-testid="bt-preset-select"
+                        aria-label="Saved Preset"
+                        size="md"
+                        searchable
+                        searchPlaceholder="Search presets by name, TF, or signal…"
+                        emptyMessage={
+                          presetFilter === 'all'
+                            ? 'No presets available'
+                            : presetFilter === 'added'
+                              ? 'No recently added presets (last 7 days)'
+                              : `No ${presetFilter} presets found`
+                        }
+                        value={selectedPresetName}
+                        onChange={(e) => handleSelectPreset(e.target.value)}
+                        options={organizedPresets.options}
+                        className="min-h-[38px]"
+                      />
+                    ) : (
+                      <div
+                        data-testid="bt-batch-preset-picker"
+                        className="rounded-xl bg-background/45 border border-border/60 overflow-hidden flex flex-col min-w-0"
+                      >
+                        {/* Search + Quick Selection Controls */}
+                        <div className="px-2.5 py-2 border-b border-border/50 flex flex-col sm:flex-row sm:items-center gap-1.5 justify-between">
+                          <div className="relative flex-1 min-w-0">
+                            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim pointer-events-none" />
+                            <input
+                              type="text"
+                              value={batchPresetSearch}
+                              onChange={(e) => setBatchPresetSearch(e.target.value)}
+                              placeholder="Filter presets to queue…"
+                              aria-label="Filter presets for batch backtest"
+                              className="w-full min-h-[28px] pl-7 pr-2.5 py-1 text-xs bg-surface border border-border/70 rounded-lg text-text placeholder:text-dim focus:border-accent focus:outline-none"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px] shrink-0">
+                            <span className="font-mono tabular-nums text-dim whitespace-nowrap">
+                              {batchPresetNames.length}/{MAX_BATCH_PRESETS}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleSelectVisibleBatchPresets}
+                              disabled={batchVisibleOptions.length === 0 || batchPresetNames.length >= MAX_BATCH_PRESETS}
+                              className="px-2 py-0.5 rounded-md border border-border/70 bg-surface text-dim hover:text-text hover:border-border-hover font-semibold cursor-pointer whitespace-nowrap disabled:opacity-40"
+                            >
+                              Select visible
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleClearBatchPresets}
+                              disabled={batchPresetNames.length === 0}
+                              className="px-2 py-0.5 rounded-md border border-border/70 bg-surface text-dim hover:text-text hover:border-border-hover font-semibold cursor-pointer whitespace-nowrap disabled:opacity-40"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Compact Scrollable Multi-Select Checklist */}
+                        <div className="max-h-[196px] overflow-y-auto divide-y divide-border/35">
+                          {batchVisibleOptions.length === 0 ? (
+                            <div className="px-3 py-4 text-xs text-dim text-center">
+                              No presets match the current filter.
+                            </div>
+                          ) : (
+                            batchVisibleOptions.map((opt) => {
+                              const checked = batchPresetNames.includes(opt.value)
+                              return (
+                                <label
+                                  key={opt.value}
+                                  className={cn(
+                                    'px-2.5 py-1.5 flex items-center gap-2.5 cursor-pointer transition-colors min-w-0',
+                                    checked ? 'bg-accent/10' : 'hover:bg-surface-elevated/45'
+                                  )}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleBatchPreset(opt.value)}
+                                    className="w-3.5 h-3.5 rounded accent-accent shrink-0 cursor-pointer"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-semibold text-text truncate">
+                                      {opt.label}
+                                    </div>
+                                    {opt.description && (
+                                      <div className="text-[10.5px] text-dim font-mono truncate">
+                                        {opt.description}
+                                      </div>
+                                    )}
+                                  </div>
+                                </label>
+                              )
+                            })
+                          )}
+                        </div>
+
+                        {/* Cache-Efficiency Footer */}
+                        <div className="px-2.5 py-1.5 border-t border-border/50 bg-surface/60 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px]">
+                          <label className="inline-flex items-center gap-1.5 text-dim cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={batchUsePresetIntervals}
+                              onChange={(e) => setBatchUsePresetIntervals(e.target.checked)}
+                              className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                            />
+                            <span>Use each preset’s own interval</span>
+                          </label>
+                          <span className="font-mono tabular-nums text-dim truncate">
+                            {batchPlan.queue.length === 0
+                              ? 'Sequential queue · shared kline cache'
+                              : `${batchPlan.estimatedFetchGroups} fetch${batchPlan.estimatedFetchGroups === 1 ? '' : 'es'} · ${batchPlan.estimatedCachedRuns} cached run${batchPlan.estimatedCachedRuns === 1 ? '' : 's'}`}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -1535,7 +2055,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </div>
             )}
 
-            {/* Compact Strategy Rules Snapshot */}
+            {/* Compact Strategy Rules Snapshot (hidden in Batch mode to keep vertical height compact) */}
+            {!isBatchMode && (
             <div className="rounded-xl bg-background/45 border border-border/55 px-2.5 py-2 flex flex-col gap-1.5 min-w-0">
               <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -1593,6 +2114,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </div>
               )}
             </div>
+            )}
           </section>
 
           {/* STEP 2: SELECT PAIRS TO TEST (Dense Chip Strip + Collapsible Overflow) */}
@@ -1882,7 +2404,23 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           {/* Compact Primary Action Footer */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2.5 border-t border-border/50 min-w-0">
             <div className="text-[11px] text-dim leading-snug min-w-0 truncate">
-              {selectedSymbols.length > 0 ? (
+              {selectedSymbols.length === 0 ? (
+                <span className="text-amber">Add at least one pair in Step 2 to run a backtest.</span>
+              ) : isBatchMode ? (
+                batchPlan.queue.length > 0 ? (
+                  <span>
+                    <strong className="text-text font-semibold">Batch ({batchPlan.queue.length} presets)</strong> ·{' '}
+                    <span className="font-mono tabular-nums text-text">{selectedSymbols.length}p</span> ·{' '}
+                    <span className="font-mono tabular-nums text-text">{formatDurationLabel(days)}</span> ·{' '}
+                    <span className="font-mono text-text">
+                      {batchUsePresetIntervals ? `${batchPlan.uniqueIntervals.length} TF${batchPlan.uniqueIntervals.length === 1 ? '' : 's'}` : `${scanInterval} shared`}
+                    </span>{' '}
+                    · <span className="font-mono tabular-nums text-text">{fmtUSD(Number(startingBalance) || 10000)}</span>
+                  </span>
+                ) : (
+                  <span className="text-amber">Select at least one preset in Step 1 to run a batch backtest.</span>
+                )
+              ) : (
                 <span>
                   <strong className="text-text font-semibold">{strategyTitle}</strong> ·{' '}
                   <span className="font-mono tabular-nums text-text">{selectedSymbols.length}p</span> ·{' '}
@@ -1890,20 +2428,19 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   <span className="font-mono text-text">{scanInterval}</span> ·{' '}
                   <span className="font-mono tabular-nums text-text">{fmtUSD(Number(startingBalance) || 10000)}</span>
                 </span>
-              ) : (
-                <span className="text-amber">Add at least one pair in Step 2 to run a backtest.</span>
               )}
             </div>
 
             <button
               type="button"
-              onClick={handleRunBacktest}
-              disabled={isExecuting || selectedSymbols.length === 0}
+              data-testid="bt-run-primary-btn"
+              onClick={handlePrimaryRunAction}
+              disabled={isExecuting || selectedSymbols.length === 0 || (isBatchMode && batchPlan.queue.length === 0)}
               className={cn(
                 'w-full sm:w-auto min-h-[38px] sm:min-h-[34px] px-5 rounded-xl text-xs font-bold tracking-wide transition-[background-color,transform,opacity] duration-200 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                 isExecuting
                   ? 'bg-accent/50 text-on-accent cursor-wait'
-                  : selectedSymbols.length === 0
+                  : (selectedSymbols.length === 0 || (isBatchMode && batchPlan.queue.length === 0))
                     ? 'bg-accent/35 text-on-accent/70 cursor-not-allowed'
                     : 'bg-accent text-on-accent hover:bg-accent-light active:scale-[0.98]'
               )}
@@ -1911,12 +2448,14 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               {isExecuting ? (
                 <>
                   <RefreshCw size={14} className="animate-spin" />
-                  Running Simulation...
+                  {batchState?.running
+                    ? `Running Batch (${(batchState.currentIndex ?? 0) + 1}/${batchState.rows.length})...`
+                    : 'Running Simulation...'}
                 </>
               ) : (
                 <>
                   <Play size={14} fill="currentColor" />
-                  Run Backtest
+                  {isBatchMode ? `Run Batch (${batchPlan.queue.length})` : 'Run Backtest'}
                 </>
               )}
             </button>
@@ -1978,8 +2517,23 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         </div>
       )}
 
+      {/* Multi-Preset Batch Leaderboard (live updating during sequential run & interactive afterward) */}
+      {batchState && (
+        <BacktestBatchLeaderboard
+          batchState={batchState}
+          activeSavedRunId={activeSavedRunId}
+          baselineRunId={baselineRun?.id || null}
+          copiedTarget={copiedTarget}
+          onInspectRow={handleInspectBatchRow}
+          onPinRow={handlePinBatchRow}
+          onStopBatch={handleCancelBacktest}
+          onCopyTable={handleCopyBatchTable}
+          onDismiss={() => setBatchState(null)}
+        />
+      )}
+
       {/* Results Workspace View */}
-      {isExecuting ? (
+      {isExecuting && !batchState?.running ? (
         <div className="flex flex-col gap-5 min-w-0">
           {/* Lightweight Real-Time Streaming Progress Card (GPU-composited scaleX, animated ticker & shimmer) */}
           <div

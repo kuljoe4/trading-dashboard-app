@@ -356,8 +356,12 @@ describe('Backtest Preset Organizer, Preset Backtest Configs, Copy Export & Resu
     const selectSrc = fs.readFileSync(path.resolve(__dirname, '../components/ui/BrandedSelect.jsx'), 'utf8');
     const panelSrc = fs.readFileSync(path.resolve(__dirname, '../components/BacktestPanel.jsx'), 'utf8');
     const diffSrc = fs.readFileSync(path.resolve(__dirname, '../components/BacktestDiffCard.jsx'), 'utf8');
+    const mobileSheetSrc = fs.readFileSync(path.resolve(__dirname, '../components/backtest/BacktestMobilePresetSheet.jsx'), 'utf8');
 
     assert.ok(selectSrc.includes('searchable = false'), 'BrandedSelect must support searchable prop');
+    assert.ok(selectSrc.includes('item.recencyNote'), 'BrandedSelect must render recencyNote on its own line when provided');
+    assert.ok(panelSrc.includes('<BacktestMobilePresetSheet'), 'BacktestPanel must render mobile bottom-sheet preset recency timeline');
+    assert.ok(mobileSheetSrc.includes('bt-preset-timeline-sheet') && mobileSheetSrc.includes('shouldIgnoreTapClick'), 'BacktestMobilePresetSheet must expose timeline sheet testid and guard scroll taps');
     assert.ok(panelSrc.includes('bt-preset-filter-') && panelSrc.includes("id: 'added'") && panelSrc.includes("id: 'recent'"), 'BacktestPanel must provide Added and Recent preset filters');
     assert.ok(panelSrc.includes('loadRecentlyAddedPresetEntries') && panelSrc.includes('presets:updated'), 'BacktestPanel must load and live-sync recently added presets');
     assert.ok(panelSrc.includes('bt-preset-group-by'), 'BacktestPanel must provide Group By selector');

@@ -153,7 +153,7 @@ export class Trade {
 
   martingale_threshold_reset?: boolean;
 
-  risk_scaling_mode?: 'fixed' | 'martingale' | 'anti_martingale' | 'cold_throttle' | 'regime_scaler' | 'fractional_kelly';
+  risk_scaling_mode?: 'fixed' | 'auto_edge' | 'martingale' | 'anti_martingale' | 'cold_throttle' | 'regime_scaler' | 'fractional_kelly';
 
   risk_multiplier?: number;
 

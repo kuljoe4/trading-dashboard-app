@@ -29,6 +29,7 @@ test('resolveRiskScalingMode preserves legacy martingale_enabled backward compat
   assert.equal(resolveRiskScalingMode({ risk_scaling_mode: 'anti_martingale' }), 'anti_martingale');
   assert.equal(resolveRiskScalingMode({ risk_scaling_mode: 'cold_throttle' }), 'cold_throttle');
   assert.equal(resolveRiskScalingMode({ risk_scaling_mode: 'fractional_kelly' }), 'fractional_kelly');
+  assert.equal(resolveRiskScalingMode({ risk_scaling_mode: 'auto_edge' }), 'auto_edge');
 });
 
 test('martingale mode escalates on consecutive losses and triggers hard reset cap', () => {
@@ -156,6 +157,83 @@ test('fractional_kelly computes exact f* = W - (1-W)/R, clamps to [min, max], th
   const lastBucket = replay.buckets[replay.buckets.length - 1];
   assert.equal(lastBucket.multiplier, 0.25);
   assert.equal(lastBucket.effectiveMaxTotalRiskPct, 1.25);
+});
+
+test('auto_edge cuts risk in cold waves, compounds win streaks in hot edge regimes, and caps boosts with fractional Kelly', () => {
+  const pnls = [
+    // Warmup loss -> throttle
+    -100,
+    // Hot streak (6 wins @ +2R) -> builds PF > 1.5, WR > 50%, positive f*
+    200, 200, 200, 200, 200, 200,
+    // Cold wave -> drops to cold defense floor
+    -100, -100, -100, -100, -100, -100, -100, -100, -100,
+  ];
+  const trades = makeTradeSeries(pnls);
+  const vectors = extractTradeVectors(trades, 10000, 1.0);
+  const replay = runAdaptiveReplay(vectors, {
+    risk_pct_per_trade: 1.0,
+    max_total_risk_pct: 5.0,
+    risk_scaling_mode: 'auto_edge',
+    adaptive_scale_max_total_risk: true,
+    regime_window_trades: 8,
+    regime_pf_boost_threshold: 1.5,
+    regime_pf_cut_threshold: 1.0,
+    regime_wr_boost_pct: 50,
+    regime_boost_multiplier: 1.35,
+    regime_throttle_multiplier: 0.4,
+    regime_max_risk_pct: 4.0,
+    anti_martingale_multiplier: 1.35,
+    anti_martingale_max_steps: 3,
+    anti_martingale_max_risk_pct: 4.0,
+    cold_throttle_step_factor: 0.75,
+    cold_throttle_min_multiplier: 0.35,
+    cold_throttle_recovery_wins: 2,
+    kelly_fraction: 0.25,
+    kelly_min_risk_pct: 0.25,
+    kelly_max_risk_pct: 4.0,
+  });
+
+  // Trade #1 starts neutral
+  assert.equal(replay.buckets[0].multiplier, 1.0);
+  // Trade #2 sees warmup loss -> cold_throttle step 1 (0.75x)
+  assert.equal(replay.buckets[1].multiplier, 0.75);
+  assert.equal(replay.buckets[1].effectiveMaxTotalRiskPct, 3.75);
+  // Trade #7 sees hot edge (5W/1L) + win streak -> boosted above 1.35x and capped by caps/Kelly
+  assert.ok(replay.buckets[6].multiplier > 1.35, `Expected hot win-streak boost > 1.35, got ${replay.buckets[6].multiplier}`);
+  assert.ok(replay.buckets[6].multiplier <= 4.0, `Expected cap <= 4.0, got ${replay.buckets[6].multiplier}`);
+  assert.ok(replay.buckets[6].fullKellyPct > 0);
+  // Final trade sees deep cold streak -> tightest floor 0.35x
+  const lastBucket = replay.buckets[replay.buckets.length - 1];
+  assert.equal(lastBucket.multiplier, 0.35);
+  assert.equal(lastBucket.effectiveMaxTotalRiskPct, 1.75);
+});
+
+test('overlapping concurrent trades use strict entry-time causality (open trades cannot peek at each other)', () => {
+  const base = 1700000000000;
+  // Trade A & B both enter at t=0; A exits +200 at t=10h, B exits +200 at t=20h.
+  // Under naive exit-order replay, B would see A's win and boost to 1.5x.
+  // Under strict entry-time causal replay, B entered at t=0 before A closed, so B stays 1.0x!
+  // Trade C enters at t=25h (after both A & B closed) -> sees 2 consecutive wins -> 2.25x!
+  const trades = [
+    { id: 'A', symbol: 'BTCUSDT', pnl: 200, rr: 2, initial_risk_usdt: 100, entry_ts: base, exit_ts: base + 10 * 3600000, status: 'CLOSED' },
+    { id: 'B', symbol: 'ETHUSDT', pnl: 200, rr: 2, initial_risk_usdt: 100, entry_ts: base, exit_ts: base + 20 * 3600000, status: 'CLOSED' },
+    { id: 'C', symbol: 'SOLUSDT', pnl: 100, rr: 1, initial_risk_usdt: 100, entry_ts: base + 25 * 3600000, exit_ts: base + 30 * 3600000, status: 'CLOSED' },
+  ];
+  const vectors = extractTradeVectors(trades, 10000, 1.0);
+  assert.equal(vectors.hasConcurrentEntryTimes, true);
+
+  const replay = runAdaptiveReplay(vectors, {
+    risk_pct_per_trade: 1.0,
+    risk_scaling_mode: 'anti_martingale',
+    anti_martingale_multiplier: 1.5,
+    anti_martingale_max_steps: 3,
+    anti_martingale_max_risk_pct: 4.0,
+  });
+
+  assert.equal(replay.concurrentCausal, true);
+  assert.equal(replay.buckets[0].multiplier, 1.0); // Trade A
+  assert.equal(replay.buckets[1].multiplier, 1.0); // Trade B (already open at t=0!)
+  assert.equal(replay.buckets[2].multiplier, 2.25); // Trade C (entered after A & B closed!)
 });
 
 test('performance & footprint benchmark: 5,000-trade O(N) replay + downsampling completes under 25ms and <= 160 buckets', () => {

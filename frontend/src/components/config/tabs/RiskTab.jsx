@@ -594,6 +594,23 @@ export function RiskTab({
                     evalKelly('60% · 2.0R', 0.60, 2.0),
                   ];
                 }
+                if (activeRiskMode === 'auto_edge') {
+                  const coldFloor = Math.min(Number(cfg.cold_throttle_min_multiplier) || 0.35, Number(cfg.regime_throttle_multiplier) || 0.4);
+                  const boostM = Number(cfg.regime_boost_multiplier) || 1.35;
+                  const winM = Number(cfg.anti_martingale_multiplier) || 1.35;
+                  const maxWinSteps = Math.round(Number(cfg.anti_martingale_max_steps) || 3);
+                  const cap = Math.min(Number(cfg.anti_martingale_max_risk_pct) || 4.0, Number(cfg.regime_max_risk_pct) || 4.0);
+                  const coldR = baseRisk * coldFloor;
+                  const hot1M = Math.min(boostM, Math.max(1.0, cap / baseRisk));
+                  const hotStreakM = Math.min(boostM * Math.pow(winM, Math.min(2, maxWinSteps)), Math.max(1.0, cap / baseRisk));
+                  const hot1R = baseRisk * hot1M;
+                  const hotStreakR = baseRisk * hotStreakM;
+                  return [
+                    { label: 'Cold', mult: coldFloor, risk: coldR, maxRisk: calcStepMaxRisk(coldFloor, coldR), state: 'throttle' },
+                    { label: 'Neutral', mult: 1.0, risk: baseRisk, maxRisk: calcStepMaxRisk(1.0, baseRisk), state: 'neutral' },
+                    { label: 'Hot+2W', mult: hotStreakM, risk: hotStreakR, maxRisk: calcStepMaxRisk(hotStreakM, hotStreakR), state: hotStreakM > 1.01 ? 'boost' : 'neutral' },
+                  ].map((s, idx) => (idx === 2 && maxWinSteps === 0 ? { ...s, label: 'Hot Edge', mult: hot1M, risk: hot1R, maxRisk: calcStepMaxRisk(hot1M, hot1R) } : s));
+                }
                 return [];
               })();
 
@@ -605,15 +622,17 @@ export function RiskTab({
               subtitle={
                 activeRiskMode === 'fixed'
                   ? 'Fixed 1.0x position sizing per trade'
-                  : activeRiskMode === 'martingale'
-                    ? 'Loss-streak Martingale escalation with hard reset cap'
-                    : activeRiskMode === 'anti_martingale'
-                      ? 'Win-streak compounding with instant loss reset'
-                      : activeRiskMode === 'cold_throttle'
-                        ? 'Cold-streak exposure throttle with recovery wins'
-                        : activeRiskMode === 'fractional_kelly'
-                          ? 'Fractional Kelly criterion sizing from rolling win rate & payoff ratio'
-                          : 'Rolling PF & Win Rate regime scaler'
+                  : activeRiskMode === 'auto_edge'
+                    ? 'Auto streak + edge scaling: cold cuts, neutral 1.0x, hot win-streak boost capped by Kelly'
+                    : activeRiskMode === 'martingale'
+                      ? 'Loss-streak Martingale escalation with hard reset cap'
+                      : activeRiskMode === 'anti_martingale'
+                        ? 'Win-streak compounding with instant loss reset'
+                        : activeRiskMode === 'cold_throttle'
+                          ? 'Cold-streak exposure throttle with recovery wins'
+                          : activeRiskMode === 'fractional_kelly'
+                            ? 'Fractional Kelly criterion sizing from rolling win rate & payoff ratio'
+                            : 'Rolling PF & Win Rate regime scaler'
               }
               isOpen={openSectionId === 'risk_martingale'}
               onToggle={() => setOpenSectionId(openSectionId === 'risk_martingale' ? null : 'risk_martingale')}
@@ -625,11 +644,12 @@ export function RiskTab({
                     title="Risk Sizing Mode"
                     icon={Zap}
                     titleClassName="text-[10px] font-black text-dim uppercase tracking-widest"
-                    helpText="Dynamically scales per-trade risk exposure based on consecutive streaks, trailing rolling Profit Factor / Win Rate, or Fractional Kelly Criterion to optimize growth and protect drawdowns."
+                    helpText="Dynamically scales per-trade risk exposure based on consecutive streaks, trailing rolling Profit Factor / Win Rate, Fractional Kelly Criterion, or combined Auto (Edge + Streak) mode."
                   />
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5" role="radiogroup" aria-label="Risk Sizing Mode">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5" role="radiogroup" aria-label="Risk Sizing Mode">
                     {[
                       { id: 'fixed', label: 'Fixed 1.0x' },
+                      { id: 'auto_edge', label: 'Auto' },
                       { id: 'martingale', label: 'Martingale' },
                       { id: 'anti_martingale', label: 'Anti-Mart.' },
                       { id: 'cold_throttle', label: 'Cold Cut' },
@@ -660,6 +680,28 @@ export function RiskTab({
 
                 <SmoothHeightContainer>
                   <div className="flex flex-col gap-4">
+                    {activeRiskMode === 'auto_edge' && (
+                      <div className="flex flex-col gap-3 p-4 bg-surface/20 border border-border/20 rounded-xl">
+                        <p className="text-[11px] text-dim leading-relaxed">
+                          Automatically cuts risk on cold regimes or loss streaks, holds 1.0x when edge is neutral, and compounds win streaks during hot rolling PF &amp; WR regimes—hard-capped by Fractional Kelly and your Max Risk %.
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                          {renderField('Rolling Window (Trades)', 'regime_window_trades', 'number', null, { helpText: 'Trailing closed trades evaluated for rolling PF, WR, and Kelly edge cap', min: 5, max: 100, step: 1 })}
+                          {renderField('Boost PF Threshold', 'regime_pf_boost_threshold', 'number', null, { helpText: 'Rolling PF >= threshold (with WR min) enables hot boost & win-streak compounding', min: 1.0, max: 5.0, step: 0.1 })}
+                          {renderField('Throttle PF Threshold', 'regime_pf_cut_threshold', 'number', null, { helpText: 'Rolling PF <= threshold (or f* <= 0) drops exposure to cold probe floor', min: 0.2, max: 2.0, step: 0.05 })}
+                          {renderField('Boost Win Rate Min %', 'regime_wr_boost_pct', 'number', null, { helpText: 'Minimum trailing win rate % required to press exposure', min: 20, max: 85, step: 5 })}
+                          {renderField('Edge Boost Multiplier', 'regime_boost_multiplier', 'number', null, { helpText: 'Base exposure multiplier in hot rolling edge regimes', min: 1.0, max: 3.0, step: 0.05 })}
+                          {renderField('Win Streak Mult', 'anti_martingale_multiplier', 'number', null, { helpText: 'Geometric win-streak multiplier stacked while edge is hot', min: 1.05, max: 3.0, step: 0.05 })}
+                          {renderField('Max Win Steps', 'anti_martingale_max_steps', 'number', null, { helpText: 'Maximum consecutive win steps compounded in hot regimes', min: 1, max: 10, step: 1 })}
+                          {renderField('Kelly Ceiling (f*)', 'kelly_fraction', 'number', null, { helpText: 'Fraction of full Kelly edge f* capping hot boosts (e.g. 0.25 = Quarter-Kelly)', min: 0.05, max: 1.0, step: 0.05 })}
+                          {renderField('Loss Step Factor', 'cold_throttle_step_factor', 'number', null, { helpText: 'Exposure factor per loss during cold streaks or warmup', min: 0.3, max: 0.95, step: 0.05 })}
+                          {renderField('Cold Probe Floor', 'cold_throttle_min_multiplier', 'number', null, { helpText: 'Minimum risk floor so live recovery remains observable', min: 0.1, max: 0.95, step: 0.05 })}
+                          {renderField('Recovery Wins Needed', 'cold_throttle_recovery_wins', 'number', null, { helpText: 'Consecutive wins required to clear cold-streak throttling', min: 1, max: 5, step: 1 })}
+                          {renderField('Max Risk Cap %', 'anti_martingale_max_risk_pct', 'number', null, { helpText: 'Hard ceiling on per-trade risk % during hot boosted streaks', min: 0.1, max: 20.0, step: 0.2 })}
+                        </div>
+                      </div>
+                    )}
+
                     {activeRiskMode === 'martingale' && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 p-4 bg-surface/20 border border-border/20 rounded-xl">
                         {renderField('Multiplier', 'martingale_multiplier', 'number', null, { helpText: 'e.g. 2.0 = double risk per loss', min: 1.0, max: 10.0, step: 0.1 })}

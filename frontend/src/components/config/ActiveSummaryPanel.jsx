@@ -406,7 +406,8 @@ export const ActiveSummaryPanel = React.memo(({
   const slDesc = formatStopLossDescriptor(cfg);
   const tpDesc = formatTakeProfitDescriptor(cfg);
   const riskModeShortLabel =
-    activeRiskMode === 'martingale' ? 'Martingale'
+    activeRiskMode === 'auto_edge' ? 'Auto'
+    : activeRiskMode === 'martingale' ? 'Martingale'
     : activeRiskMode === 'anti_martingale' ? 'Anti-Mart'
     : activeRiskMode === 'cold_throttle' ? 'Cold Cut'
     : activeRiskMode === 'regime_scaler' ? 'Regime PF'
@@ -1198,6 +1199,15 @@ export const ActiveSummaryPanel = React.memo(({
                 />
               </div>
             </div>
+
+            {activeRiskMode === 'auto_edge' && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                {renderField('Window Trades', 'regime_window_trades', 'number', null, { min: 5, max: 100 })}
+                {renderField('Win Mult ×', 'anti_martingale_multiplier', 'number', null, { min: 1.05, max: 3.0, step: 0.05 })}
+                {renderField('Kelly Cap f*', 'kelly_fraction', 'number', null, { min: 0.05, max: 1.0, step: 0.05 })}
+                {renderField('Max Risk Cap %', 'anti_martingale_max_risk_pct', 'number', null, { min: 0.1, max: 20, step: 0.2 })}
+              </div>
+            )}
 
             {activeRiskMode === 'martingale' && (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">

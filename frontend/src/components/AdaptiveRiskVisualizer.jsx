@@ -15,11 +15,12 @@ const VIEW_W = 800;
 const AXIS_GUTTER_PX = 56;
 
 const MODE_OPTIONS = [
+  { id: 'auto_edge', label: 'Auto', short: 'Auto', desc: 'Auto edge + streak sizing: cold cuts, neutral 1.0x, hot win-streak boost capped by Kelly.' },
   { id: 'martingale', label: 'Martingale', short: 'Martingale', desc: 'Scale risk up on consecutive losses up to a hard reset cap.' },
   { id: 'anti_martingale', label: 'Anti-Martingale', short: 'Anti-Mart.', desc: 'Compound risk on win streaks and reset immediately on a loss.' },
   { id: 'cold_throttle', label: 'Cold Throttle', short: 'Cold Cut', desc: 'Step risk down on loss streaks and restore after recovery wins.' },
   { id: 'regime_scaler', label: 'Regime PF', short: 'Regime PF', desc: 'Boost size in hot rolling PF/WR regimes and drop to a probe floor in cold waves.' },
-  { id: 'fractional_kelly', label: 'Fractional Kelly', short: 'Kelly', desc: 'Size risk as a fraction of rolling Kelly edge f* = W − (1−W)/R, bounded by floor and cap.', fullOnMobile: true },
+  { id: 'fractional_kelly', label: 'Fractional Kelly', short: 'Kelly', desc: 'Size risk as a fraction of rolling Kelly edge f* = W − (1−W)/R, bounded by floor and cap.' },
 ];
 
 const METRIC_OPTIONS = [
@@ -779,6 +780,14 @@ export default function AdaptiveRiskVisualizer({
             <span className="text-text/80">
               Saved mode: {savedMode === 'fixed' ? 'Fixed 1.0x' : (MODE_OPTIONS.find((m) => m.id === savedMode)?.label || savedMode)}
             </span>
+            {replay.concurrentCausal && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Tooltip content="Sizing is computed strictly from trades already closed at each position's entry time — overlapping open trades cannot peek at each other's outcomes.">
+                  <span className="text-accent/90 cursor-help">Entry-causal</span>
+                </Tooltip>
+              </>
+            )}
           </div>
         </div>
 
@@ -896,6 +905,81 @@ export default function AdaptiveRiskVisualizer({
                   helpText="Number of closed trades in the trailing rolling Profit Factor and Win Rate window."
                   onChange={(v) => updateField('regime_window_trades', Math.round(v))}
                 />
+              )}
+
+              {activeMode === 'auto_edge' && (
+                <>
+                  <ParameterSlider
+                    label="Boost PF Threshold"
+                    value={whatIfConfig.regime_pf_boost_threshold}
+                    min={1.1}
+                    max={3.0}
+                    step={0.1}
+                    suffix=" PF"
+                    helpText="Rolling Profit Factor required (with WR min) to press edge & compound win streaks."
+                    onChange={(v) => updateField('regime_pf_boost_threshold', v)}
+                  />
+                  <ParameterSlider
+                    label="Throttle PF Threshold"
+                    value={whatIfConfig.regime_pf_cut_threshold}
+                    min={0.4}
+                    max={1.4}
+                    step={0.05}
+                    suffix=" PF"
+                    helpText="Rolling Profit Factor at or below which exposure drops to cold defense."
+                    onChange={(v) => updateField('regime_pf_cut_threshold', v)}
+                  />
+                  <ParameterSlider
+                    label="Win Streak Mult"
+                    value={whatIfConfig.anti_martingale_multiplier}
+                    min={1.05}
+                    max={2.5}
+                    step={0.05}
+                    suffix="x"
+                    helpText="Geometric win-streak multiplier applied only while rolling edge is hot."
+                    onChange={(v) => updateField('anti_martingale_multiplier', v)}
+                  />
+                  <ParameterSlider
+                    label="Kelly Ceiling (f*)"
+                    value={whatIfConfig.kelly_fraction}
+                    min={0.05}
+                    max={1.0}
+                    step={0.05}
+                    suffix="x"
+                    helpText="Fraction of full Kelly edge f* that caps boosted streak sizing."
+                    onChange={(v) => updateField('kelly_fraction', v)}
+                  />
+                  <ParameterSlider
+                    label="Loss Cut Factor"
+                    value={whatIfConfig.cold_throttle_step_factor}
+                    min={0.4}
+                    max={0.9}
+                    step={0.05}
+                    suffix="x"
+                    helpText="Exposure multiplier applied per loss during cold streaks or warmup."
+                    onChange={(v) => updateField('cold_throttle_step_factor', v)}
+                  />
+                  <ParameterSlider
+                    label="Cold Probe Floor"
+                    value={whatIfConfig.cold_throttle_min_multiplier}
+                    min={0.15}
+                    max={0.85}
+                    step={0.05}
+                    suffix="x"
+                    helpText="Minimum probe floor so live regime recovery remains observable."
+                    onChange={(v) => updateField('cold_throttle_min_multiplier', v)}
+                  />
+                  <ParameterSlider
+                    label="Max Risk Cap"
+                    value={whatIfConfig.anti_martingale_max_risk_pct}
+                    min={1.0}
+                    max={12.0}
+                    step={0.5}
+                    suffix="%"
+                    helpText="Hard per-trade risk % ceiling during hot boosted win streaks."
+                    onChange={(v) => updateField('anti_martingale_max_risk_pct', v)}
+                  />
+                </>
               )}
 
               {activeMode === 'martingale' && (
@@ -1242,7 +1326,7 @@ export default function AdaptiveRiskVisualizer({
             </span>
             <span className="whitespace-nowrap truncate">
               Cap {(activeBucket.effectiveMaxTotalRiskPct ?? s.baseMaxTotalRiskPct).toFixed(1)}%
-              {activeMode === 'fractional_kelly' && activeBucket.fullKellyPct != null && (
+              {(activeMode === 'fractional_kelly' || activeMode === 'auto_edge') && activeBucket.fullKellyPct != null && (
                 <span className={cn('ml-1.5 font-semibold', activeBucket.fullKellyPct > 0 ? 'text-green' : 'text-amber')}>
                   f* {activeBucket.fullKellyPct.toFixed(1)}%
                 </span>

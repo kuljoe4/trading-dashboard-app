@@ -806,9 +806,9 @@ export class SessionConfig {
   max_total_risk_pct?: number = CONFIG_LIMITS.MAX_TOTAL_RISK_DEFAULT;
 
   @IsString()
-  @IsIn(['fixed', 'martingale', 'anti_martingale', 'cold_throttle', 'regime_scaler', 'fractional_kelly'])
+  @IsIn(['fixed', 'auto_edge', 'martingale', 'anti_martingale', 'cold_throttle', 'regime_scaler', 'fractional_kelly'])
   @IsOptional()
-  risk_scaling_mode?: 'fixed' | 'martingale' | 'anti_martingale' | 'cold_throttle' | 'regime_scaler' | 'fractional_kelly' = 'fixed';
+  risk_scaling_mode?: 'fixed' | 'auto_edge' | 'martingale' | 'anti_martingale' | 'cold_throttle' | 'regime_scaler' | 'fractional_kelly' = 'fixed';
 
   @IsBoolean()
   @IsOptional()

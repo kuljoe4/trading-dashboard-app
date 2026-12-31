@@ -2,6 +2,7 @@ import type { SessionConfig } from '../models/SessionConfig';
 
 export type RiskScalingMode =
   | 'fixed'
+  | 'auto_edge'
   | 'martingale'
   | 'anti_martingale'
   | 'cold_throttle'
@@ -38,6 +39,7 @@ export interface AdaptiveClosedTradeLike {
 
 const VALID_MODES = new Set<RiskScalingMode>([
   'fixed',
+  'auto_edge',
   'martingale',
   'anti_martingale',
   'cold_throttle',
@@ -182,7 +184,7 @@ export class AdaptiveRiskTracker {
     this.kellyMaxRiskPct = Math.max(rawKellyMin, rawKellyMax);
     this.kellyMinSample = Math.min(this.kellyWindow, Math.max(5, Math.ceil(this.kellyWindow * 0.25)));
 
-    if (this.mode === 'regime_scaler') {
+    if (this.mode === 'regime_scaler' || this.mode === 'auto_edge') {
       this.ringCapacity = this.regimeWindow;
       this.ring = new Float64Array(this.ringCapacity);
     } else if (this.mode === 'fractional_kelly') {
@@ -417,6 +419,145 @@ export class AdaptiveRiskTracker {
       };
     }
 
+    if (this.mode === 'auto_edge') {
+      if (this.ringCount < this.regimeMinSample) {
+        if (this.throttleStep > 0) {
+          const activeMult = round4(Math.max(this.coldMinMult, Math.pow(this.coldFactor, this.throttleStep)));
+          const effectiveRiskPct = base * activeMult;
+          return {
+            mode: 'auto_edge',
+            effectiveRiskPct,
+            baseMaxTotalRiskPct: baseMax,
+            effectiveMaxTotalRiskPct: this.resolveEffectiveMaxTotalRiskPct(activeMult, effectiveRiskPct),
+            activeMultiplier: activeMult,
+            step: -this.throttleStep,
+            regimeState: activeMult < 0.9999 ? 'throttle' : 'neutral',
+            martingaleActive: activeMult < 0.9999,
+            consecutiveLosses: this.consecutiveLosses,
+            consecutiveWins: this.consecutiveWins,
+            thresholdReset: false,
+            rollingPf: null,
+            rollingWrPct: null,
+            kellyFullPct: null,
+          };
+        }
+        return {
+          mode: 'auto_edge',
+          effectiveRiskPct: base,
+          baseMaxTotalRiskPct: baseMax,
+          effectiveMaxTotalRiskPct: baseMax,
+          activeMultiplier: 1.0,
+          step: 0,
+          regimeState: 'neutral',
+          martingaleActive: false,
+          consecutiveLosses: this.consecutiveLosses,
+          consecutiveWins: this.consecutiveWins,
+          thresholdReset: false,
+          rollingPf: null,
+          rollingWrPct: null,
+          kellyFullPct: null,
+        };
+      }
+
+      const winRate = this.ringWinCount / this.ringCount;
+      const rollingWrPct = winRate * 100;
+      const rollingPf = this.ringGrossLoss > 1e-9
+        ? this.ringGrossWin / this.ringGrossLoss
+        : (this.ringGrossWin > 0 ? 99 : 1.0);
+      const avgWin = this.ringWinCount > 0 ? this.ringGrossWin / this.ringWinCount : 0;
+      const avgLoss = this.ringLossCount > 0 ? this.ringGrossLoss / this.ringLossCount : 0;
+      const payoffRatio = avgLoss > 1e-9 ? avgWin / avgLoss : (avgWin > 0 ? 10.0 : 0);
+      const fullKelly = payoffRatio > 1e-9 ? (winRate - (1 - winRate) / payoffRatio) : 0;
+      const fullKellyPct = fullKelly * 100;
+
+      if (rollingPf <= this.regimePfCut || fullKelly <= 0) {
+        const coldFloor = Math.min(this.coldMinMult, this.regimeThrottleMult);
+        const streakMult = Math.max(coldFloor, Math.pow(this.coldFactor, Math.max(1, this.throttleStep)));
+        const activeMult = round4(Math.min(this.regimeThrottleMult, streakMult));
+        const effectiveRiskPct = base * activeMult;
+        return {
+          mode: 'auto_edge',
+          effectiveRiskPct,
+          baseMaxTotalRiskPct: baseMax,
+          effectiveMaxTotalRiskPct: this.resolveEffectiveMaxTotalRiskPct(activeMult, effectiveRiskPct),
+          activeMultiplier: activeMult,
+          step: -Math.max(1, this.throttleStep),
+          regimeState: activeMult < 0.9999 ? 'throttle' : 'neutral',
+          martingaleActive: activeMult < 0.9999,
+          consecutiveLosses: this.consecutiveLosses,
+          consecutiveWins: this.consecutiveWins,
+          thresholdReset: false,
+          rollingPf: round4(Math.min(rollingPf, 99)),
+          rollingWrPct: round4(rollingWrPct),
+          kellyFullPct: round4(fullKellyPct),
+        };
+      }
+
+      if (rollingPf >= this.regimePfBoost && rollingWrPct >= this.regimeWrBoost && fullKelly > 0) {
+        const kellyCapRiskPct = clamp(fullKellyPct * this.kellyFraction, this.kellyMinRiskPct, this.kellyMaxRiskPct);
+        const hardCapRiskPct = Math.min(this.antiMaxRiskPct, this.regimeMaxRiskPct, Math.max(base, kellyCapRiskPct));
+        const winSteps = Math.min(this.consecutiveWins, this.antiMaxSteps);
+        const streakBoost = winSteps > 0 ? Math.pow(this.antiMult, winSteps) : 1.0;
+        const maxMult = Math.max(1.0, hardCapRiskPct / base);
+        const activeMult = round4(Math.min(this.regimeBoostMult * streakBoost, maxMult));
+        const effectiveRiskPct = base * activeMult;
+        return {
+          mode: 'auto_edge',
+          effectiveRiskPct,
+          baseMaxTotalRiskPct: baseMax,
+          effectiveMaxTotalRiskPct: this.resolveEffectiveMaxTotalRiskPct(activeMult, effectiveRiskPct),
+          activeMultiplier: activeMult,
+          step: activeMult > 1.0001 ? winSteps + 1 : 0,
+          regimeState: activeMult > 1.0001 ? 'boost' : 'neutral',
+          martingaleActive: activeMult > 1.0001,
+          consecutiveLosses: this.consecutiveLosses,
+          consecutiveWins: this.consecutiveWins,
+          thresholdReset: false,
+          rollingPf: round4(Math.min(rollingPf, 99)),
+          rollingWrPct: round4(rollingWrPct),
+          kellyFullPct: round4(fullKellyPct),
+        };
+      }
+
+      if (this.throttleStep > 0) {
+        const activeMult = round4(Math.max(this.coldMinMult, Math.pow(this.coldFactor, this.throttleStep)));
+        const effectiveRiskPct = base * activeMult;
+        return {
+          mode: 'auto_edge',
+          effectiveRiskPct,
+          baseMaxTotalRiskPct: baseMax,
+          effectiveMaxTotalRiskPct: this.resolveEffectiveMaxTotalRiskPct(activeMult, effectiveRiskPct),
+          activeMultiplier: activeMult,
+          step: -this.throttleStep,
+          regimeState: activeMult < 0.9999 ? 'throttle' : 'neutral',
+          martingaleActive: activeMult < 0.9999,
+          consecutiveLosses: this.consecutiveLosses,
+          consecutiveWins: this.consecutiveWins,
+          thresholdReset: false,
+          rollingPf: round4(Math.min(rollingPf, 99)),
+          rollingWrPct: round4(rollingWrPct),
+          kellyFullPct: round4(fullKellyPct),
+        };
+      }
+
+      return {
+        mode: 'auto_edge',
+        effectiveRiskPct: base,
+        baseMaxTotalRiskPct: baseMax,
+        effectiveMaxTotalRiskPct: baseMax,
+        activeMultiplier: 1.0,
+        step: 0,
+        regimeState: 'neutral',
+        martingaleActive: false,
+        consecutiveLosses: this.consecutiveLosses,
+        consecutiveWins: this.consecutiveWins,
+        thresholdReset: false,
+        rollingPf: round4(Math.min(rollingPf, 99)),
+        rollingWrPct: round4(rollingWrPct),
+        kellyFullPct: round4(fullKellyPct),
+      };
+    }
+
     // regime_scaler
     if (this.ringCount < this.regimeMinSample) {
       return {
@@ -592,15 +733,17 @@ export function evaluateAdaptiveRiskFromHistory(
   const tracker = new AdaptiveRiskTracker(config);
 
   // Determine strict bounded tail length to inspect without copying full history
-  const maxWindow = mode === 'regime_scaler'
-    ? Math.round(clamp(Number(config.regime_window_trades) || 20, 5, 100))
-    : mode === 'fractional_kelly'
-      ? Math.round(clamp(Number(config.kelly_window_trades) || 30, 10, 200))
-      : mode === 'martingale'
-        ? Math.round(clamp(Number(config.martingale_max_steps) || 3, 1, 20)) + 2
-        : mode === 'anti_martingale'
-          ? Math.round(clamp(Number(config.anti_martingale_max_steps) || 3, 1, 10)) + 2
-          : 40; // cold_throttle bounded tail
+  const maxWindow = mode === 'auto_edge'
+    ? Math.max(Math.round(clamp(Number(config.regime_window_trades) || 20, 5, 100)), 40)
+    : mode === 'regime_scaler'
+      ? Math.round(clamp(Number(config.regime_window_trades) || 20, 5, 100))
+      : mode === 'fractional_kelly'
+        ? Math.round(clamp(Number(config.kelly_window_trades) || 30, 10, 200))
+        : mode === 'martingale'
+          ? Math.round(clamp(Number(config.martingale_max_steps) || 3, 1, 20)) + 2
+          : mode === 'anti_martingale'
+            ? Math.round(clamp(Number(config.anti_martingale_max_steps) || 3, 1, 10)) + 2
+            : 40; // cold_throttle bounded tail
 
   const recoveryWins = Math.round(clamp(Number(config.cold_throttle_recovery_wins) || 2, 1, 5));
   const postReset = config.martingale_post_reset_behavior === 'restart' ? 'restart' : 'wait';

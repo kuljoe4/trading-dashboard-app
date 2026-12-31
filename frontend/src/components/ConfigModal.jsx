@@ -1154,6 +1154,18 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       if (c.regime_boost_multiplier != null && (c.regime_boost_multiplier < 1.0 || c.regime_boost_multiplier > 3.0)) errs.regime_boost_multiplier = 'Must be 1.0-3.0';
       if (c.regime_throttle_multiplier != null && (c.regime_throttle_multiplier < 0.1 || c.regime_throttle_multiplier > 1.0)) errs.regime_throttle_multiplier = 'Must be 0.1-1.0';
       if (c.regime_max_risk_pct != null && (c.regime_max_risk_pct < CONFIG_LIMITS.RISK_PER_TRADE_MIN || c.regime_max_risk_pct > 20)) errs.regime_max_risk_pct = `Must be ${CONFIG_LIMITS.RISK_PER_TRADE_MIN}-20`;
+    } else if (resolvedRiskMode === 'auto_edge') {
+      if (c.regime_window_trades != null && (c.regime_window_trades < 5 || c.regime_window_trades > 100)) errs.regime_window_trades = 'Must be 5-100';
+      if (c.regime_pf_boost_threshold != null && (c.regime_pf_boost_threshold < 1.0 || c.regime_pf_boost_threshold > 5.0)) errs.regime_pf_boost_threshold = 'Must be 1.0-5.0';
+      if (c.regime_pf_cut_threshold != null && (c.regime_pf_cut_threshold < 0.2 || c.regime_pf_cut_threshold > 2.0)) errs.regime_pf_cut_threshold = 'Must be 0.2-2.0';
+      if (c.regime_boost_multiplier != null && (c.regime_boost_multiplier < 1.0 || c.regime_boost_multiplier > 3.0)) errs.regime_boost_multiplier = 'Must be 1.0-3.0';
+      if (c.anti_martingale_multiplier != null && (c.anti_martingale_multiplier < 1.05 || c.anti_martingale_multiplier > 3)) errs.anti_martingale_multiplier = 'Must be 1.05-3';
+      if (c.anti_martingale_max_steps != null && (c.anti_martingale_max_steps < 1 || c.anti_martingale_max_steps > 10)) errs.anti_martingale_max_steps = 'Must be 1-10';
+      if (c.anti_martingale_max_risk_pct != null && (c.anti_martingale_max_risk_pct < CONFIG_LIMITS.RISK_PER_TRADE_MIN || c.anti_martingale_max_risk_pct > 20)) errs.anti_martingale_max_risk_pct = `Must be ${CONFIG_LIMITS.RISK_PER_TRADE_MIN}-20`;
+      if (c.cold_throttle_step_factor != null && (c.cold_throttle_step_factor < 0.3 || c.cold_throttle_step_factor > 0.95)) errs.cold_throttle_step_factor = 'Must be 0.3-0.95';
+      if (c.cold_throttle_min_multiplier != null && (c.cold_throttle_min_multiplier < 0.1 || c.cold_throttle_min_multiplier > 0.95)) errs.cold_throttle_min_multiplier = 'Must be 0.1-0.95';
+      if (c.cold_throttle_recovery_wins != null && (c.cold_throttle_recovery_wins < 1 || c.cold_throttle_recovery_wins > 5)) errs.cold_throttle_recovery_wins = 'Must be 1-5';
+      if (c.kelly_fraction != null && (c.kelly_fraction < 0.05 || c.kelly_fraction > 1.0)) errs.kelly_fraction = 'Must be 0.05-1.0';
     } else if (resolvedRiskMode === 'fractional_kelly') {
       if (c.kelly_fraction != null && (c.kelly_fraction < 0.05 || c.kelly_fraction > 1.0)) errs.kelly_fraction = 'Must be 0.05-1.0';
       if (c.kelly_window_trades != null && (c.kelly_window_trades < 10 || c.kelly_window_trades > 200)) errs.kelly_window_trades = 'Must be 10-200';

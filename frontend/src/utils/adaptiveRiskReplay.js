@@ -10,12 +10,13 @@
  *   strictly to `<= maxBuckets` (default 160) buckets while preserving bucket highs, lows,
  *   peak exposure, and hard-reset events.
  *
- * Parity: Matches `backend/node/src/engine/adaptive-risk.util.ts` across all 5 modes:
- *   fixed | martingale | anti_martingale | cold_throttle | regime_scaler
+ * Parity: Matches `backend/node/src/engine/adaptive-risk.util.ts` across all 7 modes:
+ *   fixed | auto_edge | martingale | anti_martingale | cold_throttle | regime_scaler | fractional_kelly
  */
 
 export const ADAPTIVE_RISK_MODES = [
   'fixed',
+  'auto_edge',
   'martingale',
   'anti_martingale',
   'cold_throttle',
@@ -167,8 +168,10 @@ export function extractTradeVectors(trades, startingBalance = 10000, fallbackBas
       rMultiples: new Float64Array(0),
       flatPnls: new Float64Array(0),
       timestamps: new Float64Array(0),
+      entryTimestamps: new Float64Array(0),
       actualMultipliers: new Float64Array(0),
       symbols: [],
+      hasConcurrentEntryTimes: false,
     };
   }
 
@@ -185,11 +188,17 @@ export function extractTradeVectors(trades, startingBalance = 10000, fallbackBas
     const pnl = Number(t.pnl);
     if (!Number.isFinite(pnl)) continue;
 
-    const rawTs = t.exit_ts ?? t.closed_at ?? t.exit_time ?? t.timestamp ?? t.entry_ts ?? i;
+    const rawTs = t.exit_ts ?? t.closed_at ?? t.exit_time ?? t.timestamp ?? t.exitTs ?? t.entry_ts ?? t.entryTs ?? i;
     const ts = typeof rawTs === 'number' ? rawTs : (Date.parse(rawTs) || i);
+    const rawEntryTs = t.entry_ts ?? t.opened_at ?? t.entry_time ?? t.entryTs;
+    const parsedEntryTs = typeof rawEntryTs === 'number'
+      ? rawEntryTs
+      : (rawEntryTs != null ? Date.parse(rawEntryTs) : NaN);
+    const hasRealEntry = Number.isFinite(parsedEntryTs) && parsedEntryTs > 0 && parsedEntryTs <= ts;
+    const entryTs = hasRealEntry ? parsedEntryTs : ts;
     if (ts < prevTs) needsSort = true;
     prevTs = ts;
-    valid.push({ t, ts, pnl });
+    valid.push({ t, ts, entryTs, hasRealEntry, pnl });
   }
 
   if (needsSort) {
@@ -202,13 +211,17 @@ export function extractTradeVectors(trades, startingBalance = 10000, fallbackBas
   const rMultiples = new Float64Array(n);
   const flatPnls = new Float64Array(n);
   const timestamps = new Float64Array(n);
+  const entryTimestamps = new Float64Array(n);
   const actualMultipliers = new Float64Array(n);
   const symbols = new Array(n);
 
   let runningEstBal = startBal;
+  let anyRealEntry = false;
+  let maxEntrySeen = -Infinity;
+  let hasConcurrentEntryTimes = false;
 
   for (let i = 0; i < n; i++) {
-    const { t, ts, pnl } = valid[i];
+    const { t, ts, entryTs, hasRealEntry, pnl } = valid[i];
     const multRaw = Number(t.risk_multiplier ?? t.martingale_multiplier);
     const actualMult = Number.isFinite(multRaw) && multRaw > 0 ? multRaw : 1.0;
 
@@ -228,9 +241,28 @@ export function extractTradeVectors(trades, startingBalance = 10000, fallbackBas
     rMultiples[i] = r;
     flatPnls[i] = flatPnl;
     timestamps[i] = ts;
+    entryTimestamps[i] = entryTs;
     actualMultipliers[i] = actualMult;
     symbols[i] = t.symbol || 'UNKNOWN';
     runningEstBal = Math.max(10, runningEstBal + flatPnl);
+
+    if (hasRealEntry) {
+      anyRealEntry = true;
+      if (i > 0 && entryTs < timestamps[i - 1]) {
+        hasConcurrentEntryTimes = true;
+      }
+      if (entryTs > maxEntrySeen) maxEntrySeen = entryTs;
+    }
+  }
+
+  // Also detect out-of-order entry sequence across exit-sorted trades
+  if (anyRealEntry && !hasConcurrentEntryTimes) {
+    for (let i = 1; i < n; i++) {
+      if (entryTimestamps[i] < entryTimestamps[i - 1]) {
+        hasConcurrentEntryTimes = true;
+        break;
+      }
+    }
   }
 
   return {
@@ -239,8 +271,10 @@ export function extractTradeVectors(trades, startingBalance = 10000, fallbackBas
     rMultiples,
     flatPnls,
     timestamps,
+    entryTimestamps,
     actualMultipliers,
     symbols,
+    hasConcurrentEntryTimes,
   };
 }
 
@@ -302,11 +336,227 @@ export function runAdaptiveReplay(vectors, rawConfig = {}, options = {}) {
     };
   }
 
-  const { rMultiples, flatPnls, timestamps, symbols } = vectors;
+  const { rMultiples, flatPnls, timestamps, entryTimestamps, symbols } = vectors;
+  const concurrentCausal = Boolean(vectors?.hasConcurrentEntryTimes && entryTimestamps && entryTimestamps.length === n);
   const mode = cfg.risk_scaling_mode;
   const baseRiskPct = cfg.risk_pct_per_trade;
   const regimeMinSample = Math.min(cfg.regime_window_trades, Math.max(3, Math.ceil(cfg.regime_window_trades * 0.25)));
   const kellyMinSample = Math.min(cfg.kelly_window_trades, Math.max(5, Math.ceil(cfg.kelly_window_trades * 0.25)));
+
+  // Shared pure decision evaluator used by both the concurrent entry-time causal pass and sequential pass
+  const evaluateDecision = (
+    cConWins,
+    cConLosses,
+    cThrottleStep,
+    cRingCount,
+    cRingWinCount,
+    cRingLossCount,
+    cRingGrossWin,
+    cRingGrossLoss,
+  ) => {
+    let dMult = 1.0;
+    let dReset = false;
+    let dState = 'neutral';
+    let dFullKelly = null;
+
+    if (mode === 'martingale') {
+      if (cConLosses > 0) {
+        const steps = Math.min(cConLosses, cfg.martingale_max_steps);
+        const candMult = Math.pow(cfg.martingale_multiplier, steps);
+        if (baseRiskPct * candMult > cfg.martingale_reset_threshold_pct) {
+          dMult = 1.0;
+          dReset = true;
+          dState = 'reset';
+        } else {
+          dMult = round4(candMult);
+          dState = 'boost';
+        }
+      }
+    } else if (mode === 'anti_martingale') {
+      if (cConWins > 0) {
+        const steps = Math.min(cConWins, cfg.anti_martingale_max_steps);
+        const candMult = Math.pow(cfg.anti_martingale_multiplier, steps);
+        const maxMultByRisk = Math.max(1.0, cfg.anti_martingale_max_risk_pct / baseRiskPct);
+        dMult = round4(Math.min(candMult, maxMultByRisk));
+        dState = dMult > 1.0001 ? 'boost' : 'neutral';
+      }
+    } else if (mode === 'cold_throttle') {
+      if (cThrottleStep > 0) {
+        const rawMult = Math.pow(cfg.cold_throttle_step_factor, cThrottleStep);
+        dMult = round4(Math.max(cfg.cold_throttle_min_multiplier, rawMult));
+        dState = dMult < 0.9999 ? 'throttle' : 'neutral';
+      }
+    } else if (mode === 'regime_scaler') {
+      if (cRingCount >= regimeMinSample) {
+        const curRawPf = cRingGrossLoss > 1e-9
+          ? cRingGrossWin / cRingGrossLoss
+          : (cRingGrossWin > 0 ? 99 : 1.0);
+        const curWrPct = (cRingWinCount / cRingCount) * 100;
+        if (curRawPf >= cfg.regime_pf_boost_threshold && curWrPct >= cfg.regime_wr_boost_pct) {
+          const maxMultByRisk = Math.max(1.0, cfg.regime_max_risk_pct / baseRiskPct);
+          dMult = round4(Math.min(cfg.regime_boost_multiplier, maxMultByRisk));
+          dState = dMult > 1.0001 ? 'boost' : 'neutral';
+        } else if (curRawPf <= cfg.regime_pf_cut_threshold) {
+          dMult = round4(cfg.regime_throttle_multiplier);
+          dState = dMult < 0.9999 ? 'throttle' : 'neutral';
+        }
+      }
+    } else if (mode === 'auto_edge') {
+      if (cRingCount < regimeMinSample) {
+        if (cThrottleStep > 0) {
+          dMult = round4(Math.max(cfg.cold_throttle_min_multiplier, Math.pow(cfg.cold_throttle_step_factor, cThrottleStep)));
+          dState = dMult < 0.9999 ? 'throttle' : 'neutral';
+        }
+      } else {
+        const winRate = cRingWinCount / cRingCount;
+        const curWrPct = winRate * 100;
+        const curRawPf = cRingGrossLoss > 1e-9
+          ? cRingGrossWin / cRingGrossLoss
+          : (cRingGrossWin > 0 ? 99 : 1.0);
+        const avgWin = cRingWinCount > 0 ? cRingGrossWin / cRingWinCount : 0;
+        const avgLoss = cRingLossCount > 0 ? cRingGrossLoss / cRingLossCount : 0;
+        const payoffRatio = avgLoss > 1e-9 ? avgWin / avgLoss : (avgWin > 0 ? 10.0 : 0);
+        const fullKelly = payoffRatio > 1e-9 ? (winRate - (1 - winRate) / payoffRatio) : 0;
+        dFullKelly = round4(fullKelly * 100);
+
+        if (curRawPf <= cfg.regime_pf_cut_threshold || fullKelly <= 0) {
+          const coldFloor = Math.min(cfg.cold_throttle_min_multiplier, cfg.regime_throttle_multiplier);
+          const streakMult = Math.max(coldFloor, Math.pow(cfg.cold_throttle_step_factor, Math.max(1, cThrottleStep)));
+          dMult = round4(Math.min(cfg.regime_throttle_multiplier, streakMult));
+          dState = dMult < 0.9999 ? 'throttle' : 'neutral';
+        } else if (curRawPf >= cfg.regime_pf_boost_threshold && curWrPct >= cfg.regime_wr_boost_pct && fullKelly > 0) {
+          const kellyCapRiskPct = clamp(dFullKelly * cfg.kelly_fraction, cfg.kelly_min_risk_pct, cfg.kelly_max_risk_pct);
+          const hardCapRiskPct = Math.min(cfg.anti_martingale_max_risk_pct, cfg.regime_max_risk_pct, Math.max(baseRiskPct, kellyCapRiskPct));
+          const winSteps = Math.min(cConWins, cfg.anti_martingale_max_steps);
+          const streakBoost = winSteps > 0 ? Math.pow(cfg.anti_martingale_multiplier, winSteps) : 1.0;
+          const maxMult = Math.max(1.0, hardCapRiskPct / baseRiskPct);
+          dMult = round4(Math.min(cfg.regime_boost_multiplier * streakBoost, maxMult));
+          dState = dMult > 1.0001 ? 'boost' : 'neutral';
+        } else if (cThrottleStep > 0) {
+          dMult = round4(Math.max(cfg.cold_throttle_min_multiplier, Math.pow(cfg.cold_throttle_step_factor, cThrottleStep)));
+          dState = dMult < 0.9999 ? 'throttle' : 'neutral';
+        }
+      }
+    } else if (mode === 'fractional_kelly') {
+      if (cRingCount >= kellyMinSample) {
+        const winRate = cRingWinCount / cRingCount;
+        const avgWin = cRingWinCount > 0 ? cRingGrossWin / cRingWinCount : 0;
+        const avgLoss = cRingLossCount > 0 ? cRingGrossLoss / cRingLossCount : 0;
+        const payoffRatio = avgLoss > 1e-9 ? avgWin / avgLoss : (avgWin > 0 ? 10.0 : 0);
+        const fullKelly = payoffRatio > 1e-9 ? (winRate - (1 - winRate) / payoffRatio) : 0;
+        dFullKelly = round4(fullKelly * 100);
+        const rawTargetRiskPct = fullKelly > 0 ? dFullKelly * cfg.kelly_fraction : 0;
+        const targetRiskPct = clamp(rawTargetRiskPct, cfg.kelly_min_risk_pct, cfg.kelly_max_risk_pct);
+        dMult = round4(targetRiskPct / baseRiskPct);
+        dState = dMult > 1.0001 ? 'boost' : dMult < 0.9999 ? 'throttle' : 'neutral';
+      }
+    }
+
+    return { mult: dMult, thresholdReset: dReset, regimeState: dState, fullKellyPct: dFullKelly };
+  };
+
+  // Optional strict entry-time causal pre-pass for overlapping concurrent trades
+  let assignedMult = null;
+  let assignedReset = null;
+  let assignedState = null;
+  let assignedKelly = null;
+  let assignedEntryEqRatio = null;
+
+  if (concurrentCausal) {
+    assignedMult = new Float64Array(n);
+    assignedReset = new Uint8Array(n);
+    assignedState = new Array(n);
+    assignedKelly = new Float64Array(n);
+    assignedKelly.fill(NaN);
+    assignedEntryEqRatio = new Float64Array(n);
+    const hasAssigned = new Uint8Array(n);
+
+    const entryOrder = new Array(n);
+    for (let k = 0; k < n; k++) entryOrder[k] = k;
+    entryOrder.sort((a, b) => (entryTimestamps[a] - entryTimestamps[b]) || (timestamps[a] - timestamps[b]) || (a - b));
+
+    const cRing = new Float64Array(rollingWindow);
+    let cHead = 0;
+    let cCount = 0;
+    let cWinCount = 0;
+    let cLossCount = 0;
+    let cGrossWin = 0;
+    let cGrossLoss = 0;
+    let cConWins = 0;
+    let cConLosses = 0;
+    let cThrottleStep = 0;
+    let cRecoveryWins = 0;
+    let cFlatEq = startBal;
+    let cAdaptEq = startBal;
+    let exitPtr = 0;
+
+    const settleTrade = (idx) => {
+      const sFlatPnl = flatPnls[idx];
+      const sR = rMultiples[idx];
+      const sAdaptPnl = sFlatPnl * assignedMult[idx] * assignedEntryEqRatio[idx];
+      cFlatEq += sFlatPnl;
+      cAdaptEq += sAdaptPnl;
+
+      if (cCount === rollingWindow) {
+        const ex = cRing[cHead];
+        if (ex > 0) {
+          cGrossWin = Math.max(0, cGrossWin - ex);
+          cWinCount = Math.max(0, cWinCount - 1);
+        } else if (ex < 0) {
+          cGrossLoss = Math.max(0, cGrossLoss + ex);
+          cLossCount = Math.max(0, cLossCount - 1);
+        }
+      } else {
+        cCount++;
+      }
+      cRing[cHead] = sR;
+      if (sR > 0) {
+        cGrossWin += sR;
+        cWinCount++;
+      } else if (sR < 0) {
+        cGrossLoss += -sR;
+        cLossCount++;
+      }
+      cHead = (cHead + 1) % rollingWindow;
+
+      if (sFlatPnl > 0) {
+        cConWins++;
+        cConLosses = 0;
+        if (cThrottleStep > 0) {
+          cRecoveryWins++;
+          if (cRecoveryWins >= cfg.cold_throttle_recovery_wins) {
+            cThrottleStep = 0;
+            cRecoveryWins = 0;
+          }
+        }
+      } else if (sFlatPnl < 0) {
+        cConWins = 0;
+        if (assignedReset[idx] && cfg.martingale_post_reset_behavior === 'restart') {
+          cConLosses = 0;
+        } else {
+          cConLosses++;
+        }
+        cRecoveryWins = 0;
+        cThrottleStep = Math.min(cThrottleStep + 1, 20);
+      }
+    };
+
+    for (let e = 0; e < n; e++) {
+      const j = entryOrder[e];
+      const eTs = entryTimestamps[j];
+      while (exitPtr < n && (timestamps[exitPtr] < eTs || (timestamps[exitPtr] === eTs && hasAssigned[exitPtr]))) {
+        settleTrade(exitPtr);
+        exitPtr++;
+      }
+      const d = evaluateDecision(cConWins, cConLosses, cThrottleStep, cCount, cWinCount, cLossCount, cGrossWin, cGrossLoss);
+      assignedMult[j] = d.mult;
+      assignedReset[j] = d.thresholdReset ? 1 : 0;
+      assignedState[j] = d.regimeState;
+      assignedKelly[j] = d.fullKellyPct != null ? d.fullKellyPct : NaN;
+      assignedEntryEqRatio[j] = cFlatEq > 1e-6 ? Math.max(0.05, cAdaptEq / cFlatEq) : 1.0;
+      hasAssigned[j] = 1;
+    }
+  }
 
   // Ring buffer for display rolling metrics & O(1) Kelly payoff odds
   const rawUnitRing = new Float64Array(rollingWindow);
@@ -476,68 +726,34 @@ export function runAdaptiveReplay(vectors, rawConfig = {}, options = {}) {
   };
 
   for (let i = 0; i < n; i++) {
-    // 1. Resolve multiplier BEFORE trade `i` executes (strictly causal — zero lookahead)
+    // 1. Resolve multiplier strictly causally (pre-computed at entry time for concurrent trades)
     let mult = 1.0;
     let thresholdReset = false;
     let regimeState = 'neutral';
     let fullKellyPct = null;
 
-    if (mode === 'martingale') {
-      if (consecutiveLosses > 0) {
-        const steps = Math.min(consecutiveLosses, cfg.martingale_max_steps);
-        const candMult = Math.pow(cfg.martingale_multiplier, steps);
-        if (baseRiskPct * candMult > cfg.martingale_reset_threshold_pct) {
-          mult = 1.0;
-          thresholdReset = true;
-          regimeState = 'reset';
-          resetCount++;
-        } else {
-          mult = round4(candMult);
-          regimeState = 'boost';
-        }
-      }
-    } else if (mode === 'anti_martingale') {
-      if (consecutiveWins > 0) {
-        const steps = Math.min(consecutiveWins, cfg.anti_martingale_max_steps);
-        const candMult = Math.pow(cfg.anti_martingale_multiplier, steps);
-        const maxMultByRisk = Math.max(1.0, cfg.anti_martingale_max_risk_pct / baseRiskPct);
-        mult = round4(Math.min(candMult, maxMultByRisk));
-        regimeState = mult > 1.0001 ? 'boost' : 'neutral';
-      }
-    } else if (mode === 'cold_throttle') {
-      if (throttleStep > 0) {
-        const rawMult = Math.pow(cfg.cold_throttle_step_factor, throttleStep);
-        mult = round4(Math.max(cfg.cold_throttle_min_multiplier, rawMult));
-        regimeState = mult < 0.9999 ? 'throttle' : 'neutral';
-      }
-    } else if (mode === 'regime_scaler') {
-      if (ringCount >= regimeMinSample) {
-        const curRawPf = ringRawGrossLoss > 1e-9
-          ? ringRawGrossWin / ringRawGrossLoss
-          : (ringRawGrossWin > 0 ? 99 : 1.0);
-        const curWrPct = (ringWinCount / ringCount) * 100;
-        if (curRawPf >= cfg.regime_pf_boost_threshold && curWrPct >= cfg.regime_wr_boost_pct) {
-          const maxMultByRisk = Math.max(1.0, cfg.regime_max_risk_pct / baseRiskPct);
-          mult = round4(Math.min(cfg.regime_boost_multiplier, maxMultByRisk));
-          regimeState = mult > 1.0001 ? 'boost' : 'neutral';
-        } else if (curRawPf <= cfg.regime_pf_cut_threshold) {
-          mult = round4(cfg.regime_throttle_multiplier);
-          regimeState = mult < 0.9999 ? 'throttle' : 'neutral';
-        }
-      }
-    } else if (mode === 'fractional_kelly') {
-      if (ringCount >= kellyMinSample) {
-        const winRate = ringWinCount / ringCount;
-        const avgWin = ringWinCount > 0 ? ringRawGrossWin / ringWinCount : 0;
-        const avgLoss = ringLossCount > 0 ? ringRawGrossLoss / ringLossCount : 0;
-        const payoffRatio = avgLoss > 1e-9 ? avgWin / avgLoss : (avgWin > 0 ? 10.0 : 0);
-        const fullKelly = payoffRatio > 1e-9 ? (winRate - (1 - winRate) / payoffRatio) : 0;
-        fullKellyPct = round4(fullKelly * 100);
-        const rawTargetRiskPct = fullKelly > 0 ? fullKellyPct * cfg.kelly_fraction : 0;
-        const targetRiskPct = clamp(rawTargetRiskPct, cfg.kelly_min_risk_pct, cfg.kelly_max_risk_pct);
-        mult = round4(targetRiskPct / baseRiskPct);
-        regimeState = mult > 1.0001 ? 'boost' : mult < 0.9999 ? 'throttle' : 'neutral';
-      }
+    if (concurrentCausal) {
+      mult = assignedMult[i];
+      thresholdReset = assignedReset[i] === 1;
+      regimeState = assignedState[i];
+      fullKellyPct = Number.isNaN(assignedKelly[i]) ? null : assignedKelly[i];
+      if (thresholdReset) resetCount++;
+    } else {
+      const d = evaluateDecision(
+        consecutiveWins,
+        consecutiveLosses,
+        throttleStep,
+        ringCount,
+        ringWinCount,
+        ringLossCount,
+        ringRawGrossWin,
+        ringRawGrossLoss,
+      );
+      mult = d.mult;
+      thresholdReset = d.thresholdReset;
+      regimeState = d.regimeState;
+      fullKellyPct = d.fullKellyPct;
+      if (thresholdReset) resetCount++;
     }
 
     if (mult > peakMultiplier) peakMultiplier = mult;
@@ -554,11 +770,12 @@ export function runAdaptiveReplay(vectors, rawConfig = {}, options = {}) {
     if (mult > 1.0001) boostedTrades++;
     else if (mult < 0.9999) throttledTrades++;
 
-    // 2. Realize trade `i` PnL under Flat (1.0x) vs Adaptive (`mult` scaled by equity ratio)
+    // 2. Realize trade `i` PnL under Flat (1.0x) vs Adaptive (`mult` scaled by entry-time equity ratio)
     const r = rMultiples[i];
     const flatPnl = flatPnls[i];
-    // Adaptive trade PnL compounds off adaptive equity proportionally to flat equity baseline
-    const equityRatio = flatEquity > 1e-6 ? Math.max(0.05, adaptEquity / flatEquity) : 1.0;
+    const equityRatio = concurrentCausal
+      ? assignedEntryEqRatio[i]
+      : (flatEquity > 1e-6 ? Math.max(0.05, adaptEquity / flatEquity) : 1.0);
     const adaptPnl = flatPnl * mult * equityRatio;
 
     flatEquity += flatPnl;
@@ -716,6 +933,7 @@ export function runAdaptiveReplay(vectors, rawConfig = {}, options = {}) {
   return {
     count: n,
     bucketCount: finalBuckets.length,
+    concurrentCausal,
     config: cfg,
     rollingWindow,
     startingBalance: startBal,

@@ -397,10 +397,12 @@ test('ActiveSummaryPanel & RiskTab maintain full feature parity (ATR Swing, 6 Ad
   assert.ok(activeSrc.includes("value: 'atr_swing'"), 'ActiveSummaryPanel must expose atr_swing SL type');
   assert.ok(activeSrc.includes('sl_atr_period'), 'ActiveSummaryPanel must expose sl_atr_period');
   assert.ok(activeSrc.includes('sl_atr_buffer_mult'), 'ActiveSummaryPanel must expose sl_atr_buffer_mult');
+  assert.ok(activeSrc.includes('auto_edge'), 'ActiveSummaryPanel must expose auto_edge');
   assert.ok(activeSrc.includes('cold_throttle_step_factor'), 'ActiveSummaryPanel must expose cold_throttle');
   assert.ok(activeSrc.includes('regime_scaler'), 'ActiveSummaryPanel must expose regime_scaler');
   assert.ok(activeSrc.includes('fractional_kelly'), 'ActiveSummaryPanel must expose fractional_kelly');
   assert.ok(activeSrc.includes('kelly_fraction'), 'ActiveSummaryPanel must expose kelly_fraction');
+  assert.ok(riskSrc.includes("'auto_edge'"), 'RiskTab must expose auto_edge');
   assert.ok(activeSrc.includes('risk_hardening_enabled'), 'ActiveSummaryPanel must expose risk_hardening_enabled');
   assert.ok(activeSrc.includes('time_stop_enabled'), 'ActiveSummaryPanel must expose time_stop_enabled');
   assert.ok(activeSrc.includes('time_stop_candles'), 'ActiveSummaryPanel must expose time_stop_candles');

@@ -312,7 +312,10 @@ export function BacktestMobilePresetSheet({
                             <button
                               key={`${group.groupLabel}-${item.value}`}
                               type="button"
-                              onClick={() => handlePick(item.value)}
+                              onClick={(e) => {
+                                if (shouldIgnoreTapClick(e)) return;
+                                handlePick(item.value);
+                              }}
                               className={cn(
                                 'relative w-full text-left rounded-xl px-3 py-2.5 border transition-colors cursor-pointer',
                                 'flex items-start justify-between gap-2.5 min-h-[54px]',

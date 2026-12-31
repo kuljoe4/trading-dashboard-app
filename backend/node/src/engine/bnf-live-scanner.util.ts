@@ -1,11 +1,11 @@
 import {
-  BnfCandle,
-  BnfMarketRegime,
-  BnfVolatilityTier,
+  type BnfCandle,
+  type BnfMarketRegime,
+  type BnfVolatilityTier,
   computeBnfDeviation,
   computeBnfMaExit,
   computeSectorLaggards,
-} from './bnf-mean-reversion.util';
+} from './bnf-mean-reversion.util.ts';
 
 export interface BnfCryptoAsset {
   symbol: string;

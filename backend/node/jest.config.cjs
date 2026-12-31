@@ -10,6 +10,7 @@ module.exports = {
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],
   moduleNameMapper: {
     '^(\\./regime-pullback\\.util)\\.js$': '$1',
+    '^(\\./bnf-mean-reversion\\.util)\\.js$': '$1',
     '^typeorm$': require.resolve('typeorm', { paths: [__dirname, path.resolve(__dirname, '../..')] }),
   },
   transform: {

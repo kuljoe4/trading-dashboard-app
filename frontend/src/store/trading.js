@@ -51,6 +51,7 @@ let wsErrorDebounceTimeout = null;
 let wsReconnectTimeout = null;
 let lastAuxFetchTs = 0;
 let resumeSyncSafetyTimeout = null;
+let lastResumeWakeupTs = null;
 let engineGeneration = 0;
 const resumeBarrier = createResumeBarrier({ maxBarrierMs: 2200 });
 let activeFrameCoalescer = null;
@@ -177,6 +178,7 @@ const clearEngineTimers = () => {
   inFlightAuxRequests.clear();
   resumeBarrier.clearBarrier();
   resumeBarrier.resetServerClock();
+  lastResumeWakeupTs = null;
   if (activeFrameCoalescer) {
     activeFrameCoalescer.clearPending();
     activeFrameCoalescer = null;
@@ -1922,6 +1924,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     return true;
   },
 
+  // Initial hydration and resume fallback must both use the same ordered
+  // REST/WS freshness guard before committing a status snapshot.
+  acceptRestStatus: (reqStartedAt, serverTs) => {
+    if (!resumeBarrier.shouldAcceptRestStatus({
+      reqStartedAt,
+      serverTs,
+      lastAuthoritativeUpdateTs: get().lastAuthoritativeUpdateTs,
+    })) return false;
+    if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
+    return true;
+  },
   sync: async (retryCount = 0, options = {}) => {
     // SRE: Guard against concurrent in-flight sync calls
     if (activeSyncPromise) {
@@ -1958,19 +1971,20 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
         const incomingSid = res.data.strategyId || res.data.strategy_id || null;
 
         // Monotonic REST freshness guard: never let a slower REST status overwrite newer live WS frames
-        const mustAcceptRest = !get().initialStatusLoaded || get().isEngineSwitching;
-        if (
-          !mustAcceptRest &&
-          !resumeBarrier.shouldAcceptRestStatus({
-            reqStartedAt,
-            serverTs: res.data?._serverTs,
-            lastAuthoritativeUpdateTs: get().lastAuthoritativeUpdateTs,
-          })
-        ) {
-          set({ isSyncing: false, isSyncingOnResume: false, isEngineSwitching: false });
+        if (!get().acceptRestStatus(reqStartedAt, res.data?._serverTs)) {
+          // A discarded response must never end a newer in-progress resume.
+          set({ isSyncing: false });
+          // The wakeup safety timer may have joined this old in-flight promise;
+          // schedule a fresh request if no authoritative snapshot has arrived.
+          if (get().isSyncingOnResume && !get().isThrottled && retryCount < 5) {
+            syncRetryTimeout = setTimeout(() => {
+              syncRetryTimeout = null;
+              if (reqGen !== engineGeneration || getSelectedEngine() !== reqEngine || get().isThrottled || !get().isSyncingOnResume) return;
+              get().sync(retryCount + 1, options);
+            }, 500);
+          }
           return;
         }
-        if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
 
         // BOLT: Atomic session + stats merge via updateStats (eliminates intermediate 0-flash before metrics arrive)
         get().updateStats({
@@ -2091,14 +2105,17 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     const wasThrottled = get().isThrottled;
     const isOnlineWakeup = !t && options?.reason === 'online';
     const isResumingWakeup = !t && (wasThrottled || options?.forceResync === true);
-    // Deduplicate back-to-back visibilitychange + resume/pageshow wakeups on Android Chrome
-    // so a second wakeup within 250ms doesn't invalidate the first in-flight resumeSeq echo.
-    if (isResumingWakeup && !wasThrottled && !isOnlineWakeup && get().isSyncingOnResume) {
-      const barrierSt = resumeBarrier.getState();
-      if (barrierSt.pendingResumeSeq !== null && (Date.now() - barrierSt.barrierSetAt) < 250) {
-        return;
-      }
-    }
+    // React's visibility effect can run after the native resume/pageshow handler.
+    // An unchanged visibility value must not cancel sync feedback or its fallback timer.
+    if (t === wasThrottled && !options?.forceResync && !isOnlineWakeup) return;
+    // Android emits several wakeup events for one foreground transition. Deduplicate
+    // them even if the first snapshot already arrived. Real background/online transitions
+    // still initiate a fresh sync.
+    const now = Date.now();
+    if (isResumingWakeup && !wasThrottled && !isOnlineWakeup &&
+        lastResumeWakeupTs !== null && now - lastResumeWakeupTs < 650) return;
+    if (t) lastResumeWakeupTs = null;
+    else if (isResumingWakeup) lastResumeWakeupTs = now;
     const isSyncingOnResume = isResumingWakeup && (get().sessionActive || isOnlineWakeup);
     console.log(`[Store] setThrottled: ${wasThrottled} -> ${t} (forceResync=${!!options?.forceResync}, reason=${options?.reason || 'visibility'}). isSyncingOnResume will be: ${isSyncingOnResume}`);
     set({
@@ -2120,12 +2137,16 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       resumeBarrier.clearBarrier();
     }
 
+    // Arm the barrier even when the old socket is already gone, so a REST
+    // request begun before the wake cannot overwrite the cached display.
+    let resumeSeq;
+    if (isResumingWakeup) {
+      if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
+      resumeSeq = resumeBarrier.beginResume(Date.now());
+    }
     const ws = get().ws;
     if (ws && ws.readyState === WebSocket.OPEN) {
       if (isResumingWakeup) {
-        // Arm resume barrier to drop stale OS-buffered WS tick/scanner frames until post-resume authoritative status echoes back
-        if (activeFrameCoalescer) activeFrameCoalescer.clearPending();
-        const resumeSeq = resumeBarrier.beginResume(Date.now());
         try {
           ws.send(JSON.stringify({ type: 'set_active', active: true, resync: true, resumeSeq }));
         } catch {
@@ -3422,7 +3443,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     // SENTINEL: Use sub-protocol for auth instead of query parameter to prevent credential leakage in logs
     const ws = new WebSocket(u, ak || []);
     ws.onopen = () => {
-      if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) {
+      if (get().ws !== ws || wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) {
         try { ws.close(1000, 'Stale Engine'); } catch (_) {}
         return;
       }
@@ -3477,7 +3498,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
       }
     };
     ws.onerror = (e) => {
-      if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
+      if (get().ws !== ws || wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
       console.warn('[WebSocket] Connection failed or error occurred:', e);
       // SRE: Grace period debounce. On initial error during reconnect, keep 'reconnecting'
       // to avoid alarm fatigue; only escalate to 'error' if attempts reach 3 or grace timer expires.
@@ -3778,7 +3799,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     activeFrameCoalescer = frameCoalescer;
 
     ws.onmessage = (e) => {
-      if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
+      if (get().ws !== ws || wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) return;
       if (get().isThrottled) return;
       const nowTs = Date.now();
       let d;
@@ -4386,7 +4407,7 @@ export const useTradingStore = createWithEqualityFn(persist((set, get) => ({
     ws.onclose = (e) => {
       frameCoalescer.clearPending();
       if (activeFrameCoalescer === frameCoalescer) activeFrameCoalescer = null;
-      if (wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) {
+      if (get().ws !== ws || wsGen !== engineGeneration || getSelectedEngine() !== activeEngine) {
         return;
       }
       const wasExpected = (e && e.code === 1000) || get().wsStatus === 'offline';

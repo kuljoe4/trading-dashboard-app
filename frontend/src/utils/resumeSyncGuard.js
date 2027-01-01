@@ -33,6 +33,7 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
   let resumeSeq = 0;
   let pendingResumeSeq = null;
   let barrierSetAt = 0;
+  let lastResumeStartedAt = null;
   let lastServerTs = 0;
   let lastServerSeq = 0;
 
@@ -46,6 +47,7 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
       resumeSeq += 1;
       pendingResumeSeq = resumeSeq;
       barrierSetAt = nowTs;
+      lastResumeStartedAt = nowTs;
       return resumeSeq;
     },
 
@@ -59,6 +61,7 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
     resetServerClock() {
       lastServerTs = 0;
       lastServerSeq = 0;
+      lastResumeStartedAt = null;
     },
 
     getState() {
@@ -88,6 +91,15 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
       }
 
       let unlocked = false;
+      // An older resync can finish asynchronously after a newer one has already
+      // been applied, even when its outgoing server timestamp is newer.
+      if (
+        (type === 'status' || type === 'session') &&
+        typeof payload._resumeSeq === 'number' &&
+        payload._resumeSeq < resumeSeq
+      ) {
+        return { accept: false, reason: 'stale_resume_echo' };
+      }
 
       // 1. Active Resume Barrier check
       if (pendingResumeSeq !== null) {
@@ -98,12 +110,8 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
             if (payload._resumeSeq < pendingResumeSeq) {
               return { accept: false, reason: 'stale_resume_echo' };
             }
-            pendingResumeSeq = null;
-            barrierSetAt = 0;
             unlocked = true;
           } else if (elapsed >= maxBarrierMs) {
-            pendingResumeSeq = null;
-            barrierSetAt = 0;
             unlocked = true;
           } else if (payload._forced !== true) {
             // Legacy backend without _resumeSeq support: reject pre-resume buffered status frames
@@ -116,9 +124,10 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
                 return { accept: false, reason: 'stale_buffered_status_during_barrier' };
               }
             }
-            pendingResumeSeq = null;
-            barrierSetAt = 0;
-            unlocked = true;
+            // Even a recently stamped, untagged status may have been queued before
+            // resume. Modern servers echo the sequence; legacy servers fall back
+            // after the bounded deadline or a fresh REST response.
+            return { accept: false, reason: 'untagged_status_during_barrier' };
           } else {
             // A _forced status from a concurrent set_focus_mode while awaiting resume snapshot
             return { accept: false, reason: 'forced_status_during_barrier' };
@@ -128,8 +137,6 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
             return { accept: false, reason: 'pre_resume_buffered_frame' };
           }
           // Safety release after maxBarrierMs so live updates never wedge
-          pendingResumeSeq = null;
-          barrierSetAt = 0;
           unlocked = true;
         }
       }
@@ -169,6 +176,11 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
         }
       }
 
+      // Only a frame that passed freshness checks may release the barrier.
+      if (unlocked) {
+        pendingResumeSeq = null;
+        barrierSetAt = 0;
+      }
       return { accept: true, reason: unlocked ? 'resume_unlocked' : 'ok', unlocked };
     },
 
@@ -176,6 +188,11 @@ export function createResumeBarrier({ maxBarrierMs = 900 } = {}) {
      * Guard REST `/session/status` responses from overwriting newer live WebSocket frames.
      */
     shouldAcceptRestStatus({ reqStartedAt, serverTs, lastAuthoritativeUpdateTs }) {
+      // A request already in flight when the page woke is not a post-resume
+      // snapshot. Keep this guard even after the matching WS echo unlocks.
+      if (lastResumeStartedAt !== null && typeof reqStartedAt === 'number' && reqStartedAt < lastResumeStartedAt) {
+        return false;
+      }
       const incomingTs =
         typeof serverTs === 'number' && Number.isFinite(serverTs) && serverTs > 0
           ? serverTs

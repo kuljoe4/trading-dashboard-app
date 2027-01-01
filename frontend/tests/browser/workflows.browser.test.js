@@ -132,3 +132,33 @@ test('mobile layouts keep History, Trades, Strategy, and log search within 320px
     await verifyNoOverflow();
   });
 });
+
+test('mobile wakeup keeps visible balance and P&L until the matching fresh snapshot', async () => {
+  await withPage(390, async (page) => {
+    await page.goto(origin + '/tests/browser/fixture.html?screen=resume');
+    await page.getByText('$1234.00', { exact: true }).waitFor();
+    await page.getByText(/\+\$34\.00/).first().waitFor();
+    await page.evaluate(() => window.resumeFixture.hide());
+    await page.waitForFunction(() => window.resumeFixture.state().isThrottled);
+    const beforeWake = await page.evaluate(() => window.resumeFixture.sent.length);
+    await page.evaluate(() => window.resumeFixture.wake());
+    await page.waitForFunction(() => !window.resumeFixture.state().isThrottled && window.resumeFixture.state().isSyncingOnResume);
+    const sequence = await page.evaluate(() => {
+      const fixture = window.resumeFixture;
+      fixture.sendStatus({ _serverTs: Date.now() - 1, balance: 42, totalPnl: -900, realizedPnl: -900 });
+      return fixture.sent.findLast(m => m.resync).resumeSeq;
+    });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.evaluate(() => window.resumeFixture.sent.length), beforeWake + 1);
+    assert.equal(await page.evaluate(() => window.resumeFixture.state().isSyncingOnResume), true);
+    assert.equal(await page.getByText('$1234.00', { exact: true }).count(), 1);
+    assert.equal(await page.getByText(/\+\$34\.00/).count() > 0, true);
+    assert.equal(await page.getByText('$42.00', { exact: true }).count(), 0);
+    await page.evaluate(seq => window.resumeFixture.sendStatus({
+      _resumeSeq: seq, _serverTs: Date.now(), balance: 1245, totalPnl: 45, realizedPnl: 45,
+    }), sequence);
+    await page.getByText('$1245.00', { exact: true }).waitFor();
+    await page.getByText(/\+\$45\.00/).first().waitFor();
+    assert.equal(await page.evaluate(() => window.resumeFixture.state().isSyncingOnResume), false);
+  });
+});

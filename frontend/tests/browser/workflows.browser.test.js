@@ -196,3 +196,37 @@ test('copy complete strategy diagnostic from reduced mobile view, including defe
     await page.waitForFunction(() => JSON.parse(window.copiedStrategyDiagnostic).view.activeTab === 'decisions');
   });
 });
+
+test('download whole strategy diagnostic as a JSON file on reduced mobile view', async () => {
+  await withPage(320, async (page) => {
+    await page.goto(origin + '/tests/browser/fixture.html?screen=strategy-diag');
+    const button = page.getByRole('button', { name: 'Download Strategy Diagnostics' });
+    await button.waitFor();
+    assert.ok((await button.boundingBox()).height >= 44);
+    const copy = page.getByRole('button', { name: 'Copy Strategy Diagnostics' });
+    assert.ok(await copy.isVisible());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    const downloadPromise = page.waitForEvent('download');
+    await button.click();
+    const download = await downloadPromise;
+    assert.equal(await download.failure(), null);
+    assert.match(download.suggestedFilename(), /^diagnostic_variant_diagnostic_.*\.json$/);
+    const stream = await download.createReadStream();
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const text = Buffer.concat(chunks).toString('utf8');
+    const snapshot = JSON.parse(text);
+    assert.equal(snapshot.schema, 'momentum_strategy_detail_diagnostic_v1');
+    assert.equal(snapshot.strategy.label, 'Diagnostic Variant');
+    assert.equal(snapshot.configuration.scan_interval, '4h');
+    assert.equal(snapshot.configuration.strategy_variants, undefined);
+    assert.equal(snapshot.focus.candidate.symbol, 'ETHUSDT');
+    assert.equal(snapshot.scanner.candidates[0].signalResult.signals.macd_impulse.macd_filter.pullback_count, 3);
+    assert.ok(snapshot.rules.riskChecks.length > 0);
+    assert.ok(snapshot.decisions.some(d => d.id === 'diagnostic-log'));
+    assert.ok(!snapshot.decisions.some(d => d.id === 'unrelated-log'));
+    assert.equal(snapshot.closedTrades.length, 1);
+    assert.equal(snapshot.view.activeTab, 'pipeline');
+    assert.ok(download.suggestedFilename().includes(snapshot.capturedAt.replace(/[:.]/g, '-')));
+  });
+});

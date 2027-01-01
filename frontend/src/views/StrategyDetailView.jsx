@@ -1,6 +1,6 @@
 import { resolveStrategyConfig } from '../utils/strategyConfig.js';
-import { formatStrategyDetailDiagnostic } from '../utils/strategyDetailExport.js';
-import { copyTextToClipboard } from '../utils/backtestAnalysisExport.js';
+import { formatStrategyDetailDiagnostic, strategyDiagnosticFilename } from '../utils/strategyDetailExport.js';
+import { copyTextToClipboard, downloadTextFile } from '../utils/backtestAnalysisExport.js';
 import React, { useMemo, useState, useEffect, useCallback, useRef, Suspense } from 'react'
 import { shallow } from 'zustand/shallow'
 import { pnlClass, fmtUSD } from '../lib/theme'
@@ -40,7 +40,7 @@ import { shouldIgnoreTapClick } from '../utils/tapGuard.js'
 import {
   Activity, BarChart3, Zap, Pause, Play, Edit3, Loader2, Calendar as CalendarIcon,
   ChevronDown, Turtle, Flame, RefreshCw, Clock, Radio, Search,
-  Copy, Check, FileText, X, ShieldCheck, AlertTriangle, CheckCircle2, Ban,
+  Copy, Download, Check, FileText, X, ShieldCheck, AlertTriangle, CheckCircle2, Ban,
   Pin, RotateCw, SkipForward, SlidersHorizontal, RotateCcw, CandlestickChart, GitCompareArrows, FlaskConical
 } from 'lucide-react'
 import { useResourceFocus } from '../hooks/useResourceFocus'
@@ -2768,13 +2768,16 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     ? stratPerformance.hitRate
     : (expectedEntries > 0 ? Math.min(100, Math.max(0, (expectedHits / expectedEntries) * 100)) : 0);
 
-  const handleCopyStrategyDiagnostics = async () => {
+  const handleExportStrategyDiagnostics = async (action) => {
+    const downloading = action === 'download';
     try {
       // Reduced views purposely defer decision parsing. Build it on demand,
       // without opening a tab or triggering a refresh that could change focus.
       const decisions = [...liveStrategyReasons, ...buildClosedAndLogReasons()]
         .sort((a, b) => b.timestamp - a.timestamp);
+      const capturedAt = new Date();
       const text = formatStrategyDetailDiagnostic({
+        capturedAt,
         strategyLabel: stratName,
         isVariant,
         config: strategyConfig,
@@ -2836,6 +2839,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         decisionReasons: decisions,
         loadedLogCount: logs.length,
       });
+      if (downloading) {
+        const filename = strategyDiagnosticFilename(stratName, capturedAt);
+        if (!downloadTextFile(filename, text)) throw new Error('Download unavailable');
+        useTradingStore.getState().addAlert({
+          level: 'success', title: 'Diagnostic Download Started',
+          message: 'Attach the JSON file to share the complete strategy snapshot.',
+        });
+        return;
+      }
       if (!await copyTextToClipboard(text)) throw new Error('Clipboard unavailable');
       useTradingStore.getState().addAlert({
         level: 'success', title: 'Strategy Diagnostics Copied',
@@ -2843,7 +2855,8 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       });
     } catch (error) {
       useTradingStore.getState().addAlert({
-        level: 'error', title: 'Copy Failed', message: 'Unable to copy strategy diagnostics. Please try again.',
+        level: 'error', title: downloading ? 'Download Failed' : 'Copy Failed',
+        message: downloading ? 'Unable to download strategy diagnostics. Please try again.' : 'Unable to copy strategy diagnostics. Please try again.',
       });
     }
   };
@@ -2963,16 +2976,27 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         </div>
       </div>
 
-      <div className="flex justify-end mb-2">
+      <div className="flex flex-wrap items-center justify-end gap-2 mb-2">
         <Tooltip content="Copy a snapshot of this entire strategy, including all tabs and loaded decisions.">
           <button
             type="button"
-            onClick={handleCopyStrategyDiagnostics}
+            onClick={() => handleExportStrategyDiagnostics('copy')}
             aria-label="Copy Strategy Diagnostics"
             className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg border border-border bg-surface text-xs font-semibold text-text hover:text-accent hover:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <Copy size={14} aria-hidden="true" />
             Copy Diagnostics
+          </button>
+        </Tooltip>
+        <Tooltip content="Download the same complete diagnostic as a JSON file for sharing.">
+          <button
+            type="button"
+            onClick={() => handleExportStrategyDiagnostics('download')}
+            aria-label="Download Strategy Diagnostics"
+            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg border border-border bg-surface text-xs font-semibold text-text hover:text-accent hover:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Download size={14} aria-hidden="true" />
+            Download JSON
           </button>
         </Tooltip>
       </div>

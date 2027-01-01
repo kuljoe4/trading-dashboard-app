@@ -147,7 +147,7 @@ export const TradeItem = React.memo(({ trade, session = {}, showStrategy = true,
               <a
                 href={`#/history?session=${trade.sessionId || session?.id}`}
                 onClick={(e) => e.stopPropagation()}
-                className="font-sans font-medium text-dim hover:text-accent transition-colors truncate min-w-0"
+                className="font-sans font-medium text-dim hover:text-accent transition-colors truncate strategy-name min-w-0"
               >
                 {stratName}
               </a>
@@ -566,7 +566,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
             </div>
             <div className="flex flex-col gap-0.5 min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[13.5px] sm:text-[15px] font-bold tracking-tight text-text group-hover:text-accent transition-colors truncate">
+                <span className="text-[13.5px] sm:text-[15px] font-bold tracking-tight text-text group-hover:text-accent transition-colors truncate strategy-name">
                   {label}
                 </span>
                 {isCurrent && (
@@ -975,7 +975,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                               )}
                             >
                               <div className="min-w-0 flex-1 flex flex-col">
-                                <span className={cn("text-xs font-semibold truncate", isSelected && "text-accent")}>{st.label}</span>
+                                <span className={cn("text-xs font-semibold truncate strategy-name", isSelected && "text-accent")}>{st.label}</span>
                                 <span className="text-[10.5px] font-mono text-dim tabular-nums truncate">
                                   {st.count} {st.count === 1 ? 'trade' : 'trades'}
                                 </span>
@@ -1112,7 +1112,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                               <span className="text-[10px] font-bold font-mono text-green tabular-nums shrink-0">#{idx + 1}</span>
                               <div className="flex flex-col min-w-0">
                                 <span className="text-xs font-bold font-mono text-text truncate">{t.symbol} · {t.direction}</span>
-                                <span className="text-[10px] text-dim font-mono tabular-nums truncate">{strategyLabel(t)} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R</span>
+                                <span className="text-[10px] text-dim font-mono tabular-nums truncate strategy-name">{strategyLabel(t)} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R</span>
                               </div>
                             </div>
                             <span className={cn("text-xs font-bold font-mono tabular-nums shrink-0", pnlClass(safeNum(t.pnl)))}>{fmtUSD(safeNum(t.pnl))}</span>
@@ -1142,7 +1142,7 @@ export const SessionGroup = React.memo(({ session, trades, expanded, onToggle, o
                               <span className="text-[10px] font-bold font-mono text-red tabular-nums shrink-0">#{idx + 1}</span>
                               <div className="flex flex-col min-w-0">
                                 <span className="text-xs font-bold font-mono text-text truncate">{t.symbol} · {t.direction}</span>
-                                <span className="text-[10px] text-dim font-mono tabular-nums truncate">{strategyLabel(t)} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R</span>
+                                <span className="text-[10px] text-dim font-mono tabular-nums truncate strategy-name">{strategyLabel(t)} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R</span>
                               </div>
                             </div>
                             <span className="text-xs font-bold font-mono tabular-nums text-red shrink-0">{fmtUSD(safeNum(t.pnl))}</span>

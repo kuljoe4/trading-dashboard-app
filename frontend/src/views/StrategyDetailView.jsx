@@ -2874,6 +2874,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         sticky={false}
         hideMetrics
         mobileOneRow
+        wrapTitleOnMobile
       >
         <div className="flex items-center gap-1 sm:gap-2 shrink-0 justify-end flex-nowrap">
           <CopyButton value={s.strategyId} className="p-1.5 hidden sm:inline-flex" />

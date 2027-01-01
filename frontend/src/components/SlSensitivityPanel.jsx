@@ -918,6 +918,7 @@ export const SlSensitivityPanel = React.memo(({
         <div className="flex sm:inline-flex items-center gap-1.5 text-[11px] text-dim w-full sm:w-auto min-w-0">
           <BrandedSelect
             data-testid="sl-sensitivity-strategy-select"
+            wrapLabelOnMobile
             value={effectiveStrategyLabel}
             onChange={(e) => setStrategy(e.target.value)}
             aria-label="Filter SL sensitivity by strategy"

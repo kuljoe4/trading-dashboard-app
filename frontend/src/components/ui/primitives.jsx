@@ -787,7 +787,7 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
 });
 AlertLogBar.displayName = 'AlertLogBar';
 
-export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics: hideMetricsProp = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false }) => {
+export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics: hideMetricsProp = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false, wrapTitleOnMobile = false }) => {
   const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isSyncingOnResume, isEngineSwitching, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs, viewMode } = useTradingStore(
     (state) => ({
       balance: state.balance,
@@ -1010,10 +1010,11 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
         {/* ROW 1: Brand / Title / Navigation & Action Controls */}
         <div className={cn(
           "flex flex-row items-center justify-between gap-1.5 sm:gap-2 relative w-full max-w-full overflow-x-hidden min-h-[34px] sm:min-h-[34px] sm:h-[34px] min-w-0",
-          mobileOneRow && "flex-nowrap min-h-[34px]"
+          mobileOneRow && "flex-nowrap min-h-[34px]",
+          wrapTitleOnMobile && "flex-col items-stretch sm:flex-row sm:items-center"
         )}>
           {/* Left Side: Title, Icon and Badges */}
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+          <div className={cn("flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1", wrapTitleOnMobile && "w-full sm:w-auto")}>
             {backAction && (
               <button
                 type="button"
@@ -1036,12 +1037,12 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
                   <Icon size={14} className="text-accent" />
                 </div>
               )}
-              <div className="flex flex-col justify-center min-w-0 flex-1 h-[34px]">
+              <div className={cn("flex flex-col justify-center min-w-0 flex-1", wrapTitleOnMobile ? "min-h-[34px] sm:h-[34px]" : "h-[34px]")}>
                 <div className={cn(
                   "flex items-center gap-1.5 sm:gap-2 min-w-0",
                   mobileOneRow ? "flex-nowrap" : "flex-wrap sm:flex-nowrap"
                 )}>
-                  <h1 className="font-bold tracking-tight truncate text-text min-w-0 leading-tight text-sm md:text-base">
+                  <h1 className={cn("font-bold tracking-tight truncate text-text min-w-0 leading-tight text-sm md:text-base", wrapTitleOnMobile && "strategy-name")}>
                     {title}
                   </h1>
                   <div
@@ -1092,7 +1093,8 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
           {/* Right Side: View Mode Toggle + Children Action Items */}
           <div className={cn(
             "flex items-center gap-1.5 sm:gap-2 shrink-0 justify-end",
-            mobileOneRow ? "flex-nowrap" : "flex-wrap sm:flex-nowrap"
+            mobileOneRow ? "flex-nowrap" : "flex-wrap sm:flex-nowrap",
+            wrapTitleOnMobile && "flex-wrap sm:flex-nowrap w-full sm:w-auto"
           )}>
             <ViewModeSwitcher variant="popover" size="sm" showLabelsOnMobile />
             {children}

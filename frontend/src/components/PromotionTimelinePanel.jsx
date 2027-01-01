@@ -1389,6 +1389,7 @@ export const PromotionTimelinePanel = ({
         {model.strategyOptions.length > 1 && (
           <BrandedSelect
             aria-label="Filter timeline by strategy"
+            wrapLabelOnMobile
             value={strategyFilter}
             onChange={(e) => setStrategyFilter(e.target.value)}
             size="xs"

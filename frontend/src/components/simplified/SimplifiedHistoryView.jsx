@@ -273,7 +273,7 @@ export const SimplifiedHistoryView = ({
                         {!isMinimal && trade.strategy_label && (
                           <>
                             <span aria-hidden="true" className="text-border hidden sm:inline">·</span>
-                            <span className="text-xs text-dim truncate hidden sm:inline">
+                            <span className="text-xs text-dim truncate strategy-name">
                               {trade.strategy_label}
                             </span>
                           </>

@@ -234,7 +234,7 @@ export const BacktestBatchLeaderboard = ({
                   </td>
 
                   <td className="py-2.5 px-2 min-w-[170px] max-w-[260px]">
-                    <div className="font-semibold text-text truncate" title={row.presetName}>
+                    <div className="font-semibold text-text truncate strategy-name" title={row.presetName}>
                       {row.presetName}
                     </div>
                     <div className="text-[10.5px] text-dim font-mono truncate">

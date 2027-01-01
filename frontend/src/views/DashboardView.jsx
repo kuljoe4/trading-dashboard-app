@@ -338,6 +338,7 @@ const MonthlyRevenueChart = React.memo(({
             >
               <BrandedSelect
                 aria-label="Filter periodic performance by strategy"
+                wrapLabelOnMobile
                 value={selectedStrategy}
                 onChange={(e) => {
                   setSelectedStrategy(e.target.value);
@@ -429,6 +430,7 @@ const MonthlyRevenueChart = React.memo(({
                   >
                     <BrandedSelect
                       aria-label="Filter periodic performance by strategy"
+                wrapLabelOnMobile
                       value={selectedStrategy}
                       onChange={(e) => {
                         setSelectedStrategy(e.target.value);
@@ -704,7 +706,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
           <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2 min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <Tooltip content={`Strategy: ${s.strategy_label}`}>
-                <h3 className="font-bold font-mono text-[13px] sm:text-xs tracking-tight text-text group-hover:text-accent transition-colors cursor-help truncate">
+                <h3 className="font-bold font-mono text-[13px] sm:text-xs tracking-tight text-text group-hover:text-accent transition-colors cursor-help truncate strategy-name">
                   {s.strategy_label}
                 </h3>
               </Tooltip>
@@ -803,7 +805,7 @@ export const StrategyCard = React.memo(({ s, config, onClick, onPause, onEdit, h
         <div className="flex flex-col gap-1.5 min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className={cn(
-              "font-extrabold font-mono tracking-tight break-words min-w-0 leading-snug text-text group-hover:text-accent transition-colors",
+              "strategy-name font-extrabold font-mono tracking-tight break-words min-w-0 leading-snug text-text group-hover:text-accent transition-colors",
               isCompact ? "text-[13px] sm:text-xs" : "text-[14px] sm:text-sm"
             )}>
               {s.strategy_label}
@@ -1252,6 +1254,7 @@ const ReconciliationCenter = React.memo(({ sessionActive, tradingMode, config, a
                             <div className="relative">
                               <BrandedSelect
                                 aria-label={`Select strategy variant to adopt ${pos.symbol}`}
+                                wrapLabelOnMobile
                                 value={chosenStrategy}
                                 onChange={(e) => {
                                   const val = e.target.value;
@@ -3089,7 +3092,7 @@ export function DashboardView({ initialStrategy }) {
                       <span className="text-[11px] font-semibold uppercase tracking-wide">
                         {apiStatus?.isGeoBlocked ? 'Resume Disabled (Geo-Blocked)' : (apiStatus?.isBanned ? 'Resume Disabled (API Ban)' : 'Resume Last')}
                       </span>
-                      <span className="text-[10.5px] text-dim font-medium mt-0.5 truncate max-w-[180px]">
+                      <span className="text-[10.5px] text-dim font-medium mt-0.5 truncate strategy-name max-w-[180px]">
                         {lastSession.config?.strategy_label || lastSession.strategyLabel || 'Previous Session'}
                       </span>
                     </div>

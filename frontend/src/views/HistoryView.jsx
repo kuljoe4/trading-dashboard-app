@@ -2398,7 +2398,7 @@ export const HistoryView = () => {
                                   <span className="text-[10px] font-bold font-mono text-green tabular-nums shrink-0">#{idx + 1}</span>
                                   <div className="flex flex-col min-w-0">
                                     <span className="text-xs font-bold font-mono text-text truncate">{t.symbol} · {t.direction}</span>
-                                    <span className="text-[10px] text-dim font-mono tabular-nums truncate">
+                                    <span className="text-[10px] text-dim font-mono tabular-nums truncate strategy-name">
                                       {new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Peak +{Number(t.max_rr_achieved || 0).toFixed(1)}R · {strategyLabel(t)}
                                     </span>
                                   </div>
@@ -2432,7 +2432,7 @@ export const HistoryView = () => {
                                   <span className="text-[10px] font-bold font-mono text-red tabular-nums shrink-0">#{idx + 1}</span>
                                   <div className="flex flex-col min-w-0">
                                     <span className="text-xs font-bold font-mono text-text truncate">{t.symbol} · {t.direction}</span>
-                                    <span className="text-[10px] text-dim font-mono tabular-nums truncate">
+                                    <span className="text-[10px] text-dim font-mono tabular-nums truncate strategy-name">
                                       {new Date(t.entry_ts || t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })} · Exit {t.exit_rr !== undefined ? Number(t.exit_rr).toFixed(1) : '0.0'}R · {strategyLabel(t)}
                                     </span>
                                   </div>

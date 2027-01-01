@@ -4194,8 +4194,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       <div className="relative z-40 bg-surface border-b border-border shrink-0">
         <div className="px-2.5 sm:px-4 py-0.5 sm:py-1 flex justify-between items-center relative z-20">
           <div className="min-w-0 flex-1 mr-2">
-             <div className="text-xs sm:text-sm font-black tracking-tight truncate uppercase flex items-center gap-1.5">
-               <span className="truncate">
+             <div className="text-xs sm:text-sm font-black tracking-tight flex items-start sm:items-center gap-1.5 min-w-0 sm:uppercase">
+               <span data-testid="config-strategy-name" className="strategy-name truncate min-w-0 leading-snug">
                  {editingVariantIdx !== null
                    ? `Variant #${editingVariantIdx + 1}: ${cfg.strategy_label || 'Variant'}`
                    : (loadedPresetName || cfg.strategy_label || 'Configure Engine')}
@@ -4246,9 +4246,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         {/* Ultra-Dense, High-Clarity Sub-Header Ribbon across tabs (auto-collapses while keyboard is active) */}
         {!isInputFocused && (
           editingVariantIdx !== null ? (
-            <div className="px-3 sm:px-4 py-1 bg-accent/10 border-t border-b border-accent/25 flex items-center justify-between gap-2 text-xs transition-all relative z-30 animate-in fade-in duration-150">
-              {/* Left: Indicator, Variant Badge, and Full Strategy Name */}
-              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <div className="px-3 sm:px-4 py-1 bg-accent/10 border-t border-b border-accent/25 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs transition-all relative z-30 animate-in fade-in duration-150">
+              {/* The complete variant name is already in the mobile heading. */}
+              <div className="hidden sm:flex items-center gap-1.5 min-w-0 flex-1">
                 <span className="p-0.5 rounded bg-accent/20 text-accent shrink-0">
                   <Layers size={11} />
                 </span>
@@ -4271,8 +4271,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 </span>
               </div>
 
-              {/* Right: Quick Ultra-Compact Actions */}
-              <div className="flex items-center gap-1 shrink-0 ml-auto">
+              {/* Keep every action reachable even when Update is present. */}
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 w-full sm:w-auto min-w-0 sm:shrink-0 sm:ml-auto">
                 {isDirty && presets.some(p => p.name === cfg.strategy_label) && (
                   <button
                     type="button"
@@ -4339,19 +4339,19 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           ) : (
             section !== 'presets' && (
               <div className={cn(
-                "px-3 sm:px-4 py-0.5 sm:py-1 border-t border-b items-center justify-between gap-2 text-xs relative z-30",
+                "px-3 sm:px-4 py-0.5 sm:py-1 border-t border-b flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs relative z-30",
                 isDirty
                   ? "flex bg-amber/10 border-amber/30 text-amber"
                   : "flex bg-surface border-border/60 text-text/90"
               )}>
-                {/* Left: Dot/Status, Strategy Name (Full Width on Mobile), and Status Pill */}
-                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                {/* Only show the repeated name on desktop; keep generated draft names on mobile. */}
+                <div className={cn("items-center gap-1.5 min-w-0 flex-1", (loadedPresetName || cfg.strategy_label) ? "hidden sm:flex" : "flex")}>
                   <span className={cn(
                     "w-2 h-2 rounded-full shrink-0",
                     isDirty ? "bg-amber animate-pulse" : "bg-accent"
                   )} />
                   <span
-                    className="font-mono font-bold text-[11px] sm:text-xs truncate text-text min-w-0 flex-1"
+                    className="font-mono font-bold text-[11px] sm:text-xs truncate strategy-name text-text min-w-0 flex-1"
                     title={loadedPresetName || cfg.strategy_label || generatedPresetName || 'Draft Strategy'}
                   >
                     {loadedPresetName || cfg.strategy_label || generatedPresetName || 'Draft Strategy'}
@@ -4374,7 +4374,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 </div>
 
                 {/* Right: Quick Update and Save As Actions */}
-                <div className="flex items-center gap-1 shrink-0 ml-auto">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 shrink-0 ml-auto">
                   {isDirty && (
                     <button
                       type="button"

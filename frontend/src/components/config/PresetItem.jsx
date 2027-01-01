@@ -312,7 +312,7 @@ export const PresetItem = React.memo(React.forwardRef(({
             )}
 
             <h4 className={cn(
-              "text-sm font-bold truncate tracking-tight transition-colors leading-tight",
+              "text-sm font-bold truncate strategy-name tracking-tight transition-colors leading-tight",
               isVariant ? "text-text group-hover/preset:text-white" : "text-text group-hover/preset:text-accent"
             )}>
               {preset.name}

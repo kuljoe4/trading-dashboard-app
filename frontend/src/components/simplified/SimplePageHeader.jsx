@@ -12,6 +12,7 @@ import { useTradingStore } from '../../store/trading';
  */
 export const SimplePageHeader = ({
   title,
+  wrapTitleOnMobile = false,
   subtitle = null,
   backAction = null,
   showEngineSwitch = false,
@@ -33,7 +34,7 @@ export const SimplePageHeader = ({
         className
       )}
     >
-      <div className="flex items-center gap-3 min-w-0">
+      <div className={cn("flex items-center gap-3 min-w-0", wrapTitleOnMobile && "w-full sm:w-auto")}>
         {backAction && (
           <button
             type="button"
@@ -45,7 +46,7 @@ export const SimplePageHeader = ({
           </button>
         )}
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-text truncate">
+          <h1 className={cn("text-xl sm:text-2xl font-bold tracking-tight text-text truncate", wrapTitleOnMobile && "strategy-name")}>
             {title}
           </h1>
           {showSubtitle && (

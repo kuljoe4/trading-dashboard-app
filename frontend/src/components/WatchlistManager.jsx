@@ -415,7 +415,7 @@ export const WatchlistManager = React.memo(({
             aria-pressed={activeTab === 'base'}
             onClick={() => handleSelectTab('base')}
             className={cn(
-              'min-h-[36px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors border shrink-0 cursor-pointer',
+              'min-h-[36px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors border shrink-0 cursor-pointer strategy-name',
               activeTab === 'base'
                 ? 'bg-accent/15 text-accent border-accent/40'
                 : 'bg-background/40 border-border/60 text-muted hover:text-text'
@@ -430,7 +430,7 @@ export const WatchlistManager = React.memo(({
               aria-pressed={activeTab === v.strategy_label}
               onClick={() => handleSelectTab(v.strategy_label)}
               className={cn(
-                'min-h-[36px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors border shrink-0 cursor-pointer',
+                'min-h-[36px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors border shrink-0 cursor-pointer strategy-name',
                 activeTab === v.strategy_label
                   ? 'bg-accent/15 text-accent border-accent/40'
                   : 'bg-background/40 border-border/60 text-muted hover:text-text'
@@ -448,7 +448,7 @@ export const WatchlistManager = React.memo(({
           <Eye size={15} className="text-accent shrink-0" />
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-semibold text-text truncate">
+              <span className="text-xs font-semibold text-text truncate strategy-name">
                 {activeVariantIdx >= 0 ? `${activeTab} Watchlist` : 'Static Watchlist'}
               </span>
               <span className="text-[11px] font-mono tabular-nums text-muted">

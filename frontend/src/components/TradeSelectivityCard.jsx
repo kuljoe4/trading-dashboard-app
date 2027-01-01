@@ -280,6 +280,7 @@ export const TradeSelectivityCard = React.memo(function TradeSelectivityCard({
             </label>
             <BrandedSelect
               id="selectivity-strategy-mobile-select"
+              wrapLabelOnMobile
               data-testid="selectivity-strategy-mobile-select"
               value={activeStrategyName}
               onChange={(e) => handleSelectStrategy(e.target.value)}
@@ -317,7 +318,7 @@ export const TradeSelectivityCard = React.memo(function TradeSelectivityCard({
                   )}
                 >
                   <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', stMeta.dotClass)} aria-hidden="true" />
-                  <span className="truncate max-w-[180px]">{st.strategyLabel}</span>
+                  <span className="truncate strategy-name max-w-[180px]">{st.strategyLabel}</span>
                   <span className="font-mono tabular-nums text-[10.5px] opacity-75 shrink-0">{st.sampleSize}</span>
                 </button>
               );
@@ -346,9 +347,9 @@ export const TradeSelectivityCard = React.memo(function TradeSelectivityCard({
                     )}
                   >
                     <div className="flex items-center justify-between gap-2 min-w-0">
-                      <span className="flex items-center gap-1.5 text-xs font-semibold text-text truncate min-w-0">
+                      <span className="flex items-center gap-1.5 text-xs font-semibold text-text truncate strategy-name min-w-0">
                         <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', stMeta.dotClass)} aria-hidden="true" />
-                        <span className="truncate">{st.strategyLabel}</span>
+                        <span className="truncate strategy-name">{st.strategyLabel}</span>
                       </span>
                       <span className={cn('text-[10.5px] font-semibold shrink-0', stMeta.accentText)}>
                         {stMeta.shortLabel}

@@ -1049,3 +1049,93 @@ export class BoundedRejectionBuffer {
     return result;
   }
 }
+
+/** Replay a fixed list as the live scanner's explicit targets, not as two independent signal probes. */
+export function resolveLiveReplayEntrySides(
+  config: Partial<SessionConfig>, explicit: boolean, momentum: number | null,
+): Array<'LONG' | 'SHORT'> {
+  const side = String(config.entry_side || 'both').toLowerCase();
+  const directionDiscovery = (config.discovery_mode === 'change_pct' && side === 'long')
+    || (config.discovery_mode === 'loss_pct' && side === 'short');
+  const pinned = explicit || config.watchlist_size === 1
+    || (directionDiscovery && (config.scan_pct_threshold ?? 0) <= 0);
+  if (momentum === null) return [];
+  // MACD ranking is not reconstructed from historical watchlist state. Do not
+  // pretend its direction is known; retain the signal-side fallback and disclose it.
+  if ((!explicit && config.discovery_mode === 'macd_div_conv')
+    || (config.macd_watchlist_ranking_enabled && config.macd_watchlist_follow_direction !== false)) {
+    return resolveBacktestAllowedEntrySides(config, false, momentum);
+  }
+  if (pinned && side === 'long') return ['LONG'];
+  if (pinned && side === 'short') return ['SHORT'];
+  const direction = momentum >= 0 ? 'LONG' : 'SHORT';
+  return side === 'both' || side === direction.toLowerCase() ? [direction] : [];
+}
+
+export interface ReplayClosedTrade {
+  entry_ts: number;
+  exit_ts: number;
+  exit_reason: string;
+  pnl: number;
+  is_knife?: boolean;
+}
+
+/** Mirrors the live wall-clock candle gate, plus the independent minimum interval. */
+export function isLiveReplayCooldownBlocked(
+  trades: readonly ReplayClosedTrade[], config: SessionConfig, now: number,
+  candidateKnife: boolean, parseInterval: (tf: string) => number,
+): boolean {
+  const last = trades[trades.length - 1];
+  if (!last) return false;
+  if (now < last.exit_ts + Math.max(0, Number(config.min_trade_interval_min || 0)) * 60_000) return true;
+  const bars = Math.max(0, Number(config.anti_whipsaw_candle_delay ?? 1));
+  const delay = Math.max(0, Number(config.anti_whipsaw_tf_delay_min ?? 0)) * 60_000;
+  if (!bars && !delay) return false;
+  const explicit = Array.isArray(config.anti_whipsaw_timeframes) ? config.anti_whipsaw_timeframes : [];
+  const timeframes = new Set<string>(explicit.filter(tf => VALID_INTERVAL_RE.test(tf)));
+  if (!timeframes.size) {
+    timeframes.add(config.scan_interval || '1m');
+    const maxTf = config.anti_whipsaw_max_tf || '4h';
+    const cap = maxTf === 'none' ? Infinity : parseInterval(maxTf);
+    for (const sig of config.enabled_signals || []) {
+      const tf = config.signal_timeframes?.[sig];
+      if (tf && VALID_INTERVAL_RE.test(tf) && parseInterval(tf) <= cap) timeframes.add(tf);
+    }
+  }
+  let floor = now - delay;
+  for (const tf of timeframes) {
+    const ms = parseInterval(tf);
+    if (bars > 0 && ms > 0) floor = Math.min(floor, Math.floor(now / ms) * ms - (bars - 1) * ms);
+  }
+  for (let i = trades.length - 1; i >= 0; i--) {
+    const t = trades[i];
+    if (t.exit_ts < floor) break;
+    if (config.anti_whipsaw_allow_knife && candidateKnife && t.is_knife) continue;
+    const reason = String(t.exit_reason).toUpperCase();
+    if (config.anti_whipsaw_sl_only && !reason.includes('SL') && !reason.includes('STOP')
+      && !(t.pnl < 0 && !reason.includes('TP') && !reason.includes('TAKE_PROFIT'))) continue;
+    for (const ts of [t.entry_ts, t.exit_ts]) {
+      if (ts > now) continue;
+      if (delay > 0 && now < ts + delay) return true;
+      if (bars > 0) for (const tf of timeframes) {
+        const ms = parseInterval(tf);
+        if (ms > 0 && ts >= Math.floor(now / ms) * ms - (bars - 1) * ms) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export interface HistoricalFundingEvent {
+  time: number;
+  rate: number;
+  markPrice: number;
+}
+export function fundingCashflow(direction: 'LONG' | 'SHORT', qty: number, event: HistoricalFundingEvent): number {
+  return (direction === 'LONG' ? -1 : 1) * qty * event.markPrice * event.rate;
+}
+/** Adverse fill model, not an observed historical order-book execution. */
+export function adverseFill(price: number, direction: 'LONG' | 'SHORT', entry: boolean, slippagePct: number): number {
+  const buy = (direction === 'LONG') === entry;
+  return price * (1 + (buy ? 1 : -1) * slippagePct / 100);
+}

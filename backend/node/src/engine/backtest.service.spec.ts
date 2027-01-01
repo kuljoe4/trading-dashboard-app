@@ -7,6 +7,7 @@ import { SignalEngineService } from './signalEngine';
 import { KlineStoreService } from './kline_store.service';
 import { BinanceClientFactory } from '../lib/binanceClientFactory';
 import { SessionConfig } from '../models/SessionConfig';
+import { knifeCatchSignal } from './signal-engine.filters';
 
 describe('BacktestService', () => {
   let service: BacktestService;
@@ -19,6 +20,9 @@ describe('BacktestService', () => {
           provide: SignalEngineService,
           useValue: {
             getRequiredWarmup: jest.fn().mockReturnValue(5),
+            knifeCatchSignal: jest.fn((symbol, config, interval, side, purpose, candles, minimal) =>
+              knifeCatchSignal({ resolveSignalParam: (params, signalType, base, key, fallback) =>
+                params[key] ?? fallback } as any, symbol, config, interval, side, purpose, candles, minimal)),
             checkEntry: jest.fn().mockImplementation((symbol, config, interval, side, purpose) => {
               if (purpose === 'entry') {
                 return { allFired: true, firedSignals: ['momentum_pct'], reason: 'Triggered' };
@@ -155,6 +159,99 @@ describe('BacktestService', () => {
       expect(first).toMatchObject({ entry_ts: start + 5 * bar, exit_ts: start + 6 * bar, exit_reason: firstExit });
       expect(second?.entry_ts).toBe(start + (6 + reentryDelay) * bar);
     }
+  });
+
+  it.each([true, false])('cost-aware replay applies proactive knife, recorded funding and modeled fills (knife enabled=%s)', async (knifeEnabled) => {
+    const start = Date.UTC(2026, 0, 1);
+    const hour = 3600000;
+    const candles = Array.from({length: 12}, (_, i) => ({
+      time: start + i * hour, open: i === 5 ? 102.5 : i === 6 ? 103 : 100,
+      high: i === 5 ? 103.5 : i === 6 ? 104 : 103,
+      low: i === 5 ? 99 : i === 6 ? 100 : 99.9,
+      close: i === 5 ? 103 : i === 6 ? 101.5 : 100, volume: 10,
+    }));
+    jest.spyOn(service as any, 'fetchHistoricalCandles').mockResolvedValue({candles});
+    const fundTime = start + 6 * hour;
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      expect(url).toContain('/fapi/v1/fundingRate');
+      return {ok: true, json: async () => [{symbol: 'BTCUSDT', fundingTime: fundTime,
+        fundingRate: '0.001', markPrice: '103'}]};
+    });
+    const config = Object.assign(new SessionConfig(), {
+      symbols: ['BTCUSDT'], scan_interval: '1h', entry_side: 'long',
+      enabled_signals: ['supertrend'], sl_type: 'pct', sl_distance_pct: 5,
+      tp_mode: 'fixed', tp_ratio: 3, risk_pct_per_trade: 1, max_fee_drag_pct: 0,
+      knife_trailing_enabled: knifeEnabled, trailing_stop_enabled: false,
+      min_trade_interval_min: 10000, max_open_trades: 1, max_total_risk_pct: 5,
+      anti_whipsaw_candle_delay: 0,
+    });
+    const result = await service.runBacktest({
+      config, symbols: ['BTCUSDT'], days: 1, useGlobalScanner: false,
+      liveParity: true, replayInterval: '1h', feePctPerSide: 0.05, slippagePctPerSide: 0.15,
+    });
+    const [trade] = result.trades;
+    expect(trade.is_knife).toBe(true); // Entry signal is NOT explicit knife.
+    expect(trade.entry_price).toBeCloseTo(103 * 1.0015);
+    expect(trade.funding_pnl).toBeCloseTo(-trade.qty * 103 * .001, 5);
+    expect(trade.funding_fee).toBeCloseTo(trade.qty * 103 * .001, 5);
+    expect(result.diagnostics).toMatchObject({liveParity: true, fundingModeled: true, slippageModeledPct: .15, fundingEvents: 1});
+    if (knifeEnabled) {
+      expect(trade.exit_ts).toBe(start + 7 * hour - 1);
+      expect(trade.exit_price).toBeCloseTo(101.5 * .9985);
+      expect(trade.exit_reason).not.toBe('BACKTEST_END_FORCE_CLOSE');
+    } else {
+      expect(trade.exit_reason).toBe('BACKTEST_END_FORCE_CLOSE');
+      expect(trade.exit_price).toBeCloseTo(100 * .9985);
+      expect(trade.final_sl).toBeCloseTo(trade.initial_sl!);
+    }
+    const expected = (trade.exit_price - trade.entry_price) * trade.qty - trade.realized_fee + trade.funding_pnl!;
+    expect(trade.pnl).toBeCloseTo(expected, 1);
+    expect(result.endingBalance - result.startingBalance).toBeCloseTo(trade.pnl, 1);
+    expect(result.totalPnl).toBeCloseTo(trade.pnl);
+  });
+
+  it('uses only observed intraday data when replaying daily scanner candles', async () => {
+    const start = Date.UTC(2026, 0, 10);
+    const hour = 3600000;
+    const day = 24 * hour;
+    const hourly = Array.from({length: 10}, (_, i) => ({
+      time: start + i*hour, open: 100, high: 103, low: 99, close: 102, volume: 10,
+    }));
+    const daily = Array.from({length: 10}, (_, i) => ({
+      time: start + (i-9)*day, open: 100, high: i === 9 ? 400 : 101, low: 99, close: i === 9 ? 350 : 100, volume: 10,
+    }));
+    jest.spyOn(service as any, 'fetchHistoricalCandles').mockImplementation(async (_symbol, tf) =>
+      ({candles: tf === '1d' ? daily : hourly}));
+    (global.fetch as jest.Mock).mockResolvedValue({ok:true,json:async()=>[]});
+    const engine = (service as any).signalEngine;
+    const config = Object.assign(new SessionConfig(), {
+      scan_interval:'1d', symbols:['BTCUSDT'], entry_side:'both', scan_lookback:3,
+      sl_type:'pct', sl_distance_pct:5, enabled_signals:['supertrend'], max_fee_drag_pct:0,
+    });
+    const result = await service.runBacktest({config, symbols:['BTCUSDT'], days:1, useGlobalScanner:false,
+      liveParity:true, replayInterval:'1h'});
+    const calls = engine.knifeCatchSignal.mock.calls;
+    expect(result.diagnostics?.stepInterval).toBe('1h');
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call[2]).toBe('1d');
+      expect(call[3]).toBe('LONG'); // Positive observed 3-day momentum.
+      const last = call[5].at(-1);
+      expect(last).toMatchObject({time:start, close:102, high:103, isClosed:false});
+    }
+  });
+
+  it('cost-aware replay refuses unknown funding rather than reporting a zero funding backtest', async () => {
+    const start = Date.UTC(2026, 0, 1);
+    const hour = 3600000;
+    const candles = Array.from({length: 40}, (_, i) => ({
+      time: start + i * hour, open: 100, high: 101, low: 99, close: 100, volume: 10,
+    }));
+    jest.spyOn(service as any, 'fetchHistoricalCandles').mockResolvedValue({candles});
+    (global.fetch as jest.Mock).mockResolvedValue({ok: true, json: async () => []});
+    const config = Object.assign(new SessionConfig(), { symbols: ['BTCUSDT'], scan_interval: '1h' });
+    await expect(service.runBacktest({config, symbols: ['BTCUSDT'], days: 1, liveParity: true, replayInterval: '1h'}))
+      .rejects.toThrow('funding history could not be verified');
   });
 
   it('should filter out non-USDT symbols safely', async () => {

@@ -539,3 +539,21 @@ describe('formatApiErrorMessage & sessionAPI.start timeout', () => {
   })
 })
 
+
+describe('cost-aware backtest requests', () => {
+  it('defaults new backtests to live replay and preserves explicit legacy and cost overrides', async () => {
+    const calls = [];
+    const custom = createSessionAPI({
+      post: async (url, body) => { calls.push({url,body}); return {data:{}}; },
+    });
+    await custom.backtest({config:{scan_interval:'1d', unsupported_field:'omit'}});
+    await custom.backtest({config:{scan_interval:'1d'}, liveParity:false});
+    await custom.backtest({config:{scan_interval:'1d'}, liveParity:true, feePctPerSide:0.05,
+      slippagePctPerSide:0.15, replayInterval:'5m'});
+    assert.deepEqual(calls.map(call => call.url), Array(3).fill('/session/backtest'));
+    assert.deepEqual(calls[0].body, {liveParity:true,config:{scan_interval:'1d'}});
+    assert.equal(calls[1].body.liveParity,false);
+    assert.equal(calls[2].body.slippagePctPerSide,0.15);
+    assert.equal(calls[2].body.replayInterval,'5m');
+  });
+});

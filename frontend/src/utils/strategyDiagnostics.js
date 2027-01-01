@@ -647,7 +647,10 @@ export function getStrategyRulesDiagnostics({
       : `Out-of-bounds action: ${slOobAction.toUpperCase()}`;
   if (candSlDist !== null) {
     const slTag = activeTrade && Number(activeTrade.initial_sl) > 0 ? 'Initial SL' : 'Prospective SL';
-    if (candSlDist > slMaxPct) {
+    if (slType === 'pct' || slType === 'trailing') {
+      // These use a percentage initial distance, not structural lookback bounds.
+      slReason = `${slTag} ${candSlDist.toFixed(2)}% · fixed percentage stop (structural bounds not applied)`;
+    } else if (candSlDist > slMaxPct) {
       slStatus = slOobAction === 'reject' ? 'rejected' : 'clamped';
       slReason = slOobAction === 'reject'
         ? `${slTag} ${candSlDist.toFixed(2)}% > Max ${slMaxPct}% (Entry Rejected)`

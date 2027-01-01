@@ -619,11 +619,13 @@ export const createSessionAPI = (apiInstance = api) => ({
   clearBan: () => apiInstance.post('/session/clear-ban'),
   triggerBan: (reason, untilMs) => apiInstance.post('/session/trigger-ban', { reason, untilMs }),
   backtest: (payload, requestConfig = {}) => apiInstance.post('/session/backtest', {
+    liveParity: true,
     ...payload,
     config: sanitizeSessionConfig(payload.config || {}),
   }, { timeout: 300000, ...requestConfig }),
   backtestStream: async (payload, { onProgress, signal } = {}) => {
     const sanitizedBody = {
+      liveParity: true,
       ...payload,
       config: sanitizeSessionConfig(payload.config || {}),
     };

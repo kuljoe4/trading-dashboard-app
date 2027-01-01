@@ -122,3 +122,11 @@ export function buildStrategyDetailDiagnostic({
 export function formatStrategyDetailDiagnostic(options) {
   return JSON.stringify(buildStrategyDetailDiagnostic(options), null, 2);
 }
+
+/** A portable filename with the same UTC timestamp as the captured payload. */
+export function strategyDiagnosticFilename(label, capturedAt = new Date()) {
+  const slug = String(label || '').toLowerCase().replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '').slice(0, 80) || 'strategy';
+  const timestamp = capturedAt.toISOString().replace(/[:.]/g, '-');
+  return `${slug}_diagnostic_${timestamp}.json`;
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatStrategyDetailDiagnostic } from '../utils/strategyDetailExport.js';
+import { formatStrategyDetailDiagnostic, strategyDiagnosticFilename } from '../utils/strategyDetailExport.js';
 
 test('whole strategy diagnostic preserves effective config, focus, rules, pipeline, trades and all loaded decisions', () => {
   const capturedAt = new Date('2027-01-01T12:00:00Z');
@@ -78,4 +78,10 @@ test('legacy serialized signal parameters remain copyable while secret fields ar
     config: { signal_params: JSON.stringify({ macd_fast: 12, api_secret: 'secret-value' }) },
   }));
   assert.deepEqual(result.configuration.signal_params, { macd_fast: 12 });
+});
+
+test('download filename is safe, strategy-specific, and uses the captured UTC timestamp', () => {
+  const capturedAt = new Date('2027-01-01T13:43:09.051Z');
+  assert.equal(strategyDiagnosticFilename('3/9 EMA 1D', capturedAt), '3_9_ema_1d_diagnostic_2027-01-01T13-43-09-051Z.json');
+  assert.equal(strategyDiagnosticFilename('../', capturedAt), 'strategy_diagnostic_2027-01-01T13-43-09-051Z.json');
 });

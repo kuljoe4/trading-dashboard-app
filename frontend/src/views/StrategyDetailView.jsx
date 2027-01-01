@@ -1,4 +1,6 @@
 import { resolveStrategyConfig } from '../utils/strategyConfig.js';
+import { formatStrategyDetailDiagnostic } from '../utils/strategyDetailExport.js';
+import { copyTextToClipboard } from '../utils/backtestAnalysisExport.js';
 import React, { useMemo, useState, useEffect, useCallback, useRef, Suspense } from 'react'
 import { shallow } from 'zustand/shallow'
 import { pnlClass, fmtUSD } from '../lib/theme'
@@ -687,6 +689,11 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
       hitRate: Number.isFinite(hitRate) ? hitRate : 0,
       hitRateRatio: Number.isFinite(hitRateRatio) ? hitRateRatio : 1.0,
       profitFactor: Number(metrics.profitFactor) || 0,
+      grossProfit: Number(metrics.grossProfit) || 0,
+      grossLoss: Number(metrics.grossLoss) || 0,
+      maxWinStreak: Number(metrics.maxWinStreak) || 0,
+      maxLossStreak: Number(metrics.maxLossStreak) || 0,
+      avgDurationMs: Number(metrics.avgDuration) || 0,
       sharpe: Number(metrics.sharpe) || 0,
       sortino: Number(metrics.sortino) || 0,
       avgR: metrics.rCount > 0 ? Number(metrics.avgR) : null,
@@ -1941,8 +1948,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
   ]);
 
   // Memoize closed trades & log regex parsing separately from high-frequency scanner ticks
-  const closedAndLogReasons = useMemo(() => {
-    if (isBalancedOrCleaner && activeTab !== 'decisions') return [];
+  const buildClosedAndLogReasons = useCallback(() => {
     const list = [];
 
     // 4. Closed Trades exit resolutions
@@ -2085,11 +2091,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
 
     return list;
   }, [
-    isBalancedOrCleaner, activeTab,
     config?.strategy_label, config?.strategy_variants,
     stratName, strategyConfig.scan_interval, strategyTrades, logs,
     staticSymbols, stableFallbackTs
   ]);
+
+  const closedAndLogReasons = useMemo(() => {
+    if (isBalancedOrCleaner && activeTab !== 'decisions') return [];
+    return buildClosedAndLogReasons();
+  }, [isBalancedOrCleaner, activeTab, buildClosedAndLogReasons]);
 
   const strategyReasons = useMemo(() => {
     if (isBalancedOrCleaner && activeTab !== 'decisions') return [];
@@ -2722,6 +2732,122 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
     hideRoutineMisses, reasonsViewMode, visibleReasonsLimit
   ]);
 
+  // Shared display values for both the KPI strip and the diagnostic snapshot.
+  const coldUnhydrated = !initialStatusLoaded && !rawLastAuthoritativeUpdateTs || isEngineSwitching;
+  const cachedVarPnl = lastKnownPnl?.variants?.[s?.strategy_label];
+  const rawActivePnl = Number(s?.activePnl || 0);
+  const liveTradesPnl = strategyActiveTrades.reduce((acc, t) => acc + (Number(t?.pnl) || 0), 0);
+  const effectiveActivePnl = rawActivePnl !== 0
+    ? rawActivePnl
+    : (liveTradesPnl !== 0
+        ? liveTradesPnl
+        : ((showResumingFeedback || activeTradeCount > 0) ? (Number(cachedVarPnl?.activePnl) || 0) : 0));
+  const rawTotalPnl = Number(s?.totalPnl || 0);
+  const effectiveTotalPnl = rawTotalPnl !== 0
+    ? rawTotalPnl
+    : (Number(cachedVarPnl?.totalPnl) || (stratPerformance.sumPnl + effectiveActivePnl));
+  const rawRealizedPnl = s?.realizedPnl !== undefined && s?.realizedPnl !== null
+    ? Number(s.realizedPnl)
+    : (effectiveTotalPnl - effectiveActivePnl);
+  const effectiveRealizedPnl = rawRealizedPnl !== 0
+    ? rawRealizedPnl
+    : (Number(cachedVarPnl?.realizedPnl) || (effectiveTotalPnl - effectiveActivePnl));
+  const rawRiskPct = Number(s?.totalRiskPct || 0);
+  const effectiveRiskPct = rawRiskPct > 0
+    ? rawRiskPct
+    : ((showResumingFeedback || activeTradeCount > 0)
+        ? (Number(cachedVarPnl?.totalRiskPct) || Number(lastKnownPnl?.totalRiskPct) || 0)
+        : 0);
+  const expectedEntries = Math.max(Number(s?.entryCount || 0), Number(cachedVarPnl?.entryCount || 0));
+  const expectedHits = Math.max(Number(s?.hitCount || 0), Number(cachedVarPnl?.hitCount || 0));
+  const perfHistoryLoading = coldUnhydrated || (historyLoading && stratPerformance.total === 0 && (expectedEntries > 0 || !initialStatusLoaded));
+  const displayTotalTrades = stratPerformance.total > 0 ? stratPerformance.total : expectedEntries;
+  const displayWins = stratPerformance.total > 0 ? stratPerformance.wins : expectedHits;
+  const displayLosses = stratPerformance.total > 0 ? stratPerformance.losses : Math.max(0, expectedEntries - expectedHits);
+  const displayHitRate = stratPerformance.total > 0
+    ? stratPerformance.hitRate
+    : (expectedEntries > 0 ? Math.min(100, Math.max(0, (expectedHits / expectedEntries) * 100)) : 0);
+
+  const handleCopyStrategyDiagnostics = async () => {
+    try {
+      // Reduced views purposely defer decision parsing. Build it on demand,
+      // without opening a tab or triggering a refresh that could change focus.
+      const decisions = [...liveStrategyReasons, ...buildClosedAndLogReasons()]
+        .sort((a, b) => b.timestamp - a.timestamp);
+      const text = formatStrategyDetailDiagnostic({
+        strategyLabel: stratName,
+        isVariant,
+        config: strategyConfig,
+        inspectedConfig: diagnosticStrategyConfig,
+        runtime: {
+          tradingMode: activeTradingMode, sessionActive, sessionPaused,
+          strategyPaused: Boolean(isStrategyPaused), gateState: effectiveGate,
+          gateReason: effectiveReason, gateUpdatedAt: stratGate.updatedAt,
+          wsStatus, isSyncing, isSyncingOnResume, isThrottled, isEngineSwitching,
+          initialStatusLoaded, historyLoading, lastScanTs,
+          lastAuthoritativeUpdateTs: rawLastAuthoritativeUpdateTs || null,
+        },
+        view: {
+          activeTab, inspectScope, isInspectingSnapshot, selectedFocusSymbol,
+          focusedTradeId: focusedTradeForGauge?.id ?? bestOpp?.snapshotTradeId ?? null,
+          snapshotStatusFilter, rotationMode, rotationReason: lastRotationReason,
+          rotationMeta, viewMode, ruleFilter: rulesMobileSection,
+        },
+        focusedCandidate: bestOpp,
+        candidates: proximityLeaderboard.length ? proximityLeaderboard : strategyScannerResults,
+        watchlist: {
+          type: isStaticWatchlist ? 'static' : 'dynamic', staticSymbols,
+          staticSymbolStatuses: Object.fromEntries(Object.entries(staticSymbolStatuses).map(
+            ([symbol, status]) => [symbol, { state: status.state, label: status.label, occupiedByOtherStrategy: Boolean(status.otherTrade) }]
+          )),
+          regime: regimeInfo,
+        },
+        pipeline: {
+          stage: currentLifecycleStage, milestones: journeyMilestones,
+          conditionFormula, scanMet, entryMet, firedCount, signalsCount,
+          focusedStage3Block, antiWhipsawLocks: evaluateStrategyAntiWhipsawLocks(
+            strategyConfig, sessionClosedTrades, lastScanTs || undefined, activeTradingMode
+          ),
+          counterpartAntiWhipsaw,
+          otherStrategyPosition: focusedOtherStrategyTrade
+            ? { symbol: focusedOtherStrategyTrade.symbol, direction: focusedOtherStrategyTrade.direction, status: focusedOtherStrategyTrade.status }
+            : null,
+        },
+        rules: rulesDiagnostics,
+        timeframes: timeframeDebugItems,
+        narrative,
+        performance: {
+          ...stratPerformance, startingBalance: startingBal,
+          balance: storeBalance,
+          displayedKpis: {
+            activePnl: effectiveActivePnl, totalPnl: effectiveTotalPnl,
+            realizedPnl: effectiveRealizedPnl, totalRiskPct: effectiveRiskPct,
+            totalTrades: displayTotalTrades, wins: displayWins, losses: displayLosses,
+            winRate: displayHitRate, coldUnhydrated, perfHistoryLoading,
+            maxOpenTrades: strategyConfig.max_open_trades || 3,
+            maxTotalRiskPct: strategyConfig.max_total_risk_pct || 5,
+          },
+          rawStrategyStats: { activePnl: s.activePnl, totalPnl: s.totalPnl, realizedPnl: s.realizedPnl, totalRiskPct: s.totalRiskPct },
+          openTradeCount: activeTradeCount, riskPerTradePct, riskPerTradeUsdt,
+          activePositions: activePositionsSummary,
+        },
+        positions: strategyActiveTrades,
+        closedTrades: strategyTrades,
+        decisionReasons: decisions,
+        loadedLogCount: logs.length,
+      });
+      if (!await copyTextToClipboard(text)) throw new Error('Clipboard unavailable');
+      useTradingStore.getState().addAlert({
+        level: 'success', title: 'Strategy Diagnostics Copied',
+        message: 'Configuration, pipeline, signals, risk, positions, performance and loaded decisions copied.',
+      });
+    } catch (error) {
+      useTradingStore.getState().addAlert({
+        level: 'error', title: 'Copy Failed', message: 'Unable to copy strategy diagnostics. Please try again.',
+      });
+    }
+  };
+
   return (
     <div className={cn(
       "max-w-[1300px] w-full min-w-0 overflow-x-clip mx-auto px-2 pt-2 sm:px-4 sm:pt-3 md:px-5 md:pt-4 lg:px-6 lg:pt-5",
@@ -2837,43 +2963,21 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         </div>
       </div>
 
+      <div className="flex justify-end mb-2">
+        <Tooltip content="Copy a snapshot of this entire strategy, including all tabs and loaded decisions.">
+          <button
+            type="button"
+            onClick={handleCopyStrategyDiagnostics}
+            aria-label="Copy Strategy Diagnostics"
+            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg border border-border bg-surface text-xs font-semibold text-text hover:text-accent hover:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Copy size={14} aria-hidden="true" />
+            Copy Diagnostics
+          </button>
+        </Tooltip>
+      </div>
+
       {/* Compact 4-Card KPI Strip */}
-      {(() => {
-        const coldUnhydrated = !initialStatusLoaded && !rawLastAuthoritativeUpdateTs || isEngineSwitching;
-        const cachedVarPnl = lastKnownPnl?.variants?.[s?.strategy_label];
-        const rawActivePnl = Number(s?.activePnl || 0);
-        const liveTradesPnl = strategyActiveTrades.reduce((acc, t) => acc + (Number(t?.pnl) || 0), 0);
-        const effectiveActivePnl = rawActivePnl !== 0
-          ? rawActivePnl
-          : (liveTradesPnl !== 0
-              ? liveTradesPnl
-              : ((showResumingFeedback || activeTradeCount > 0) ? (Number(cachedVarPnl?.activePnl) || 0) : 0));
-        const rawTotalPnl = Number(s?.totalPnl || 0);
-        const effectiveTotalPnl = rawTotalPnl !== 0
-          ? rawTotalPnl
-          : (Number(cachedVarPnl?.totalPnl) || (stratPerformance.sumPnl + effectiveActivePnl));
-        const rawRealizedPnl = s?.realizedPnl !== undefined && s?.realizedPnl !== null
-          ? Number(s.realizedPnl)
-          : (effectiveTotalPnl - effectiveActivePnl);
-        const effectiveRealizedPnl = rawRealizedPnl !== 0
-          ? rawRealizedPnl
-          : (Number(cachedVarPnl?.realizedPnl) || (effectiveTotalPnl - effectiveActivePnl));
-        const rawRiskPct = Number(s?.totalRiskPct || 0);
-        const effectiveRiskPct = rawRiskPct > 0
-          ? rawRiskPct
-          : ((showResumingFeedback || activeTradeCount > 0)
-              ? (Number(cachedVarPnl?.totalRiskPct) || Number(lastKnownPnl?.totalRiskPct) || 0)
-              : 0);
-        const expectedEntries = Math.max(Number(s?.entryCount || 0), Number(cachedVarPnl?.entryCount || 0));
-        const expectedHits = Math.max(Number(s?.hitCount || 0), Number(cachedVarPnl?.hitCount || 0));
-        const perfHistoryLoading = coldUnhydrated || (historyLoading && stratPerformance.total === 0 && (expectedEntries > 0 || !initialStatusLoaded));
-        const displayTotalTrades = stratPerformance.total > 0 ? stratPerformance.total : expectedEntries;
-        const displayWins = stratPerformance.total > 0 ? stratPerformance.wins : expectedHits;
-        const displayLosses = stratPerformance.total > 0 ? stratPerformance.losses : Math.max(0, expectedEntries - expectedHits);
-        const displayHitRate = stratPerformance.total > 0
-          ? stratPerformance.hitRate
-          : (expectedEntries > 0 ? Math.min(100, Math.max(0, (expectedHits / expectedEntries) * 100)) : 0);
-        return (
       <div className="bg-surface/60 border border-border/50 rounded-xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border/25 mb-1.5 sm:mb-2 text-left">
         <CompactKpiCell
           label={isBalancedOrCleaner ? 'P&L' : isStreamlinedOrCleaner ? 'Open P&L' : 'Active P&L'}
@@ -2915,8 +3019,6 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           tooltipText="Profit Factor (Gross Wins / Gross Losses). Recommended: > 1.00 (Profitable), >= 1.50 (Solid), >= 2.00 (Excellent)."
         />
       </div>
-        );
-      })()}
 
       {/* Live Diagnostic Narrative Strip ("What, Why & When") — hidden in 50% mode for routine positive/neutral status; danger/warning always visible */}
       <div

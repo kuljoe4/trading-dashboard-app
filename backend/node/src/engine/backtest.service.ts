@@ -40,6 +40,8 @@ import {
   BacktestRejectionEntry,
   MAX_RECENT_REJECTIONS,
   MAX_RECENT_SIGNAL_MISSES,
+  resolveLiveReplayEntrySides, isLiveReplayCooldownBlocked, ReplayClosedTrade,
+  HistoricalFundingEvent, fundingCashflow, adverseFill,
 } from './backtest-parity.util';
 import { IsOptional, IsObject, ValidateNested, IsArray, IsString, IsNumber, Min, Max, IsBoolean, ArrayMaxSize, MaxLength, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -61,6 +63,8 @@ export interface BacktestTradeDto {
   pnl: number;
   pnl_pct: number;
   realized_fee: number;
+  funding_pnl?: number;
+  funding_fee?: number;
   rr: number;
   peak_rr?: number;
   initial_risk_usdt?: number;
@@ -147,6 +151,10 @@ export interface BacktestDiagnosticsDto {
   useGlobalScanner: boolean;
   takerFeeRatePerSide: number;
   fundingModeled: boolean;
+  liveParity?: boolean;
+  fundingEvents?: number;
+  totalFundingPnl?: number;
+  replayLimitations?: string[];
   slippageModeledPct: number;
   requestedSymbols: string[];
   loadedSymbols: string[];
@@ -283,6 +291,28 @@ export class RunBacktestDto {
   @IsOptional()
   @IsBoolean()
   includeTradeCandles?: boolean;
+
+  /** Opt-in to cost-aware replay. Dashboard requests it by default; API callers retain legacy mode. */
+  @IsOptional()
+  @IsBoolean()
+  liveParity?: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  feePctPerSide?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(5)
+  slippagePctPerSide?: number;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^(1m|5m|15m|1h)$/)
+  replayInterval?: string;
 }
 
 interface ExtraTimeframeState {
@@ -311,6 +341,7 @@ interface SimulatedPosition {
   active_risk_usdt: number;
   peak_rr: number;
   is_knife?: boolean;
+  funding_pnl?: number;
   trigger_candle_low?: number;
   trigger_candle_high?: number;
   trigger_candle_time?: number;
@@ -332,6 +363,7 @@ interface HistoricalFetchResult {
 export class BacktestService {
   private readonly logger = new Logger(BacktestService.name);
   private readonly candleCacheMap = new Map<string, SupersetCandleCacheEntry>();
+  private readonly fundingCache = new Map<string, { from: number; to: number; fetchedAt: number; events: HistoricalFundingEvent[] }>();
   private totalCachedCandles = 0;
   private readonly MAX_CACHED_CANDLES = 500_000;
   private readonly MAX_CACHE_ENTRIES = 200;
@@ -351,12 +383,16 @@ export class BacktestService {
   @OnEvent('engine.minimize_memory')
   public clearCache(): void {
     this.candleCacheMap.clear();
+    this.fundingCache.clear();
     this.totalCachedCandles = 0;
   }
 
   @OnEvent('engine.periodic_memory_cleanup')
   public pruneExpiredCache(now: number = Date.now()): number {
     let removed = 0;
+    for (const [k, v] of this.fundingCache) {
+      if (now - v.fetchedAt > this.CACHE_TTL_MS) this.fundingCache.delete(k);
+    }
     for (const [k, v] of this.candleCacheMap.entries()) {
       if (now - v.fetchedAt > this.CACHE_TTL_MS) {
         this.totalCachedCandles = Math.max(0, this.totalCachedCandles - v.candles.length);
@@ -534,12 +570,25 @@ export class BacktestService {
     }
 
     // Step simulation on the fastest active timeframe across signals/SL/scan_interval so lower-TF signals never lose granularity
-    const stepInterval = resolveBacktestStepInterval(
+    const liveParity = dto.liveParity === true;
+    let stepInterval = resolveBacktestStepInterval(
       Array.from(symbolConfigMap.values()),
       scanInterval,
       (tf) => this.parseIntervalToMs(tf),
     );
+    // Sample higher-timeframe signals/exits at least hourly (or faster for
+    // small cohorts). Never silently relax an already faster signal interval.
+    if (liveParity) {
+      const replayTf = dto.replayInterval || (days <= 30 && symbols.length <= 10 ? '5m' : '1h');
+      if (this.parseIntervalToMs(replayTf) < this.parseIntervalToMs(stepInterval)) stepInterval = replayTf;
+    }
     const intervalMs = this.parseIntervalToMs(stepInterval);
+    if (liveParity) {
+      const requestedBars = Math.ceil(days * 86_400_000 / intervalMs);
+      if (requestedBars > 215_000 || requestedBars * symbols.length > 2_000_000) {
+        throw new BadRequestException('Replay exceeds the historical-data budget. Reduce the period or pair count, or choose a coarser replay interval (active signal timeframes still apply).');
+      }
+    }
 
     this.logger.log(`Starting Backtest over ${days} days (scan=${scanInterval}, step=${stepInterval}) for ${symbols.length} symbol(s) [${symbols.join(', ')}]...`);
 
@@ -630,8 +679,13 @@ export class BacktestService {
 
       // Keep the native cache immutable. Exits and final liquidation must also
       // respect the requested last candle, not just the entry gate.
-      if (windowEndTs !== null) {
-        baseRes.candles = baseRes.candles.filter(c => c.time <= windowEndTs);
+      if (windowEndTs !== null || liveParity) {
+        const end = Math.min(windowEndTs ?? Infinity, Date.now());
+        baseRes.candles = baseRes.candles.filter(c =>
+          c.time <= end && (!liveParity || c.time + intervalMs - 1 <= end));
+      }
+      if (liveParity && baseRes.candles.length <= baseWarmup) {
+        throw new BadRequestException(`Cost-aware backtest unavailable: insufficient ${symbol} ${stepInterval} history.`);
       }
       if (baseRes.candles.length > baseWarmup) {
         symbolCandlesMap.set(symbol, baseRes.candles);
@@ -675,7 +729,8 @@ export class BacktestService {
               etaMs: null,
             });
             const tfMs = this.parseIntervalToMs(tf);
-            const tfWarmup = this.getWarmupForInterval(symCfg, tf, false);
+            const tfWarmup = Math.max(this.getWarmupForInterval(symCfg, tf, false),
+              liveParity && tf === symCfg.scan_interval ? Math.max(3, symCfg.scan_lookback || 3) + 1 : 0);
             const tfMinWindow = computeMinHistoryWindowBars(symCfg, tf, tfMs, tfWarmup);
             const tfNeeded = Math.ceil(spanMs / tfMs) + tfWarmup + 5;
             const tfRes = await this.fetchHistoricalCandles(symbol, tf, tfNeeded, restBase, {
@@ -705,6 +760,9 @@ export class BacktestService {
                 }, Boolean(pausedForRateLimit));
               },
             });
+            if (liveParity && tfRes.candles.length <= tfWarmup) {
+              throw new BadRequestException(`Cost-aware backtest unavailable: insufficient ${symbol} ${tf} history for signal warmup.`);
+            }
             if (tfRes.candles.length > 0) {
               tfStateMap.set(tf, {
                 interval: tf,
@@ -787,17 +845,39 @@ export class BacktestService {
     const lastReplayBar = timelineTimestamps[timelineTimestamps.length - 1] ?? 0;
     const entryStartTs = windowStartTs ?? (lastReplayBar - (requestedBars - 1) * intervalMs);
 
+    // Public signed funding history, strictly bounded to the replay window.
+    // Do not quietly substitute zero funding if historical data cannot be obtained.
+    const fundingBySymbol = new Map<string, HistoricalFundingEvent[]>();
+    const fundingCursor = new Map<string, number>();
+    if (liveParity) {
+      for (const [symbol, candles] of symbolCandlesMap) {
+        checkAborted();
+        const from = Math.max(entryStartTs, candles[symbolWarmupMap.get(symbol) || 1].time);
+        const to = candles[candles.length - 1].time + intervalMs - 1;
+        if (from <= to) {
+          emitProgress({ phase: 'fetching', pct: 35, symbol,
+            message: `Fetching ${symbol} actual funding history…`, symbolsDone: symbolCandlesMap.size,
+            symbolsTotal: symbols.length, barsProcessed: 0, barsTotal: 0,
+            tradesClosed: 0, openPositions: 0, runningPnl: 0, elapsedMs: Date.now()-startMs, etaMs: null });
+          fundingBySymbol.set(symbol, await this.fetchHistoricalFunding(symbol, from, to, restBase, signal));
+        }
+      }
+    }
+
     // 4. Run Event-Driven Candle Simulation
     let balance = startingBalance;
     let peakBalance = balance;
     let maxDrawdown = 0;
     let maxDrawdownPct = 0;
     let totalFees = 0;
+    let totalFundingPnl = 0;
+    let fundingEvents = 0;
 
     const closedTrades: BacktestTradeDto[] = [];
     const activePositions = new Map<string, SimulatedPosition>();
     const lastExitBySymbol = new Map<string, { time: number; reason: string }>();
     const entryTimestamps: number[] = [];
+    const replayClosedBySymbol = new Map<string, ReplayClosedTrade[]>();
     const equityCurve: EquityCurvePoint[] = [];
 
     // Lightweight O(1) parity & gate funnel counters (zero per-bar allocation)
@@ -838,7 +918,8 @@ export class BacktestService {
     const tradesContributingToSwitch = new Set<string>();
 
     // Taker fee rate (0.04% per side)
-    const TAKER_FEE_RATE = 0.0004;
+    const TAKER_FEE_RATE = liveParity ? (dto.feePctPerSide ?? 0.05) / 100 : 0.0004;
+    const slippagePct = liveParity ? (dto.slippagePctPerSide ?? 0.05) : 0;
 
     // Respect explicit dto.useGlobalScanner; otherwise fall back to preset backtest_config, then strategy's global_scanner_enabled setting
     const useGlobalScanner = dto.useGlobalScanner !== undefined
@@ -938,9 +1019,28 @@ export class BacktestService {
 
           const symCfg = symbolConfigMap.get(symbol) || config;
           const currentCandle = candles[i];
+          const decisionTs = liveParity ? currentTs + intervalMs - 1 : currentTs;
+          const effectiveScan = liveParity ? (symCfg.scan_interval || scanInterval) : scanInterval;
 
           // A. Evaluate Active Position on this symbol
           const pos = activePositions.get(symbol);
+          // Accrue funding before this bar's exits/entries. Events within a
+          // sampled bar have uncertain ordering versus stops; diagnostics disclose it.
+          const events = fundingBySymbol.get(symbol);
+          if (events) {
+            let cursor = fundingCursor.get(symbol) || 0;
+            while (cursor < events.length && events[cursor].time <= decisionTs) {
+              const event = events[cursor++];
+              if (pos && event.time > pos.entry_ts) {
+                const cashflow = fundingCashflow(pos.direction, pos.qty, event);
+                pos.funding_pnl = (pos.funding_pnl || 0) + cashflow;
+                balance += cashflow;
+                totalFundingPnl += cashflow;
+                fundingEvents++;
+              }
+            }
+            fundingCursor.set(symbol, cursor);
+          }
           if (pos) {
             let closed = false;
             let exitPrice = currentCandle.close;
@@ -951,13 +1051,13 @@ export class BacktestService {
             if (pos.direction === 'LONG') {
               if (currentCandle.low <= pos.current_sl) {
                 closed = true;
-                exitPrice = pos.current_sl;
+                exitPrice = liveParity ? Math.min(pos.current_sl, currentCandle.open) : pos.current_sl;
                 exitReason = pos.current_sl >= pos.entry_price ? 'STOP_LOSS_BREAKEVEN' : 'STOP_LOSS';
               }
             } else { // SHORT
               if (currentCandle.high >= pos.current_sl) {
                 closed = true;
-                exitPrice = pos.current_sl;
+                exitPrice = liveParity ? Math.max(pos.current_sl, currentCandle.open) : pos.current_sl;
                 exitReason = pos.current_sl <= pos.entry_price ? 'STOP_LOSS_BREAKEVEN' : 'STOP_LOSS';
               }
             }
@@ -984,67 +1084,73 @@ export class BacktestService {
               const extremeRr = slDist > 0 ? (candleExtremeReward / slDist) : 0;
               if (extremeRr > pos.peak_rr) pos.peak_rr = extremeRr;
 
+              const oldSl = pos.current_sl;
               // Knife-Catch Auto-Ratchet Milestones (BE & +0.5R lock)
-              if (pos.is_knife) {
+              if (pos.is_knife && (!liveParity || symCfg.knife_trailing_enabled !== false)) {
                 applyKnifeAutoRatchet(pos, symCfg);
               }
 
-              // Dynamic Trailing Stop Loss
-              const trailingEnabled = pos.is_knife
-                ? symCfg.knife_trailing_enabled !== false
-                : (symCfg.trailing_stop_enabled === true || symCfg.sl_type === 'trailing');
-              const trailingDistancePct = pos.is_knife
-                ? (symCfg.knife_trailing_distance_pct ?? 0.5)
-                : (symCfg.trailing_stop_distance_pct ?? 1.0);
+              // Live evaluates both independent trailing systems, even for a tagged knife.
+              // The legacy replay used only one path. Disabling knife does not disable ordinary trailing.
+              const trailModes = liveParity ? [false, ...(pos.is_knife && symCfg.knife_trailing_enabled !== false ? [true] : [])] : [!!pos.is_knife];
+              for (const knifeMode of trailModes) {
+                const trailingEnabled = knifeMode
+                  ? symCfg.knife_trailing_enabled !== false
+                  : (symCfg.trailing_stop_enabled === true || symCfg.sl_type === 'trailing');
+                const trailingDistancePct = knifeMode
+                  ? (symCfg.knife_trailing_distance_pct ?? 0.5)
+                  : (symCfg.trailing_stop_distance_pct ?? 1.0);
 
-              if (trailingEnabled) {
-                const activationRr = symCfg.trailing_activation_rr || 0;
-                let activationMet = true;
-                const initialRisk = Math.abs(pos.entry_price - pos.initial_sl);
+                if (trailingEnabled) {
+                  const activationRr = symCfg.trailing_activation_rr || 0;
+                  let activationMet = true;
+                  const initialRisk = Math.abs(pos.entry_price - pos.initial_sl);
 
-                if (activationRr > 0 && !pos.is_knife) {
-                  if (initialRisk > 0) {
-                    activationMet = pos.peak_rr >= activationRr;
-                  }
-                } else if (!pos.is_knife && initialRisk > 0) {
-                  activationMet = pos.peak_rr > 0;
-                }
-
-                if (activationMet) {
-                  let trailSl = pos.current_sl;
-
-                  const peakPrice = pos.direction === 'LONG'
-                    ? (initialRisk > 0 ? Math.max(currentCandle.high, pos.entry_price + initialRisk * pos.peak_rr) : currentCandle.high)
-                    : (initialRisk > 0 ? Math.min(currentCandle.low, pos.entry_price - initialRisk * pos.peak_rr) : currentCandle.low);
-
-                  if (!pos.is_knife && symCfg.trailing_stop_type === 'rr' && initialRisk > 0) {
-                    const rrDist = initialRisk * (symCfg.trailing_stop_rr || 1.0);
-                    trailSl = pos.direction === 'LONG'
-                      ? peakPrice - rrDist
-                      : peakPrice + rrDist;
-                  } else if (trailingDistancePct > 0) {
-                    const dist = peakPrice * (trailingDistancePct / 100);
-                    trailSl = pos.direction === 'LONG'
-                      ? peakPrice - dist
-                      : peakPrice + dist;
+                  if (activationRr > 0 && !knifeMode) {
+                    if (initialRisk > 0) {
+                      activationMet = pos.peak_rr >= activationRr;
+                    }
+                  } else if (!knifeMode && initialRisk > 0) {
+                    activationMet = pos.peak_rr > 0;
                   }
 
-                  const breakevenGuarded = !pos.is_knife && activationRr <= 0 && initialRisk > 0 && pos.entry_price > 0
-                    ? (pos.direction === 'LONG' ? trailSl >= pos.entry_price : trailSl <= pos.entry_price)
-                    : true;
+                  if (activationMet) {
+                    let trailSl = pos.current_sl;
 
-                  if (breakevenGuarded) {
-                    if (pos.direction === 'LONG') {
-                      if (trailSl > pos.current_sl) {
-                        pos.current_sl = trailSl;
-                      }
-                    } else { // SHORT
-                      if (trailSl < pos.current_sl) {
-                        pos.current_sl = trailSl;
+                    const peakPrice = pos.direction === 'LONG'
+                      ? (initialRisk > 0 ? Math.max(currentCandle.high, pos.entry_price + initialRisk * pos.peak_rr) : currentCandle.high)
+                      : (initialRisk > 0 ? Math.min(currentCandle.low, pos.entry_price - initialRisk * pos.peak_rr) : currentCandle.low);
+
+                    if (!knifeMode && symCfg.trailing_stop_type === 'rr' && initialRisk > 0) {
+                      const rrDist = initialRisk * (symCfg.trailing_stop_rr || 1.0);
+                      trailSl = pos.direction === 'LONG'
+                        ? peakPrice - rrDist
+                        : peakPrice + rrDist;
+                    } else if (trailingDistancePct > 0) {
+                      const dist = peakPrice * (trailingDistancePct / 100);
+                      trailSl = pos.direction === 'LONG'
+                        ? peakPrice - dist
+                        : peakPrice + dist;
+                    }
+
+                    const breakevenGuarded = !knifeMode && activationRr <= 0 && initialRisk > 0 && pos.entry_price > 0
+                      ? (pos.direction === 'LONG' ? trailSl >= pos.entry_price : trailSl <= pos.entry_price)
+                      : true;
+
+                    if (breakevenGuarded) {
+                      if (pos.direction === 'LONG') {
+                        if (trailSl > pos.current_sl) {
+                          pos.current_sl = trailSl;
+                        }
+                      } else { // SHORT
+                        if (trailSl < pos.current_sl) {
+                          pos.current_sl = trailSl;
+                        }
                       }
                     }
                   }
                 }
+
               }
 
               // Handle Switch Hit Tracking
@@ -1080,8 +1186,25 @@ export class BacktestService {
                 }
               }
 
+              if (liveParity && pos.current_sl !== oldSl) {
+                const breached = pos.direction === 'LONG'
+                  ? currentCandle.close <= pos.current_sl : currentCandle.close >= pos.current_sl;
+                if (breached) {
+                  closed = true;
+                  exitPrice = currentCandle.close;
+                  exitReason = pos.direction === 'LONG' ? (pos.current_sl >= pos.entry_price ? 'STOP_LOSS_BREAKEVEN' : 'STOP_LOSS')
+                    : (pos.current_sl <= pos.entry_price ? 'STOP_LOSS_BREAKEVEN' : 'STOP_LOSS');
+                } else {
+                  // Live guard keeps a newly updated stop away from the market, without loosening the previous stop.
+                  const buffer = currentCandle.close * (symCfg.trailing_guard_buffer_pct ?? 0.03) / 100;
+                  pos.current_sl = pos.direction === 'LONG'
+                    ? Math.max(oldSl, Math.min(pos.current_sl, currentCandle.close - buffer))
+                    : Math.min(oldSl, Math.max(pos.current_sl, currentCandle.close + buffer));
+                }
+              }
+
               // MFE Time-Stop Evaluation (exits stagnant trades that fail to reach min MFE R within N candles)
-              if ((symCfg as any).time_stop_enabled === true) {
+              if (!closed && (symCfg as any).time_stop_enabled === true) {
                 const closeReward = pos.direction === 'LONG'
                   ? currentCandle.close - pos.entry_price
                   : pos.entry_price - currentCandle.close;
@@ -1089,10 +1212,10 @@ export class BacktestService {
                 const tsTf = (symCfg as any).time_stop_timeframe;
                 const tsIntervalMs = tsTf && tsTf !== 'default'
                   ? intervalStringToMs(tsTf)
-                  : scanIntervalMs;
+                  : this.parseIntervalToMs(effectiveScan);
                 const timeStopRes = evaluateMfeTimeStop({
                   entryTsMs: pos.entry_ts,
-                  nowMs: currentTs,
+                  nowMs: decisionTs,
                   intervalMs: tsIntervalMs,
                   maxRrAchieved: pos.peak_rr,
                   currentRr,
@@ -1114,7 +1237,7 @@ export class BacktestService {
               const exitCheck = this.evaluateSignalOnSlice(
                 symbol,
                 symCfg,
-                scanInterval,
+                effectiveScan,
                 pos.direction,
                 'exit',
                 candles,
@@ -1128,10 +1251,10 @@ export class BacktestService {
               const exitOutcome = evaluateBacktestExitSignals(
                 pos,
                 currentCandle.close,
-                currentTs,
+                decisionTs,
                 symCfg,
                 exitCheck,
-                stepInterval,
+                liveParity ? effectiveScan : stepInterval,
                 (tf) => this.parseIntervalToMs(tf),
               );
               if (exitOutcome.action === 'close') {
@@ -1151,6 +1274,7 @@ export class BacktestService {
             }
 
             if (closed) {
+              exitPrice = adverseFill(exitPrice, pos.direction, false, slippagePct);
               const grossPnl = pos.direction === 'LONG'
                 ? (exitPrice - pos.entry_price) * pos.qty
                 : (pos.entry_price - exitPrice) * pos.qty;
@@ -1160,9 +1284,14 @@ export class BacktestService {
               const realizedFee = entryFee + exitFee;
               totalFees += realizedFee;
 
-              const netPnl = grossPnl - realizedFee;
-              balance += netPnl;
-              lastExitBySymbol.set(symbol, { time: currentTs, reason: exitReason });
+              const netPnl = grossPnl - realizedFee + (pos.funding_pnl || 0);
+              balance += grossPnl - realizedFee;
+              lastExitBySymbol.set(symbol, { time: decisionTs, reason: exitReason });
+              if (liveParity) {
+                const history = replayClosedBySymbol.get(symbol) || [];
+                history.push({ entry_ts: pos.entry_ts, exit_ts: decisionTs, exit_reason: exitReason, pnl: netPnl, is_knife: pos.is_knife });
+                replayClosedBySymbol.set(symbol, history);
+              }
 
               const pnlPct = (netPnl / (pos.entry_price * pos.qty)) * 100;
               const slDist = Math.abs(pos.entry_price - pos.initial_sl);
@@ -1200,12 +1329,13 @@ export class BacktestService {
                 final_sl: pos.current_sl,
                 tp_price: pos.tp_price,
                 entry_ts: pos.entry_ts,
-                exit_ts: currentTs,
-                holding_duration_ms: currentTs - pos.entry_ts,
+                exit_ts: decisionTs,
+                holding_duration_ms: decisionTs - pos.entry_ts,
                 qty: pos.qty,
                 pnl: roundTo(netPnl, 2),
                 pnl_pct: roundTo(pnlPct, 2),
                 realized_fee: roundTo(realizedFee, 4),
+                ...(liveParity ? { funding_pnl: roundTo(pos.funding_pnl || 0, 6), funding_fee: roundTo(-(pos.funding_pnl || 0), 6) } : {}),
                 rr,
                 peak_rr: roundTo(pos.peak_rr, 2),
                 initial_risk_usdt: roundTo(pos.initial_risk_usdt, 2),
@@ -1235,24 +1365,26 @@ export class BacktestService {
           let scanMomPct = 0;
           let signedScanMomPct: number | null = null;
 
-          if (inReplayWindow && useGlobalScanner && !activePositions.has(symbol)) {
+          if (inReplayWindow && (useGlobalScanner || liveParity) && !activePositions.has(symbol)) {
             // Compute historical signed momentum in O(1) directly from cursor/forming state without slicing
             const lookback = Math.max(symCfg.scan_lookback || 3, 1);
             const scanThreshold = symCfg.scan_pct_threshold ?? 2.0;
-            if (scanThreshold > 0) {
-              const signedMom = computeSignedScanMomentumPct(
+            if (scanThreshold > 0 || liveParity) {
+              const signedMom = liveParity && effectiveScan !== stepInterval && !symbolExtraTfMap.get(symbol)?.has(effectiveScan)
+                ? null : computeSignedScanMomentumPct(
                 candles,
                 i,
                 stepInterval,
-                scanInterval,
+                effectiveScan,
                 lookback,
                 symbolExtraTfMap.get(symbol),
               );
               if (signedMom !== null) {
                 signedScanMomPct = signedMom;
                 scanMomPct = Math.abs(signedMom);
-                isScannerCandidate = scanMomPct >= scanThreshold;
-              }
+                const explicit = !useGlobalScanner || Boolean(symCfg.symbols?.includes(symbol)) || singleSymbolMap.has(symbol);
+                isScannerCandidate = liveParity && (explicit || symCfg.watchlist_size === 1) ? true : scanMomPct >= scanThreshold;
+              } else if (liveParity) isScannerCandidate = false;
             }
           }
 
@@ -1274,8 +1406,8 @@ export class BacktestService {
             : false;
 
           const effectiveMaxOpenTrades = computeEffectiveMaxOpenTrades(activePositions.values(), symCfg);
-          const inTradingWindow = isTimestampInTradingWindows(currentTs, symCfg.trading_windows);
-          const frequencyBlocked = isEntryBlockedByFrequencyCaps(entryTimestamps, currentTs, symCfg);
+          const inTradingWindow = isTimestampInTradingWindows(decisionTs, symCfg.trading_windows);
+          const frequencyBlocked = isEntryBlockedByFrequencyCaps(entryTimestamps, decisionTs, symCfg);
 
           const hasOpenOnSymbol = activePositions.has(symbol);
           if (inReplayWindow && !hasOpenOnSymbol) {
@@ -1294,20 +1426,34 @@ export class BacktestService {
           ) {
             // Check per-symbol multi-TF anti-whipsaw cooldown and min_trade_interval_min
             const lastExit = lastExitBySymbol.get(symbol);
-            const cooldownMs = computeAntiWhipsawCooldownMs(
+            const cooldownMs = liveParity ? 0 : computeAntiWhipsawCooldownMs(
               lastExit,
               symCfg,
               scanIntervalMs,
               (tf) => this.parseIntervalToMs(tf),
             );
-            if (!lastExit || currentTs >= lastExit.time + cooldownMs) {
+            if (liveParity || !lastExit || currentTs >= lastExit.time + cooldownMs) {
               const alignedTfMap = getAlignedTfMap(symbol);
-              const alignedScanCandles = alignedTfMap?.get(scanInterval);
+              const alignedScanCandles = alignedTfMap?.get(effectiveScan);
               const scanSliceForAfterOpp = alignedScanCandles
                 ? alignedScanCandles
                 : candles.slice(Math.max(0, i - 3), i + 1);
 
               const trySideEntry = (side: 'LONG' | 'SHORT'): boolean => {
+                // Use the same production knife signal on historical-only candles.
+                const knifeLookback = Math.max(3, Number(symCfg.signal_params?.knife_lookback || 3), Number(symCfg.signal_params?.knife_catch_knife_lookback || 3));
+                const knifeCandles = alignedScanCandles ?? (effectiveScan === stepInterval
+                  ? candles.slice(Math.max(0, i - knifeLookback - 1), i + 1) : []);
+                const proactive = liveParity && knifeCandles.length >= 3
+                  ? this.signalEngine.knifeCatchSignal(`__bt__:${symbol}`, symCfg, effectiveScan, side, 'entry', knifeCandles, true)
+                  : false;
+                const proactiveKnife = typeof proactive === 'boolean' ? proactive : proactive.fired;
+                if (liveParity && isLiveReplayCooldownBlocked(replayClosedBySymbol.get(symbol) || [], symCfg, decisionTs,
+                  proactiveKnife, tf => this.parseIntervalToMs(tf))) {
+                  entryFunnel.cooldownBlocked++;
+                  recentRejections.push({ ts: decisionTs, symbol, direction: side, gate: 'cooldown', reason: 'Live candle / minimum interval cooldown' });
+                  return false;
+                }
                 if (!passesAfterOpportunityTiming(scanSliceForAfterOpp, side, symCfg)) {
                   entryFunnel.afterOpportunityBlocked++;
                   recentRejections.push({
@@ -1322,7 +1468,7 @@ export class BacktestService {
                 const check = this.evaluateSignalOnSlice(
                   symbol,
                   symCfg,
-                  scanInterval,
+                  effectiveScan,
                   side,
                   'entry',
                   candles,
@@ -1438,7 +1584,7 @@ export class BacktestService {
                   side,
                   symbol,
                   currentCandle,
-                  currentTs,
+                  decisionTs,
                   balance,
                   symCfg,
                   activePositions,
@@ -1483,16 +1629,21 @@ export class BacktestService {
                       });
                     }
                   },
+                  liveParity ? { isKnife: proactiveKnife || !!check.firedSignals?.includes('knife_catch'),
+                    slippagePct } : undefined,
                 );
                 if (opened) {
                   entryFunnel.entriesOpened++;
-                  entryTimestamps.push(currentTs);
+                  entryTimestamps.push(decisionTs);
                 }
                 return opened;
               };
 
               // Evaluate only sides permitted by entry_side AND live-parity scanner momentum direction
-              const candidateSides = resolveBacktestAllowedEntrySides(symCfg, useGlobalScanner, signedScanMomPct);
+              const explicit = !useGlobalScanner || Boolean(symCfg.symbols?.includes(symbol)) || singleSymbolMap.has(symbol);
+              const candidateSides = liveParity
+                ? resolveLiveReplayEntrySides(symCfg, explicit, signedScanMomPct)
+                : resolveBacktestAllowedEntrySides(symCfg, useGlobalScanner, signedScanMomPct);
               for (const candidateSide of candidateSides) {
                 if (!activePositions.has(symbol) && trySideEntry(candidateSide)) {
                   break;
@@ -1566,7 +1717,7 @@ export class BacktestService {
           const unPnl = openPos.direction === 'LONG'
             ? (markPrice - openPos.entry_price) * openPos.qty
             : (openPos.entry_price - markPrice) * openPos.qty;
-          unrealizedPnlTotal += unPnl;
+          unrealizedPnlTotal += unPnl - (liveParity ? openPos.entry_price * openPos.qty * TAKER_FEE_RATE : 0);
         }
         const currentEquity = balance + unrealizedPnlTotal;
         if (currentEquity > peakBalance) peakBalance = currentEquity;
@@ -1580,7 +1731,7 @@ export class BacktestService {
         const sampleEvery = Math.max(1, Math.floor(timelineTimestamps.length / 100));
         if (tIdx % sampleEvery === 0 || tIdx === timelineTimestamps.length - 1) {
           equityCurve.push({
-            timestamp: currentTs,
+            timestamp: liveParity ? currentTs + intervalMs - 1 : currentTs,
             balance: roundTo(balance, 2),
             equity: roundTo(currentEquity, 2),
             drawdown: roundTo(drawdown, 2),
@@ -1636,17 +1787,20 @@ export class BacktestService {
       const symCfg = symbolConfigMap.get(symbol) || config;
       const lastCandle = candles[candles.length - 1];
       if (lastCandle.time > lastForceCloseTs) lastForceCloseTs = lastCandle.time;
+      const exitPrice = adverseFill(lastCandle.close, pos.direction, false, slippagePct);
+      const exitTs = liveParity ? lastCandle.time + intervalMs - 1 : lastCandle.time;
+      if (exitTs > lastForceCloseTs) lastForceCloseTs = exitTs;
       const grossPnl = pos.direction === 'LONG'
-        ? (lastCandle.close - pos.entry_price) * pos.qty
-        : (pos.entry_price - lastCandle.close) * pos.qty;
+        ? (exitPrice - pos.entry_price) * pos.qty
+        : (pos.entry_price - exitPrice) * pos.qty;
 
       const entryFee = (pos.entry_price * pos.qty) * TAKER_FEE_RATE;
-      const exitFee = (lastCandle.close * pos.qty) * TAKER_FEE_RATE;
+      const exitFee = (exitPrice * pos.qty) * TAKER_FEE_RATE;
       const realizedFee = entryFee + exitFee;
       totalFees += realizedFee;
 
-      const netPnl = grossPnl - realizedFee;
-      balance += netPnl;
+      const netPnl = grossPnl - realizedFee + (pos.funding_pnl || 0);
+      balance += grossPnl - realizedFee;
       forceClosedTradesCount++;
       forceClosedPnlSum += netPnl;
 
@@ -1670,17 +1824,18 @@ export class BacktestService {
         strategy_label: symCfg.strategy_label || 'Momentum Strategy',
         direction: pos.direction,
         entry_price: pos.entry_price,
-        exit_price: lastCandle.close,
+        exit_price: exitPrice,
         initial_sl: pos.initial_sl,
         final_sl: pos.current_sl,
         tp_price: pos.tp_price,
         entry_ts: pos.entry_ts,
-        exit_ts: lastCandle.time,
-        holding_duration_ms: lastCandle.time - pos.entry_ts,
+        exit_ts: exitTs,
+        holding_duration_ms: exitTs - pos.entry_ts,
         qty: pos.qty,
         pnl: roundTo(netPnl, 2),
         pnl_pct: roundTo(pnlPct, 2),
         realized_fee: roundTo(realizedFee, 4),
+        ...(liveParity ? { funding_pnl: roundTo(pos.funding_pnl || 0, 6), funding_fee: roundTo(-(pos.funding_pnl || 0), 6) } : {}),
         rr,
         peak_rr: roundTo(pos.peak_rr, 2),
         initial_risk_usdt: roundTo(pos.initial_risk_usdt, 2),
@@ -1920,8 +2075,17 @@ export class BacktestService {
       stepInterval,
       useGlobalScanner,
       takerFeeRatePerSide: TAKER_FEE_RATE,
-      fundingModeled: false,
-      slippageModeledPct: 0,
+      fundingModeled: liveParity,
+      slippageModeledPct: slippagePct,
+      liveParity,
+      ...(liveParity ? {
+        fundingEvents, totalFundingPnl: roundTo(totalFundingPnl, 6),
+        replayLimitations: [
+          'Historical bar-close replay, not websocket ticks; stop first when both stop and target are touched. Check the reported symbol coverage for the actual tested dates.',
+          'Funding uses recorded mark prices; intra-bar ordering is approximated.',
+          'Fixed symbol cohort; historical watchlist ranking, order-book spread, fill latency, margin/liquidation, exchange quantity filters and account-wide competing positions are not reconstructed.',
+        ],
+      } : {}),
       requestedSymbols: [...symbols],
       loadedSymbols: Array.from(symbolCandlesMap.keys()),
       skippedSymbols,
@@ -2130,8 +2294,9 @@ export class BacktestService {
     adaptiveDecision?: AdaptiveRiskDecision,
     baseStepInterval?: string,
     onRejectReason?: (reason: 'sl_bounds' | 'fee_drag' | 'invalid_sizing', detail?: string) => void,
+    replay?: { isKnife: boolean; slippagePct: number },
   ): boolean {
-    const entryPrice = currentCandle.close;
+    const entryPrice = adverseFill(currentCandle.close, direction, true, replay?.slippagePct ?? 0);
     if (!entryPrice || entryPrice <= 0) {
       onRejectReason?.('invalid_sizing', 'invalid entry price');
       return false;
@@ -2350,7 +2515,7 @@ export class BacktestService {
         : entryPrice - (slDistAbs * config.tp_ratio);
     }
 
-    const isKnife = details?.knife_catch?.fired || false;
+    const isKnife = replay?.isKnife || details?.knife_catch?.fired || false;
 
     activePositions.set(symbol, {
       id: `bt_${symbol}_${entryTs}`,
@@ -2380,6 +2545,69 @@ export class BacktestService {
     });
 
     return true;
+  }
+
+  private async fetchHistoricalFunding(
+    symbol: string, from: number, to: number, restBase: string, signal?: AbortSignal,
+  ): Promise<HistoricalFundingEvent[]> {
+    const key = `${restBase}:${symbol}`;
+    const cached = this.fundingCache.get(key);
+    if (cached && Date.now() - cached.fetchedAt <= this.CACHE_TTL_MS && cached.from <= from && cached.to >= to) {
+      return cached.events.filter(event => event.time >= from && event.time <= to);
+    }
+    const events: HistoricalFundingEvent[] = [];
+    let start = from;
+    try {
+      // 1,000 observations per request, including symbols with hourly funding.
+      for (let page = 0; start <= to && page < 30; page++) {
+        if (signal?.aborted) throw new Error('Backtest cancelled');
+        const url = `${restBase}/fapi/v1/fundingRate?symbol=${encodeURIComponent(symbol)}&startTime=${start}&endTime=${to}&limit=1000`;
+        const run = () => typeof this.binanceClientFactory.proxyFetch === 'function'
+          ? this.binanceClientFactory.proxyFetch(url, { signal: AbortSignal.timeout(15000) })
+          : fetch(url, { signal: AbortSignal.timeout(15000) });
+        const response = typeof this.binanceClientFactory.genericRequest === 'function'
+          ? await this.binanceClientFactory.genericRequest(run, `backtest.funding:${symbol}`, false, { estimatedWeight: 1, isBulk: true })
+          : await run();
+        if (!response?.ok) throw new Error(`HTTP ${response?.status ?? 'unknown'}`);
+        const rows = await response.json();
+        if (!Array.isArray(rows)) throw new Error('Invalid response');
+        let last = start - 1;
+        for (const row of rows) {
+          const time = Number(row.fundingTime), rate = Number(row.fundingRate), markPrice = Number(row.markPrice);
+          if (row.symbol !== symbol || row.fundingRate == null || !Number.isFinite(rate)
+            || !Number.isFinite(markPrice) || markPrice <= 0 || !Number.isFinite(time)
+            || time <= last || time < start || time > to) throw new Error('Invalid funding observation');
+          events.push({ time, rate, markPrice });
+          last = time;
+        }
+        if (rows.length < 1000) { start = to + 1; break; }
+        start = last + 1;
+      }
+      if (start <= to) throw new Error('Funding history truncated');
+      // Funding intervals vary (1–8 hours). Reject known gaps rather than
+      // reporting a fully funded simulation with missing settlements.
+      const maxGap = 8 * 3600_000 + 60_000;
+      let previous = from;
+      for (const event of events) {
+        if (event.time - previous > maxGap) throw new Error('Funding history has a gap');
+        previous = event.time;
+      }
+      if (to - previous > maxGap) throw new Error('Funding history is incomplete');
+      this.fundingCache.delete(key);
+      this.fundingCache.set(key, { from, to, fetchedAt: Date.now(), events });
+      // Keep the cache small and reusable across repeated preset tests.
+      let count = Array.from(this.fundingCache.values()).reduce((n, v) => n + v.events.length, 0);
+      while (this.fundingCache.size > 100 || count > 150_000) {
+        const oldest = this.fundingCache.keys().next().value;
+        if (oldest === undefined) break;
+        count -= this.fundingCache.get(oldest)!.events.length;
+        this.fundingCache.delete(oldest);
+      }
+      return events;
+    } catch (err) {
+      if (signal?.aborted) { const aborted = new Error('Backtest cancelled'); aborted.name = 'AbortError'; throw aborted; }
+      throw new BadRequestException(`Cost-aware backtest unavailable: ${symbol} funding history could not be verified (${err instanceof Error ? err.message : String(err)}).`);
+    }
   }
 
   private async sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {

@@ -158,6 +158,17 @@ describe('Strategy Diagnostics & UX Clarity', () => {
     assert.ok(!riskCapCheck.configuredText.includes('10x'), 'Deprecated leverage multiplier must not be shown');
   });
 
+  test('fixed five percent stop is not described as clamped to the structural maximum', () => {
+    const diag = getStrategyRulesDiagnostics({
+      strategyConfig: { sl_type: 'pct', sl_distance_pct: 5, sl_min_pct: 0.3, sl_max_pct: 3, sl_out_of_bounds_action: 'clamp' },
+      activeTrade: { symbol: 'RUNEUSDT', entry_price: 100, initial_sl: 105, current_sl: 101 },
+    });
+    const sl = diag.riskChecks.find(check => check.key === 'sl_bounds');
+    assert.strictEqual(sl.liveText, '5.00%');
+    assert.strictEqual(sl.status, 'allowed');
+    assert.ok(sl.reasonText.includes('structural bounds not applied'));
+  });
+
   test('getStrategyRulesDiagnostics uses initial_sl for active trade SL bounds even after ratcheting', () => {
     const diag = getStrategyRulesDiagnostics({
       strategyConfig: {
@@ -185,7 +196,7 @@ describe('Strategy Diagnostics & UX Clarity', () => {
     const slCheck = diag.riskChecks.find(c => c.key === 'sl_bounds');
     assert.strictEqual(slCheck.status, 'allowed');
     assert.strictEqual(slCheck.liveText, '1.00%');
-    assert.ok(slCheck.reasonText.includes('Initial SL 1.00% within'));
+    assert.ok(slCheck.reasonText.includes('Initial SL 1.00% · fixed percentage stop'));
 
     const guardsExtras = diag.riskChecks.find(c => c.key === 'guards_extras');
     assert.ok(guardsExtras, 'Must surface guards_extras risk check');

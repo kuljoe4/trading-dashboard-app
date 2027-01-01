@@ -200,6 +200,15 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const [days, setDays] = useState(() => initialBtSettings.days)
   const [startingBalance, setStartingBalance] = useState(() => initialBtSettings.startingBalance)
   const [scanInterval, setScanInterval] = useState(() => initialBtSettings.scanInterval)
+  const [liveParity, setLiveParity] = useState(true)
+  const [replayInterval, setReplayInterval] = useState('auto')
+  const [feePctPerSide, setFeePctPerSide] = useState(0.05)
+  const [slippagePctPerSide, setSlippagePctPerSide] = useState(0.05)
+  const replayOptions = useMemo(() => ({
+    liveParity,
+    ...(liveParity ? { feePctPerSide, slippagePctPerSide,
+      ...(replayInterval !== 'auto' ? { replayInterval } : {}) } : {}),
+  }), [liveParity, feePctPerSide, slippagePctPerSide, replayInterval])
   const [selectedSymbols, setSelectedSymbols] = useState(() => initialBtSettings.symbols)
   const [useGlobalScanner, setUseGlobalScanner] = useState(() => initialBtSettings.useGlobalScanner)
 
@@ -922,7 +931,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         symbols: selectedSymbols,
         days: Number(days) || 14,
         startingBalance: Number(startingBalance) || 10000,
-        useGlobalScanner
+        useGlobalScanner,
+        ...replayOptions,
       }
 
       if (strategyType === 'preset' && selectedPresetName) {
@@ -1005,6 +1015,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     days,
     startingBalance,
     useGlobalScanner,
+    replayOptions,
     strategyType,
     selectedPresetName,
     selectedVariantIndex,
@@ -1116,6 +1127,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             days: batchDays,
             startingBalance: batchBalance,
             useGlobalScanner,
+            ...replayOptions,
             presetId: item.name,
           }
 
@@ -1267,6 +1279,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     days,
     startingBalance,
     useGlobalScanner,
+    replayOptions,
     config,
     addAlert,
   ])
@@ -2442,7 +2455,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               <div className="col-span-3 lg:col-span-4 flex items-center justify-between gap-2 rounded-lg bg-background/45 border border-border/50 px-2.5 min-h-[34px] py-1 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-xs font-semibold text-text whitespace-nowrap">Scanner Gate</span>
-                  <Tooltip content="When enabled, simulates the live momentum scanner gate before checking entry signals. Disable to test your entry signals directly on every candle.">
+                  <Tooltip content="When enabled, simulates the live momentum scanner gate before checking entry signals. Disable to replay the selected symbols as static targets in cost-aware mode, or test signals directly in legacy mode.">
                     <span className="text-dim hover:text-text cursor-help inline-flex shrink-0">
                       <Info size={12} />
                     </span>
@@ -2473,6 +2486,42 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   )} />
                 </button>
               </div>
+            </div>
+            <div className="rounded-lg border border-border/50 bg-background/45 p-2 flex flex-col gap-2 min-w-0">
+              <label className="flex items-center justify-between gap-2 text-xs font-semibold text-text">
+                <span>Cost-aware live replay</span>
+                <input type="checkbox" checked={liveParity} onChange={(e) => setLiveParity(e.target.checked)}
+                  disabled={isExecuting} className="accent-accent w-4 h-4 shrink-0" />
+              </label>
+              {liveParity ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2 min-w-0">
+                    <label className="text-[11px] text-dim min-w-0">
+                      Fee/side (%)
+                      <input type="number" min="0" max="1" step="0.01" value={feePctPerSide}
+                        onChange={(e) => setFeePctPerSide(Math.max(0, Math.min(1, Number(e.target.value))))}
+                        disabled={isExecuting} className="w-full rounded border border-border bg-surface text-text px-2 py-1 mt-1" />
+                    </label>
+                    <label className="text-[11px] text-dim min-w-0">
+                      Slip/side (%)
+                      <input type="number" min="0" max="5" step="0.01" value={slippagePctPerSide}
+                        onChange={(e) => setSlippagePctPerSide(Math.max(0, Math.min(5, Number(e.target.value))))}
+                        disabled={isExecuting} className="w-full rounded border border-border bg-surface text-text px-2 py-1 mt-1" />
+                    </label>
+                    <label className="text-[11px] text-dim min-w-0">
+                      Replay step
+                      <BrandedSelect size="sm" value={replayInterval} onChange={(e) => setReplayInterval(e.target.value)}
+                        disabled={isExecuting} className="w-full rounded border border-border bg-surface text-text px-1 py-1 mt-1">
+                        <option value="auto">Auto</option><option value="1h">1h</option>
+                        <option value="15m">15m</option><option value="5m">5m</option><option value="1m">1m</option>
+                      </BrandedSelect>
+                    </label>
+                  </div>
+                  <p className="text-[11px] leading-snug text-dim">Actual funding history, modeled fills, live-style direction, knife and re-entry rules. Fixed symbol cohort; not tick-by-tick. Auto uses 5m for small, short tests and at least hourly for longer tests. Scanner Gate off replays the selected pairs as static targets.</p>
+                </>
+              ) : (
+                <p className="text-[11px] leading-snug text-amber">Legacy signal-only replay. No funding or slippage. Use only to reproduce older results.</p>
+              )}
             </div>
           </section>
 
@@ -2810,6 +2859,18 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               activeBaselineId={baselineRun?.id || null}
               onSelectBaseline={setBaselineRun}
             />
+          )}
+
+          {results?.diagnostics?.liveParity ? (
+            <div className="rounded-xl border border-border bg-surface/80 p-3 text-xs text-dim flex flex-col gap-1">
+              <strong className="text-text">Cost-aware replay · {results.diagnostics.stepInterval} execution bars</strong>
+              <span>Fee {((results.diagnostics.takerFeeRatePerSide || 0) * 100).toFixed(3)}% / side · Slippage {results.diagnostics.slippageModeledPct}% / side · Funding {fmtUSD(results.diagnostics.totalFundingPnl || 0)}</span>
+              {(results.diagnostics.replayLimitations || []).map((note) => <span key={note}>{note}</span>)}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-amber/30 bg-surface p-2 text-xs text-amber">
+              Legacy replay · funding and adverse-fill modeling not included. Rerun with cost-aware replay to compare.
+            </div>
           )}
 
           {/* Simulation Integrity Banner (Force-Close Distortion, Exit Traps, Funding Drag, Concentration) */}

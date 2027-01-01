@@ -162,3 +162,37 @@ test('mobile wakeup keeps visible balance and P&L until the matching fresh snaps
     assert.equal(await page.evaluate(() => window.resumeFixture.state().isSyncingOnResume), false);
   });
 });
+
+test('copy complete strategy diagnostic from reduced mobile view, including deferred decisions', async () => {
+  await withPage(320, async (page) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (text) => { window.copiedStrategyDiagnostic = text; } },
+      });
+    });
+    await page.goto(origin + '/tests/browser/fixture.html?screen=strategy-diag');
+    const copy = page.getByRole('button', { name: 'Copy Strategy Diagnostics' });
+    await copy.waitFor();
+    assert.ok((await copy.boundingBox()).height >= 44);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await copy.click();
+    await page.waitForFunction(() => Boolean(window.copiedStrategyDiagnostic));
+    const copied = await page.evaluate(() => JSON.parse(window.copiedStrategyDiagnostic));
+    assert.equal(copied.strategy.label, 'Diagnostic Variant');
+    assert.equal(copied.strategy.kind, 'variant');
+    assert.equal(copied.configuration.scan_interval, '4h');
+    assert.equal(copied.configuration.signal_params.macd_impulse_max_pullbacks, 2);
+    assert.equal(copied.configuration.strategy_variants, undefined);
+    assert.equal(copied.view.activeTab, 'pipeline');
+    assert.equal(copied.focus.candidate.symbol, 'ETHUSDT');
+    assert.equal(copied.scanner.candidates[0].signalResult.signals.macd_impulse.macd_filter.pullback_count, 3);
+    assert.ok(copied.decisions.some(d => d.id === 'diagnostic-log'));
+    assert.ok(!copied.decisions.some(d => d.id === 'unrelated-log'));
+    assert.equal(copied.closedTrades.length, 1);
+    assert.ok(copied.rules.riskChecks.length > 0);
+    await page.getByRole('tablist', { name: 'Strategy Navigation' }).getByRole('tab', { name: /^(Decision )?Log/i }).click();
+    await copy.click();
+    await page.waitForFunction(() => JSON.parse(window.copiedStrategyDiagnostic).view.activeTab === 'decisions');
+  });
+});

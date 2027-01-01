@@ -85,12 +85,42 @@ if (params.get('screen') === 'resume') {
     },
   };
 }
+if (params.get('screen') === 'strategy-diag') {
+  useTradingStore.setState({
+    config: {
+      ...config,
+      strategy_variants: [
+        { strategy_label: 'Diagnostic Variant', scan_interval: '4h', symbols: ['ETHUSDT'],
+          enabled_signals: ['macd_impulse'], signal_params: { macd_impulse_max_pullbacks: 2 } },
+        { strategy_label: 'Unrelated Variant', scan_interval: '1d' },
+      ],
+    },
+    viewMode: 'balanced', fetchLogs: noop,
+    lastScanTs: Date.now(), lastAuthoritativeUpdateTs: Date.now(),
+    scannerResults: [{ symbol: 'BTCUSDT', pct: 1, dir: 'LONG' }],
+    variantScannerResults: {
+      'Diagnostic Variant': [{ symbol: 'ETHUSDT', pct: 4, dir: 'LONG',
+        signalResult: { allFired: false, firedSignals: [], signals: { macd_impulse: {
+          fired: false, rejected: true, description: 'Pullback limit exceeded',
+          value: 3, threshold: 2, macd_filter: { pullback_count: 3, max_pullbacks: 2 },
+        } } } }],
+    },
+    activeTrades: [],
+    tradeHistory: [{ ...trade, strategy_label: 'Diagnostic Variant', symbol: 'ETHUSDT' }, trade],
+    logs: [
+      { id: 'diagnostic-log', msg: '[Decision] ETHUSDT (Diagnostic Variant) Entry skipped - Pullback limit exceeded', ts_ms: Date.now() },
+      { id: 'unrelated-log', msg: '[Decision] BTCUSDT (Unrelated Variant) Entry skipped - unrelated-only-log', ts_ms: Date.now() },
+    ],
+  });
+}
+
 const screens = {
   resume: <ResumeFixture />,
   backtest: <BacktestPanel />,
   history: <HistoryView />,
   trades: <TradesView />,
   strategy: <StrategyDetailView s={{ strategy_label: config.strategy_label }} onBack={noop} />,
+  'strategy-diag': <StrategyDetailView s={{ strategy_label: 'Diagnostic Variant' }} onBack={noop} />,
   log: <DecisionLog />,
 };
 const screen = params.has('backtest') ? screens.backtest : screens[params.get('screen')];

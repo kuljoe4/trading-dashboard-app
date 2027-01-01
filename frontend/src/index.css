@@ -4,7 +4,21 @@
 .signal-stack-editor .signal-stack-row { box-shadow: none; }
 .signal-stack-editor .signal-stack-row > div:first-child { min-height: 40px; gap: 12px; }
 .signal-stack-editor .signal-stack-row > div:first-child span:last-child { text-transform: none; font-size: 11px; line-height: 1.4; }
+/* Strategy identities distinguish presets with nearly identical prefixes. On touch screens,
+   wrap the saved name instead of requiring hover to read its suffix. */
 @media (max-width: 639px) {
+  .strategy-name {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .strategy-name-select {
+    height: auto;
+    white-space: normal;
+  }
   .signal-stack-editor section { border-radius: 6px; box-shadow: none; }
   .signal-stack-editor .gap-6 { gap: 12px; }
   .signal-stack-editor .gap-y-6 { row-gap: 12px; }

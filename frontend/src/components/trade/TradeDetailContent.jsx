@@ -1130,7 +1130,7 @@ const EntrySignalContext = memo(({ trade, activeSessionConfig }) => {
         <SectionLabel className="mb-0 flex items-center gap-1.5 text-accent min-w-0">
           <Zap size={14} className="fill-accent text-accent shrink-0" /> <span className="truncate">Entry Signal Context & Execution Metadata</span>
         </SectionLabel>
-        <span className="text-[8px] font-mono font-bold bg-accent/10 border border-accent/20 text-accent px-2 py-0.5 rounded-full uppercase max-w-full truncate">
+        <span className="text-[8px] font-mono font-bold bg-accent/10 border border-accent/20 text-accent px-2 py-0.5 rounded-full uppercase max-w-full truncate strategy-name">
           {strategyLabel}
         </span>
       </div>

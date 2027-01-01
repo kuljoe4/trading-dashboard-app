@@ -245,7 +245,7 @@ export const SimplifiedDashboard = ({
                       {!isMinimal && trade.strategy_label && (
                         <>
                           <span aria-hidden="true" className="text-border hidden sm:inline">·</span>
-                          <span className="text-xs text-dim truncate hidden sm:inline">
+                          <span className="text-xs text-dim truncate strategy-name">
                             {trade.strategy_label}
                           </span>
                         </>
@@ -321,7 +321,7 @@ export const SimplifiedDashboard = ({
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', isPaused ? 'bg-amber' : 'bg-green')} aria-hidden="true" />
-                      <span className="text-sm font-medium text-text truncate">
+                      <span className="text-sm font-medium text-text truncate strategy-name">
                         {strat.label}
                       </span>
                       {isFocused && (

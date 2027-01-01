@@ -1714,7 +1714,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 )}
               </div>
               {setupCollapsed && (
-                <div className="sm:hidden text-[11px] text-dim font-mono truncate mt-0.5">
+                <div className="sm:hidden text-[11px] text-dim font-mono truncate strategy-name mt-0.5">
                   {isBatchMode ? `Batch (${batchPlan.queue.length})` : strategyTitle} · {selectedSymbols.length}p · {formatDurationLabel(days)} · {isBatchMode && batchUsePresetIntervals ? 'Own TFs' : scanInterval}
                 </div>
               )}
@@ -1949,6 +1949,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         <div className="hidden sm:block">
                           <BrandedSelect
                             id="bt-preset-select"
+                            wrapLabelOnMobile
                             data-testid="bt-preset-select"
                             aria-label="Saved Preset"
                             size="md"
@@ -2057,7 +2058,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                           className="w-4 h-4 sm:w-3.5 sm:h-3.5 mt-0.5 rounded accent-accent shrink-0 cursor-pointer"
                                         />
                                         <div className="min-w-0 flex-1">
-                                          <div className="text-xs font-semibold text-text leading-snug break-words">
+                                          <div className="strategy-name text-xs font-semibold text-text leading-snug break-words">
                                             {opt.label}
                                           </div>
                                           {opt.recencyNote && (
@@ -2113,6 +2114,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               <div className="min-w-0">
                 <BrandedSelect
                   id="bt-variant-select"
+                  wrapLabelOnMobile
                   aria-label="Strategy Variant"
                   size="md"
                   value={selectedVariantIndex}
@@ -2133,7 +2135,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             <div className="rounded-xl bg-background/45 border border-border/55 px-2.5 py-2 flex flex-col gap-1.5 min-w-0">
               <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-xs font-semibold text-text truncate">{strategyTitle}</span>
+                  <span className="text-xs font-semibold text-text truncate strategy-name">{strategyTitle}</span>
                   <span aria-hidden="true" className="text-dim/50 shrink-0">·</span>
                   <span className="text-[11px] text-dim whitespace-nowrap shrink-0">{strategySourceTag}</span>
                 </div>
@@ -2701,8 +2703,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             data-testid="bt-results-toolbar"
             className="bg-surface border border-border rounded-2xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-bold text-text truncate">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
+              <span className="text-xs font-bold text-text truncate strategy-name">
                 {currentRunRecord?.strategyLabel || strategyTitle}
               </span>
               <span className="text-[11px] font-mono tabular-nums text-dim truncate">

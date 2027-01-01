@@ -105,7 +105,7 @@ const SavedRunRow = React.memo(function SavedRunRow({
       >
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-semibold text-text truncate">
+            <span className="text-xs font-semibold text-text truncate strategy-name">
               {strategyLabel}
             </span>
             {showMatch && (

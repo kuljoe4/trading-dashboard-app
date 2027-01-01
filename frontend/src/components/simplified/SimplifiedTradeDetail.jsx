@@ -124,7 +124,7 @@ export const SimplifiedTradeDetail = ({
         {!isMinimal && trade.strategy_label && (
           <div className="py-3 flex items-center justify-between gap-4">
             <span className="text-xs text-dim">Strategy</span>
-            <span className="text-sm font-medium text-text truncate">{trade.strategy_label}</span>
+            <span className="text-sm font-medium text-text truncate strategy-name">{trade.strategy_label}</span>
           </div>
         )}
         {isFocused && isClosed && exitReason && (

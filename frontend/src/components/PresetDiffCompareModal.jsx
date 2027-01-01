@@ -453,6 +453,7 @@ const PresetDiffCompareModal = memo(function PresetDiffCompareModal({
           <div className="grid grid-cols-[minmax(0,1fr)_34px_minmax(0,1fr)] gap-1.5 items-center">
             <BrandedSelect
               id="preset-compare-left"
+              wrapLabelOnMobile
               aria-label="Baseline A"
               data-testid="preset-compare-left-select"
               value={leftOpt?.id || ''}
@@ -484,6 +485,7 @@ const PresetDiffCompareModal = memo(function PresetDiffCompareModal({
 
             <BrandedSelect
               id="preset-compare-right"
+              wrapLabelOnMobile
               aria-label="Compare Against B"
               data-testid="preset-compare-right-select"
               value={rightOpt?.id || ''}

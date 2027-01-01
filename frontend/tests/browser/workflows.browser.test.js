@@ -230,3 +230,77 @@ test('download whole strategy diagnostic as a JSON file on reduced mobile view',
     assert.ok(download.suggestedFilename().includes(snapshot.capturedAt.replace(/[:.]/g, '-')));
   });
 });
+
+const longName = 'Supertrend 1D 5pct SL 3R TP 1.5R Trail (1.0%) (Imported) Test Name Ending Alpha';
+const longVariantName = 'Supertrend 1D 5pct SL 5R TP 2R Trail (0.5%) (Imported) Variant Ending Beta';
+const unbrokenName = 'PresetWithNoSpacesWhichMustStillWrapEvenWhenItIsLongEnoughToOverrunThePhoneViewport';
+
+async function assertFullMobileName(locator, expected) {
+  await locator.waitFor({ state: 'visible' });
+  await locator.scrollIntoViewIfNeeded();
+  const geometry = await locator.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const lines = [...range.getClientRects()].filter(r => r.width > 0);
+    const computed = getComputedStyle(el);
+    return {
+      text: el.textContent.trim(),
+      horizontal: lines.every(line => line.left >= rect.left - 1 && line.right <= rect.right + 1 && line.left >= -1 && line.right <= innerWidth + 1),
+      vertical: lines.every(line => line.top >= rect.top - 2 && line.bottom <= rect.bottom + 2),
+      lineCount: new Set(lines.map(r => Math.round(r.top))).size,
+      whiteSpace: computed.whiteSpace,
+      textOverflow: computed.textOverflow,
+    };
+  });
+  assert.ok(geometry.text.includes(expected), JSON.stringify(geometry));
+  assert.equal(geometry.whiteSpace, 'normal');
+  assert.notEqual(geometry.textOverflow, 'ellipsis');
+  assert.ok(geometry.horizontal && geometry.vertical, JSON.stringify(geometry));
+  assert.ok(geometry.lineCount > 1, 'Long name should wrap to multiple lines');
+}
+
+for (const width of [320, 390]) {
+  test(`full names and variant actions are visible in Presets at ${width}px`, async () => {
+    await withPage(width, async (page) => {
+      const config = {strategy_label: longName, scan_interval:'1d', symbols:['BTCUSDT'], risk_pct_per_trade:1, sl_type:'fixed', sl_distance_pct:5, tp_mode:'fixed_rr', tp_ratio:3, trading_mode:'live'};
+      await page.route('**/presets', (route) => route.fulfill({json:[
+        {name:longName, config},
+        {name:longVariantName, config:{...config,strategy_label:longVariantName}},
+        {name:unbrokenName, config:{...config,strategy_label:unbrokenName}},
+      ]}));
+      await page.goto(origin + '/tests/browser/fixture.html?screen=long-name-preset');
+      await assertFullMobileName(page.getByTestId('config-strategy-name'), 'Variant #2: ' + longVariantName);
+      await page.getByRole('tab', {name:'Presets',exact:true}).click();
+      const title = page.getByRole('heading', {name:longName,exact:true}).first();
+      await assertFullMobileName(title, longName);
+      const others=page.getByTestId("preset-group-toggle-other");
+      if (await others.count() && await others.getAttribute("aria-expanded") !== "true") await others.click();
+      await assertFullMobileName(page.getByRole('heading',{name:unbrokenName,exact:true}),unbrokenName);
+      for (const name of ['Stage variant','Save As','Done']) {
+        const button=page.getByRole('button',{name,exact:true}).first();
+        assert.ok(await button.isVisible(), name);
+        const box=await button.boundingBox();
+        assert.ok(box.x>=0 && box.x+box.width<=width+1, name);
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    });
+  });
+  test(`full strategy identities in detail, dashboard, and dropdown at ${width}px`, async () => {
+    await withPage(width, async (page) => {
+      await page.goto(origin + '/tests/browser/fixture.html?screen=long-name-strategy');
+      await assertFullMobileName(page.getByRole('heading',{name:longName,exact:true}).first(),longName);
+      assert.ok(await page.getByRole('button',{name:'Go back'}).isVisible());
+      assert.ok(await page.getByRole('button',{name:'Edit base strategy configuration'}).isVisible());
+      await page.goto(origin + '/tests/browser/fixture.html?screen=long-name-dashboard');
+      await assertFullMobileName(page.getByRole('heading',{name:longName,exact:true}),longName);
+      await assertFullMobileName(page.getByRole('heading',{name:longVariantName,exact:true}),longVariantName);
+      await page.goto(origin + '/tests/browser/fixture.html?screen=long-name-select');
+      const selector=page.getByRole('button',{name:'Strategy selector'});
+      await assertFullMobileName(selector.locator('.strategy-name'),longName);
+      await selector.click();
+      await assertFullMobileName(page.getByRole('menuitemradio',{name:longVariantName,exact:true}).locator('.strategy-name'),longVariantName);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    });
+  });
+}

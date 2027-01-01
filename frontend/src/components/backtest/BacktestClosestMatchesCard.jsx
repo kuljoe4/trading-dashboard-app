@@ -100,7 +100,7 @@ export const BacktestClosestMatchesCard = React.memo(function BacktestClosestMat
               >
                 <div className="min-w-0 flex-1 flex flex-col gap-0.5">
                   <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                    <span className="text-xs font-semibold text-text truncate max-w-[300px]">
+                    <span className="text-xs font-semibold text-text truncate strategy-name max-w-[300px]">
                       {run.strategyLabel}
                     </span>
                     {similarity && (

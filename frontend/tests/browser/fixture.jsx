@@ -9,7 +9,8 @@ import { HistoryView } from '../../src/views/HistoryView.jsx';
 import TradesView from '../../src/views/TradesView.jsx';
 import StrategyDetailView from '../../src/views/StrategyDetailView.jsx';
 import { DecisionLog } from '../../src/components/DecisionLog.jsx';
-import { ViewHeader } from '../../src/components/ui/primitives.jsx';
+import { ViewHeader, BrandedSelect } from '../../src/components/ui/primitives.jsx';
+import { StrategyCard } from '../../src/views/DashboardView.jsx';
 import { useVisibility, usePageWakeup } from '../../src/hooks/useVisibility.js';
 import '../../src/index.css';
 
@@ -39,6 +40,16 @@ useTradingStore.setState({
 });
 initializeAuth();
 const params = new URLSearchParams(location.search);
+const longName = 'Supertrend 1D 5pct SL 3R TP 1.5R Trail (1.0%) (Imported) Test Name Ending Alpha';
+const longVariantName = 'Supertrend 1D 5pct SL 5R TP 2R Trail (0.5%) (Imported) Variant Ending Beta';
+const longBaseConfig = {...config, strategy_label: longName, strategy_variants: [
+  {...config, strategy_label: 'Other variant'}, {...config, strategy_label: longVariantName}
+]};
+const longVariantConfig = {...config, strategy_label: longVariantName};
+if (params.get('screen')?.startsWith('long-name')) {
+  useTradingStore.setState({ config: longBaseConfig, viewMode: 'full', fetchLogs: noop });
+}
+
 // Use the real store and page-lifecycle hooks with a disconnected mock socket.
 function ResumeFixture() {
   const hidden = useVisibility();
@@ -116,6 +127,10 @@ if (params.get('screen') === 'strategy-diag') {
 
 const screens = {
   resume: <ResumeFixture />,
+  'long-name-preset': <div className="relative h-[100dvh] w-full overflow-hidden"><ConfigModal initialConfig={longVariantConfig} initialEditingVariantIndex={1} baseConfig={longBaseConfig} isEdit onSave={noop} onClose={noop} /></div>,
+  'long-name-strategy': <StrategyDetailView s={{strategy_label: longName}} onBack={noop} />,
+  'long-name-dashboard': <div className="px-2 flex flex-col gap-2"><StrategyCard s={{strategy_label: longName, sessionActive: true, totalPnl: 10, activePnl: 1, activeTradeCount: 1}} config={longBaseConfig} viewMode="list" onClick={noop} onEdit={noop} onPause={noop} /><StrategyCard s={{strategy_label: longVariantName, sessionActive: true, totalPnl: 10, activePnl: 1, activeTradeCount: 1}} config={longBaseConfig} viewMode="compact" onClick={noop} onEdit={noop} onPause={noop} /></div>,
+  'long-name-select': <div className="p-2"><BrandedSelect aria-label="Strategy selector" wrapLabelOnMobile value={longName} options={[{value:longName,label:longName},{value:'other',label:longVariantName}]} onChange={noop} /></div>,
   backtest: <BacktestPanel />,
   history: <HistoryView />,
   trades: <TradesView />,

@@ -62,7 +62,7 @@ export const TradeDetailModal = memo(({ trade, isOpen, onClose, onTradeClose, re
                       {trade.symbol}
                     </h2>
                     {trade.strategy_label && (
-                      <p className="text-xs text-dim truncate mt-0.5">{trade.strategy_label}</p>
+                      <p className="text-xs text-dim truncate strategy-name mt-0.5">{trade.strategy_label}</p>
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -111,7 +111,7 @@ export const TradeDetailModal = memo(({ trade, isOpen, onClose, onTradeClose, re
                         {trade.strategy_label && (
                           <>
                             <span className="text-dim/40 font-mono shrink-0">·</span>
-                            <span className="text-dim/80 font-mono tracking-normal truncate max-w-[140px] sm:max-w-[260px]">
+                            <span className="text-dim/80 font-mono tracking-normal truncate strategy-name max-w-[140px] sm:max-w-[260px]">
                               via {trade.strategy_label}
                             </span>
                           </>

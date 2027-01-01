@@ -81,6 +81,7 @@ export const SimplifiedStrategyDetail = ({
     >
       <SimplePageHeader
         title={label}
+        wrapTitleOnMobile
         subtitle={isPaused ? 'Paused' : 'Running'}
         backAction={onBack}
       />

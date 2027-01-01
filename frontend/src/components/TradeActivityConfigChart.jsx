@@ -883,7 +883,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             <h4 className="text-xs sm:text-sm font-bold text-text tracking-tight truncate">
               Trade Activity
             </h4>
-            <span className="text-[11px] sm:text-xs text-dim font-medium truncate">
+            <span className="text-[11px] sm:text-xs text-dim font-medium truncate strategy-name">
               · {series.strategyLabel}
             </span>
           </div>
@@ -1021,6 +1021,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             </label>
             <BrandedSelect
               id="activity-strategy-select"
+              wrapLabelOnMobile
               data-testid="activity-strategy-mobile-select"
               size="md"
               value={activeStrategyLabel || ''}
@@ -1060,7 +1061,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
                       : 'bg-background/30 border-border/60 text-dim hover:text-text hover:border-border'
                   )}
                 >
-                  <span className="truncate max-w-[180px]">{st.strategyLabel}</span>
+                  <span className="truncate strategy-name max-w-[180px]">{st.strategyLabel}</span>
                   <span className="font-mono tabular-nums text-[10.5px] opacity-75 shrink-0">{st.tradeCount}</span>
                   {st.configChangeCount > 0 && (
                     <span
@@ -1184,6 +1185,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
             </label>
             <BrandedSelect
               id="activity-compare-select"
+              wrapLabelOnMobile
               data-testid="overlay-compare-strategy-select"
               size="xs"
               value={effectiveCompareLabel}
@@ -1213,7 +1215,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
           className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-border/50 bg-background/40 px-2.5 py-1.5 text-[10.5px] font-mono tabular-nums shrink-0"
         >
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
-            <span className="font-sans font-semibold text-text truncate max-w-[130px]">{series.strategyLabel}:</span>
+            <span className="font-sans font-semibold text-text truncate strategy-name max-w-[130px]">{series.strategyLabel}:</span>
             <span className="text-green font-semibold">Max {series.streaks.maxWinStreak}W</span>
             <span className="text-red font-semibold">Max {series.streaks.maxLossStreak}L</span>
             <span className="text-dim">Avg {series.streaks.avgWinStreak}W/{series.streaks.avgLossStreak}L</span>
@@ -1226,7 +1228,7 @@ export const TradeActivityConfigChart = React.memo(function TradeActivityConfigC
           </div>
           {comparisonSeries?.streaks && (
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-purple min-w-0">
-              <span className="font-sans font-semibold truncate max-w-[120px]">vs {comparisonSeries.strategyLabel}:</span>
+              <span className="font-sans font-semibold truncate strategy-name max-w-[120px]">vs {comparisonSeries.strategyLabel}:</span>
               <span>Max {comparisonSeries.streaks.maxWinStreak}W/{comparisonSeries.streaks.maxLossStreak}L</span>
               <span className="opacity-85">Avg {comparisonSeries.streaks.avgWinStreak}W/{comparisonSeries.streaks.avgLossStreak}L</span>
               <span>Now {fmtSignedStreak(comparisonSeries.streaks.currentStreak)}</span>

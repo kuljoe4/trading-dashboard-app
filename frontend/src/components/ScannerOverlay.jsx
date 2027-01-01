@@ -1511,7 +1511,7 @@ export const ScannerOverlay = React.memo(({ onClose, selectedStrategyLabel }) =>
           <div className="flex items-center justify-between px-2.5 sm:px-3.5 py-1.5 min-h-[38px] gap-2 w-full max-w-full min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-hidden flex-1">
               <Target size={12} className="text-accent shrink-0" />
-              <span className="text-[11px] font-semibold text-text truncate min-w-0 sm:max-w-[200px]">
+              <span className="text-[11px] font-semibold text-text truncate strategy-name min-w-0 sm:max-w-[200px]">
                 {effectiveStrategyLabel || config?.strategy_label || 'Base Strategy'}
               </span>
               {strategyConfig.watchlist_max_symbols === 1 && strategyConfig.symbols?.length === 1 ? (

@@ -131,7 +131,7 @@ export function BacktestMobilePresetSheet({
                     )}
                   />
                 )}
-                <span className={cn('text-xs font-semibold truncate', selectedOption ? 'text-text' : 'text-dim')}>
+                <span className={cn('text-xs font-semibold truncate strategy-name', selectedOption ? 'text-text' : 'text-dim')}>
                   {selectedOption ? selectedOption.label : 'Select a saved preset…'}
                 </span>
               </div>

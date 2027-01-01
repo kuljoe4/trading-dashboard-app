@@ -448,7 +448,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                             </>
                           )}
                         </div>
-                        <div className="text-xs sm:text-sm font-bold text-text truncate tracking-tight leading-snug">
+                        <div className="text-xs sm:text-sm font-bold text-text truncate strategy-name tracking-tight leading-snug">
                           {activeBasePresetName || loadedPresetName || cfg.strategy_label || 'Custom Strategy'}
                         </div>
                       </div>

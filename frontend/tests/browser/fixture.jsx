@@ -9,6 +9,8 @@ import { HistoryView } from '../../src/views/HistoryView.jsx';
 import TradesView from '../../src/views/TradesView.jsx';
 import StrategyDetailView from '../../src/views/StrategyDetailView.jsx';
 import { DecisionLog } from '../../src/components/DecisionLog.jsx';
+import { ViewHeader } from '../../src/components/ui/primitives.jsx';
+import { useVisibility, usePageWakeup } from '../../src/hooks/useVisibility.js';
 import '../../src/index.css';
 
 const store = useTradingStore.getState();
@@ -37,7 +39,54 @@ useTradingStore.setState({
 });
 initializeAuth();
 const params = new URLSearchParams(location.search);
+// Use the real store and page-lifecycle hooks with a disconnected mock socket.
+function ResumeFixture() {
+  const hidden = useVisibility();
+  const setThrottled = useTradingStore(state => state.setThrottled);
+  React.useEffect(() => setThrottled(hidden), [hidden, setThrottled]);
+  const wake = React.useCallback(reason => setThrottled(false, { forceResync: true, reason }), [setThrottled]);
+  usePageWakeup(wake);
+  return <ViewHeader title="Resume" sticky={false} hideAlertBar />;
+}
+
+if (params.get('screen') === 'resume') {
+  const sent = [];
+  window.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    send(raw) { sent.push(JSON.parse(raw)); }
+    close() {}
+  };
+  useTradingStore.setState({
+    sessionActive: true, strategyId: 'resume-session', isThrottled: false,
+    isSyncingOnResume: false, initialStatusLoaded: true, viewMode: 'full',
+    ws: null, balance: 1234, totalPnl: 34, realizedPnl: 34, activePnl: 0,
+    activeTrades: [], fetchLogs: noop, fetchAnalytics: noop,
+  });
+  useTradingStore.getState().connectWS();
+  const ws = useTradingStore.getState().ws;
+  const sendStatus = (fields) => ws.onmessage({ data: JSON.stringify({
+    type: 'status', running: true, strategyId: 'resume-session',
+    activeTrades: [], activePnl: 0, ...fields,
+  }) });
+  ws.onopen();
+  sendStatus({ _resumeSeq: sent.findLast(m => m.resync)?.resumeSeq,
+    _serverTs: Date.now(), balance: 1234, totalPnl: 34, realizedPnl: 34 });
+  window.resumeFixture = { sent, sendStatus, state: () => useTradingStore.getState(),
+    hide() {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    },
+    wake() {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      document.dispatchEvent(new Event('resume'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    },
+  };
+}
 const screens = {
+  resume: <ResumeFixture />,
   backtest: <BacktestPanel />,
   history: <HistoryView />,
   trades: <TradesView />,

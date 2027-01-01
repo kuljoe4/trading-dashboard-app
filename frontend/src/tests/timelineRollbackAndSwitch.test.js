@@ -343,7 +343,7 @@ test('Store, Dashboard, Promotion Panel, and ConfigModal wire rollback, compulso
   assert.match(storeSrc, /createResumeBarrier\(\{\s*maxBarrierMs:\s*2200\s*\}\)/);
   assert.match(storeSrc, /inFlightAuxRequests/);
   assert.match(storeSrc, /if \(get\(\)\.isThrottled \|\| get\(\)\.isEngineSwitching\) return;/);
-  assert.match(storeSrc, /const mustAcceptRest = !get\(\)\.initialStatusLoaded \|\| get\(\)\.isEngineSwitching;/);
+  assert.match(storeSrc, /if \(!get\(\)\.acceptRestStatus\(reqStartedAt, res\.data\?\._serverTs\)\)/);
   assert.match(storeSrc, /isUnconfirmedEmptyResumeStatus/);
 
   const dashSrc = readRepoFile('frontend/src/views/DashboardView.jsx');

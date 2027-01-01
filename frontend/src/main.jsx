@@ -388,10 +388,15 @@ const App = () => {
     async function checkStatus(retryCount = 0) {
       if (reqGen !== getEngineGeneration() || getSelectedEngine() !== reqEngine) return;
       try {
+        const reqStartedAt = Date.now();
         const res = await sessionAPI.status({ signal: controller.signal });
         if (controller.signal.aborted || reqGen !== getEngineGeneration() || getSelectedEngine() !== reqEngine) return;
 
         const currentState = useTradingStore.getState();
+        if (!currentState.acceptRestStatus(reqStartedAt, res.data?._serverTs)) {
+          if (currentState.isSyncingOnResume || !currentState.initialStatusLoaded) currentState.sync();
+          return;
+        }
         const running = !!res.data.running;
         const incomingSid = res.data.strategyId || res.data.strategy_id || null;
 

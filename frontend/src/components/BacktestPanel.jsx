@@ -5,6 +5,9 @@ import { fmtUSD, pnlClass } from '../lib/theme'
 import { fmtR } from '../lib/analytics'
 import { useTradingStore } from '../store/trading'
 import { sessionAPI, presetsAPI } from '../api/client'
+import { getSelectedEngine } from '../utils/engineMode.js'
+import { BacktestWatchlistReview } from './backtest/BacktestWatchlistReview'
+import { buildStaticWatchlistPatch, scopeSnapshot, hasInheritedScope } from '../utils/backtestWatchlist.js'
 import { EquityCurve } from './Analytics'
 import { SymbolCatalogPicker } from './SymbolCatalogPicker'
 import {
@@ -202,6 +205,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const [activeRunMeta, setActiveRunMeta] = useState(null)
   const [pinTargetId, setPinTargetId] = useState('base')
   const [lastPinFeedback, setLastPinFeedback] = useState(null)
+  const [watchlistReview, setWatchlistReview] = useState(null)
+  const [replacingWatchlist, setReplacingWatchlist] = useState(false)
 
   // Resolve symbols from static watchlist + enabled solo single_symbol_configs
   const resolveStrategySymbols = useCallback((cfg) => {
@@ -769,7 +774,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         label: `Base · ${config?.strategy_label || 'Active Strategy'}`,
         locationHint: 'Strategy Config → Watchlist (Base Static Watchlist)',
         symbols: Array.isArray(config?.symbols) ? config.symbols : [],
-        targetStrategyLabel: null,
+        config: config || {},
+        targetStrategyLabel: config?.strategy_label || 'Momentum Strategy',
       },
     ]
     const variants = Array.isArray(config?.strategy_variants) ? config.strategy_variants : []
@@ -781,6 +787,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         label: `Variant · ${vLabel}`,
         locationHint: `Strategy Config → Watchlist (${vLabel})`,
         symbols: Array.isArray(v?.symbols) ? v.symbols : [],
+        config: resolveStrategyConfig(config, v),
+        baseExclusions: config?.excluded_symbols || [],
         targetStrategyLabel: vLabel,
       })
     })
@@ -791,11 +799,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         label: `Preset · ${selectedPresetName}`,
         locationHint: `Saved Preset "${selectedPresetName}" Watchlist (Presets Library)`,
         symbols: Array.isArray(selectedPresetObj?.config?.symbols) ? selectedPresetObj.config.symbols : [],
+        config: selectedPresetObj?.config || {},
         presetName: selectedPresetName,
       })
     }
     return targets
-  }, [config?.strategy_label, config?.symbols, config?.strategy_variants, strategyType, selectedPresetName, selectedPresetObj])
+  }, [config, strategyType, selectedPresetName, selectedPresetObj])
 
   // Auto-align default pin target with the currently selected strategy source
   useEffect(() => {
@@ -1589,6 +1598,77 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       result: results,
     }
   }, [results, activeSavedRunId, activeRunMeta, strategyTitle, strategyType, selectedSymbols, days, scanInterval, startingBalance, useGlobalScanner, targetStrategyConfig])
+
+  const openWatchlistReview = () => {
+    if (!selectedPinTarget || !results) return
+    const st = useTradingStore.getState()
+    setWatchlistReview({
+      target: selectedPinTarget,
+      sessionId: st.strategyId,
+      engineMode: getSelectedEngine(),
+      displayMode: getSelectedEngine() || st.config?.trading_mode || 'unknown',
+      result: results,
+      sourceLabel: currentRunRecord?.strategyLabel || strategyTitle,
+      sourceConfigLabel: currentRunRecord?.config?.strategy_label,
+      scope: scopeSnapshot(selectedPinTarget.config),
+      rootLabel: st.config?.strategy_label,
+    })
+  }
+
+  const replaceWatchlist = async (requestedPatch) => {
+    const review = watchlistReview
+    if (!review || review.result !== results || review.target.id !== selectedPinTarget?.id) {
+      throw new Error('The result or destination changed. Open the review again.')
+    }
+    const st = useTradingStore.getState()
+    if (getSelectedEngine() !== review.engineMode || st.strategyId !== review.sessionId || st.config?.strategy_label !== review.rootLabel || (getSelectedEngine() || st.config?.trading_mode || 'unknown') !== review.displayMode) {
+      throw new Error('The selected session changed. Open the review again.')
+    }
+    const target = review.target
+    let current = target.kind === 'preset'
+      ? presets.find(p => p.name === target.presetName)?.config
+      : target.kind === 'variant'
+        ? (() => {
+            const v = st.config?.strategy_variants?.find(v => v.strategy_label === target.targetStrategyLabel)
+            return v ? resolveStrategyConfig(st.config, v) : null
+          })()
+        : st.config
+    if (!current || scopeSnapshot(current) !== review.scope) {
+      throw new Error('The destination watchlist changed. Open the review again.')
+    }
+    if (target.kind !== 'variant' && hasInheritedScope(current)) {
+      throw new Error('Another variant inherits this base scope. Use a separate preset or variant to avoid changing it.')
+    }
+    // Reject a stale result being applied to an unrelated strategy. Preset titles
+    // may differ from their config labels, so recognize either verified identity.
+    if (![current.strategy_label, target.presetName].filter(Boolean).some(label => label === review.sourceLabel || label === review.sourceConfigLabel)) {
+      throw new Error('The backtest strategy does not match this destination.')
+    }
+    const patch = buildStaticWatchlistPatch(current, requestedPatch.symbols,
+      target.kind === 'variant' ? st.config?.excluded_symbols : [])
+    setReplacingWatchlist(true)
+    try {
+      if (target.kind === 'preset') {
+        const res = await presetsAPI.patch(target.presetName, patch)
+        const saved = res?.data
+        if (!saved?.config) throw new Error('Could not verify saved preset. Refresh before retrying.')
+        setPresets(prev => prev.map(p => p.name === target.presetName ? saved : p))
+      } else {
+        if (!review.sessionId || !st.sessionActive) throw new Error('Select a running or paused session, or save to a preset instead.')
+        // Targeted merge-patch: never send other strategy identities, entry/exit rules,
+        // risk settings, session activation state or orders.
+        const res = await sessionAPI.patch(review.sessionId, patch, { targetStrategyLabel: target.targetStrategyLabel })
+        const authoritative = res?.data?.config
+        if (!authoritative) throw new Error('Could not verify saved session configuration. Refresh before retrying.')
+        const latest = useTradingStore.getState()
+        if (getSelectedEngine() === review.engineMode && latest.strategyId === review.sessionId) latest.updateConfig(authoritative)
+      }
+      addAlert({level: 'success', title: 'Static Watchlist Replaced', message: `${patch.symbols.length} static pairs saved to ${target.label}.`})
+      setWatchlistReview(null)
+    } finally {
+      setReplacingWatchlist(false)
+    }
+  }
 
   // Audit backtest simulation integrity (force-close P&L distortion, unbounded RR exit trap, funding drag, concentration)
   const backtestIntegrity = useMemo(
@@ -3231,8 +3311,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                       size="xs"
                       align="end"
                       value={selectedPinTarget?.id || 'base'}
+                      disabled={replacingWatchlist}
                       onChange={(e) => {
                         setPinTargetId(e.target.value)
+                        setWatchlistReview(null)
                         setLastPinFeedback(null)
                       }}
                       className="w-auto min-w-[140px] max-w-[230px] min-h-[28px] bg-background/70 text-[11px]"
@@ -3245,11 +3327,17 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     </BrandedSelect>
                   </div>
 
+                  <button type="button" data-testid="bt-replace-watchlist-btn"
+                    disabled={pinningSymbol !== null || replacingWatchlist}
+                    onClick={openWatchlistReview}
+                    className="min-h-[36px] px-3 rounded-lg border border-accent/50 text-accent text-xs font-semibold">
+                    Replace static list
+                  </button>
                   {recommendedUnpinned.length > 0 && (
                     <button
                       type="button"
                       data-testid="bt-pin-all-recommended-btn"
-                      disabled={pinningSymbol !== null}
+                      disabled={pinningSymbol !== null || replacingWatchlist}
                       onClick={() => handlePinSymbolsToWatchlist(recommendedUnpinned)}
                       title={`Adds ${recommendedUnpinned.length} recommended pair(s) to ${selectedPinTarget?.locationHint || 'Static Watchlist'}`}
                       className="min-h-[30px] sm:min-h-[28px] px-2.5 py-0.5 rounded-lg bg-green/12 border border-green/35 text-green hover:bg-green/20 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
@@ -3280,6 +3368,21 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   </span>
                 )}
               </div>
+
+              {watchlistReview && watchlistReview.result === results && watchlistReview.target.id === selectedPinTarget?.id && (
+                <BacktestWatchlistReview key={watchlistReview.target.id} results={results}
+                  target={watchlistReview.target} sourceLabel={watchlistReview.sourceLabel}
+                  engineMode={watchlistReview.displayMode} busy={replacingWatchlist}
+                  blockedReason={
+                    ![watchlistReview.target.config?.strategy_label, watchlistReview.target.presetName].filter(Boolean).some(label => label === watchlistReview.sourceLabel || label === watchlistReview.sourceConfigLabel)
+                      ? 'Choose the destination that matches this backtest strategy.'
+                      : watchlistReview.target.kind !== 'variant' && hasInheritedScope(watchlistReview.target.config)
+                        ? 'A variant inherits this base scope. Use a separate preset or variant instead.'
+                        : watchlistReview.target.kind !== 'preset' && (!watchlistReview.sessionId || !useTradingStore.getState().sessionActive)
+                          ? 'No active session selected. Choose a saved preset instead.' : null
+                  }
+                  onCancel={() => setWatchlistReview(null)} onApply={replaceWatchlist} />
+              )}
 
               {/* Mobile Compact Pair Cards (capped to 6 by default to save vertical space) */}
               <div className="flex flex-col gap-1.5 sm:hidden">
@@ -3319,7 +3422,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                             </span>
                             <button
                               type="button"
-                              disabled={pinningSymbol !== null}
+                              disabled={pinningSymbol !== null || replacingWatchlist}
                               onClick={() => handleUnpinSymbolFromWatchlist(sym.symbol)}
                               aria-label={`Remove ${sym.symbol} from ${selectedPinTarget?.label || 'watchlist'}`}
                               className="p-0.5 rounded text-dim hover:text-red cursor-pointer disabled:opacity-50"
@@ -3330,7 +3433,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         ) : (
                           <button
                             type="button"
-                            disabled={pinningSymbol !== null}
+                            disabled={pinningSymbol !== null || replacingWatchlist}
                             onClick={() => handlePinSymbolsToWatchlist([sym.symbol])}
                             className="font-sans px-2 py-0.5 rounded-md border border-border/70 bg-surface text-text text-[10.5px] font-medium cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
                           >
@@ -3409,7 +3512,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                 </span>
                                 <button
                                   type="button"
-                                  disabled={pinningSymbol !== null}
+                                  disabled={pinningSymbol !== null || replacingWatchlist}
                                   onClick={() => handleUnpinSymbolFromWatchlist(sym.symbol)}
                                   title={`Remove ${sym.symbol} from ${selectedPinTarget?.label || 'watchlist'}`}
                                   className="px-1.5 py-0.5 rounded border border-border/60 text-[10.5px] text-dim hover:text-red hover:border-red/40 cursor-pointer transition-colors disabled:opacity-50"
@@ -3420,7 +3523,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                             ) : (
                               <button
                                 type="button"
-                                disabled={pinningSymbol !== null}
+                                disabled={pinningSymbol !== null || replacingWatchlist}
                                 onClick={() => handlePinSymbolsToWatchlist([sym.symbol])}
                                 title={`Pin ${sym.symbol} to ${selectedPinTarget?.locationHint || 'Static Watchlist'}`}
                                 className="px-2 py-0.5 rounded-md border border-border/70 bg-background/50 hover:border-accent/45 hover:text-accent text-[11px] font-medium text-text transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"

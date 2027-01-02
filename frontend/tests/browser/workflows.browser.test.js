@@ -575,3 +575,52 @@ for (const width of [320, 390]) {
     });
   });
 }
+
+test('Backtest watchlist replacement reviews winners and saves only the static scope', async () => {
+  await withPage(390, async (page) => {
+    let captured = null;
+    await page.route('**/presets', route => route.fulfill({json:[]}));
+    const now = Date.now();
+    const trades = Array.from({length:12}, (_,i) => ({
+      id:'watchlist-trade-'+i, symbol:'ETHUSDT', direction:'LONG', pnl:i%3===0?-3:10,
+      entry_ts:now-100000+i*1000, exit_ts:now-99000+i*1000,
+      entry_price:100, exit_price:101, exit_reason:'STOP_LOSS', qty:1,
+    }));
+    await page.route('**/session/backtest/stream', route => route.fulfill({
+      contentType: 'application/x-ndjson',
+      body: JSON.stringify({type:'result', data:{
+        startingBalance:10000, endingBalance:10068, totalPnl:68, totalTrades:12,
+        winRate:66.67, profitFactor:6.67, maxDrawdown:3,
+        trades, equityCurve:[],
+        symbolPerformance:[{symbol:'ETHUSDT', totalTrades:12, totalPnl:68,
+          winRate:66.67, profitFactor:6.67, closedOnlyPnl:68, isRecommended:true}],
+      }})+'\n',
+    }));
+    await page.route('**/session/browser-session', async route => {
+      if (route.request().method() !== 'PATCH') return route.fulfill({json:{}});
+      captured = route.request().postDataJSON();
+      await route.fulfill({json:{status:'updated',config:{
+        strategy_label:'Browser Fixture', ...captured.config, risk_pct_per_trade:0.5,
+      }}});
+    });
+    await page.goto(origin + '/tests/browser/fixture.html?backtest&watchlist-replace');
+    await page.getByTestId('bt-workspace-setup').click();
+    await page.getByRole('button',{name:'Run Backtest'}).click();
+    await page.getByTestId('bt-workspace-trades').click();
+    await page.getByTestId('bt-replace-watchlist-btn').click();
+    await page.getByTestId('bt-watchlist-review').waitFor();
+    await page.getByText('Remove from entry scope: BTCUSDT').waitFor();
+    assert.equal(captured,null);
+    await page.getByTestId('bt-confirm-watchlist-replace').click();
+    await page.getByTestId('bt-watchlist-review').waitFor({state:'hidden'});
+    assert.equal(captured.patch,true);
+    assert.equal(captured.target_strategy_label,'Browser Fixture');
+    assert.deepEqual(captured.config.symbols,['ETHUSDT']);
+    assert.equal(captured.config.global_scanner_enabled,false);
+    assert.equal(captured.config.watchlist_auto_rotate,false);
+    assert.equal(captured.config.watchlist_locked,true);
+    assert.equal(captured.config.single_symbol_configs[0].enabled,false);
+    assert.equal('risk_pct_per_trade' in captured.config,false);
+    assert.equal('strategy_label' in captured.config,false);
+  });
+});

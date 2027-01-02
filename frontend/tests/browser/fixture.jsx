@@ -40,6 +40,14 @@ useTradingStore.setState({
 });
 initializeAuth();
 const params = new URLSearchParams(location.search);
+if (params.has('watchlist-replace')) {
+  useTradingStore.setState({
+    sessionActive: true,
+    config: {...config, global_scanner_enabled: true, watchlist_auto_rotate: true,
+      single_symbol_configs: [{symbol: 'BTCUSDT', enabled: true, custom_config: {scan_interval:'1h'}}]},
+    activeTrades: [{...trade, status: 'OPEN'}],
+  });
+}
 if (params.get('screen') === 'history' && location.hash.includes('backtest')) {
   useTradingStore.setState({ viewMode: 'full', config: {
     ...config, strategy_label: '4H MACD EMA9-21 Max2 Pullbacks (Paper) - Demo', scan_interval: '4h',

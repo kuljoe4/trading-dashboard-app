@@ -130,6 +130,34 @@ describe('IP Ban & Warmup Resilience', () => {
     expect(Array.from(wl.get('AGTUSDT') || []).sort()).toEqual(['1h', '1m', '5m']);
   });
 
+  it('keeps a removed entry-watchlist symbol monitored with its original exit intervals after static replacement', async () => {
+    const { feed, sessionState } = createMarketFeed();
+    sessionState.activeTrades = [{
+      symbol: 'BTCUSDT',
+      strategy_label: 'Base',
+      strategy_config: {
+        scan_interval: '5m',
+        exit_signals: ['ema_dual_cross'],
+        signal_timeframes: { ema_dual_cross: '1h' },
+      },
+    }];
+    jest.spyOn(feed as any, 'processBackfillQueue').mockResolvedValue(undefined);
+    await (feed as any).executeWatchlistUpdate({
+      trading_mode: 'live',
+      strategy_label: 'Base',
+      symbols: ['ETHUSDT'],
+      global_scanner_enabled: false,
+      watchlist_auto_rotate: false,
+      watchlist_locked: true,
+      scan_interval: '4h',
+      single_symbol_configs: [{ symbol: 'DOGEUSDT', enabled: false }],
+    } as any);
+    const wl: Map<string, Set<string>> = (feed as any).activeWatchlist;
+    expect(Array.from(wl.get('BTCUSDT') || []).sort()).toEqual(['1h', '1m', '5m']);
+    expect(wl.get('ETHUSDT')?.has('4h')).toBe(true);
+    expect(wl.has('DOGEUSDT')).toBe(false);
+  });
+
   it('uses limit=99 (1 weight) for warmup <= 89 and does not poison 5m cooldown on load-shed/error', async () => {
     const { feed, sessionState, klineStore } = createMarketFeed();
     sessionState.activeTrades = [{ symbol: 'DOGEUSDT' }];

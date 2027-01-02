@@ -220,6 +220,66 @@ for (const width of [320, 390, 1024]) {
   });
 }
 
+
+for (const [width, sidebar] of [[1024, 255], [1533, 385], [1920, 280]]) {
+  test(`Desktop Backtest preset controls stay within their column at ${width}px with a sidebar`, async () => {
+    await withPage(width, async page => {
+      const name = 'Supertrend 1D 5pct SL 3R TP 1.5R Trail (1.0%) (Imported) Test Name Ending Alpha';
+      const symbols = ['BTC','ETH','SOL','XRP','ADA','DOGE','BNB','LTC', ...Array.from({length:42}, (_,i)=>'PAIR'+i)].map(s=>s+'USDT');
+      const config = {strategy_label:name, scan_interval:'1d', symbols, risk_pct_per_trade:0.5, sl_type:'fixed', sl_distance_pct:5, tp_mode:'fixed_rr', tp_ratio:3};
+      await page.route('**/presets', route => route.fulfill({json: Array.from({length:60}, (_,i)=>({name:i ? name+' '+i : name,config}))}));
+      await page.goto(origin + '/tests/browser/fixture.html?screen=history#history?tab=backtest');
+      // Replicate the real sidebar consuming workspace width without changing the viewport breakpoint.
+      await page.addStyleTag({content:`#root {margin-inline-start: ${sidebar}px; width: calc(100% - ${sidebar}px);}`});
+      const strategy = page.locator('section[aria-labelledby="bt-step-strategy"]');
+      const pairs = page.locator('section[aria-labelledby="bt-step-symbols"]');
+      const settings = page.locator('section[aria-labelledby="bt-step-settings"]');
+      await strategy.getByRole('button', {name: /Presets/}).click();
+      const select = strategy.getByTestId('bt-preset-select');
+      await select.waitFor();
+      await select.click();
+      await page.getByRole('menuitemradio').filter({has:page.getByText(name,{exact:true})}).first().click();
+      const assertContained = async () => {
+        for (const section of [strategy,pairs,settings]) {
+        const clipped = await section.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          return [...el.querySelectorAll('button,input')].filter(b => {
+            const r = b.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) return false;
+            return r.left < rect.left - 1 || r.right > rect.right + 1;
+          }).map(b=>b.textContent.trim());
+        });
+        assert.deepEqual(clipped, [], 'Controls must be contained within their setup section');
+        }
+        const a = await strategy.boundingBox(), b = await pairs.boundingBox();
+        assert.ok(a.x+a.width <= b.x+1 || a.y+a.height <= b.y+1, 'Strategy and pairs must not overlap');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1));
+      };
+      await pairs.getByText('50 selected',{exact:true}).waitFor();
+      await pairs.getByRole('button',{name:'+42 more',exact:true}).waitFor();
+      await assertContained();
+      const selectedText = select.locator('span').filter({hasText: name}).last();
+      const snapshotText = strategy.locator('.strategy-name').filter({hasText:name}).last();
+      for (const locator of [selectedText,snapshotText]) {
+        const layout = await locator.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          const range = document.createRange(); range.selectNodeContents(el);
+          return {whiteSpace:getComputedStyle(el).whiteSpace, fits:[...range.getClientRects()].every(line=>line.left>=r.left-1 && line.right<=r.right+1 && line.bottom<=r.bottom+2)};
+        });
+        assert.equal(layout.whiteSpace,'normal');
+        assert.ok(layout.fits, 'Full preset identity should fit');
+      }
+      await strategy.getByTestId('bt-preset-mode-batch').click();
+      await strategy.getByTestId('bt-batch-preset-picker').waitFor();
+      await assertContained();
+      await strategy.getByTestId('bt-preset-mode-single').click();
+      await select.waitFor();
+      await assertContained();
+      if (process.env.DESKTOP_QA_SCREENSHOTS) await page.screenshot({path:`${process.env.DESKTOP_QA_SCREENSHOTS}/backtest-${width}.png`});
+    });
+  });
+}
+
 for (const width of [320, 1024]) {
   test(`Save As works on clean drafts outside Presets at ${width}px`, async () => {
     await withPage(width, async (page) => {

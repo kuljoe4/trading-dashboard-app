@@ -76,7 +76,7 @@ import {
 import { lazyWithRetry } from '../lib/lazy'
 import {
   BarChart3, Play, RefreshCw, CheckCircle2, AlertCircle, AlertTriangle, Search,
-  Sliders, Layers, ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info, ChevronDown, Clock,
+  ArrowUpRight, ArrowDownRight, Check, X, RotateCcw, Plus, Info, ChevronDown, Clock,
   Copy, Save, GitCompareArrows, Bookmark, Download, Package
 } from 'lucide-react'
 
@@ -1854,45 +1854,45 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         </div>
 
         <SmoothCollapse isOpen={!setupCollapsed} duration={0.22} innerClassName="flex flex-col gap-2.5 sm:gap-3">
-          {/* Desktop 2-Column Split for Step 1 (Strategy) & Step 2 (Pairs) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:gap-4 items-start min-w-0">
+          {/* Size the two-column setup to the workspace, not the window behind the sidebar. */}
+          <div className="@container/backtest min-w-0">
+          <div className="grid grid-cols-1 @min-[880px]/backtest:grid-cols-2 gap-3 @min-[880px]/backtest:gap-4 items-start min-w-0">
           {/* STEP 1: CHOOSE STRATEGY */}
-          <section className="lg:col-span-6 flex flex-col gap-2 min-w-0" aria-labelledby="bt-step-strategy">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 min-w-0">
+          <section className="flex flex-col gap-2 min-w-0" aria-labelledby="bt-step-strategy">
+            <div className="flex flex-col gap-1.5 min-w-0">
               <h3 id="bt-step-strategy" className="text-xs sm:text-sm font-semibold text-text">
                 1. Choose Strategy
               </h3>
 
               {/* Responsive 3-Way Source Switcher (fits 360px mobile without ever overflowing) */}
-              <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-background/60 border border-border/60 rounded-xl w-full sm:w-auto min-w-0">
+              <div className="grid grid-cols-3 items-stretch gap-1 p-1 bg-background/60 border border-border/60 rounded-xl w-full min-w-0">
                 <button
                   type="button"
                   onClick={() => setStrategyType('active')}
                   className={cn(
-                    'relative min-h-[44px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center',
+                    'relative min-h-[44px] sm:min-h-[28px] px-1.5 sm:px-2 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-normal break-words min-w-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center',
                     strategyType === 'active' ? 'text-on-accent' : 'text-dim hover:text-text'
                   )}
                 >
                   {strategyType === 'active' && (
                     <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
                   )}
-                  <span className="relative z-10 truncate">Active</span>
+                  <span className="relative z-10 min-w-0">Active</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setStrategyType('preset')}
                   className={cn(
-                    'relative min-h-[44px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
+                    'relative min-h-[44px] sm:min-h-[28px] px-1.5 sm:px-2 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-normal break-words min-w-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
                     strategyType === 'preset' ? 'text-on-accent' : 'text-dim hover:text-text'
                   )}
                 >
                   {strategyType === 'preset' && (
                     <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
                   )}
-                  <span className="relative z-10 flex items-center gap-1 truncate">
-                    <Layers size={12} className="shrink-0 hidden sm:inline" />
-                    <span className="truncate">
+                  <span className="relative z-10 min-w-0">
+                    <span className="break-words">
                       Presets{presets.length > 0 ? ` (${presets.length})` : ''}
                     </span>
                   </span>
@@ -1903,7 +1903,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   onClick={() => setStrategyType('variant')}
                   disabled={variantsCount === 0}
                   className={cn(
-                    'relative min-h-[44px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
+                    'relative min-h-[44px] sm:min-h-[28px] px-1.5 sm:px-2 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-normal break-words min-w-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
                     strategyType === 'variant' ? 'text-on-accent' : 'text-dim hover:text-text',
                     variantsCount === 0 && 'opacity-40 cursor-not-allowed'
                   )}
@@ -1911,9 +1911,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   {strategyType === 'variant' && (
                     <MotionSegmentedPill layoutId="backtest-source-pill" className="rounded-lg bg-accent" />
                   )}
-                  <span className="relative z-10 flex items-center gap-1 truncate">
-                    <Sliders size={12} className="shrink-0 hidden sm:inline" />
-                    <span className="truncate">
+                  <span className="relative z-10 min-w-0">
+                    <span className="break-words">
                       Variants{variantsCount > 0 ? ` (${variantsCount})` : ''}
                     </span>
                   </span>
@@ -1932,18 +1931,18 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   </div>
                 ) : (
                   <>
-                    {/* Compact Filter & Group Bar (Mobile-optimized 2-row stack, single-row on desktop) */}
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 min-w-0">
+                    {/* Two distinct rows avoid overlapping controls in a narrow desktop column. */}
+                    <div className="flex flex-col gap-1.5 min-w-0">
                       <div
-                        className="grid grid-cols-4 sm:inline-flex sm:items-center gap-0.5 p-0.5 rounded-lg bg-background/60 border border-border/50 w-full sm:w-auto"
+                        className="grid grid-cols-4 items-stretch gap-0.5 p-0.5 rounded-lg bg-background/60 border border-border/50 w-full min-w-0"
                         role="group"
                         aria-label="Filter backtest presets"
                       >
                         {[
-                          { id: 'all', label: `All (${organizedPresets.counts.all})`, mobileLabel: 'All', count: organizedPresets.counts.all },
-                          { id: 'added', label: `Added (${organizedPresets.counts.added})`, mobileLabel: 'Added', count: organizedPresets.counts.added },
-                          { id: 'recent', label: `Recent (${organizedPresets.counts.recent})`, mobileLabel: 'Recent', count: organizedPresets.counts.recent },
-                          { id: 'active', label: `Active (${organizedPresets.counts.active})`, mobileLabel: 'Active', count: organizedPresets.counts.active },
+                          { id: 'all', label: 'All', count: organizedPresets.counts.all },
+                          { id: 'added', label: 'Added', count: organizedPresets.counts.added },
+                          { id: 'recent', label: 'Recent', count: organizedPresets.counts.recent },
+                          { id: 'active', label: 'Active', count: organizedPresets.counts.active },
                         ].map((tab) => {
                           const isCurrent = presetFilter === tab.id
                           const isEmpty = tab.id !== 'all' && organizedPresets.counts[tab.id] === 0
@@ -1955,7 +1954,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                               disabled={isEmpty}
                               onClick={() => setPresetFilter(tab.id)}
                               className={cn(
-                                'px-1.5 sm:px-2 py-0.5 min-h-[32px] sm:min-h-[24px] rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer inline-flex items-center justify-center gap-1',
+                                'px-1 py-0.5 min-h-[32px] sm:min-h-[28px] rounded-md text-[11px] font-semibold transition-colors cursor-pointer flex flex-wrap items-center justify-center gap-x-1 min-w-0',
                                 isCurrent
                                   ? 'bg-accent/15 text-accent'
                                   : tab.id === 'added' && !isEmpty
@@ -1964,15 +1963,14 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                                 isEmpty && 'opacity-40 cursor-not-allowed'
                               )}
                             >
-                              <span className="hidden sm:inline">{tab.label}</span>
-                              <span className="sm:hidden">{tab.mobileLabel}</span>
-                              <span className="sm:hidden text-[10px] font-mono tabular-nums opacity-80">{tab.count}</span>
+                              <span>{tab.label}</span>
+                              <span className="text-[10px] font-mono tabular-nums opacity-80">({tab.count})</span>
                             </button>
                           )
                         })}
                       </div>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                         {/* Single vs Multi-Preset Batch Mode Switch */}
                         <div
                           className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-background/60 border border-border/50"
@@ -2009,7 +2007,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                           </button>
                         </div>
 
-                        <div className="inline-flex items-center gap-1 shrink-0">
+                        <div className="inline-flex items-center gap-1 min-w-0">
                           <Clock size={11} className="text-dim" />
                           <span className="text-[10.5px] font-medium text-dim">Group</span>
                           <BrandedSelect
@@ -2054,7 +2052,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         <div className="hidden sm:block">
                           <BrandedSelect
                             id="bt-preset-select"
-                            wrapLabelOnMobile
+                            wrapLabel
                             data-testid="bt-preset-select"
                             aria-label="Saved Preset"
                             size="md"
@@ -2080,8 +2078,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                         className="rounded-xl bg-background/45 border border-border/60 overflow-hidden flex flex-col min-w-0"
                       >
                         {/* Search + Quick Selection Controls */}
-                        <div className="px-2.5 py-2 border-b border-border/50 flex flex-col sm:flex-row sm:items-center gap-1.5 justify-between">
-                          <div className="relative flex-1 min-w-0">
+                        <div className="px-2.5 py-2 border-b border-border/50 flex flex-wrap items-center gap-1.5 justify-between">
+                          <div className="relative flex-1 basis-40 min-w-0">
                             <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-dim pointer-events-none" />
                             <input
                               type="text"
@@ -2219,7 +2217,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               <div className="min-w-0">
                 <BrandedSelect
                   id="bt-variant-select"
-                  wrapLabelOnMobile
+                  wrapLabel
                   aria-label="Strategy Variant"
                   size="md"
                   value={selectedVariantIndex}
@@ -2239,12 +2237,11 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             {!isBatchMode && (
             <div className="rounded-xl bg-background/45 border border-border/55 px-2.5 py-2 flex flex-col gap-1.5 min-w-0">
               <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-xs font-semibold text-text truncate strategy-name">{strategyTitle}</span>
-                  <span aria-hidden="true" className="text-dim/50 shrink-0">·</span>
-                  <span className="text-[11px] text-dim whitespace-nowrap shrink-0">{strategySourceTag}</span>
+                <div className="flex flex-col gap-0.5 min-w-0 w-full">
+                  <span className="text-xs font-semibold text-text whitespace-normal [overflow-wrap:anywhere] strategy-name">{strategyTitle}</span>
+                  <span className="text-[11px] text-dim">{strategySourceTag}</span>
                 </div>
-                <div className="flex items-center gap-1.5 font-mono text-[11px] shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] min-w-0">
                   <span className="text-dim tabular-nums">{targetStrategyConfig.risk_pct_per_trade ?? 1.0}% · {scanInterval}</span>
                   <span className="font-semibold text-accent whitespace-nowrap">
                     {formatSideLabel(targetStrategyConfig.entry_side)}
@@ -2265,13 +2262,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] border-t border-border/35 pt-1 min-w-0">
                 <div className="flex items-baseline gap-1.5 min-w-0">
                   <span className="text-dim shrink-0">SL:</span>
-                  <span className="font-mono font-semibold text-text tabular-nums truncate" title={stopLossDesc.fullText}>
+                  <span className="font-mono font-semibold text-text tabular-nums whitespace-normal [overflow-wrap:anywhere]" title={stopLossDesc.fullText}>
                     {stopLossDesc.fullText}
                   </span>
                 </div>
                 <div className="flex items-baseline gap-1.5 min-w-0">
                   <span className="text-dim shrink-0">TP:</span>
-                  <span className="font-mono font-semibold text-text tabular-nums truncate" title={takeProfitDesc.fullText}>
+                  <span className="font-mono font-semibold text-text tabular-nums whitespace-normal [overflow-wrap:anywhere]" title={takeProfitDesc.fullText}>
                     {takeProfitDesc.fullText}
                   </span>
                 </div>
@@ -2298,7 +2295,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           </section>
 
           {/* STEP 2: SELECT PAIRS TO TEST (Dense Chip Strip + Collapsible Overflow) */}
-          <section className="lg:col-span-6 flex flex-col gap-2 pt-2.5 border-t border-border/50 lg:pt-0 lg:border-t-0 lg:border-l lg:border-border/50 lg:pl-4 min-w-0" aria-labelledby="bt-step-symbols">
+          <section className="flex flex-col gap-2 pt-2.5 border-t border-border/50 @min-[880px]/backtest:pt-0 @min-[880px]/backtest:border-t-0 @min-[880px]/backtest:border-l @min-[880px]/backtest:pl-4 min-w-0" aria-labelledby="bt-step-symbols">
             <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <h3 id="bt-step-symbols" className="text-xs sm:text-sm font-semibold text-text">
@@ -2422,9 +2419,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             />
           </section>
           </div>
+          </div>
 
           {/* STEP 3: SIMULATION SETTINGS (Unified Single-Row Desktop Grid + Inline Scanner Switch) */}
-          <section className="flex flex-col gap-2 pt-2.5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-settings">
+          <section className="@container/settings flex flex-col gap-2 pt-2.5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-settings">
             <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <h3 id="bt-step-settings" className="text-xs sm:text-sm font-semibold text-text">
@@ -2475,8 +2473,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               )}
             </div>
 
-            <div className="grid grid-cols-3 lg:grid-cols-12 gap-2 sm:gap-2.5 items-end min-w-0">
-              <div className="flex flex-col gap-1 lg:col-span-3 min-w-0">
+            <div className="grid grid-cols-3 @min-[880px]/settings:grid-cols-12 gap-2 sm:gap-2.5 items-end min-w-0">
+              <div className="flex flex-col gap-1 @min-[880px]/settings:col-span-3 min-w-0">
                 <label htmlFor="bt-duration" className="text-[11px] font-medium text-dim truncate">
                   Period
                 </label>
@@ -2493,7 +2491,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </BrandedSelect>
               </div>
 
-              <div className="flex flex-col gap-1 lg:col-span-3 min-w-0">
+              <div className="flex flex-col gap-1 @min-[880px]/settings:col-span-3 min-w-0">
                 <label htmlFor="bt-balance" className="text-[11px] font-medium text-dim truncate">
                   Capital ($)
                 </label>
@@ -2508,7 +2506,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 />
               </div>
 
-              <div className="flex flex-col gap-1 lg:col-span-2 min-w-0">
+              <div className="flex flex-col gap-1 @min-[880px]/settings:col-span-2 min-w-0">
                 <label htmlFor="bt-interval" className="text-[11px] font-medium text-dim truncate">
                   Interval
                 </label>
@@ -2544,7 +2542,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </div>
 
               {/* Inline Scanner Gate Switch (sits on same row on desktop, full-width compact bar on mobile) */}
-              <div className="col-span-3 lg:col-span-4 flex items-center justify-between gap-2 rounded-lg bg-background/45 border border-border/50 px-2.5 min-h-[34px] py-1 min-w-0">
+              <div className="col-span-3 @min-[880px]/settings:col-span-4 flex items-center justify-between gap-2 rounded-lg bg-background/45 border border-border/50 px-2.5 min-h-[34px] py-1 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-xs font-semibold text-text whitespace-nowrap">Scanner Gate</span>
                   <Tooltip content="When enabled, simulates the live momentum scanner gate before checking entry signals. Disable to replay the selected symbols as static targets in cost-aware mode, or test signals directly in legacy mode.">
@@ -2619,7 +2617,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
           {/* Compact Primary Action Footer */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2.5 border-t border-border/50 min-w-0">
-            <div className="text-[11px] text-dim leading-snug min-w-0 truncate">
+            <div className="text-[11px] text-dim leading-snug min-w-0 whitespace-normal [overflow-wrap:anywhere]">
               {selectedSymbols.length === 0 ? (
                 <span className="text-amber">Add at least one pair in Step 2 to run a backtest.</span>
               ) : isBatchMode ? (

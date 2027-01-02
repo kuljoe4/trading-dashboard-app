@@ -8,6 +8,7 @@ import { StrategyPreset as StrategyPresetEntity } from '../models/entities/Strat
 import { ENGINE_CONSTANTS } from '../models/constants';
 import { SignalEngineService } from './signalEngine';
 import { KlineStoreService, Candle } from './kline_store.service';
+import { ReplayCandleHistory, packReplayCandles, buildReplayTimestampTimeline, findReplayIndex } from './backtest-candle-history';
 import { BinanceClientFactory } from '../lib/binanceClientFactory';
 import { roundTo } from '../lib/math';
 import { AdaptiveRiskTracker, AdaptiveRiskDecision, RiskScalingMode, RegimeState } from './adaptive-risk.util';
@@ -16,7 +17,6 @@ import { resolveStrategyConfig } from './strategyConfig';
 import { MTF_INTERVALS } from './mtf-correlation.util';
 import {
   resolveBacktestStepInterval,
-  buildAlignedBacktestTimeline,
   evaluateBacktestExitSignals,
   computeBacktestActiveRisk,
   computeEffectiveMaxOpenTrades,
@@ -319,7 +319,7 @@ export class RunBacktestDto {
 interface ExtraTimeframeState {
   interval: string;
   intervalMs: number;
-  candles: Candle[];
+  candles: ReplayCandleHistory;
   warmup: number;
   minWindowBars?: number;
   cursor: number;
@@ -445,18 +445,27 @@ export class BacktestService {
     }
   }
 
+  private replayRssHeadroom(): number {
+    // Typed arrays count against container RSS even though they are not JS
+    // old-space objects. On a small heap without an observable cgroup limit,
+    // assume a conservative 512 MiB container rather than unlimited memory.
+    const limit = process.constrainedMemory?.() || (getHeapStatistics().heap_size_limit <= 600 * 1024 ** 2 ? 512 * 1024 ** 2 : Infinity);
+    return limit - process.memoryUsage.rss();
+  }
+
   private getReplayCandleBudget(): number {
     const heap = getHeapStatistics();
-    const conservativeCap = heap.heap_size_limit <= 600 * 1024 ** 2 ? 250_000 : 2_000_000;
-    // Candle objects, timestamp indices, arrays, result objects and temporary
-    // indicator working sets all allocate memory. Reserve room for the live
-    // process and garbage collection rather than equating rows to raw bytes.
-    const available = Math.max(0, heap.total_available_size - 96 * 1024 ** 2);
-    return Math.min(conservativeCap, Math.floor(available / 512));
+    const conservativeCap = heap.heap_size_limit <= 600 * 1024 ** 2 ? 1_050_000 : 2_000_000;
+    // Packed rows are 57 bytes, but fetch buffers, decoded windows, funding,
+    // trade summaries and the shared live engine need extra memory. Check
+    // separately against remaining V8 space and container RSS.
+    const heapAvailable = Math.max(0, heap.total_available_size - 96 * 1024 ** 2);
+    const rssAvailable = Math.max(0, this.replayRssHeadroom() - 96 * 1024 ** 2);
+    return Math.min(conservativeCap, Math.floor(heapAvailable / 64), Math.floor(rssAvailable / 112));
   }
 
   private assertReplayMemoryHeadroom(): void {
-    if (getHeapStatistics().total_available_size < 48 * 1024 ** 2) {
+    if (getHeapStatistics().total_available_size < 48 * 1024 ** 2 || this.replayRssHeadroom() < 48 * 1024 ** 2) {
       this.clearCache();
       throw new ServiceUnavailableException('Backtest stopped to protect the live engine from high memory usage. Reduce the period or pair count and retry.');
     }
@@ -650,7 +659,7 @@ export class BacktestService {
     this.logger.log(`Starting Backtest over ${days} days (scan=${scanInterval}, step=${stepInterval}) for ${symbols.length} symbol(s) [${symbols.join(', ')}]...`);
 
     // 2. Fetch Historical Klines per Symbol (base interval + any multi-timeframe intervals)
-    const symbolCandlesMap = new Map<string, Candle[]>();
+    const symbolCandlesMap = new Map<string, ReplayCandleHistory>();
     const symbolExtraTfMap = new Map<string, Map<string, ExtraTimeframeState>>();
     const symbolWarmupMap = new Map<string, number>();
     const symbolMinWindowMap = new Map<string, number>();
@@ -757,7 +766,7 @@ export class BacktestService {
         throw new BadRequestException(`Cost-aware backtest unavailable: insufficient ${symbol} ${stepInterval} history.`);
       }
       if (baseRes.candles.length > baseWarmup) {
-        symbolCandlesMap.set(symbol, baseRes.candles);
+        symbolCandlesMap.set(symbol, packReplayCandles(baseRes.candles, Math.max(baseWarmup * 2, baseMinWindow)));
         symbolWarmupMap.set(symbol, baseWarmup);
         symbolMinWindowMap.set(symbol, baseMinWindow);
 
@@ -839,7 +848,7 @@ export class BacktestService {
               tfStateMap.set(tf, {
                 interval: tf,
                 intervalMs: tfMs,
-                candles: tfRes.candles,
+                candles: packReplayCandles(tfRes.candles, Math.max(tfWarmup * 2, tfMinWindow)),
                 warmup: tfWarmup,
                 minWindowBars: tfMinWindow,
                 cursor: 0,
@@ -907,10 +916,11 @@ export class BacktestService {
 
     this.assertReplayMemoryHeadroom();
     // 3. Build chronologically aligned multi-symbol timestamp timeline (prevents index skew across symbols)
-    const { timestamps: timelineTimestamps, symbolIndexByTs } = buildAlignedBacktestTimeline(
-      symbolCandlesMap,
-      symbolWarmupMap,
-    );
+    const timelineTimestamps = buildReplayTimestampTimeline(symbolCandlesMap, symbolWarmupMap);
+    const nextReplayIndices = new Map<string, number>();
+    for (const symbol of symbolCandlesMap.keys()) {
+      nextReplayIndices.set(symbol, Math.max(1, symbolWarmupMap.get(symbol) || 1));
+    }
 
     // The fetch includes two buffer bars beyond indicator warm-up. Anchor
     // every symbol to one common horizon even if some histories are shorter.
@@ -1074,7 +1084,8 @@ export class BacktestService {
 
         // Pre-advance zero-lookahead multi-timeframe cursors & forming bars in O(1) without allocating slices
         for (const [symbol, candles] of symbolCandlesMap) {
-          const i = symbolIndexByTs.get(symbol)?.get(currentTs);
+          const { next, index: i } = findReplayIndex(candles, nextReplayIndices.get(symbol)!, currentTs);
+          nextReplayIndices.set(symbol, next);
           if (i === undefined) continue;
           lastSeenIndexBySymbol.set(symbol, i);
           lastSeenTsBySymbol.set(symbol, currentTs);
@@ -1087,8 +1098,8 @@ export class BacktestService {
 
         // Evaluate each symbol at exact timestamp currentTs
         for (const [symbol, candles] of symbolCandlesMap) {
-          const i = symbolIndexByTs.get(symbol)?.get(currentTs);
-          if (i === undefined) continue;
+          if (lastSeenTsBySymbol.get(symbol) !== currentTs) continue;
+          const i = lastSeenIndexBySymbol.get(symbol)!;
           const symWarmup = symbolWarmupMap.get(symbol) || 1;
 
           const symCfg = symbolConfigMap.get(symbol) || config;
@@ -2291,7 +2302,7 @@ export class BacktestService {
 
   private materializeTimeAlignedMap(
     baseInterval: string,
-    baseCandles: Candle[],
+    baseCandles: ReplayCandleHistory,
     currentIndex: number,
     baseWarmup: number,
     extraTfStates: Map<string, ExtraTimeframeState>,
@@ -2301,7 +2312,7 @@ export class BacktestService {
   }
 
   private computeScanMomentumPct(
-    candles: Candle[],
+    candles: ReplayCandleHistory,
     currentIndex: number,
     stepInterval: string,
     scanInterval: string,
@@ -2324,7 +2335,7 @@ export class BacktestService {
     interval: string,
     side: 'LONG' | 'SHORT',
     purpose: 'entry' | 'exit',
-    candles: Candle[],
+    candles: ReplayCandleHistory,
     currentIndex: number,
     requiredWarmup: number,
     alignedTfMap?: Map<string, Candle[]>,
@@ -2342,7 +2353,7 @@ export class BacktestService {
     return this.signalEngine.checkEntry(btSymbol, config, interval, side, purpose, false, candleSlice, trade);
   }
 
-  private sampleTradeCandles(candles: Candle[], start: number, end: number, maxBars = 60): Candle[] {
+  private sampleTradeCandles(candles: ReplayCandleHistory, start: number, end: number, maxBars = 60): Candle[] {
     const s = Math.max(0, start);
     const e = Math.min(candles.length, end);
     const len = e - s;
@@ -2365,7 +2376,7 @@ export class BacktestService {
     activePositions: Map<string, SimulatedPosition>,
     activeSwitchHits: number,
     details?: any,
-    candles?: Candle[],
+    candles?: ReplayCandleHistory,
     currentIndex?: number,
     alignedTfMap?: Map<string, Candle[]>,
     scanInterval?: string,

@@ -1873,7 +1873,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     : `${formatDurationLabel(days)} · ${isBatchMode && batchUsePresetIntervals ? 'Preset timeframes' : scanInterval} · ${pairCountLabel(selectedSymbols.length)}`
 
   return (
-    <div className="flex flex-col gap-2.5 sm:gap-3 w-full max-w-[1440px] min-w-0 mx-auto">
+    <div className="flex flex-col gap-2.5 sm:gap-3 md:gap-2 w-full max-w-[1440px] min-w-0 mx-auto">
       <div ref={workspaceStartRef} className="h-0" aria-hidden="true" />
       <BacktestMobileWorkspace active={workspaceTab} onSelect={switchWorkspace}
         title={workspaceTitle} context={workspaceContext}
@@ -1891,7 +1891,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       />
       <div className={paneClass('setup')}>
       {/* Main Setup Card — Compact 3-Step Flow (2-Col Desktop Split, Collapsible once results exist) */}
-      <div className="w-full min-w-0 bg-surface border border-border rounded-2xl p-3 sm:p-3.5 md:p-4 flex flex-col gap-2.5 overflow-hidden">
+      <div className="w-full min-w-0 bg-surface border border-border rounded-2xl p-3 sm:p-3.5 md:p-3 flex flex-col gap-2.5 md:gap-2 overflow-hidden">
         {/* Compact Card Header */}
         <div className={cn(
           'flex items-center justify-between gap-2 min-w-0',
@@ -1945,12 +1945,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           </div>
         </div>
 
-        <SmoothCollapse isOpen={!setupCollapsed} duration={0.22} innerClassName="flex flex-col gap-2.5 sm:gap-3">
-          {/* Size the two-column setup to the workspace, not the window behind the sidebar. */}
+        <SmoothCollapse isOpen={!setupCollapsed} duration={0.22} innerClassName="flex flex-col gap-2.5 sm:gap-3 md:gap-2">
+          {/* Keep strategy and the pairs/settings stack independent to eliminate empty vertical space. */}
           <div className="@container/backtest min-w-0">
-          <div className="grid grid-cols-1 @min-[880px]/backtest:grid-cols-2 gap-3 @min-[880px]/backtest:gap-4 items-start min-w-0">
+          <div className="grid grid-cols-1 @min-[880px]/backtest:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-3 @min-[880px]/backtest:gap-3 items-start min-w-0">
           {/* STEP 1: CHOOSE STRATEGY */}
-          <section className="flex flex-col gap-2 min-w-0" aria-labelledby="bt-step-strategy">
+          <section className="flex flex-col gap-2 md:gap-1.5 min-w-0" aria-labelledby="bt-step-strategy">
             <div className="flex flex-col gap-1.5 min-w-0">
               <h3 id="bt-step-strategy" className="text-xs sm:text-sm font-semibold text-text">
                 1. Choose Strategy
@@ -2329,7 +2329,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             {!isBatchMode && (
             <div className="rounded-xl bg-background/45 border border-border/55 px-2.5 py-2 flex flex-col gap-1.5 min-w-0">
               <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap">
-                <div className="flex flex-col gap-0.5 min-w-0 w-full">
+                <div className="flex flex-col md:flex-row md:flex-wrap md:items-baseline gap-x-2 gap-y-0.5 min-w-0 w-full">
                   <span className="text-xs font-semibold text-text whitespace-normal [overflow-wrap:anywhere] strategy-name">{strategyTitle}</span>
                   <span className="text-[11px] text-dim">{strategySourceTag}</span>
                 </div>
@@ -2386,8 +2386,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             )}
           </section>
 
+          <div className="flex flex-col gap-3 md:gap-2 min-w-0 @min-[880px]/backtest:border-l @min-[880px]/backtest:border-border/50 @min-[880px]/backtest:pl-3">
           {/* STEP 2: SELECT PAIRS TO TEST (Dense Chip Strip + Collapsible Overflow) */}
-          <section className="flex flex-col gap-2 pt-2.5 border-t border-border/50 @min-[880px]/backtest:pt-0 @min-[880px]/backtest:border-t-0 @min-[880px]/backtest:border-l @min-[880px]/backtest:pl-4 min-w-0" aria-labelledby="bt-step-symbols">
+          <section className="flex flex-col gap-2 md:gap-1.5 pt-2.5 border-t border-border/50 @min-[880px]/backtest:pt-0 @min-[880px]/backtest:border-t-0 min-w-0" aria-labelledby="bt-step-symbols">
             <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <h3 id="bt-step-symbols" className="text-xs sm:text-sm font-semibold text-text">
@@ -2434,7 +2435,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 No pairs selected. Use the catalog or strategy picker below to add pairs.
               </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0" data-testid="bt-selected-pairs-strip">
+              <div className={cn("flex flex-wrap items-center gap-1.5 min-w-0", showAllPairs && "md:max-h-36 md:overflow-y-auto md:overscroll-contain md:content-start")} data-testid="bt-selected-pairs-strip">
                 {visibleSelectedSymbols.map((sym) => {
                   const meta = symbolMetaMap.get(sym)
                   const pct = meta?.pct
@@ -2510,11 +2511,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               inputRef={symbolSearchRef}
             />
           </section>
-          </div>
-          </div>
 
           {/* STEP 3: SIMULATION SETTINGS (Unified Single-Row Desktop Grid + Inline Scanner Switch) */}
-          <section className="@container/settings flex flex-col gap-2 pt-2.5 border-t border-border/50 min-w-0" aria-labelledby="bt-step-settings">
+          <section className="@container/settings flex flex-col gap-2 md:gap-1.5 pt-2.5 md:pt-2 border-t border-border/50 min-w-0" aria-labelledby="bt-step-settings">
             <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <h3 id="bt-step-settings" className="text-xs sm:text-sm font-semibold text-text">
@@ -2565,8 +2564,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               )}
             </div>
 
-            <div className="grid grid-cols-3 @min-[880px]/settings:grid-cols-12 gap-2 sm:gap-2.5 items-end min-w-0">
-              <div className="flex flex-col gap-1 @min-[880px]/settings:col-span-3 min-w-0">
+            <div className="grid grid-cols-3 @min-[560px]/settings:grid-cols-12 gap-2 sm:gap-2.5 items-end min-w-0">
+              <div className="flex flex-col gap-1 @min-[560px]/settings:col-span-3 min-w-0">
                 <label htmlFor="bt-duration" className="text-[11px] font-medium text-dim truncate">
                   Period
                 </label>
@@ -2583,7 +2582,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </BrandedSelect>
               </div>
 
-              <div className="flex flex-col gap-1 @min-[880px]/settings:col-span-3 min-w-0">
+              <div className="flex flex-col gap-1 @min-[560px]/settings:col-span-3 min-w-0">
                 <label htmlFor="bt-balance" className="text-[11px] font-medium text-dim truncate">
                   Capital ($)
                 </label>
@@ -2598,7 +2597,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 />
               </div>
 
-              <div className="flex flex-col gap-1 @min-[880px]/settings:col-span-2 min-w-0">
+              <div className="flex flex-col gap-1 @min-[560px]/settings:col-span-2 min-w-0">
                 <label htmlFor="bt-interval" className="text-[11px] font-medium text-dim truncate">
                   Interval
                 </label>
@@ -2634,15 +2633,15 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </div>
 
               {/* Inline Scanner Gate Switch (sits on same row on desktop, full-width compact bar on mobile) */}
-              <div className="col-span-3 @min-[880px]/settings:col-span-4 flex items-center justify-between gap-2 rounded-lg bg-background/45 border border-border/50 px-2.5 min-h-[34px] py-1 min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div className="col-span-3 @min-[560px]/settings:col-span-4 flex items-center justify-between gap-2 rounded-lg bg-background/45 border border-border/50 px-2.5 min-h-[34px] py-1 min-w-0">
+                <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0 min-w-0">
                   <span className="text-xs font-semibold text-text whitespace-nowrap">Scanner Gate</span>
                   <Tooltip content="When enabled, simulates the live momentum scanner gate before checking entry signals. Disable to replay the selected symbols as static targets in cost-aware mode, or test signals directly in legacy mode.">
                     <span className="text-dim hover:text-text cursor-help inline-flex shrink-0">
                       <Info size={12} />
                     </span>
                   </Tooltip>
-                  <span className="text-[11px] text-dim font-mono truncate">
+                  <span className="text-[11px] text-dim font-mono whitespace-nowrap">
                     · {useGlobalScanner
                       ? `${targetStrategyConfig.scan_pct_threshold ?? 2.0}%/${targetStrategyConfig.scan_lookback || 3}c`
                       : 'Direct'}
@@ -2669,7 +2668,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 </button>
               </div>
             </div>
-            <div className="rounded-lg border border-border/50 bg-background/45 p-2 flex flex-col gap-2 min-w-0">
+            <div className="rounded-lg border border-border/50 bg-background/45 p-2 flex flex-col gap-2 md:gap-1 min-w-0">
               <label className="flex items-center justify-between gap-2 text-xs font-semibold text-text">
                 <span>Cost-aware live replay</span>
                 <input type="checkbox" checked={liveParity} onChange={(e) => setLiveParity(e.target.checked)}
@@ -2699,13 +2698,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                       </BrandedSelect>
                     </label>
                   </div>
-                  <p className="text-[11px] leading-snug text-dim">Actual funding history, modeled fills, live-style direction, knife and re-entry rules. Fixed symbol cohort; not tick-by-tick. Auto uses 5m for small, short tests and at least hourly for longer tests. Scanner Gate off replays the selected pairs as static targets.</p>
+                  <p className="text-[11px] leading-snug text-dim">Actual funding, modeled fills, live-style direction, knife and re-entry rules. Fixed symbol cohort, not tick-by-tick. Auto: 5m for small/short tests, at least hourly for longer tests. Scanner Gate off uses static pairs.</p>
                 </>
               ) : (
                 <p className="text-[11px] leading-snug text-amber">Legacy signal-only replay. No funding or slippage. Use only to reproduce older results.</p>
               )}
             </div>
           </section>
+          </div>
+          </div>
+          </div>
 
           {/* Compact Primary Action Footer */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2.5 border-t border-border/50 min-w-0">
@@ -3136,7 +3138,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           <div className="grid grid-cols-2 @min-[700px]/summary:grid-cols-4 auto-rows-fr items-stretch gap-2.5 min-w-0" data-testid="bt-desktop-summary">
             <Tooltip content="Total simulated net profit or loss after fees compared to starting capital.">
               <div className="h-full">
-                <StatCard
+                <StatCard compact
                   label="Net P&L"
                   value={fmtUSD(results.totalPnl)}
                   color={pnlClass(results.totalPnl)}
@@ -3146,7 +3148,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </Tooltip>
             <Tooltip content="Percentage of simulated trades that closed in profit.">
               <div className="h-full">
-                <StatCard
+                <StatCard compact
                   label="Win Rate"
                   value={`${results.winRate}%`}
                   color={results.winRate >= 50 ? 'text-green' : 'text-amber'}
@@ -3156,7 +3158,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </Tooltip>
             <Tooltip content="Gross profits divided by gross losses. Values above 1.2 indicate positive edge.">
               <div className="h-full">
-                <StatCard
+                <StatCard compact
                   label="Profit Factor"
                   value={`${results.profitFactor} PF`}
                   color={results.profitFactor >= 1.2 ? 'text-green' : 'text-red'}
@@ -3166,7 +3168,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </Tooltip>
             <Tooltip content="Largest peak-to-trough balance decline experienced during the test period.">
               <div className="h-full">
-                <StatCard
+                <StatCard compact
                   label="Max Drawdown"
                   value={`${fmtUSD(results.maxDrawdown)}`}
                   color="text-red"
@@ -3176,7 +3178,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </Tooltip>
             <Tooltip content="Per-trade Sharpe: mean return divided by standard deviation. Sortino uses downside deviation and a zero target; neither is annualized.">
               <div className="h-full">
-                <StatCard
+                <StatCard compact
                   label="Sharpe Ratio"
                   value={`${results.sharpeRatio}`}
                   color={results.sharpeRatio >= 0.5 ? 'text-accent' : 'text-dim'}
@@ -3190,7 +3192,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               : 'Average expected profit or loss per trade based on win rate and win/loss size.'}
             >
               <div className="h-full">
-                <StatCard
+                <StatCard compact
                   label="Expectancy"
                   value={`${fmtUSD(results.expectancy)}`}
                   color={results.expectancy >= 0 ? 'text-green' : 'text-red'}
@@ -3200,7 +3202,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </Tooltip>
             <Tooltip content="Longest consecutive losing trade streak from the complete simulated trade ledger.">
               <div className="h-full">
-                <StatCard label="Loss Streak" value={ledgerMetrics.maxLossStreak === null ? '—' : `${ledgerMetrics.maxLossStreak} trade${ledgerMetrics.maxLossStreak === 1 ? '' : 's'}`} subValue="Longest losing streak" wrapSubValue />
+                <StatCard compact label="Loss Streak" value={ledgerMetrics.maxLossStreak === null ? '—' : `${ledgerMetrics.maxLossStreak} trade${ledgerMetrics.maxLossStreak === 1 ? '' : 's'}`} subValue="Longest losing streak" wrapSubValue />
               </div>
             </Tooltip>
             <Tooltip
@@ -3219,7 +3221,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               })()}
             >
               <div className="h-full">
-                <StatCard
+                <StatCard compact
                   label="Fees & Speed"
                   value={fmtUSD(-Math.abs(Number(results.totalFees) || 0))}
                   color={Math.abs(Number(results.totalFees) || 0) > 0 ? 'text-text' : 'text-dim'}

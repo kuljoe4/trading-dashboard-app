@@ -67,32 +67,33 @@ export function BacktestMobileWorkspace({ active, onSelect, title, context, stat
 export function BacktestDesktopWorkspace({ active, onSelect, allSections, onToggleAll, title, context, status, savedCount, hasResults, integrity, parity, isExecuting }) {
   const warningCount = integrity?.warnings?.length || 0
   const tabs = [sections[3], ...sections.slice(0, 3), { id: 'runs', label: 'Runs', icon: History }]
-  return <div data-testid="bt-desktop-workspace" className="hidden md:flex sticky top-[3px] z-30 bg-background/95 backdrop-blur-xl border border-border rounded-2xl p-3 flex-col gap-2 min-w-0">
-    <div className="flex flex-wrap items-start justify-between gap-2">
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap gap-2 items-center text-[11px] font-semibold">
-          <span className="uppercase tracking-wide text-dim">Backtest · Simulation</span>
-          <span className="rounded-md px-2 py-0.5 bg-surface text-text">{status}</span>
+  return <div data-testid="bt-desktop-workspace" className="hidden md:flex sticky top-[3px] z-30 bg-background/95 backdrop-blur-xl border border-border rounded-xl p-2 flex-col gap-1.5 min-w-0 md:@container/workspace">
+    <div className="grid grid-cols-1 @min-[980px]/workspace:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 min-w-0">
+      <div className="min-w-0">
+        <h2 className="text-sm font-bold text-text whitespace-normal [overflow-wrap:anywhere] leading-snug">{title}</h2>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-dim">
+          <span className="font-semibold text-text">{status}</span>
+          <p>{context}</p>
         </div>
-        <h2 className="text-base font-bold text-text whitespace-normal [overflow-wrap:anywhere] leading-snug mt-1">{title}</h2>
-        <p className="text-xs text-dim mt-0.5">{context}</p>
       </div>
-      {hasResults && <button type="button" aria-pressed={allSections} onClick={onToggleAll}
-        data-testid="bt-desktop-all" className={cn('min-h-9 rounded-lg border px-3 text-xs font-semibold shrink-0 focus-visible:ring-2 focus-visible:ring-accent', allSections ? 'bg-accent/15 border-accent/50 text-text' : 'border-border text-dim hover:text-text')}>
-        All sections
-      </button>}
+      <nav aria-label="Desktop Backtest workspace" className="grid grid-cols-5 gap-0.5 rounded-lg p-0.5 bg-surface border border-border/60 min-w-0">
+        {tabs.map(({id,label,icon:Icon}) => <button key={id} type="button"
+          data-testid={`bt-desktop-${id}`} aria-current={!allSections && active===id ? 'page' : undefined}
+          onClick={()=>onSelect(id)} className={cn('min-h-8 min-w-0 px-1 rounded-md flex items-center justify-center flex-wrap gap-x-1 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-accent', !allSections && active===id ? 'bg-accent/15 text-text ring-1 ring-inset ring-accent/60' : 'text-dim hover:text-text hover:bg-background')}>
+          <Icon size={14} aria-hidden="true" className="shrink-0" />{label}{id==='runs' && <span className="tabular-nums">({savedCount})</span>}
+        </button>)}
+      </nav>
     </div>
-    <nav aria-label="Desktop Backtest workspace" className="grid grid-cols-5 gap-1 rounded-xl p-1 bg-surface border border-border/60">
-      {tabs.map(({id,label,icon:Icon}) => <button key={id} type="button"
-        data-testid={`bt-desktop-${id}`} aria-current={!allSections && active===id ? 'page' : undefined}
-        onClick={()=>onSelect(id)} className={cn('min-h-9 min-w-0 px-1 rounded-lg flex items-center justify-center flex-wrap gap-x-1.5 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-accent', !allSections && active===id ? 'bg-accent/15 text-text ring-1 ring-inset ring-accent/60' : 'text-dim hover:text-text hover:bg-background')}>
-        <Icon size={15} aria-hidden="true" className="shrink-0" />{label}{id==='runs' && <span className="tabular-nums">({savedCount})</span>}
-      </button>)}
-    </nav>
-    {hasResults && (warningCount || !parity) ? <button type="button" onClick={()=>onSelect('analytics')}
-      data-testid="bt-desktop-integrity-link" className={cn('text-left min-h-8 px-2 py-1 rounded-lg border inline-flex items-center gap-2 text-xs',integrity?.hasHighSeverity?'border-red/35 bg-red/10 text-red':'border-amber/35 bg-amber/10 text-amber')}>
-        <AlertTriangle size={14} className="shrink-0" />{warningCount ? `${warningCount} integrity warning${warningCount===1?'':'s'}` : 'Legacy replay limitations'}{warningCount && !parity ? ' · Legacy replay' : ''}<span className="ml-auto font-semibold">Review</span><ChevronRight size={14}/>
-      </button> : null}
+    {hasResults && <div className="flex flex-wrap justify-end items-center gap-1.5">
+      {Boolean(warningCount || !parity) && <button type="button" onClick={()=>onSelect('analytics')}
+        data-testid="bt-desktop-integrity-link" className={cn('flex-1 min-w-0 text-left min-h-7 px-2 py-1 rounded-md border inline-flex items-center gap-2 text-xs',integrity?.hasHighSeverity?'border-red/35 bg-red/10 text-red':'border-amber/35 bg-amber/10 text-amber')}>
+        <AlertTriangle size={14} className="shrink-0" /><span className="min-w-0">{warningCount ? `${warningCount} integrity warning${warningCount===1?'':'s'}` : 'Legacy replay limitations'}{warningCount && !parity ? ' · Legacy replay' : ''}</span><span className="ml-auto font-semibold shrink-0">Review</span><ChevronRight size={14} className="shrink-0"/>
+      </button>}
+      <button type="button" aria-pressed={allSections} onClick={onToggleAll}
+        data-testid="bt-desktop-all" className={cn('min-h-7 rounded-md border px-3 text-xs font-semibold shrink-0 focus-visible:ring-2 focus-visible:ring-accent', allSections ? 'bg-accent/15 border-accent/50 text-text' : 'border-border text-dim hover:text-text')}>
+        All sections
+      </button>
+    </div>}
   </div>
 }
 

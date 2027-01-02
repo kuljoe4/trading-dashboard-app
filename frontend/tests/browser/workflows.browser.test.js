@@ -270,7 +270,7 @@ for (const width of [320, 390, 1024, 1533]) {
 }
 
 
-for (const [width, sidebar] of [[1024, 255], [1533, 385], [1920, 280]]) {
+for (const [width, sidebar] of [[1024, 255], [1366, 300], [1533, 385], [1920, 280]]) {
   test(`Desktop Backtest preset controls stay within their column at ${width}px with a sidebar`, async () => {
     await withPage(width, async page => {
       const name = 'Supertrend 1D 5pct SL 3R TP 1.5R Trail (1.0%) (Imported) Test Name Ending Alpha';
@@ -280,6 +280,7 @@ for (const [width, sidebar] of [[1024, 255], [1533, 385], [1920, 280]]) {
       await page.goto(origin + '/tests/browser/fixture.html?screen=history#history?tab=backtest');
       // Replicate the real sidebar consuming workspace width without changing the viewport breakpoint.
       await page.addStyleTag({content:`#root {margin-inline-start: ${sidebar}px; width: calc(100% - ${sidebar}px);}`});
+      if (width >= 1366) await page.setViewportSize({width, height: 720});
       const strategy = page.locator('section[aria-labelledby="bt-step-strategy"]');
       const pairs = page.locator('section[aria-labelledby="bt-step-symbols"]');
       const settings = page.locator('section[aria-labelledby="bt-step-settings"]');
@@ -307,6 +308,22 @@ for (const [width, sidebar] of [[1024, 255], [1533, 385], [1920, 280]]) {
       await pairs.getByText('50 selected',{exact:true}).waitFor();
       await pairs.getByRole('button',{name:'+42 more',exact:true}).waitFor();
       await assertContained();
+      if (width >= 1366) {
+        // Crucial setup controls must be visible without scrolling on shorter laptops.
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.waitForFunction(() => window.scrollY === 0);
+        const run = await page.getByTestId('bt-run-primary-btn').boundingBox();
+        const nav = await page.getByTestId('bt-desktop-workspace').boundingBox();
+        assert.ok(run.y + run.height <= 720, `Run action below viewport: ${run.y + run.height}`);
+        assert.ok(nav.height <= 116, `Desktop navigation consumes too much height: ${nav.height}`);
+        const symbolsRect = await pairs.boundingBox(), settingsRect = await settings.boundingBox();
+        assert.ok(Math.abs(symbolsRect.x - settingsRect.x) <= 1, 'Settings share the pair column');
+        await pairs.getByRole('button',{name:'+42 more'}).click();
+        const expanded = await pairs.getByTestId('bt-selected-pairs-strip').boundingBox();
+        assert.ok(expanded.height <= 145, 'Large pair lists have bounded desktop height');
+        await pairs.getByRole('button',{name:'Show less'}).click();
+        await page.evaluate(() => window.scrollTo(0, 0));
+      }
       const selectedText = select.locator('span').filter({hasText: name}).last();
       const snapshotText = strategy.locator('.strategy-name').filter({hasText:name}).last();
       for (const locator of [selectedText,snapshotText]) {

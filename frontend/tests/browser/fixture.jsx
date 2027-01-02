@@ -130,8 +130,31 @@ if (params.get('screen') === 'strategy-diag') {
   });
 }
 
+const liveIdentityBase = {
+  ...config, strategy_label: '3 9 ema 1d', trading_mode: 'live', paper_mode: false,
+  scan_interval: '1d', strategy_variants: [
+    {...config, strategy_label: 'First variant', trading_mode: 'live', paper_mode: false},
+    {...config, strategy_label: 'Second variant', trading_mode: 'live', paper_mode: false},
+    {...config, strategy_label: '4H MACD EMA9-21 Max2 Pullbacks (Paper)', scan_interval: '4h', trading_mode: 'paper', paper_mode: true},
+  ],
+};
+if (params.get('screen') === 'variant-identity') {
+  useTradingStore.setState({
+    config: liveIdentityBase, sessionActive: true, sessionPaused: params.get('paused') === '1',
+    pausedStrategies: ['4H MACD EMA9-21 Max2 Pullbacks (Paper)'],
+    activeTrades: params.get('positions') === 'zero' ? [] : [{...trade, strategy_label: liveIdentityBase.strategy_label, status: 'OPEN'},
+      {...trade, id: 'second-open', strategy_label: liveIdentityBase.strategy_label, status: 'OPEN'}],
+    wsStatus: 'live', isSyncingOnResume: false, isThrottled: false,
+    viewMode: 'full',
+  });
+  window.savedVariantIdentity = null;
+}
 const screens = {
   resume: <ResumeFixture />,
+  'variant-identity': <div className="relative h-[100dvh] w-full overflow-hidden"><ConfigModal
+    initialConfig={{...liveIdentityBase.strategy_variants[2], strategy_variants: liveIdentityBase.strategy_variants}}
+    baseConfig={params.get('root') ? {...liveIdentityBase, strategy_label: params.get('root')} : liveIdentityBase} initialEditingVariantIndex={2} isEdit
+    onSave={async value => { window.savedVariantIdentity = value; return true; }} onClose={noop} /></div>,
   'long-name-preset': <div className="relative h-[100dvh] w-full overflow-hidden"><ConfigModal initialConfig={longVariantConfig} initialEditingVariantIndex={1} baseConfig={longBaseConfig} isEdit onSave={noop} onClose={noop} /></div>,
   'long-name-strategy': <StrategyDetailView s={{strategy_label: longName}} onBack={noop} />,
   'long-name-dashboard': <div className="px-2 flex flex-col gap-2"><StrategyCard s={{strategy_label: longName, sessionActive: true, totalPnl: 10, activePnl: 1, activeTradeCount: 1}} config={longBaseConfig} viewMode="list" onClick={noop} onEdit={noop} onPause={noop} /><StrategyCard s={{strategy_label: longVariantName, sessionActive: true, totalPnl: 10, activePnl: 1, activeTradeCount: 1}} config={longBaseConfig} viewMode="compact" onClick={noop} onEdit={noop} onPause={noop} /></div>,

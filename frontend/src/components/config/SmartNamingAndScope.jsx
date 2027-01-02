@@ -15,6 +15,7 @@ export const SmartStrategyNameControl = React.memo(({
   setField,
   onInputFocus,
   compact = false,
+  identityLocked = false,
   className,
 }) => {
   const [charLimit, setCharLimit] = useState(() => {
@@ -41,7 +42,7 @@ export const SmartStrategyNameControl = React.memo(({
 
   // Keep strategy_label synced automatically when Auto-Name is ON (or if current label is still a generic placeholder)
   useEffect(() => {
-    if (!autoSync) return;
+    if (identityLocked || !autoSync) return;
     if (!primarySuggestion) return;
     if (
       isGenericStrategyName(currentLabel) ||
@@ -52,7 +53,7 @@ export const SmartStrategyNameControl = React.memo(({
         setField('strategy_label', primarySuggestion);
       }
     }
-  }, [autoSync, primarySuggestion, currentLabel, setField]);
+  }, [identityLocked, autoSync, primarySuggestion, currentLabel, setField]);
 
   const handleSelectCharLimit = (limit) => {
     setCharLimit(limit);
@@ -87,6 +88,17 @@ export const SmartStrategyNameControl = React.memo(({
 
   const charCount = currentLabel.length;
   const isNearLimit = charCount >= charLimit - 3;
+
+  if (identityLocked) {
+    return (
+      <div className={cn('flex flex-col gap-1 min-w-0', className)}>
+        <label htmlFor="smart-strategy-label-input" className="text-[11px] font-semibold text-dim">Strategy Name</label>
+        <input id="smart-strategy-label-input" name="strategy_label" readOnly value={currentLabel}
+          className="w-full min-w-0 min-h-[34px] bg-surface border border-border rounded-lg px-3 text-xs font-mono text-text" />
+        <span className="text-[11px] text-amber">Name locked while session is active. Parameters remain editable.</span>
+      </div>
+    );
+  }
 
   return (
     <div className={cn('flex flex-col gap-2 w-full min-w-0 max-w-full overflow-hidden', className)}>

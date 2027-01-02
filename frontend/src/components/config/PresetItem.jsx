@@ -193,6 +193,8 @@ export const PresetItem = React.memo(React.forwardRef(({
             onEditVariant(preset, variantIndex);
           } else if (isLoaded) {
             setManualExpanded(prev => !prev);
+          } else if (sessionActive) {
+            setManualExpanded(prev => !prev);
           } else {
             onLoad(preset);
           }
@@ -447,10 +449,11 @@ export const PresetItem = React.memo(React.forwardRef(({
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); onLoad(preset); }}
+                disabled={sessionActive}
                 className="flex-1 min-h-[36px] sm:min-h-0 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold bg-background/70 hover:bg-accent/15 text-text hover:text-accent border border-border/70 hover:border-accent/40 transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Load as primary base strategy"
+                title={sessionActive ? 'Base locked until session stops' : 'Load as primary base strategy'}
               >
-                <span>Load Base</span>
+                <span>{sessionActive ? 'Base Locked' : 'Load Base'}</span>
               </button>
               <button
                 type="button"
@@ -525,10 +528,11 @@ export const PresetItem = React.memo(React.forwardRef(({
                     type="button"
                     variant="ghost"
                     onClick={() => onPromoteVariant ? onPromoteVariant(variantIndex) : onLoad(preset)}
+                    disabled={sessionActive}
                     className="min-h-[38px] sm:min-h-0 sm:h-8 px-3 text-xs border border-border text-text hover:border-accent font-semibold"
-                    title="Make this variant your main base strategy"
+                    title={sessionActive ? 'Base locked until session stops' : 'Make this variant your main base strategy'}
                   >
-                    Promote to Base
+                    {sessionActive ? 'Base Locked' : 'Promote to Base'}
                   </Btn>
                 </>
               ) : (

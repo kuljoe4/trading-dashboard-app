@@ -152,6 +152,7 @@ SummaryCollapsibleSection.displayName = 'SummaryCollapsibleSection';
 
 export const ActiveSummaryPanel = React.memo(({
   cfg,
+  identityLocked = false,
   setField,
   renderField,
   errors,
@@ -447,6 +448,7 @@ export const ActiveSummaryPanel = React.memo(({
           <div className="lg:col-span-6 min-w-0">
             <SmartStrategyNameControl
               cfg={cfg}
+              identityLocked={identityLocked}
               setField={setField}
               onInputFocus={onInputFocus}
               compact

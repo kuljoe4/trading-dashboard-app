@@ -650,7 +650,7 @@ export const PastWeekPromotionPanel = React.memo(({
         windowDays: safeWindowDays,
         updateActive: shouldUpdateActive,
         activateIfInactive: !isActive && activateInactiveOpt,
-        activationMode,
+        activationMode: sessionActive ? 'variant' : activationMode,
         savePreset: effectiveSavePreset,
       });
       if (ok !== false) {
@@ -2040,7 +2040,7 @@ export const PastWeekPromotionPanel = React.memo(({
                               onClick={() => setActivationMode('variant')}
                               className={cn(
                                 'min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer',
-                                activationMode === 'variant'
+                                (sessionActive || activationMode === 'variant')
                                   ? 'bg-accent/15 border-accent/45 text-text'
                                   : 'bg-background/60 border-border/60 text-dim hover:text-text'
                               )}
@@ -2050,14 +2050,16 @@ export const PastWeekPromotionPanel = React.memo(({
                             <button
                               type="button"
                               onClick={() => setActivationMode('base')}
+                              disabled={sessionActive}
+                              title={sessionActive ? 'Base locked until session stops' : 'Load as base'}
                               className={cn(
                                 'min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer',
-                                activationMode === 'base'
+                                activationMode === 'base' && !sessionActive
                                   ? 'bg-accent/15 border-accent/45 text-accent'
                                   : 'bg-background/60 border-border/60 text-dim hover:text-text'
                               )}
                             >
-                              Load as Base
+                              {sessionActive ? 'Base Locked' : 'Load as Base'}
                             </button>
                           </div>
                         )}

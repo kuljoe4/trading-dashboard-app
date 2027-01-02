@@ -391,7 +391,8 @@ export const PresetsTab = React.memo(function PresetsTab({
             <div className="px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col gap-3">
               {/* Compact Active Strategy & Variant Portfolio Bar */}
               {(() => {
-                const activeMode = cfg.trading_mode || (cfg.paper_mode ? 'paper' : 'live');
+                const rootConfig = editingVariantIdx !== null ? baseConfigBackup : cfg;
+                const activeMode = normalizeTradingMode(rootConfig || cfg);
                 const activeModeLabel = activeMode === 'live' ? 'Live' : activeMode === 'testnet' ? 'Testnet' : 'Paper';
                 const baseRiskPct = Number((editingVariantIdx !== null && baseConfigBackup ? baseConfigBackup.risk_pct_per_trade : cfg.risk_pct_per_trade) || 0);
                 const variantRiskPct = activeVariants.reduce((acc, v) => acc + (Number(v?.risk_pct_per_trade) || 0), 0);
@@ -449,7 +450,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                           )}
                         </div>
                         <div className="text-xs sm:text-sm font-bold text-text truncate strategy-name tracking-tight leading-snug">
-                          {activeBasePresetName || loadedPresetName || cfg.strategy_label || 'Custom Strategy'}
+                          {activeBasePresetName || 'Custom Strategy'}
                         </div>
                       </div>
 
@@ -1024,7 +1025,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                         effectiveConfig={liveVariantConfig}
                         variantIndex={variantIndex}
                         isLoaded={isLoaded}
-                        isDirty={isDirty}
+                        isDirty={isDirty && (!isLoaded || editingVariantIdx === null)}
                         onLoad={loadPreset}
                         onToggleVariant={toggleVariant}
                         onDelete={(e, name) => { e.stopPropagation(); setPresetToDelete(name); }}
@@ -1035,7 +1036,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                         sessionActive={sessionActive}
                         isSelected={selectedPresetNames.has(p.name)}
                         onToggleSelect={toggleSelectPreset}
-                        currentCfg={isLoaded && isDirty ? cfg : null}
+                        currentCfg={isLoaded && isDirty && editingVariantIdx === null ? cfg : null}
                         onSave={(name) => savePreset(name)}
                         onSaveAsNew={() => handleOpenSaveAsNew(
                           liveVariantConfig
@@ -1053,7 +1054,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                           if (original) loadPreset(original);
                         }}
                         onDuplicate={() => duplicatePreset(p)}
-                        onEditBase={() => navigateToLastEdited('summary')}
+                        onEditBase={editingVariantIdx === null ? () => navigateToLastEdited('summary') : undefined}
                         onCompare={(targetPreset) => openPresetCompare('__active__', targetPreset.name)}
                         lastEditedLabel={lastEditedLabel}
                         usageMeta={presetPartition.metaByName.get(p.name) || null}
@@ -1213,16 +1214,18 @@ export const PresetsTab = React.memo(function PresetsTab({
                     <Btn
                       variant="primary"
                       onClick={() => {
-                        const currentBaseLabel = (editingVariantIdx !== null && baseConfigBackup)
-                          ? (baseConfigBackup.strategy_label || loadedPresetName)
-                          : (loadedPresetName || cfg.strategy_label);
+                        const normalizeLabel = name => String(name || '').trim().toLowerCase();
+                        const currentBaseLabel = normalizeLabel(activeBasePresetName);
                         let addedCount = 0;
                         let skippedCap = 0;
                         let skippedDuplicateOrBase = 0;
                         updateVariantsList(existing => {
                           const newVariants = [...existing];
                           Array.from(selectedPresetNames).forEach(name => {
-                            if (name === currentBaseLabel || newVariants.some(v => v?.strategy_label === name)) {
+                            const runtime = runtimeStatusByName?.get(name);
+                            if (normalizeLabel(name) === currentBaseLabel ||
+                                newVariants.some(v => normalizeLabel(v?.strategy_label) === normalizeLabel(name)) ||
+                                runtime?.isRunningBase) {
                               skippedDuplicateOrBase++;
                               return;
                             }

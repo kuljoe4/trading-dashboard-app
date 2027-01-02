@@ -142,26 +142,10 @@ export const HistoryView = () => {
 
   const handleApplyBacktestConfig = React.useCallback(async (newConfig) => {
     try {
-      const prevConfigSnapshot = config
-      if (sessionActive && strategyId) {
-        await sessionAPI.update(strategyId, newConfig)
-        updateConfig(newConfig)
-        try {
-          const diffPayloads = computeStrategyConfigDiffs(prevConfigSnapshot, newConfig, {
-            mode: lifetimeMode || newConfig.trading_mode || (newConfig.paper_mode ? 'paper' : 'live'),
-            source: 'session_update',
-          })
-          for (let i = 0; i < diffPayloads.length; i++) {
-            recordPromotionEvent(diffPayloads[i]).catch(() => {})
-          }
-        } catch (_) {}
-        if (addAlert) {
-          addAlert({
-            level: 'success',
-            title: 'Config Applied',
-            message: `Updated active trading session with backtested strategy "${newConfig.strategy_label || 'Strategy'}".`
-          })
-        }
+      if (sessionActive) {
+        addAlert?.({ level: 'warn', title: 'Base Strategy Locked',
+          message: 'Save the backtested setup as a preset and add it as a variant. The running base cannot be replaced.' })
+        return
       } else {
         updateConfig(newConfig)
         if (addAlert) {

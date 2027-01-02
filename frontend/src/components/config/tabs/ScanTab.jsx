@@ -23,6 +23,7 @@ import {
 
 export function ScanTab({
   activeVariants,
+  identityLocked = false,
   baseConfig,
   baseConfigBackup,
   cfg,
@@ -55,6 +56,7 @@ export function ScanTab({
             >
               <SmartStrategyNameControl
                 cfg={cfg}
+                identityLocked={identityLocked}
                 setField={setField}
                 onInputFocus={handleInputFocus}
               />

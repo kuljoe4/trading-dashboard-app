@@ -496,8 +496,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       !isDirtyRef.current &&
       editingVariantIdx === null
     ) {
-      if (initialConfig) {
-        setCfg(flattenConfig(initialConfig));
+      // initialConfig is a variant snapshot when this modal was opened through
+      // a variant card. Returning to the base must never hydrate from it again.
+      const rootSnapshot = initialEditingVariantIndex !== null ? baseConfig : initialConfig;
+      if (rootSnapshot) {
+        setCfg(flattenConfig(rootSnapshot));
       }
     }
   }, [initialConfig, initialEditingVariantIndex, baseConfig, isEdit, editingVariantIdx]);
@@ -931,11 +934,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, [sessionList, sessionActive, strategyId, liveSessionConfig, otherEngineSnapshot]);
 
   const activeBasePresetName = useMemo(() => {
-    if (baseConfigBackup) {
-      return baseConfigBackup.strategy_label || loadedPresetName || null;
-    }
-    return loadedPresetName || (isEdit ? (initialConfig?.strategy_label || cfg.strategy_label) : null);
-  }, [baseConfigBackup, loadedPresetName, isEdit, initialConfig?.strategy_label, cfg.strategy_label]);
+    // A saved preset name is library metadata, not the draft's identity.
+    // Never treat the currently edited variant as the root.
+    const root = editingVariantIdx !== null ? (baseConfigBackup || baseConfig) : cfg;
+    return String(root?.strategy_label || '').trim() || null;
+  }, [editingVariantIdx, baseConfigBackup, baseConfig, cfg]);
 
   const presetRuntimeContext = useMemo(() => buildPresetRuntimeContext({
     sessionActive,
@@ -1662,11 +1665,13 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     setEditingVariantIdx(restoredIdx);
     setBaseConfigBackup(restoredIdx !== null && baseConfig ? flattenConfig(baseConfig) : null);
     setCfg(flattenConfig(initialConfig));
+    const restoredRootLabel = (restoredIdx !== null ? baseConfig : initialConfig)?.strategy_label;
+    setLoadedPresetName(presets.some(p => p.name === restoredRootLabel) ? restoredRootLabel : null);
     hasUserLocalOverrideRef.current = false;
     setHasPendingSessionChanges(false);
     setIsDirty(false);
     setErrors({});
-  }, [initialConfig, initialEditingVariantIndex, baseConfig]);
+  }, [initialConfig, initialEditingVariantIndex, baseConfig, presets]);
   
   const handleModeSelect = React.useCallback((mode) => {
     setModeWarning(null)
@@ -2301,7 +2306,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     hasUserLocalOverrideRef.current = true;
     suppressDraftSaveRef.current = false;
 
-    const base = baseConfigBackup || cfg;
+    if (!baseConfigBackup) {
+      addAlert({ level: 'error', title: 'Base Configuration Unavailable', message: 'Close and reopen the editor before staging the variant.' });
+      return;
+    }
+    const base = baseConfigBackup;
     const currentVariants = [...(base.strategy_variants || [])].filter(Boolean);
     const sanitizedVariant = coerceAndSanitizeConfig(cfg, true);
     delete sanitizedVariant.strategy_variants;
@@ -2349,9 +2358,12 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
   }, [cfg, baseConfigBackup, editingVariantIdx, validate, addAlert, isEdit, persistDraft, loadedPresetName]);
 
   const exitVariantEditing = React.useCallback(() => {
-    if (baseConfigBackup) {
-      setCfg(flattenConfig(baseConfigBackup));
+    const root = baseConfigBackup || baseConfig;
+    if (!root) {
+      addAlert({ level: 'error', title: 'Base Configuration Unavailable', message: 'Close and reopen the editor to restore the base configuration.' });
+      return;
     }
+    setCfg(flattenConfig(root));
     setBaseConfigBackup(null);
     setEditingVariantIdx(null);
     setIsDirty(hasPendingSessionChangesRef.current);
@@ -2361,7 +2373,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       title: 'Exited Variant Editing',
       message: 'Returned to base strategy.'
     });
-  }, [baseConfigBackup, addAlert]);
+  }, [baseConfigBackup, baseConfig, addAlert]);
 
   const promoteVariantToBaseByIndex = React.useCallback((targetIdx = editingVariantIdx) => {
     const cleanBase = baseConfigBackup ? coerceAndSanitizeConfig(baseConfigBackup, false) : coerceAndSanitizeConfig(cfg, false);
@@ -3003,7 +3015,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
 
     let baseline;
     if (isEdit) {
-      baseline = flattenConfig(initialConfig);
+      baseline = flattenConfig(initialEditingVariantIndex !== null ? baseConfig : initialConfig);
     } else {
       baseline = flattenConfig({
         paper_mode: true,
@@ -3052,8 +3064,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
 
     setCfg(baseline);
-    const matchingSavedBase = isEdit && initialConfig?.strategy_label && Array.isArray(presets)
-      ? presets.find((p) => p?.name === initialConfig.strategy_label)?.name || null
+    const matchingSavedBase = isEdit && baseline?.strategy_label && Array.isArray(presets)
+      ? presets.find((p) => p?.name === baseline.strategy_label)?.name || null
       : null;
     setLoadedPresetName(matchingSavedBase);
     setPresetName(matchingSavedBase || '');
@@ -3072,7 +3084,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         ? 'Active configuration parameters reset back to last saved session state.'
         : 'All variants and customized strategy parameters have been cleared to default baseline.'
     });
-  }, [addAlert, isEdit, initialConfig, presets]);
+  }, [addAlert, isEdit, initialConfig, initialEditingVariantIndex, baseConfig, presets]);
 
   const getIsolatedActiveExport = React.useCallback(() => {
     if (editingVariantIdx !== null) {
@@ -4060,10 +4072,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     e.stopPropagation();
 
     // Guard 1: Prevent adding the current active base strategy as a variant of itself
-    const currentBaseLabel = (editingVariantIdx !== null && baseConfigBackup)
-      ? (baseConfigBackup.strategy_label || loadedPresetName)
-      : (loadedPresetName || cfg.strategy_label);
-    if (p.name === currentBaseLabel) {
+    const currentBaseLabel = activeBasePresetName;
+    if (String(p.name || '').trim().toLowerCase() === String(currentBaseLabel || '').trim().toLowerCase()) {
       addAlert({
         level: 'warn',
         title: 'Action Blocked',
@@ -4072,9 +4082,22 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       return;
     }
 
+    const runtime = runtimeStatusByName.get(p.name) || resolvePresetRuntimeStatus(p.name, presetRuntimeContext);
+    if (runtime?.isRunningBase && runtime.openTradesCount > 0) {
+      addAlert({
+        level: 'warn',
+        title: 'Base Strategy Locked',
+        message: 'The running base has open trades and must remain the base strategy.'
+      });
+      return;
+    }
     const exists = activeVariants.some((v) => v?.strategy_label === p.name);
+    if (!exists && activeVariants.some(v => String(v?.strategy_label || '').trim().toLowerCase() === String(p.name || '').trim().toLowerCase())) {
+      addAlert({ level: 'warn', title: 'Duplicate Strategy Label', message: 'A variant already uses this strategy name.' });
+      return;
+    }
     if (exists) {
-      const rt = runtimeStatusByName.get(p.name) || resolvePresetRuntimeStatus(p.name, presetRuntimeContext);
+      const rt = runtime;
       if (rt && !rt.canRemoveVariant) {
         addAlert({
           level: 'warn',
@@ -4098,7 +4121,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     updateVariantsList(variants => exists
       ? variants.filter((v) => v?.strategy_label !== p.name)
       : [...variants, coerceAndSanitizeConfig({ ...p.config, strategy_label: p.name }, true)]);
-  }, [activeVariants, editingVariantIdx, baseConfigBackup, loadedPresetName, cfg.strategy_label, runtimeStatusByName, presetRuntimeContext, updateVariantsList, addAlert, recordRecentlyUsed]);
+  }, [activeVariants, activeBasePresetName, runtimeStatusByName, presetRuntimeContext, updateVariantsList, addAlert, recordRecentlyUsed]);
 
   const clearAllVariants = React.useCallback(() => {
     const count = activeVariants.length;
@@ -4198,7 +4221,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                <span data-testid="config-strategy-name" className="strategy-name truncate min-w-0 leading-snug">
                  {editingVariantIdx !== null
                    ? `Variant #${editingVariantIdx + 1}: ${cfg.strategy_label || 'Variant'}`
-                   : (loadedPresetName || cfg.strategy_label || 'Configure Engine')}
+                   : (activeBasePresetName || 'Configure Engine')}
                </span>
                {editingVariantIdx !== null ? (
                  <span className="text-[8.5px] px-1.5 py-0.5 rounded font-black tracking-widest uppercase bg-accent/20 text-accent border border-accent/40 shrink-0 flex items-center gap-1">
@@ -4883,7 +4906,22 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               const errs = getValidationErrors(launchConfig);
               const blockingKeys = Object.keys(errs).filter(k => !k.endsWith('_warn'));
               if (blockingKeys.length === 0) {
+                 if (editingVariantIdx !== null && !baseConfigBackup) {
+                   addAlert({ level: 'error', title: 'Base Configuration Unavailable', message: 'Close and reopen the editor before applying variant changes.' });
+                   return;
+                 }
                  const payload = { ...buildConfigToSave(), _presetLoaded: presetLoaded, _isMergedRootConfig: true };
+                 const baseLabel = String(payload.strategy_label || '').trim();
+                 const labels = [baseLabel, ...(payload.strategy_variants || []).map(v => String(v?.strategy_label || '').trim())];
+                 if (new Set(labels.map(label => label.toLowerCase())).size !== labels.length) {
+                   addAlert({ level: 'error', title: 'Duplicate Strategy Label', message: 'Base and variant labels must be unique. Rename the conflicting strategy before applying changes.' });
+                   return;
+                 }
+                 const runningBase = presetRuntimeContext.liveBaseLabel;
+                 if (sessionActive && runningBase && baseLabel !== runningBase && (presetRuntimeContext.openTradesByLabel.get(runningBase) || 0) > 0) {
+                   addAlert({ level: 'warn', title: 'Base Strategy Locked', message: `Running Base "${runningBase}" has open trades. Keep it as the base before applying changes.` });
+                   return;
+                 }
                  const saved = await onSave(payload);
                  if (saved === false) return;
                  if (payload.strategy_label) recordRecentlyUsed(payload.strategy_label);

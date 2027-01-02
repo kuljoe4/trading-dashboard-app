@@ -575,3 +575,64 @@ for (const width of [320, 390]) {
     });
   });
 }
+
+test('Returning from variant editing preserves authoritative base and sibling variants', async () => {
+  await withPage(390, async page => {
+    const base = '3 9 ema 1d';
+    const variant = '4H MACD EMA9-21 Max2 Pullbacks (Paper)';
+    const names = [base, 'First variant', 'Second variant', variant, 'New variant', 'Bulk variant'];
+    await page.route('**/settings/keys', route => route.fulfill({json:{api_key:'configured-in-fixture'}}));
+    await page.route('**/presets', route => route.fulfill({json: names.map(name => ({
+      name, config:{strategy_label:name, trading_mode:'live', paper_mode:false, scan_interval:'4h',
+        enabled_signals:['momentum_pct'], symbols:['BTCUSDT'], risk_pct_per_trade:0.5, sl_type:'pct', sl_distance_pct:3}
+    }))}));
+    await page.goto(origin + '/tests/browser/fixture.html?screen=variant-identity');
+    await page.getByTestId('config-strategy-name').filter({hasText:'Variant #3'}).waitFor();
+    await page.getByRole('tab',{name:'Presets',exact:true}).click();
+    await page.getByRole('button',{name:'Done',exact:true}).first().click();
+    const card = name => page.locator('[data-preset-runtime]').filter({has:page.getByRole('heading',{name,exact:true})});
+    await card(variant).getByRole('button',{name:'Edit Variant',exact:true}).click();
+    await page.getByTestId('config-strategy-name').filter({hasText:'Variant #3'}).waitFor();
+    await page.getByRole('tab',{name:'Presets',exact:true}).click();
+    await card(variant).getByRole('button',{name:'Remove variant '+variant,exact:true}).click();
+    await page.getByTestId('config-strategy-name').filter({hasText:base}).waitFor();
+    // Re-add the now-unattached, paused preset; its previous slot must not become the base.
+    await card(variant).getByRole('button',{name:'+ Variant',exact:true}).click();
+    await card(variant).getByRole('button',{name:'Edit Variant',exact:true}).click();
+    await page.getByRole('button',{name:'Stage variant',exact:true}).click();
+    await page.getByTestId('config-strategy-name').filter({hasText:base}).waitFor();
+    assert.equal(await page.getByTestId('config-strategy-name').innerText(),base);
+    // A protected, in-trade base must stay in its slot.
+    assert.equal(await card(base).getByRole('button',{name:'+ Variant',exact:true}).count(),0);
+    const others=page.getByTestId('preset-group-toggle-other');
+    if (await others.count() && await others.getAttribute('aria-expanded') !== 'true') await others.click();
+    await card('New variant').getByRole('button',{name:'+ Variant',exact:true}).click();
+    await card(base).getByRole('button',{name:'Select '+base,exact:true}).click();
+    await card('Bulk variant').getByRole('button',{name:'Select Bulk variant',exact:true}).click();
+    await page.getByRole('button',{name:'Set as variants',exact:true}).click();
+    await page.getByRole('button',{name:'Apply Changes',exact:true}).click();
+    await page.waitForFunction(()=>window.savedVariantIdentity !== null).catch(async e => { throw new Error(e.message+'\n'+(await page.locator('body').innerText()).slice(-5000)); });
+    const saved=await page.evaluate(()=>window.savedVariantIdentity);
+    assert.equal(saved.strategy_label,base);
+    assert.equal(saved.trading_mode,'live');
+    assert.equal(saved.paper_mode,false);
+    assert.deepEqual(saved.strategy_variants.map(v=>v.strategy_label), ['First variant','Second variant',variant,'New variant','Bulk variant']);
+  });
+});
+
+for (const [root, warning] of [
+  ['Stale base draft', 'Base Strategy Locked'],
+  ['4H MACD EMA9-21 Max2 Pullbacks (Paper)', 'Duplicate Strategy Label'],
+]) {
+  test(`Unsafe variant draft cannot replace the live root: ${warning}`, async () => {
+    await withPage(390, async page => {
+      await page.route('**/settings/keys', route => route.fulfill({json:{api_key:'configured-in-fixture'}}));
+      await page.route('**/presets', route => route.fulfill({json:[]}));
+      await page.goto(origin + '/tests/browser/fixture.html?screen=variant-identity&root=' + encodeURIComponent(root));
+      await page.getByTestId('config-strategy-name').filter({hasText:'Variant #3'}).waitFor();
+      await page.getByRole('button',{name:'Apply Changes',exact:true}).click();
+      await page.getByText(warning,{exact:true}).first().waitFor();
+      assert.equal(await page.evaluate(()=>window.savedVariantIdentity),null);
+    });
+  });
+}

@@ -1884,22 +1884,27 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
       const session = await queryRunner.manager.findOne(SessionEntity, {
         where: { id },
         lock: { mode: "pessimistic_write" },
-        select: ["id", "tradingMode", "paperMode", "config"] as any,
+        select: ["id", "running", "strategyLabel", "tradingMode", "paperMode", "config"] as any,
       });
 
       if (!session) throw new NotFoundException("Session not found");
 
       const useDeepPatch = Boolean(options?.patch || options?.targetStrategyLabel);
+      // Persisted running state also protects paused sessions, startup and
+      // requests reaching an instance that does not own this engine.
+      const activeSession = session.running === true ||
+        (this.sessionRunning && this.currentSessionId === id);
       const baseLabel =
         (typeof session.config?.strategy_label === "string" &&
           session.config.strategy_label.trim()) ||
+        session.strategyLabel?.trim() ||
         "Momentum Strategy";
       const targetsBase =
         !options?.targetStrategyLabel ||
         options.targetStrategyLabel.trim() === baseLabel;
 
       // DATA-CONSISTENCY: Block modification of starting balances while session is running
-      if (this.sessionRunning && this.currentSessionId === id && targetsBase) {
+      if (activeSession && targetsBase) {
         const startingBalanceFields = [
           "paper_starting_balance",
           "testnet_starting_balance",
@@ -1933,6 +1938,55 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
         trading_mode: session.tradingMode,
         paper_mode: session.paperMode,
       };
+
+      // Session identity is immutable until stopped, regardless of current
+      // positions or whether entry monitoring is paused. Validate the merged
+      // result so both shallow updates and targeted/deep patches are covered.
+      if (activeSession) {
+        const suppliedRootLabel = Object.prototype.hasOwnProperty.call(mergedBase, "strategy_label");
+        const mergedLabel = suppliedRootLabel
+          ? String(mergedBase.strategy_label ?? "").trim()
+          : baseLabel;
+        if (mergedLabel !== baseLabel) {
+          throw new ConflictException(
+            "Base strategy is locked while the session is active. Edit its parameters or add a variant instead; stop the session before replacing the base.",
+          );
+        }
+        mergedConfig.strategy_label = baseLabel;
+
+        // A running variant cannot be removed or renamed via a full-config
+        // update. A paused variant may be detached only after it has no open
+        // trades, preserving the existing safe removal workflow.
+        const originalVariants = Array.isArray(session.config?.strategy_variants)
+          ? session.config.strategy_variants : [];
+        const nextLabels = new Set(
+          (Array.isArray(mergedConfig.strategy_variants) ? mergedConfig.strategy_variants : [])
+            .map((v: any) => String(v?.strategy_label || "").trim()),
+        );
+        const pausedLabels = new Set<string>(
+          Array.isArray(session.config?.paused_strategies) ? session.config.paused_strategies : [],
+        );
+        const removedLabels: string[] = originalVariants
+          .map((v: any) => String(v?.strategy_label || "").trim())
+          .filter((label: string) => label && !nextLabels.has(label));
+        for (const label of removedLabels) {
+          if (session.config?.paused !== true && !pausedLabels.has(label)) {
+            throw new ConflictException(
+              `Variant "${label}" is running. Pause it before removing or renaming it.`,
+            );
+          }
+          const activeTrades = this.currentSessionId === id
+            ? this.tradingSessionService.getActiveTradesRaw?.() || [] : [];
+          if (activeTrades.some(t => t.strategy_label === label) ||
+              await queryRunner.manager.count(TradeEntity, {
+                where: { sessionId: id, status: "OPEN", strategy_label: label },
+              }) > 0) {
+            throw new ConflictException(
+              `Variant "${label}" has open trades. Close its positions before removing or renaming it.`,
+            );
+          }
+        }
+      }
 
       // Force consistency on update
       if (
@@ -2211,7 +2265,10 @@ export class SessionService implements OnModuleInit, OnModuleDestroy {
 
   async deleteSession(id: string, actor?: string, userAgent?: string) {
     // Security: Prevent deleting the active session
-    if (this.sessionRunning && this.currentSessionId === id) {
+    const session = await this.sessionRepository.findOne({
+      where: { id }, select: ["id", "running"],
+    });
+    if (session?.running || (this.sessionRunning && this.currentSessionId === id)) {
       throw new ConflictException(
         "Cannot delete an active trading session. Stop it first.",
       );

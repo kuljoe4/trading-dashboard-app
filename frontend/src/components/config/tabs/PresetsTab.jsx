@@ -1225,7 +1225,7 @@ export const PresetsTab = React.memo(function PresetsTab({
                             const runtime = runtimeStatusByName?.get(name);
                             if (normalizeLabel(name) === currentBaseLabel ||
                                 newVariants.some(v => normalizeLabel(v?.strategy_label) === normalizeLabel(name)) ||
-                                (runtime?.isRunningBase && runtime.openTradesCount > 0)) {
+                                runtime?.isRunningBase) {
                               skippedDuplicateOrBase++;
                               return;
                             }

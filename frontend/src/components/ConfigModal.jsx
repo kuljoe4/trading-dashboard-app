@@ -1380,7 +1380,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
   }, [fetchLifetimeAnalytics, cfg.trading_mode, cfg.paper_mode]);
 
+  const identityLocked = sessionActive && (editingVariantIdx === null ||
+    presetRuntimeContext.liveVariantLabels.has(activeVariants[editingVariantIdx]?.strategy_label));
+
   const setField = React.useCallback((key, value) => {
+    if (key === 'strategy_label' && identityLocked) return;
     hasUserLocalOverrideRef.current = true;
     suppressDraftSaveRef.current = false;
     setIsDirty(true);
@@ -1403,7 +1407,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       }
       return next;
     });
-  }, [recordLastEditedLocation]);
+  }, [identityLocked, recordLastEditedLocation]);
 
   const handleToggleRequiredEntry = React.useCallback((sigKey) => {
     hasUserLocalOverrideRef.current = true;
@@ -2074,7 +2078,12 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         });
         setPresetName('');
         hasUserLocalOverrideRef.current = true;
-        if (!isEditingVariant) {
+        const editedLabel = String(cfg.strategy_label || '').trim();
+        const libraryCopyOnly = sessionActive && name !== editedLabel;
+        if (libraryCopyOnly) {
+          // Save As creates a library copy; never rename an attached strategy.
+          addAlert({ level: 'info', title: 'Preset Copy Saved', message: 'The running session and strategy identity were not changed.' });
+        } else if (!isEditingVariant) {
           setLoadedPresetName(name);
           setCfg(prev => {
             const nextCfg = { ...prev, strategy_label: name };
@@ -2105,10 +2114,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('presets:updated'));
         }
-        if (isEdit && !isEditingVariant) {
-          setHasPendingSessionChanges(true);
+        if (!libraryCopyOnly) {
+          if (isEdit && !isEditingVariant) setHasPendingSessionChanges(true);
+          setIsDirty(false);
         }
-        setIsDirty(false);
         setSaveSuccess(true);
         addAlert({ level: 'success', title: 'Preset Saved', message: `Strategy "${name}" has been stored in the database.` });
         setTimeout(() => setSaveSuccess(false), 2000);
@@ -2126,22 +2135,20 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     } finally {
       setIsSaving(false);
     }
-  }, [validate, cfg, presetName, loadedPresetName, generatedPresetName, buildConfigToSave, addAlert, editingVariantIdx, baseConfigBackup, recordRecentlyUsed, isEdit, persistDraft]);
+  }, [validate, cfg, presetName, loadedPresetName, generatedPresetName, buildConfigToSave, addAlert, editingVariantIdx, baseConfigBackup, recordRecentlyUsed, isEdit, sessionActive, persistDraft]);
 
   const loadPreset = React.useCallback((p) => {
     const presetLabel = p.name || p.config?.strategy_label;
 
-    // Guard: prevent replacing an active running Base that currently holds open trades
-    if (sessionActive && presetRuntimeContext.liveBaseLabel && presetLabel !== presetRuntimeContext.liveBaseLabel) {
-      const baseOpenCount = presetRuntimeContext.openTradesByLabel.get(presetRuntimeContext.liveBaseLabel) || 0;
-      if (baseOpenCount > 0) {
-        addAlert({
-          level: 'warn',
-          title: 'Base Strategy Locked',
-          message: `Running Base "${presetRuntimeContext.liveBaseLabel}" has ${baseOpenCount} open trade${baseOpenCount === 1 ? '' : 's'}. Close open trades before replacing the Base strategy.`
-        });
-        return;
-      }
+    // Loading a preset is structural replacement, not a parameter edit.
+    // The base is immutable during the entire active session, including pause.
+    if (sessionActive) {
+      addAlert({
+        level: 'warn',
+        title: 'Base Strategy Locked',
+        message: 'Edit the current base parameters or add this preset as a variant. Stop the session before loading a different base.'
+      });
+      return;
     }
 
     hasUserLocalOverrideRef.current = true;
@@ -2388,16 +2395,13 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
 
     const variantLabel = rawTargetVariant.strategy_label || 'Promoted Strategy';
 
-    if (sessionActive && presetRuntimeContext.liveBaseLabel && variantLabel !== presetRuntimeContext.liveBaseLabel) {
-      const baseOpenCount = presetRuntimeContext.openTradesByLabel.get(presetRuntimeContext.liveBaseLabel) || 0;
-      if (baseOpenCount > 0) {
-        addAlert({
-          level: 'warn',
-          title: 'Base Strategy Locked',
-          message: `Running Base "${presetRuntimeContext.liveBaseLabel}" has ${baseOpenCount} open trade${baseOpenCount === 1 ? '' : 's'}. Close open trades before promoting "${variantLabel}" to Base.`
-        });
-        return;
-      }
+    if (sessionActive) {
+      addAlert({
+        level: 'warn',
+        title: 'Base Strategy Locked',
+        message: 'The base cannot be replaced while the session is active, even if paused or there are no open trades.'
+      });
+      return;
     }
 
     const remainingVariants = variantsList
@@ -3418,6 +3422,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         throw new Error(`No recognized configuration fields found in patch.${ignoredMsg}`);
       }
 
+      if (identityLocked &&
+          String(analysis.mergedConfig.strategy_label || '').trim() !== String(cfg.strategy_label || '').trim()) {
+        throw new Error('This strategy identity is locked while the session is active. Edit its parameters without changing its name.');
+      }
       const flattened = flattenConfig(analysis.mergedConfig);
       hasUserLocalOverrideRef.current = true;
       suppressDraftSaveRef.current = false;
@@ -3446,6 +3454,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
       });
 
       return { mode: 'patch', analysis, flattened };
+    }
+
+    if (identityLocked) {
+      throw new Error('This strategy is locked while the session is active. Use Patch to edit parameters or Add as New Variant.');
     }
 
     // Safe Replace: strictly strips prototype-pollution keys, preserves sibling variants on Base
@@ -3493,7 +3505,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     });
 
     return { mode: 'replace', flattened };
-  }, [getCanonicalCurrentConfig, editingVariantIdx, cfg, baseConfigBackup, isEdit, sessionActive, validate, persistDraft, loadedPresetName, addAlert]);
+  }, [getCanonicalCurrentConfig, editingVariantIdx, cfg, baseConfigBackup, isEdit, sessionActive, identityLocked, validate, persistDraft, loadedPresetName, addAlert]);
 
   const computeSuggestedImportName = React.useCallback((classified) => {
     const reservedNames = new Set((Array.isArray(presets) ? presets : []).map(p => p?.name).filter(Boolean));
@@ -4083,11 +4095,11 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
     }
 
     const runtime = runtimeStatusByName.get(p.name) || resolvePresetRuntimeStatus(p.name, presetRuntimeContext);
-    if (runtime?.isRunningBase && runtime.openTradesCount > 0) {
+    if (runtime?.isRunningBase) {
       addAlert({
         level: 'warn',
         title: 'Base Strategy Locked',
-        message: 'The running base has open trades and must remain the base strategy.'
+        message: 'The active base must remain the base strategy until the session is stopped.'
       });
       return;
     }
@@ -4341,8 +4353,9 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                 <button
                   type="button"
                   onClick={promoteVariantToBase}
+                  disabled={sessionActive}
                   className="px-2 py-1 rounded-lg text-[10px] font-medium text-accent hover:text-white border border-accent/30 hover:bg-white/5 transition-colors cursor-pointer hidden lg:inline-flex shrink-0"
-                  title="Make this variant your main base strategy"
+                  title={sessionActive ? 'Base is locked until the session stops' : 'Make this variant your main base strategy'}
                 >
                   Promote
                 </button>
@@ -4464,6 +4477,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
         {section === 'summary' && (
           <ActiveSummaryPanel
             cfg={cfg}
+            identityLocked={identityLocked}
             setField={setField}
             renderField={renderField}
             errors={errors}
@@ -4498,6 +4512,7 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
           <React.Suspense fallback={<ConfigTabFallback />}>
             <ScanTab
               activeVariants={activeVariants}
+              identityLocked={identityLocked}
               baseConfig={baseConfig}
               baseConfigBackup={baseConfigBackup}
               cfg={cfg}
@@ -4594,6 +4609,10 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
               cfg={cfg}
               buildConfigToSave={buildConfigToSave}
               onLoadRecommendation={(recommendedConfig) => {
+                if (identityLocked) {
+                  addAlert({ level: 'warn', title: 'Strategy Locked', message: 'Save the recommendation as a preset and add it as a variant instead.' });
+                  return;
+                }
                 hasUserLocalOverrideRef.current = true;
                 suppressDraftSaveRef.current = false;
                 const flattened = flattenConfig(recommendedConfig);
@@ -4918,8 +4937,8 @@ export const ConfigModal = ({ initialConfig, onSave, onClose, isEdit = false, lo
                    return;
                  }
                  const runningBase = presetRuntimeContext.liveBaseLabel;
-                 if (sessionActive && runningBase && baseLabel !== runningBase && (presetRuntimeContext.openTradesByLabel.get(runningBase) || 0) > 0) {
-                   addAlert({ level: 'warn', title: 'Base Strategy Locked', message: `Running Base "${runningBase}" has open trades. Keep it as the base before applying changes.` });
+                 if (sessionActive && (!runningBase || baseLabel !== runningBase)) {
+                   addAlert({ level: 'warn', title: 'Base Strategy Locked', message: 'The base is locked while the session is active. Keep the current base or reopen the editor to restore it.'  });
                    return;
                  }
                  const saved = await onSave(payload);

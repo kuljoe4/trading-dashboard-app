@@ -628,7 +628,7 @@ for (const [root, warning] of [
     await withPage(390, async page => {
       await page.route('**/settings/keys', route => route.fulfill({json:{api_key:'configured-in-fixture'}}));
       await page.route('**/presets', route => route.fulfill({json:[]}));
-      await page.goto(origin + '/tests/browser/fixture.html?screen=variant-identity&root=' + encodeURIComponent(root));
+      await page.goto(origin + '/tests/browser/fixture.html?screen=variant-identity&positions=zero&root=' + encodeURIComponent(root));
       await page.getByTestId('config-strategy-name').filter({hasText:'Variant #3'}).waitFor();
       await page.getByRole('button',{name:'Apply Changes',exact:true}).click();
       await page.getByText(warning,{exact:true}).first().waitFor();
@@ -636,3 +636,41 @@ for (const [root, warning] of [
     });
   });
 }
+
+test('Active session with zero positions keeps base name and replacement controls locked', async () => {
+  await withPage(1533, async page => {
+    const base='3 9 ema 1d';
+    const variant='4H MACD EMA9-21 Max2 Pullbacks (Paper)';
+    const names=[base,'First variant','Second variant',variant,'New variant'];
+    await page.route('**/settings/keys', route => route.fulfill({json:{api_key:'configured-in-fixture'}}));
+    await page.route('**/presets', route => route.fulfill({json:names.map(name=>({name,config:{
+      strategy_label:name, trading_mode:'live', paper_mode:false, scan_interval:'4h', symbols:['BTCUSDT'],
+       risk_pct_per_trade:0.5, sl_type:'pct', sl_distance_pct:3,
+    }}))}));
+    await page.goto(origin+'/tests/browser/fixture.html?screen=variant-identity&positions=zero&paused=1');
+    await page.getByTestId('config-strategy-name').filter({hasText:'Variant #3'}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Promote',exact:true}).isDisabled(),true);
+    await page.getByRole('button',{name:'Done',exact:true}).first().click();
+    const others=page.getByTestId('preset-group-toggle-other');
+    await others.waitFor();
+    if (await others.getAttribute('aria-expanded') !== 'true') await others.click();
+    const card = name => page.locator('[data-preset-runtime]').filter({has:page.getByRole('heading',{name,exact:true})});
+    assert.equal(await card('New variant').getByRole('button',{name:'Base Locked',exact:true}).isDisabled(),true);
+    assert.equal(await card('New variant').getByRole('button',{name:'+ Variant',exact:true}).isEnabled(),true);
+    await page.getByRole('tab',{name:'Scanner',exact:true}).click();
+    const label=page.locator('#smart-strategy-label-input');
+    if (!(await label.isVisible())) await page.getByText('General & Smart Naming',{exact:true}).first().click();
+    await label.waitFor();
+    assert.equal(await label.getAttribute('readonly'),'');
+    assert.equal(await label.inputValue(),base);
+    assert.equal(await page.getByRole('button',{name:'Generate smart strategy name'}).count(),0);
+    await page.getByRole('tab',{name:'Presets',exact:true}).click();
+    await card('New variant').getByRole('button',{name:'+ Variant',exact:true}).click();
+    await page.getByRole('button',{name:'Apply Changes',exact:true}).click();
+    await page.waitForFunction(()=>window.savedVariantIdentity !== null);
+    const payload=await page.evaluate(()=>window.savedVariantIdentity);
+    assert.equal(payload.strategy_label,base);
+    assert.equal(payload.trading_mode,'live');
+    assert.ok(payload.strategy_variants.some(v=>v.strategy_label==='New variant'));
+  });
+});

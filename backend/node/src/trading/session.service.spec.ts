@@ -1003,6 +1003,70 @@ describe('SessionService Validation', () => {
       expect(result.config.paper_mode).toBe(false);
     });
 
+    it.each(['live', 'testnet', 'paper'])('locks the persisted active %s base even with zero positions, when paused, and on a non-owning instance', async (mode) => {
+      const sessionId = 'locked-base';
+      const existingSession = {
+        id: sessionId, running: true, strategyLabel: 'Stable Base',
+        tradingMode: mode, paperMode: mode === 'paper',
+        config: { strategy_label: 'Stable Base', trading_mode: mode, paper_mode: mode === 'paper', paused: true },
+      };
+      mockQueryRunner.manager.findOne.mockResolvedValue(existingSession);
+      for (const options of [undefined, { patch: true }, { patch: true, targetStrategyLabel: 'Stable Base' }]) {
+        await expect(service.updateSession(sessionId, { strategy_label: 'Replacement' }, undefined, undefined, options))
+          .rejects.toThrow('Base strategy is locked while the session is active');
+      }
+      await expect(service.updateSession(sessionId, { strategy_label: '' })).rejects.toThrow('Base strategy is locked');
+      expect(mockQueryRunner.manager.update).not.toHaveBeenCalled();
+      expect(mockTradingSessionService.updateConfig).not.toHaveBeenCalled();
+      expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalled();
+    });
+
+    it('allows edits and appending variants while preserving base identity and execution mode', async () => {
+      const sessionId = 'active-append';
+      const existing = {
+        id: sessionId, running: true, strategyLabel: 'Stable Base', tradingMode: 'live', paperMode: false,
+        config: { strategy_label: 'Stable Base', trading_mode: 'live', paper_mode: false,
+          risk_pct_per_trade: 1, strategy_variants: [{ strategy_label: 'First' }] },
+      };
+      mockQueryRunner.manager.findOne.mockResolvedValue(existing);
+      (service as any).sessionRunning = true;
+      (service as any).currentSessionId = sessionId;
+      const result = await service.updateSession(sessionId, {
+        strategy_label: 'Stable Base', risk_pct_per_trade: 2,
+        strategy_variants: [{ strategy_label: 'First', risk_pct_per_trade: 0.5 }, { strategy_label: 'New' }],
+      } as any);
+      expect(result.config).toMatchObject({ strategy_label: 'Stable Base', trading_mode: 'live', paper_mode: false, risk_pct_per_trade: 2 });
+      expect(result.config.strategy_variants.map(v => v.strategy_label)).toEqual(['First', 'New']);
+      expect(mockTradingSessionService.updateConfig).toHaveBeenCalledWith(expect.objectContaining({ strategy_label: 'Stable Base' }));
+      expect(mockTradeRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('blocks removing a running variant and a paused variant with an open trade', async () => {
+      const sessionId = 'active-variant-removal';
+      const current = { id: sessionId, running: true, tradingMode: 'paper', paperMode: true,
+        config: { strategy_label: 'Stable Base', strategy_variants: [{ strategy_label: 'First' }] } };
+      mockQueryRunner.manager.findOne.mockResolvedValue(current);
+      await expect(service.updateSession(sessionId, { strategy_variants: [] })).rejects.toThrow('Pause it before removing');
+      mockQueryRunner.manager.findOne.mockResolvedValue({ ...current,
+        config: { ...current.config, paused_strategies: ['First'] } });
+      mockQueryRunner.manager.count = jest.fn().mockResolvedValue(1);
+      await expect(service.updateSession(sessionId, { strategy_variants: [] })).rejects.toThrow('has open trades');
+      expect(mockQueryRunner.manager.update).not.toHaveBeenCalled();
+      mockQueryRunner.manager.count.mockResolvedValue(0);
+      const result = await service.updateSession(sessionId, { strategy_variants: [] });
+      expect(result.config.strategy_variants).toEqual([]);
+    });
+
+    it('allows changing the base of a stopped session and prevents deleting persisted running sessions', async () => {
+      const sessionId = 'stopped-base';
+      mockQueryRunner.manager.findOne.mockResolvedValue({ id: sessionId, running: false, tradingMode: 'paper', paperMode: true,
+        config: { strategy_label: 'Original' } });
+      const result = await service.updateSession(sessionId, { strategy_label: 'New Base' });
+      expect(result.config.strategy_label).toBe('New Base');
+      mockRepository.findOne.mockResolvedValue({ id: 'active-persisted', running: true });
+      await expect(service.deleteSession('active-persisted')).rejects.toThrow('Cannot delete an active trading session');
+    });
+
     it('should reject updates with extraneous, un-decorated keys inside config', async () => {
       const sessionId = 'session-id';
       const existingSession = {

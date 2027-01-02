@@ -140,9 +140,9 @@ const liveIdentityBase = {
 };
 if (params.get('screen') === 'variant-identity') {
   useTradingStore.setState({
-    config: liveIdentityBase, sessionActive: true, sessionPaused: false,
+    config: liveIdentityBase, sessionActive: true, sessionPaused: params.get('paused') === '1',
     pausedStrategies: ['4H MACD EMA9-21 Max2 Pullbacks (Paper)'],
-    activeTrades: [{...trade, strategy_label: liveIdentityBase.strategy_label, status: 'OPEN'},
+    activeTrades: params.get('positions') === 'zero' ? [] : [{...trade, strategy_label: liveIdentityBase.strategy_label, status: 'OPEN'},
       {...trade, id: 'second-open', strategy_label: liveIdentityBase.strategy_label, status: 'OPEN'}],
     wsStatus: 'live', isSyncingOnResume: false, isThrottled: false,
     viewMode: 'full',

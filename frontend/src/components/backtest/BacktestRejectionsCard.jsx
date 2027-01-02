@@ -80,7 +80,7 @@ export const BacktestRejectionsCard = React.memo(function BacktestRejectionsCard
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="flex items-center justify-between gap-2 text-left cursor-pointer group min-w-0"
+        className="min-h-11 md:min-h-0 flex items-center justify-between gap-2 text-left cursor-pointer group min-w-0"
       >
         <div className="flex items-center gap-2 min-w-0">
           <ShieldAlert size={14} className={cn('shrink-0', zeroEntries ? 'text-amber' : 'text-dim')} />

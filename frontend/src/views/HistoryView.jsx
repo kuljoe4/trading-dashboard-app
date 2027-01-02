@@ -1300,6 +1300,9 @@ export const HistoryView = () => {
         <ViewHeader
           icon={effectiveViewTab === 'backtest' ? BarChart3 : HistoryIcon}
           title={effectiveViewTab === 'backtest' ? "Backtest" : "Trade History"}
+          stickyOnMobile={effectiveViewTab !== 'backtest'}
+          displayMode={effectiveViewTab === 'backtest' ? 'backtest' : undefined}
+          hideMetrics={effectiveViewTab === 'backtest'}
           backAction={() => goBack('#/')}
           hideMetricsNumbers
           mobileOneRow
@@ -1310,8 +1313,9 @@ export const HistoryView = () => {
                 <button
                   type="button"
                   onClick={() => setActiveViewTab('history')}
+                  aria-pressed={effectiveViewTab === 'history'}
                   className={cn(
-                    "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
+                    "relative overflow-hidden h-11 sm:h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
                     effectiveViewTab === 'history' ? "text-on-accent" : "text-dim hover:text-text"
                   )}
                 >
@@ -1326,8 +1330,9 @@ export const HistoryView = () => {
                 <button
                   type="button"
                   onClick={() => setActiveViewTab('backtest')}
+                  aria-pressed={effectiveViewTab === 'backtest'}
                   className={cn(
-                    "relative overflow-hidden h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
+                    "relative overflow-hidden h-11 sm:h-7 px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold transition-colors duration-200 ease-[var(--ease-out-expo)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center gap-1 sm:gap-1.5",
                     effectiveViewTab === 'backtest' ? "text-on-accent" : "text-dim hover:text-text"
                   )}
                 >

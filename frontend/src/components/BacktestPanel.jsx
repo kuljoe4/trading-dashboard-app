@@ -57,6 +57,8 @@ import { BacktestClosestMatchesCard } from './backtest/BacktestClosestMatchesCar
 import { BacktestRejectionsCard } from './backtest/BacktestRejectionsCard'
 import { SavedBacktestHistoryPanel } from './backtest/SavedBacktestHistoryPanel'
 import { BacktestPeriodicPerformanceCard } from './backtest/BacktestPeriodicPerformanceCard'
+import { BacktestMobileWorkspace, BacktestMobileOverview, BacktestMobileEconomics } from './backtest/BacktestMobileWorkspace'
+import { summarizeBacktestLedger } from '../utils/backtestOverview.js'
 import { BacktestBatchLeaderboard } from './backtest/BacktestBatchLeaderboard'
 import {
   BacktestMobilePresetSheet,
@@ -161,6 +163,31 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
   // Vertical Density & Collapse Controls
   const [setupCollapsed, setSetupCollapsed] = useState(false)
+  const [workspaceTab, setWorkspaceTab] = useState('setup')
+  const workspaceStartRef = useRef(null)
+  const workspaceScrollRef = useRef({})
+  const pendingWorkspaceScrollRef = useRef(undefined)
+  const isMobileWorkspace = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+  const switchWorkspace = useCallback((next) => {
+    if (next === workspaceTab) return
+    if (isMobileWorkspace()) {
+      workspaceScrollRef.current[workspaceTab] = window.scrollY
+      pendingWorkspaceScrollRef.current = workspaceScrollRef.current[next] ?? null
+    }
+    setWorkspaceTab(next)
+    if (next === 'setup') setSetupCollapsed(false)
+  }, [workspaceTab])
+  // Restore scroll after the visible pane has been laid out (mobile only).
+  React.useLayoutEffect(() => {
+    if (!isMobileWorkspace() || pendingWorkspaceScrollRef.current === undefined) return
+    const frame = requestAnimationFrame(() => {
+      const top = workspaceStartRef.current ? workspaceStartRef.current.getBoundingClientRect().top + window.scrollY - 3 : 0
+      window.scrollTo({ top: pendingWorkspaceScrollRef.current ?? Math.max(0, top), behavior: 'instant' })
+      pendingWorkspaceScrollRef.current = undefined
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [workspaceTab])
+  const paneClass = (pane) => workspaceTab === pane ? 'contents' : 'hidden md:contents'
   const [showAllPairs, setShowAllPairs] = useState(false)
   const [savedRunsExpanded, setSavedRunsExpanded] = useState(false)
   const [showAllPerfPairs, setShowAllPerfPairs] = useState(false)
@@ -894,6 +921,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     abortControllerRef.current = controller
 
     setIsExecuting(true)
+    setWorkspaceTab('overview')
+    workspaceScrollRef.current = {}
+    pendingWorkspaceScrollRef.current = null
     setExecutionErr(null)
     runStartRef.current = Date.now()
     lastProgressFrameAtRef.current = Date.now()
@@ -951,6 +981,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       if (controller.signal.aborted) return
 
       setResults(data)
+      setWorkspaceTab('overview')
       setSelectedTradeForChart(null)
       setShowAllPerfPairs(false)
       setSetupCollapsed(true)
@@ -1049,6 +1080,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
     batchRunRecordsRef.current = new Map()
     setIsExecuting(true)
+    setWorkspaceTab('overview')
+    workspaceScrollRef.current = {}
+    pendingWorkspaceScrollRef.current = null
     setExecutionErr(null)
     setSetupCollapsed(true)
     setLastPinFeedback(null)
@@ -1244,6 +1278,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           : null
         if (topRecord?.result) {
           setResults(topRecord.result)
+          setWorkspaceTab('overview')
           setActiveSavedRunId(topRecord.id)
           setActiveRunMeta({
             strategyLabel: topRecord.strategyLabel,
@@ -1413,6 +1448,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const handleLoadSavedRun = useCallback((run) => {
     if (!run || !run.result) return
     setResults(run.result)
+    setWorkspaceTab('overview')
+    workspaceScrollRef.current = {}
+    pendingWorkspaceScrollRef.current = null
     setActiveSavedRunId(run.id)
     setActiveRunMeta({
       strategyLabel: run.strategyLabel || 'Strategy',
@@ -1704,8 +1742,30 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     : selectedSymbols.slice(0, COMPACT_PAIR_LIMIT)
   const hiddenPairCount = Math.max(0, selectedSymbols.length - visibleSelectedSymbols.length)
 
+  useEffect(() => {
+    if (workspaceTab === 'overview' && !isExecuting && !results && !batchState) {
+      setWorkspaceTab('setup')
+      setSetupCollapsed(false)
+    }
+  }, [workspaceTab, isExecuting, results, batchState])
+  const ledgerMetrics = useMemo(() => summarizeBacktestLedger(results), [results])
+  const viewingResult = Boolean(results) && !isExecuting && workspaceTab !== 'setup'
+  const workspaceTitle = viewingResult ? currentRunRecord?.strategyLabel || strategyTitle : isBatchMode ? `Batch · ${batchPlan.queue.length} presets` : strategyTitle
+  const pairCountLabel = (count) => `${count} pair${count === 1 ? '' : 's'}`
+  const workspaceContext = viewingResult
+    ? `${formatDurationLabel(currentRunRecord?.days || days)} · ${currentRunRecord?.scanInterval || scanInterval} · ${pairCountLabel(currentRunRecord?.symbols?.length || 0)}${results.diagnostics?.stepInterval ? ` · ${results.diagnostics.stepInterval} replay` : ''}`
+    : `${formatDurationLabel(days)} · ${isBatchMode && batchUsePresetIntervals ? 'Preset timeframes' : scanInterval} · ${pairCountLabel(selectedSymbols.length)}`
+
   return (
     <div className="flex flex-col gap-2.5 sm:gap-3 w-full max-w-[1200px] min-w-0 mx-auto">
+      <div ref={workspaceStartRef} className="md:hidden h-0" aria-hidden="true" />
+      <BacktestMobileWorkspace active={workspaceTab} onSelect={switchWorkspace}
+        title={workspaceTitle} context={workspaceContext}
+        status={isExecuting ? 'Running' : viewingResult ? 'Completed' : workspaceTab === 'overview' && batchState ? 'Batch completed' : results ? 'Editing setup' : 'Setup'}
+        hasResults={Boolean(results) && !isExecuting} canOverview={Boolean(results || isExecuting || batchState)}
+        integrity={backtestIntegrity} parity={results?.diagnostics?.liveParity} isExecuting={isExecuting}
+      />
+      <div className={paneClass('setup')}>
       {/* Main Setup Card — Compact 3-Step Flow (2-Col Desktop Split, Collapsible once results exist) */}
       <div className="w-full min-w-0 bg-surface border border-border rounded-2xl p-3 sm:p-3.5 md:p-4 flex flex-col gap-2.5 overflow-hidden">
         {/* Compact Card Header */}
@@ -1740,7 +1800,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 type="button"
                 onClick={handlePrimaryRunAction}
                 disabled={isExecuting || selectedSymbols.length === 0 || (isBatchMode && batchPlan.queue.length === 0)}
-                className="min-h-[30px] px-2.5 rounded-lg bg-accent text-on-accent hover:bg-accent-light text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] md:min-h-[30px] px-2.5 rounded-lg bg-accent text-on-accent hover:bg-accent-light text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 <Play size={11} fill="currentColor" />
                 <span>{isBatchMode ? `Re-run Batch (${batchPlan.queue.length})` : 'Re-run'}</span>
@@ -1752,7 +1812,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 data-testid="bt-toggle-setup"
                 onClick={() => setSetupCollapsed((v) => !v)}
                 aria-expanded={!setupCollapsed}
-                className="min-h-[30px] px-2.5 rounded-lg border border-border/70 bg-background/60 hover:border-border-hover text-[11px] font-semibold text-dim hover:text-text inline-flex items-center gap-1 cursor-pointer transition-colors"
+                className="min-h-[44px] md:min-h-[30px] px-2.5 rounded-lg border border-border/70 bg-background/60 hover:border-border-hover text-[11px] font-semibold text-dim hover:text-text inline-flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <span>{setupCollapsed ? 'Edit Setup' : 'Compact'}</span>
                 <ChevronDown size={13} className={cn('transition-transform duration-200', !setupCollapsed && 'rotate-180')} />
@@ -1777,7 +1837,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   type="button"
                   onClick={() => setStrategyType('active')}
                   className={cn(
-                    'relative min-h-[34px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center',
+                    'relative min-h-[44px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center',
                     strategyType === 'active' ? 'text-on-accent' : 'text-dim hover:text-text'
                   )}
                 >
@@ -1791,7 +1851,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   type="button"
                   onClick={() => setStrategyType('preset')}
                   className={cn(
-                    'relative min-h-[34px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
+                    'relative min-h-[44px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
                     strategyType === 'preset' ? 'text-on-accent' : 'text-dim hover:text-text'
                   )}
                 >
@@ -1811,7 +1871,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   onClick={() => setStrategyType('variant')}
                   disabled={variantsCount === 0}
                   className={cn(
-                    'relative min-h-[34px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
+                    'relative min-h-[44px] sm:min-h-[28px] px-2 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors duration-200 whitespace-nowrap truncate cursor-pointer focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none flex items-center justify-center gap-1',
                     strategyType === 'variant' ? 'text-on-accent' : 'text-dim hover:text-text',
                     variantsCount === 0 && 'opacity-40 cursor-not-allowed'
                   )}
@@ -2561,7 +2621,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               onClick={handlePrimaryRunAction}
               disabled={isExecuting || selectedSymbols.length === 0 || (isBatchMode && batchPlan.queue.length === 0)}
               className={cn(
-                'w-full sm:w-auto min-h-[38px] sm:min-h-[34px] px-5 rounded-xl text-xs font-bold tracking-wide transition-[background-color,transform,opacity] duration-200 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
+                'w-full sm:w-auto min-h-[44px] sm:min-h-[34px] px-5 rounded-xl text-xs font-bold tracking-wide transition-[background-color,transform,opacity] duration-200 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none',
                 isExecuting
                   ? 'bg-accent/50 text-on-accent cursor-wait'
                   : (selectedSymbols.length === 0 || (isBatchMode && batchPlan.queue.length === 0))
@@ -2586,6 +2646,18 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           </div>
         </SmoothCollapse>
       </div>
+      {results && onApplyConfig && !isExecuting && (
+        <div className="md:hidden rounded-xl border border-border bg-surface p-3 flex flex-col gap-2">
+          <div className="text-sm font-semibold text-text">Session configuration</div>
+          <p className="text-xs leading-relaxed text-dim">Apply the currently selected setup to the trading session. This is separate from viewing a historical result.</p>
+          <button type="button" onClick={() => onApplyConfig(targetStrategyConfig)}
+            className="min-h-11 rounded-lg border border-border px-3 text-sm font-semibold text-text hover:border-accent">
+            Apply selected setup to session
+          </button>
+        </div>
+      )}
+
+      </div>
 
       {/* Execution Error Banner */}
       {executionErr && (
@@ -2595,6 +2667,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         </div>
       )}
 
+      <div className={paneClass('setup')}>
       {/* Saved Backtest History (Memoized, Windowed, Multi-Facet Filterable, up to 100 runs) */}
       <SavedBacktestHistoryPanel
         savedRuns={savedRuns}
@@ -2641,20 +2714,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         </div>
       )}
 
-      {/* Multi-Preset Batch Leaderboard (live updating during sequential run & interactive afterward) */}
-      {batchState && (
-        <BacktestBatchLeaderboard
-          batchState={batchState}
-          activeSavedRunId={activeSavedRunId}
-          baselineRunId={baselineRun?.id || null}
-          copiedTarget={copiedTarget}
-          onInspectRow={handleInspectBatchRow}
-          onPinRow={handlePinBatchRow}
-          onStopBatch={handleCancelBacktest}
-          onCopyTable={handleCopyBatchTable}
-          onDismiss={() => setBatchState(null)}
-        />
-      )}
+      </div>
 
       {/* Results Workspace View */}
       {isExecuting && !batchState?.running ? (
@@ -2740,127 +2800,17 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
           <BacktestResultsSkeleton />
         </div>
-      ) : results && (
+      ) : !isExecuting && results && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.2, ease: MOTION_EASE.outExpo }}
           className="flex flex-col gap-3 min-w-0 [contain:layout_style]"
         >
-          {/* Compact Results Action Bar: Copy for Analysis & Before/After Diff */}
-          <div
-            data-testid="bt-results-toolbar"
-            className="bg-surface border border-border rounded-2xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0"
-          >
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
-              <span className="text-xs font-bold text-text truncate strategy-name">
-                {currentRunRecord?.strategyLabel || strategyTitle}
-              </span>
-              <span className="text-[11px] font-mono tabular-nums text-dim truncate">
-                · {formatDurationLabel(currentRunRecord?.days || days)} · {currentRunRecord?.scanInterval || scanInterval} · {currentRunRecord?.symbols?.length || selectedSymbols.length}p
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-              <button
-                type="button"
-                data-testid="bt-copy-bundle-btn"
-                onClick={() => handleCopyReviewBundle(currentRunRecord, 'bundle')}
-                title="Copy paste-ready Parity, Integrity & Funnel Review Bundle for this run"
-                className="min-h-[32px] px-2.5 rounded-lg bg-accent/15 border border-accent/40 text-accent hover:bg-accent/20 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                {copiedTarget === 'bundle' ? <Check size={12} className="text-green" /> : <Package size={12} />}
-                <span>{copiedTarget === 'bundle' ? 'Bundle Copied' : 'Copy Review Bundle'}</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="bt-download-bundle-btn"
-                onClick={() => handleDownloadReviewBundle(currentRunRecord)}
-                title="Download complete JSON bundle with all trades, symbol coverage, and parity diagnostics"
-                className="min-h-[32px] px-2.5 rounded-lg border border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                <Download size={11} />
-                <span>JSON</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="bt-copy-results-btn"
-                onClick={handleCopyFullResults}
-                title="Copy concise Markdown backtest report + strategy config JSON"
-                className="min-h-[32px] px-2.5 rounded-lg border border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                {copiedTarget === 'results' ? <Check size={12} className="text-green" /> : <Copy size={12} />}
-                <span>{copiedTarget === 'results' ? 'Copied Report' : 'Copy Report'}</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="bt-pin-baseline-btn"
-                onClick={handlePinCurrentAsBaseline}
-                title="Pin this result as Baseline A so your next backtest run shows an automatic Before → After diff"
-                className={cn(
-                  'min-h-[32px] min-w-[116px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors',
-                  baselineRun?.id && baselineRun.id === activeSavedRunId
-                    ? 'border-green/40 bg-green/12 text-green'
-                    : 'border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover'
-                )}
-              >
-                <Bookmark size={11} />
-                <span>{baselineRun?.id && baselineRun.id === activeSavedRunId ? 'Pinned Baseline' : 'Pin Baseline'}</span>
-              </button>
-
-              {rankedComparableRuns.length > 0 && (
-                <div className="inline-flex items-center gap-1 min-w-0">
-                  <GitCompareArrows size={12} className="text-dim shrink-0 hidden sm:inline" />
-                  <BrandedSelect
-                    id="bt-compare-select"
-                    data-testid="bt-compare-select"
-                    aria-label="Compare against baseline run sorted by rule match"
-                    size="xs"
-                    align="end"
-                    searchable={true}
-                    searchPlaceholder="Search runs or diffs…"
-                    options={compareSelectOptions}
-                    value={baselineRun?.id && comparableSavedRuns.some((r) => r.id === baselineRun.id) ? baselineRun.id : ''}
-                    onChange={(e) => {
-                      const id = e.target.value
-                      if (!id) {
-                        setBaselineRun(null)
-                      } else {
-                        const found = comparableSavedRuns.find((r) => r.id === id)
-                        if (found) setBaselineRun(found)
-                      }
-                    }}
-                    className="w-auto min-w-[140px] max-w-[220px] min-h-[32px] bg-background/70 text-[11px]"
-                    contentClassName="min-w-[290px] sm:min-w-[340px]"
-                  />
-                </div>
-              )}
-            </div>
+          <div className={paneClass('overview')}>
+            <BacktestMobileOverview result={results} ledger={ledgerMetrics} onSelect={switchWorkspace} />
           </div>
-
-          {/* Before -> After Results Diff Panel */}
-          {activeComparison && (
-            <BacktestDiffCard
-              comparison={activeComparison}
-              onCopyDiff={handleCopyDiffReport}
-              onClear={() => setBaselineRun(null)}
-              copiedDiff={copiedTarget === 'diff'}
-            />
-          )}
-
-          {/* Closest Rule Matches Sorted by Similarity with Inline Diffs */}
-          {rankedComparableRuns.length > 0 && (
-            <BacktestClosestMatchesCard
-              rankedRuns={rankedComparableRuns}
-              currentRun={currentRunRecord}
-              activeBaselineId={baselineRun?.id || null}
-              onSelectBaseline={setBaselineRun}
-            />
-          )}
-
+          <div className={paneClass('analytics')}>
           {results?.diagnostics?.liveParity ? (
             <div className="rounded-xl border border-border bg-surface/80 p-3 text-xs text-dim flex flex-col gap-1">
               <strong className="text-text">Cost-aware replay · {results.diagnostics.stepInterval} execution bars</strong>
@@ -2943,11 +2893,127 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </div>
           )}
 
+          {/* Compact Results Action Bar: Copy for Analysis & Before/After Diff */}
+          <div
+            data-testid="bt-results-toolbar"
+            className="bg-surface border border-border rounded-2xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0"
+          >
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
+              <span className="text-xs font-bold text-text strategy-name break-words">
+                {currentRunRecord?.strategyLabel || strategyTitle}
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-dim truncate">
+                · {formatDurationLabel(currentRunRecord?.days || days)} · {currentRunRecord?.scanInterval || scanInterval} · {currentRunRecord?.symbols?.length || selectedSymbols.length}p
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              <button
+                type="button"
+                data-testid="bt-copy-bundle-btn"
+                onClick={() => handleCopyReviewBundle(currentRunRecord, 'bundle')}
+                title="Copy paste-ready Parity, Integrity & Funnel Review Bundle for this run"
+                className="min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg bg-accent/15 border border-accent/40 text-accent hover:bg-accent/20 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                {copiedTarget === 'bundle' ? <Check size={12} className="text-green" /> : <Package size={12} />}
+                <span>{copiedTarget === 'bundle' ? 'Bundle Copied' : 'Copy Review Bundle'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="bt-download-bundle-btn"
+                onClick={() => handleDownloadReviewBundle(currentRunRecord)}
+                title="Download complete JSON bundle with all trades, symbol coverage, and parity diagnostics"
+                className="min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Download size={11} />
+                <span>JSON</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="bt-copy-results-btn"
+                onClick={handleCopyFullResults}
+                title="Copy concise Markdown backtest report + strategy config JSON"
+                className="min-h-[44px] md:min-h-[32px] px-2.5 rounded-lg border border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                {copiedTarget === 'results' ? <Check size={12} className="text-green" /> : <Copy size={12} />}
+                <span>{copiedTarget === 'results' ? 'Copied Report' : 'Copy Report'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="bt-pin-baseline-btn"
+                onClick={handlePinCurrentAsBaseline}
+                title="Pin this result as Baseline A so your next backtest run shows an automatic Before → After diff"
+                className={cn(
+                  'min-h-[44px] md:min-h-[32px] min-w-[116px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors',
+                  baselineRun?.id && baselineRun.id === activeSavedRunId
+                    ? 'border-green/40 bg-green/12 text-green'
+                    : 'border-border/70 bg-background/60 text-dim hover:text-text hover:border-border-hover'
+                )}
+              >
+                <Bookmark size={11} />
+                <span>{baselineRun?.id && baselineRun.id === activeSavedRunId ? 'Pinned Baseline' : 'Pin Baseline'}</span>
+              </button>
+
+              {rankedComparableRuns.length > 0 && (
+                <div className="inline-flex items-center gap-1 min-w-0">
+                  <GitCompareArrows size={12} className="text-dim shrink-0 hidden sm:inline" />
+                  <BrandedSelect
+                    id="bt-compare-select"
+                    data-testid="bt-compare-select"
+                    aria-label="Compare against baseline run sorted by rule match"
+                    size="xs"
+                    align="end"
+                    searchable={true}
+                    searchPlaceholder="Search runs or diffs…"
+                    options={compareSelectOptions}
+                    value={baselineRun?.id && comparableSavedRuns.some((r) => r.id === baselineRun.id) ? baselineRun.id : ''}
+                    onChange={(e) => {
+                      const id = e.target.value
+                      if (!id) {
+                        setBaselineRun(null)
+                      } else {
+                        const found = comparableSavedRuns.find((r) => r.id === id)
+                        if (found) setBaselineRun(found)
+                      }
+                    }}
+                    className="w-auto min-w-[140px] max-w-[220px] min-h-[32px] bg-background/70 text-[11px]"
+                    contentClassName="min-w-[290px] sm:min-w-[340px]"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Before -> After Results Diff Panel */}
+          {activeComparison && (
+            <BacktestDiffCard
+              comparison={activeComparison}
+              onCopyDiff={handleCopyDiffReport}
+              onClear={() => setBaselineRun(null)}
+              copiedDiff={copiedTarget === 'diff'}
+            />
+          )}
+
+          {/* Closest Rule Matches Sorted by Similarity with Inline Diffs */}
+          {rankedComparableRuns.length > 0 && (
+            <BacktestClosestMatchesCard
+              rankedRuns={rankedComparableRuns}
+              currentRun={currentRunRecord}
+              activeBaselineId={baselineRun?.id || null}
+              onSelectBaseline={setBaselineRun}
+            />
+          )}
+
           {/* Bounded Latest Rejections (max 20 gate/risk rejections, separate 5 signal misses) */}
           <BacktestRejectionsCard diagnostics={results?.diagnostics} />
 
+          {/* Overview holds the mobile KPIs; show only additional economics here. */}
+          <BacktestMobileEconomics result={results} avgR={btAvgR} rCount={btRCount} />
           {/* KPI Cards Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-2 sm:gap-2.5 min-w-0">
+          <div className="hidden md:grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-2 sm:gap-2.5 min-w-0">
             <Tooltip content="Total simulated net profit or loss after fees compared to starting capital.">
               <div className="h-full">
                 <StatCard
@@ -2988,13 +3054,14 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 />
               </div>
             </Tooltip>
-            <Tooltip content="Per-trade risk-adjusted return ratio (mean return / std dev), matching live History analytics.">
+            <Tooltip content="Per-trade Sharpe: mean return divided by standard deviation. Sortino uses downside deviation and a zero target; neither is annualized.">
               <div className="h-full">
                 <StatCard
                   label="Sharpe Ratio"
                   value={`${results.sharpeRatio}`}
                   color={results.sharpeRatio >= 0.5 ? 'text-accent' : 'text-dim'}
-                  subValue="Per-trade"
+                  subValue={ledgerMetrics.sortino === null ? "Per-trade" : `Sortino ${ledgerMetrics.sortino.toFixed(2)} · per-trade`}
+                  wrapSubValue
                 />
               </div>
             </Tooltip>
@@ -3037,8 +3104,11 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </Tooltip>
           </div>
 
-          {/* Equity Curve & Periodic Performance — Side-by-Side on Desktop, Stacked on Mobile */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch min-w-0">
+          </div>
+          {/* Equity Curve & Periodic Performance — Side-by-Side on Desktop, separate mobile panes */}
+
+          <div className="contents md:grid md:grid-cols-1 xl:grid-cols-12 gap-3 items-stretch min-w-0">
+            <div className={paneClass('overview')}>
             <div className="xl:col-span-7 bg-surface border border-border rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 min-w-0 overflow-hidden h-full">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
@@ -3052,7 +3122,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   <button
                     type="button"
                     onClick={() => onApplyConfig(targetStrategyConfig)}
-                    className="min-h-[34px] sm:min-h-[30px] px-3 py-1 bg-accent/15 border border-accent/35 text-accent hover:bg-accent/25 rounded-lg text-xs font-semibold transition-[background-color,border-color,color] duration-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    className="hidden md:flex min-h-[30px] px-3 py-1 bg-accent/15 border border-accent/35 text-accent hover:bg-accent/25 rounded-lg text-xs font-semibold transition-[background-color,border-color,color] duration-200 items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Check size={13} />
                     Apply Strategy to Session
@@ -3072,6 +3142,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </div>
             </div>
 
+            </div>
+            <div className={paneClass('analytics')}>
             <div className="xl:col-span-5 min-w-0">
               <BacktestPeriodicPerformanceCard
                 trades={results.trades}
@@ -3083,6 +3155,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </div>
           </div>
 
+          </div>
+          <div className={paneClass('analytics')}>
           {/* Synced 3-Panel Adaptive Risk Sizing & Rolling Regime Visualizer (Lazy-Loaded) */}
           {Array.isArray(results.trades) && results.trades.length >= 2 && (
             <React.Suspense fallback={<AdaptiveRiskSkeleton />}>
@@ -3096,6 +3170,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </React.Suspense>
           )}
 
+          </div>
+          <div className={paneClass('trades')}>
           {/* Symbol Performance Breakdown */}
           {results.symbolPerformance && results.symbolPerformance.length > 0 && (
             <div className="bg-surface border border-border rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 min-w-0 overflow-hidden">
@@ -3377,7 +3453,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     type="button"
                     onClick={() => setTradeFilter('all')}
                     className={cn(
-                      'relative min-h-[34px] sm:min-h-[28px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors duration-200 cursor-pointer whitespace-nowrap flex items-center justify-center',
+                      'relative min-h-[44px] sm:min-h-[28px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors duration-200 cursor-pointer whitespace-nowrap flex items-center justify-center',
                       tradeFilter === 'all' ? 'text-white' : 'text-dim hover:text-text'
                     )}
                   >
@@ -3390,7 +3466,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     type="button"
                     onClick={() => setTradeFilter('win')}
                     className={cn(
-                      'relative min-h-[34px] sm:min-h-[28px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors duration-200 cursor-pointer whitespace-nowrap flex items-center justify-center',
+                      'relative min-h-[44px] sm:min-h-[28px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors duration-200 cursor-pointer whitespace-nowrap flex items-center justify-center',
                       tradeFilter === 'win' ? 'text-white' : 'text-dim hover:text-text'
                     )}
                   >
@@ -3403,7 +3479,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                     type="button"
                     onClick={() => setTradeFilter('loss')}
                     className={cn(
-                      'relative min-h-[34px] sm:min-h-[28px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors duration-200 cursor-pointer whitespace-nowrap flex items-center justify-center',
+                      'relative min-h-[44px] sm:min-h-[28px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors duration-200 cursor-pointer whitespace-nowrap flex items-center justify-center',
                       tradeFilter === 'loss' ? 'text-white' : 'text-dim hover:text-text'
                     )}
                   >
@@ -3723,8 +3799,26 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </>
             )}
           </div>
+          </div>
         </motion.div>
       )}
+      <div className={isExecuting ? 'contents' : paneClass('overview')}>
+      {/* Multi-Preset Batch Leaderboard (live updating during sequential run & interactive afterward) */}
+      {batchState && (
+        <BacktestBatchLeaderboard
+          batchState={batchState}
+          activeSavedRunId={activeSavedRunId}
+          baselineRunId={baselineRun?.id || null}
+          copiedTarget={copiedTarget}
+          onInspectRow={handleInspectBatchRow}
+          onPinRow={handlePinBatchRow}
+          onStopBatch={handleCancelBacktest}
+          onCopyTable={handleCopyBatchTable}
+          onDismiss={() => setBatchState(null)}
+        />
+      )}
+
+      </div>
     </div>
   )
 }

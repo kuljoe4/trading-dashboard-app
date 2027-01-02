@@ -40,6 +40,11 @@ useTradingStore.setState({
 });
 initializeAuth();
 const params = new URLSearchParams(location.search);
+if (params.get('screen') === 'history' && location.hash.includes('backtest')) {
+  useTradingStore.setState({ viewMode: 'full', config: {
+    ...config, strategy_label: '4H MACD EMA9-21 Max2 Pullbacks (Paper) - Demo', scan_interval: '4h',
+  } });
+}
 const longName = 'Supertrend 1D 5pct SL 3R TP 1.5R Trail (1.0%) (Imported) Test Name Ending Alpha';
 const longVariantName = 'Supertrend 1D 5pct SL 5R TP 2R Trail (0.5%) (Imported) Variant Ending Beta';
 const longBaseConfig = {...config, strategy_label: longName, strategy_variants: [

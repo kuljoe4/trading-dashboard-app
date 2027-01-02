@@ -26,7 +26,7 @@ export const BacktestClosestMatchesCard = React.memo(function BacktestClosestMat
   activeBaselineId,
   onSelectBaseline,
 }) {
-  const [expanded, setExpanded] = useState(true)
+  const [expanded, setExpanded] = useState(() => typeof window === 'undefined' || !window.matchMedia('(max-width: 767px)').matches)
   const [showAll, setShowAll] = useState(false)
 
   if (!Array.isArray(rankedRuns) || rankedRuns.length === 0) return null
@@ -45,7 +45,7 @@ export const BacktestClosestMatchesCard = React.memo(function BacktestClosestMat
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="flex items-center justify-between gap-2 text-left cursor-pointer group min-w-0"
+        className="min-h-11 md:min-h-0 flex items-center justify-between gap-2 text-left cursor-pointer group min-w-0"
       >
         <div className="flex items-center gap-2 min-w-0">
           <GitCompareArrows size={14} className="text-accent shrink-0" />

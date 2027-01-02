@@ -374,7 +374,7 @@ describe('Backtest Preset Organizer, Preset Backtest Configs, Copy Export & Resu
     assert.ok(panelSrc.includes('bt-pin-target-select'), 'BacktestPanel must let users see and choose the exact Watchlist pin destination');
     assert.ok(panelSrc.includes('bt-pin-baseline-btn') && panelSrc.includes('<BacktestDiffCard'), 'BacktestPanel must wire Before/After results diff');
     assert.ok(panelSrc.includes('<BacktestPeriodicPerformanceCard'), 'BacktestPanel must render Periodic Performance chart for backtest results');
-    assert.ok(panelSrc.includes('xl:grid-cols-12') && panelSrc.includes('@min-[880px]/backtest:grid-cols-2') && panelSrc.includes('@min-[880px]/settings:grid-cols-12'), 'BacktestPanel must use the available setup width for two-column layout while preserving side-by-side charts');
+    assert.ok(panelSrc.includes('@min-[880px]/results:grid-cols-12') && panelSrc.includes('@min-[880px]/backtest:grid-cols-2') && panelSrc.includes('@min-[880px]/settings:grid-cols-12'), 'BacktestPanel must use the available setup width for two-column layout while preserving side-by-side charts');
     assert.ok(diffSrc.includes('bt-results-diff-card') && diffSrc.includes('bt-copy-diff-btn'), 'BacktestDiffCard must render diff card and copy diff button');
   });
 

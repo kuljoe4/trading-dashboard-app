@@ -57,7 +57,7 @@ import { BacktestClosestMatchesCard } from './backtest/BacktestClosestMatchesCar
 import { BacktestRejectionsCard } from './backtest/BacktestRejectionsCard'
 import { SavedBacktestHistoryPanel } from './backtest/SavedBacktestHistoryPanel'
 import { BacktestPeriodicPerformanceCard } from './backtest/BacktestPeriodicPerformanceCard'
-import { BacktestMobileWorkspace, BacktestMobileOverview, BacktestMobileEconomics, BacktestMobileEmptyState } from './backtest/BacktestMobileWorkspace'
+import { BacktestMobileWorkspace, BacktestMobileOverview, BacktestMobileEconomics, BacktestMobileEmptyState, BacktestDesktopWorkspace } from './backtest/BacktestMobileWorkspace'
 import { summarizeBacktestLedger } from '../utils/backtestOverview.js'
 import { BacktestBatchLeaderboard } from './backtest/BacktestBatchLeaderboard'
 import {
@@ -165,31 +165,33 @@ export const BacktestPanel = ({ onApplyConfig }) => {
   const [setupCollapsed, setSetupCollapsed] = useState(false)
   const isMobileWorkspace = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
   const [workspaceTab, setWorkspaceTab] = useState(() => isMobileWorkspace() ? 'overview' : 'setup')
+  const [desktopAllSections, setDesktopAllSections] = useState(false)
+  const workspaceChosenRef = useRef(false)
   const initialRestoreAttemptedRef = useRef(false)
   const workspaceStartRef = useRef(null)
   const workspaceScrollRef = useRef({})
   const pendingWorkspaceScrollRef = useRef(undefined)
   const switchWorkspace = useCallback((next) => {
-    if (next === workspaceTab) return
-    if (isMobileWorkspace()) {
-      workspaceScrollRef.current[workspaceTab] = window.scrollY
-      pendingWorkspaceScrollRef.current = workspaceScrollRef.current[next] ?? null
-    }
+    workspaceChosenRef.current = true
+    if (next === workspaceTab && !desktopAllSections) return
+    setDesktopAllSections(false)
+    workspaceScrollRef.current[workspaceTab] = window.scrollY
+    pendingWorkspaceScrollRef.current = desktopAllSections ? null : workspaceScrollRef.current[next] ?? null
     setWorkspaceTab(next)
     if (next === 'setup') setSetupCollapsed(false)
     if (next === 'runs') setSavedRunsExpanded(true)
-  }, [workspaceTab])
-  // Restore scroll after the visible pane has been laid out (mobile only).
+  }, [workspaceTab, desktopAllSections])
+  // Restore scroll after the visible pane has been laid out.
   React.useLayoutEffect(() => {
-    if (!isMobileWorkspace() || pendingWorkspaceScrollRef.current === undefined) return
+    if (pendingWorkspaceScrollRef.current === undefined) return
     const frame = requestAnimationFrame(() => {
       const top = workspaceStartRef.current ? workspaceStartRef.current.getBoundingClientRect().top + window.scrollY - 3 : 0
       window.scrollTo({ top: pendingWorkspaceScrollRef.current ?? Math.max(0, top), behavior: 'instant' })
       pendingWorkspaceScrollRef.current = undefined
     })
     return () => cancelAnimationFrame(frame)
-  }, [workspaceTab])
-  const paneClass = (pane) => workspaceTab === pane ? 'contents' : 'hidden md:contents'
+  }, [workspaceTab, desktopAllSections])
+  const paneClass = (pane) => workspaceTab === pane ? 'contents' : desktopAllSections ? 'hidden md:contents' : 'hidden'
   const [showAllPairs, setShowAllPairs] = useState(false)
   const [savedRunsExpanded, setSavedRunsExpanded] = useState(false)
   const [showAllPerfPairs, setShowAllPerfPairs] = useState(false)
@@ -1494,11 +1496,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     }
   }, [])
 
-  // Reopen the last viewed (or most recent) stored result on mobile after IndexedDB
+  const handleReviewSavedRun = useCallback(run => handleLoadSavedRun(run, { preserveSetup: true }), [handleLoadSavedRun])
+
+  // Reopen the last viewed (or most recent) stored result after IndexedDB
   // hydration. Only restore display state: never alter the current simulation draft,
   // trigger a request, or take over a run the user already started.
   useEffect(() => {
-    if (!historyHydrated || initialRestoreAttemptedRef.current || !isMobileWorkspace()) return
+    if (!historyHydrated || initialRestoreAttemptedRef.current) return
     initialRestoreAttemptedRef.current = true
     if (isExecuting || results) return
     const stored = savedRuns.filter(run => run?.id && run.result && typeof run.result === 'object')
@@ -1506,7 +1510,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     let lastId = null
     try { lastId = localStorage.getItem('momentum_backtest_last_viewed_v1') } catch (_) {}
     const mostRecent = stored.reduce((latest, run) => Number(run.savedAt || 0) > Number(latest.savedAt || 0) ? run : latest)
-    handleLoadSavedRun(stored.find(run => run.id === lastId) || mostRecent, { preserveSetup: true, keepPane: true })
+    handleLoadSavedRun(stored.find(run => run.id === lastId) || mostRecent, { preserveSetup: true, keepPane: isMobileWorkspace() || workspaceChosenRef.current })
   }, [historyHydrated, isExecuting, results, savedRuns, handleLoadSavedRun])
 
   useEffect(() => {
@@ -1518,7 +1522,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     if (!row?.savedRunId) return
     const record = batchRunRecordsRef.current.get(row.savedRunId) || savedRuns.find((r) => r.id === row.savedRunId)
     if (record?.result) {
-      handleLoadSavedRun(record)
+      handleLoadSavedRun(record, { preserveSetup: true })
     }
   }, [savedRuns, handleLoadSavedRun])
 
@@ -1789,11 +1793,19 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     : `${formatDurationLabel(days)} · ${isBatchMode && batchUsePresetIntervals ? 'Preset timeframes' : scanInterval} · ${pairCountLabel(selectedSymbols.length)}`
 
   return (
-    <div className="flex flex-col gap-2.5 sm:gap-3 w-full max-w-[1200px] min-w-0 mx-auto">
-      <div ref={workspaceStartRef} className="md:hidden h-0" aria-hidden="true" />
+    <div className="flex flex-col gap-2.5 sm:gap-3 w-full max-w-[1440px] min-w-0 mx-auto">
+      <div ref={workspaceStartRef} className="h-0" aria-hidden="true" />
       <BacktestMobileWorkspace active={workspaceTab} onSelect={switchWorkspace}
         title={workspaceTitle} context={workspaceContext}
         status={isExecuting ? 'Running' : workspaceTab === 'runs' ? 'History' : viewingResult ? (resultFromHistory ? 'Saved result' : 'Completed') : workspaceTab === 'overview' && batchState ? 'Batch completed' : workspaceTab === 'setup' ? 'Setup' : 'No result'}
+        hasResults={Boolean(results) && !isExecuting} savedCount={savedRuns.length}
+        integrity={backtestIntegrity} parity={results?.diagnostics?.liveParity} isExecuting={isExecuting}
+      />
+      <BacktestDesktopWorkspace active={workspaceTab} onSelect={switchWorkspace}
+        allSections={desktopAllSections} onToggleAll={() => setDesktopAllSections(v => !v)}
+        title={desktopAllSections && results ? currentRunRecord?.strategyLabel || strategyTitle : workspaceTitle}
+        context={desktopAllSections && results ? `${formatDurationLabel(currentRunRecord?.days || days)} · ${currentRunRecord?.scanInterval || scanInterval} · ${pairCountLabel(currentRunRecord?.symbols?.length || 0)}` : workspaceContext}
+        status={isExecuting ? 'Running' : desktopAllSections ? 'Full report' : workspaceTab === 'runs' ? 'History' : viewingResult ? (resultFromHistory ? 'Saved result' : 'Completed') : workspaceTab === 'setup' ? 'Setup' : 'No result'}
         hasResults={Boolean(results) && !isExecuting} savedCount={savedRuns.length}
         integrity={backtestIntegrity} parity={results?.diagnostics?.liveParity} isExecuting={isExecuting}
       />
@@ -2676,8 +2688,20 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           </div>
         </SmoothCollapse>
       </div>
+      {resultFromHistory && currentRunRecord && !isExecuting && (
+        <div className="rounded-xl border border-border bg-surface p-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex-1 min-w-0">
+            <div className="text-xs font-semibold text-text [overflow-wrap:anywhere]">Reviewing: {currentRunRecord.strategyLabel}</div>
+            <p className="text-xs text-dim">Reuse its period, pairs, interval, capital and scanner gate without changing the selected strategy or live session.</p>
+          </div>
+          <button type="button" data-testid="bt-reuse-saved-inputs" onClick={() => {
+            handleLoadSavedRun(currentRunRecord, { keepPane: true })
+            setSetupCollapsed(false)
+          }} className="min-h-9 rounded-lg border border-border px-3 text-xs font-semibold text-text hover:border-accent">Reuse test inputs</button>
+        </div>
+      )}
       {results && onApplyConfig && !isExecuting && (
-        <div className="md:hidden rounded-xl border border-border bg-surface p-3 flex flex-col gap-2">
+        <div className="rounded-xl border border-border bg-surface p-3 flex flex-col gap-2">
           <div className="text-sm font-semibold text-text">Session configuration</div>
           <p className="text-xs leading-relaxed text-dim">Apply the currently selected setup to the trading session. This is separate from viewing a historical result.</p>
           <button type="button" onClick={() => onApplyConfig(targetStrategyConfig)}
@@ -2708,7 +2732,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         baselineRunId={baselineRun?.id || null}
         referenceRun={currentRunRecord}
         copiedTarget={copiedTarget}
-        onLoadRun={handleLoadSavedRun}
+        onLoadRun={handleReviewSavedRun}
         onToggleBaseline={setBaselineRun}
         onDeleteRun={handleDeleteSavedRun}
         onDeleteRuns={handleDeleteSavedRunsByIds}
@@ -2716,33 +2740,6 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         onCopyBundle={handleCopyReviewBundle}
         onDownloadBundle={handleDownloadReviewBundle}
       />
-
-      {/* Pre-run desktop guide, while mobile gets a focused empty state below. */}
-      {!isExecuting && !results && !executionErr && savedRuns.length === 0 && (
-        <div className="hidden md:flex bg-surface/60 border border-border/60 rounded-2xl p-3.5 sm:p-4 flex-col gap-2 min-w-0">
-          <h3 className="text-xs sm:text-sm font-semibold text-text">What you’ll see after running</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 text-xs text-dim">
-            <div className="space-y-0.5">
-              <div className="font-semibold text-text">Performance Summary</div>
-              <p className="leading-snug">
-                Net profit, win rate, profit factor, max drawdown, and balance curve over your chosen period.
-              </p>
-            </div>
-            <div className="space-y-0.5">
-              <div className="font-semibold text-text">Best &amp; Worst Pairs</div>
-              <p className="leading-snug">
-                Per-pair breakdown highlighting top performers so you can pin winning pairs to your Static Watchlist.
-              </p>
-            </div>
-            <div className="space-y-0.5">
-              <div className="font-semibold text-text">Trade-by-Trade Replay</div>
-              <p className="leading-snug">
-                Inspect every simulated trade with entry/exit prices, R:R achieved, and an interactive candlestick chart.
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
 
       </div>
 
@@ -2936,10 +2933,10 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           {/* Compact Results Action Bar: Copy for Analysis & Before/After Diff */}
           <div
             data-testid="bt-results-toolbar"
-            className="bg-surface border border-border rounded-2xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0"
+            className="bg-surface border border-border rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 min-w-0"
           >
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
-              <span className="text-xs font-bold text-text strategy-name break-words">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="text-xs font-bold text-text strategy-name [overflow-wrap:anywhere]">
                 {currentRunRecord?.strategyLabel || strategyTitle}
               </span>
               <span className="text-[11px] font-mono tabular-nums text-dim truncate">
@@ -2947,7 +2944,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
               <button
                 type="button"
                 data-testid="bt-copy-bundle-btn"
@@ -3050,10 +3047,13 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           {/* Bounded Latest Rejections (max 20 gate/risk rejections, separate 5 signal misses) */}
           <BacktestRejectionsCard diagnostics={results?.diagnostics} />
 
-          {/* Overview holds the mobile KPIs; show only additional economics here. */}
+          {/* Overview holds the decision metrics; keep secondary economics in Analytics. */}
           <BacktestMobileEconomics result={results} avgR={btAvgR} rCount={btRCount} />
-          {/* KPI Cards Strip */}
-          <div className="hidden md:grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 auto-rows-fr items-stretch gap-2 sm:gap-2.5 min-w-0">
+          </div>
+          <div className={paneClass('overview')}>
+          {/* Desktop decision metrics: four-column maximum keeps cards readable. */}
+          <div className="hidden md:block md:@container/summary min-w-0">
+          <div className="grid grid-cols-2 @min-[700px]/summary:grid-cols-4 auto-rows-fr items-stretch gap-2.5 min-w-0" data-testid="bt-desktop-summary">
             <Tooltip content="Total simulated net profit or loss after fees compared to starting capital.">
               <div className="h-full">
                 <StatCard
@@ -3118,6 +3118,11 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 />
               </div>
             </Tooltip>
+            <Tooltip content="Longest consecutive losing trade streak from the complete simulated trade ledger.">
+              <div className="h-full">
+                <StatCard label="Loss Streak" value={ledgerMetrics.maxLossStreak === null ? '—' : `${ledgerMetrics.maxLossStreak} trade${ledgerMetrics.maxLossStreak === 1 ? '' : 's'}`} subValue="Longest losing streak" wrapSubValue />
+              </div>
+            </Tooltip>
             <Tooltip
               content={(() => {
                 const absFees = Math.abs(Number(results.totalFees) || 0);
@@ -3133,7 +3138,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                 return `Estimated exchange fees deducted across all trades${feeDragNote}. Simulation runtime: ${runtimeDetail}.`;
               })()}
             >
-              <div className="h-full col-span-2 md:col-span-2 lg:col-span-1">
+              <div className="h-full">
                 <StatCard
                   label="Fees & Speed"
                   value={fmtUSD(-Math.abs(Number(results.totalFees) || 0))}
@@ -3143,13 +3148,15 @@ export const BacktestPanel = ({ onApplyConfig }) => {
               </div>
             </Tooltip>
           </div>
+          </div>
 
           </div>
           {/* Equity Curve & Periodic Performance — Side-by-Side on Desktop, separate mobile panes */}
 
-          <div className="contents md:grid md:grid-cols-1 xl:grid-cols-12 gap-3 items-stretch min-w-0">
+          <div className={cn('contents md:block md:@container/results min-w-0', !['overview','analytics'].includes(workspaceTab) && (desktopAllSections ? 'hidden md:block' : 'hidden'))}>
+          <div className={cn('contents', (desktopAllSections || workspaceTab === 'overview') && 'md:grid md:grid-cols-1 @min-[880px]/results:grid-cols-12 gap-3 items-stretch min-w-0')}>
             <div className={paneClass('overview')}>
-            <div className="xl:col-span-7 bg-surface border border-border rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 min-w-0 overflow-hidden h-full">
+            <div className="@min-[880px]/results:col-span-7 bg-surface border border-border rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 min-w-0 overflow-hidden h-full">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
                   <h3 className="text-sm font-semibold text-text">Equity Curve</h3>
@@ -3158,16 +3165,6 @@ export const BacktestPanel = ({ onApplyConfig }) => {
                   </span>
                 </div>
 
-                {onApplyConfig && (
-                  <button
-                    type="button"
-                    onClick={() => onApplyConfig(targetStrategyConfig)}
-                    className="hidden md:flex min-h-[30px] px-3 py-1 bg-accent/15 border border-accent/35 text-accent hover:bg-accent/25 rounded-lg text-xs font-semibold transition-[background-color,border-color,color] duration-200 items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Check size={13} />
-                    Apply Strategy to Session
-                  </button>
-                )}
               </div>
 
               <div className="w-full min-w-0">
@@ -3183,8 +3180,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </div>
 
             </div>
-            <div className={paneClass('analytics')}>
-            <div className="xl:col-span-5 min-w-0">
+            <div className={workspaceTab === 'overview' ? 'hidden md:contents' : paneClass('analytics')}>
+            <div className={cn('min-w-0', (desktopAllSections || workspaceTab === 'overview') && '@min-[880px]/results:col-span-5')}>
               <BacktestPeriodicPerformanceCard
                 trades={results.trades}
                 equityCurve={equityCurveData}
@@ -3195,6 +3192,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
             </div>
           </div>
 
+          </div>
           </div>
           <div className={paneClass('analytics')}>
           {/* Synced 3-Panel Adaptive Risk Sizing & Rolling Regime Visualizer (Lazy-Loaded) */}

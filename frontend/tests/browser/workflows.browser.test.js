@@ -81,6 +81,24 @@ test('Fresh mobile backtest shows actionable empty panes rather than disabled na
   });
 });
 
+test('Desktop navigation exposes empty states, setup and saved runs without submitting', async () => {
+  await withPage(1280, async page => {
+    let runs=0;
+    await page.route('**/presets',route=>route.fulfill({json:[]}));
+    await page.route('**/session/backtest/stream', route=>{runs++;return route.abort();});
+    await page.goto(origin+'/tests/browser/fixture.html?screen=history#history?tab=backtest');
+    await page.getByTestId('bt-desktop-setup').waitFor();
+    assert.equal(await page.getByTestId('bt-desktop-setup').getAttribute('aria-current'),'page');
+    for(const [tab,heading] of [['overview','No backtest result yet'],['trades','No simulated trades yet'],['analytics','No analytics yet'],['runs','No saved backtests yet']]){
+      await page.getByTestId(`bt-desktop-${tab}`).click();
+      await page.getByRole('heading',{name:heading,exact:true}).waitFor();
+    }
+    await page.getByRole('button',{name:'Configure backtest',exact:true}).click();
+    await page.getByTestId('bt-run-primary-btn').waitFor();
+    assert.equal(runs,0);
+  });
+});
+
 test('Mobile restores previously viewed saved result without changing the active draft', async () => {
   await withPage(390, async (page) => {
     const result = { startingBalance: 10000, totalTrades: 0, totalPnl: 50, pnlPct: 0.5, wins: 0, losses: 0, maxDrawdown: 2, maxDrawdownPct: 0.02, profitFactor: 0, winRate: 0, equityCurve: [], trades: [] };
@@ -103,11 +121,15 @@ test('Mobile restores previously viewed saved result without changing the active
     await page.getByTestId('bt-workspace-runs').click();
     await page.getByRole('button',{name:/Newer result/}).first().click();
     await workspace.getByRole('heading',{name:'Newer result',exact:true}).waitFor();
+    await page.getByTestId('bt-workspace-setup').click();
+    await workspace.getByText(/14 days · 5m · 1 pair/).waitFor();
+    await page.getByTestId('bt-reuse-saved-inputs').click();
+    await workspace.getByText(/60 days · 4h · 1 pair/).waitFor();
   });
 });
 
 // The actual BacktestPanel, not a static mock; only the network response is simulated.
-for (const width of [320, 390, 1024]) {
+for (const width of [320, 390, 1024, 1533]) {
   test(`Backtest workspace keeps result context, diagnostics and trade controls reachable at ${width}px`, async () => {
     await withPage(width, async (page) => {
       const now = Date.now();
@@ -134,7 +156,8 @@ for (const width of [320, 390, 1024]) {
           } }) + '\n',
         });
       });
-      await page.goto(origin + (width === 390 ? '/tests/browser/fixture.html?screen=history#history?tab=backtest' : '/tests/browser/fixture.html?backtest'));
+      await page.goto(origin + ((width === 390 || width === 1533) ? '/tests/browser/fixture.html?screen=history#history?tab=backtest' : '/tests/browser/fixture.html?backtest'));
+      if (width === 1533) await page.addStyleTag({content:'#root {margin-inline-start: 385px; width: calc(100% - 385px);}'});
       if (width < 768) await page.getByTestId('bt-workspace-setup').click();
       await page.getByRole('button', { name: 'Run Backtest' }).click();
       if (width < 768) {
@@ -210,11 +233,37 @@ for (const width of [320, 390, 1024]) {
         await page.getByTestId('bt-workspace-trades').click();
         await page.getByText('Simulated Trade Log', {exact:true}).waitFor();
       } else {
-        await page.getByTestId('bt-results-toolbar').waitFor();
+        const desktop = page.getByTestId('bt-desktop-workspace');
+        await desktop.waitFor();
+        await page.getByTestId('bt-desktop-summary').waitFor();
+        assert.equal(await page.getByTestId('bt-desktop-overview').getAttribute('aria-current'),'page');
         assert.equal(await page.getByTestId('bt-mobile-workspace').isVisible(), false);
-        await page.getByText('Simulated Trade Log', {exact:true}).waitFor();
+        assert.equal(await page.getByText('Simulated Trade Log', {exact:true}).isVisible(), false);
+        assert.equal(await page.getByTestId('bt-results-toolbar').isVisible(), false);
         await page.getByText('Equity Curve', {exact:true}).waitFor();
+        assert.equal(await page.locator('section[aria-labelledby="bt-step-strategy"]').isVisible(),false);
+        if (process.env.DESKTOP_QA_SCREENSHOTS) await page.screenshot({path:`${process.env.DESKTOP_QA_SCREENSHOTS}/desktop-overview-${width}.png`});
+        await page.getByTestId('bt-desktop-trades').click();
+        await page.getByText('Simulated Trade Log', {exact:true}).waitFor();
         await page.getByText('Performance by Pair', {exact:true}).waitFor();
+        assert.equal(await page.getByTestId('bt-desktop-summary').isVisible(),false);
+        await page.getByTestId('bt-desktop-analytics').click();
+        await page.getByTestId('bt-results-toolbar').waitFor();
+        await page.getByTestId('bt-copy-bundle-btn').click();
+        await page.waitForFunction(()=>Boolean(window.copiedBacktest));
+        assert.equal(await page.getByTestId('bt-desktop-summary').isVisible(),false);
+        await page.getByTestId('bt-desktop-all').click();
+        await page.getByText('Equity Curve', {exact:true}).waitFor();
+        await page.getByText('Simulated Trade Log', {exact:true}).waitFor();
+        await page.getByTestId('bt-desktop-summary').waitFor();
+        await page.getByTestId('bt-desktop-runs').click();
+        await page.getByText('Saved Backtests',{exact:true}).waitFor();
+        assert.equal(await page.getByTestId('bt-desktop-summary').isVisible(),false);
+        await page.reload();
+        await page.getByTestId('bt-desktop-summary').waitFor();
+        assert.equal(runs,1,'desktop restore must not execute again');
+        assert.equal(await page.getByTestId('bt-desktop-overview').getAttribute('aria-current'),'page');
+
       }
     });
   });

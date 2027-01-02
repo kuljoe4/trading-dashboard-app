@@ -101,11 +101,12 @@ const SavedRunRow = React.memo(function SavedRunRow({
       <button
         type="button"
         onClick={() => onLoadRun(run)}
-        className="flex-1 flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-3 text-left min-w-0 cursor-pointer"
+        title="Open this result without changing the next backtest setup"
+        className="flex-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-left min-w-0 cursor-pointer"
       >
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-semibold text-text truncate strategy-name">
+        <div className="min-w-0 flex-1 basis-48">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+            <span className="text-xs font-semibold text-text whitespace-normal [overflow-wrap:anywhere] strategy-name">
               {strategyLabel}
             </span>
             {showMatch && (

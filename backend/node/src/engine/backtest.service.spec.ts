@@ -75,6 +75,50 @@ describe('BacktestService', () => {
     jest.restoreAllMocks();
   });
 
+  it('rejects an oversized cost-aware replay before fetching any market data', async () => {
+    jest.spyOn(service as any, 'getReplayCandleBudget').mockReturnValue(250_000);
+    const config = Object.assign(new SessionConfig(), { scan_interval: '1d', enabled_signals: ['supertrend'] });
+    const symbols = Array.from({ length: 50 }, (_, i) => `COIN${i}USDT`);
+    await expect(service.runBacktest({ config, symbols, days: 365, liveParity: true, replayInterval: '1h' }))
+      .rejects.toThrow(/safe historical-data budget/);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('includes additional signal timeframes in the budget before fetching', async () => {
+    jest.spyOn(service as any, 'getReplayCandleBudget').mockReturnValue(980);
+    const config = Object.assign(new SessionConfig(), {
+      scan_interval: '1h', enabled_signals: ['supertrend', 'ema_dual_cross'],
+      signal_timeframes: { supertrend: '1d', ema_dual_cross: '4h' },
+      sl_type: 'fixed_pct',
+    });
+    await expect(service.runBacktest({ config, symbols: ['BTCUSDT'], days: 30, liveParity: true, replayInterval: '1h' }))
+      .rejects.toThrow(/safe historical-data budget/);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects concurrent backtests and releases the lock after failure', async () => {
+    let rejectRun: (err: Error) => void;
+    const stalled = new Promise((_, reject) => { rejectRun = reject; });
+    const execute = jest.spyOn(service as any, 'executeBacktest').mockReturnValueOnce(stalled);
+    const payload = { config: new SessionConfig(), days: 1, symbols: ['BTCUSDT'] };
+    const first = service.runBacktest(payload);
+    await expect(service.runBacktest(payload)).rejects.toThrow(/already running/);
+    rejectRun!(new Error('cancelled'));
+    await expect(first).rejects.toThrow('cancelled');
+    execute.mockRestore();
+    await expect(service.runBacktest(payload)).resolves.toHaveProperty('totalTrades');
+  });
+
+  it('stops a run under memory pressure before fetching and permits retry', async () => {
+    const guard = jest.spyOn(service as any, 'assertReplayMemoryHeadroom')
+      .mockImplementationOnce(() => { throw new Error('Backtest stopped to protect the live engine'); });
+    const payload = { config: new SessionConfig(), days: 1, symbols: ['BTCUSDT'] };
+    await expect(service.runBacktest(payload)).rejects.toThrow(/protect the live engine/);
+    expect(global.fetch).not.toHaveBeenCalled();
+    guard.mockRestore();
+    await expect(service.runBacktest(payload)).resolves.toHaveProperty('totalTrades');
+  });
+
   it('should run backtest successfully over historical candles and compute performance metrics', async () => {
     const config = new SessionConfig();
     config.symbols = ['BTCUSDT'];

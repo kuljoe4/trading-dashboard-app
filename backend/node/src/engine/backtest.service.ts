@@ -1,4 +1,5 @@
-import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, Optional, ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import { getHeapStatistics } from 'node:v8';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -365,7 +366,11 @@ export class BacktestService {
   private readonly candleCacheMap = new Map<string, SupersetCandleCacheEntry>();
   private readonly fundingCache = new Map<string, { from: number; to: number; fetchedAt: number; events: HistoricalFundingEvent[] }>();
   private totalCachedCandles = 0;
-  private readonly MAX_CACHED_CANDLES = 500_000;
+  // The production image runs with a 320 MiB old-space limit. Keep the
+  // cache and working set well below that so the live engine has headroom.
+  private readonly MAX_CACHED_CANDLES = getHeapStatistics().heap_size_limit <= 600 * 1024 ** 2 ? 80_000 : 500_000;
+  private backtestRunning = false;
+  private readonly REPLAY_BUDGET_MESSAGE = 'Replay exceeds the safe historical-data budget for this server. Reduce the period or pair count, or choose a coarser replay interval (active signal timeframes still apply).';
   private readonly MAX_CACHE_ENTRIES = 200;
   private readonly MAX_TRADES_WITH_CANDLES = 250;
   private readonly CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes cache TTL for instant backtest reruns
@@ -429,6 +434,35 @@ export class BacktestService {
   }
 
   public async runBacktest(dto: RunBacktestDto, options?: BacktestRunOptions): Promise<BacktestResultDto> {
+    if (this.backtestRunning) {
+      throw new ConflictException('A backtest is already running. Wait for it to finish or cancel it before starting another.');
+    }
+    this.backtestRunning = true;
+    try {
+      return await this.executeBacktest(dto, options);
+    } finally {
+      this.backtestRunning = false;
+    }
+  }
+
+  private getReplayCandleBudget(): number {
+    const heap = getHeapStatistics();
+    const conservativeCap = heap.heap_size_limit <= 600 * 1024 ** 2 ? 250_000 : 2_000_000;
+    // Candle objects, timestamp indices, arrays, result objects and temporary
+    // indicator working sets all allocate memory. Reserve room for the live
+    // process and garbage collection rather than equating rows to raw bytes.
+    const available = Math.max(0, heap.total_available_size - 96 * 1024 ** 2);
+    return Math.min(conservativeCap, Math.floor(available / 512));
+  }
+
+  private assertReplayMemoryHeadroom(): void {
+    if (getHeapStatistics().total_available_size < 48 * 1024 ** 2) {
+      this.clearCache();
+      throw new ServiceUnavailableException('Backtest stopped to protect the live engine from high memory usage. Reduce the period or pair count and retry.');
+    }
+  }
+
+  private async executeBacktest(dto: RunBacktestDto, options?: BacktestRunOptions): Promise<BacktestResultDto> {
     const startMs = Date.now();
     const onProgress = options?.onProgress;
     const signal = options?.signal;
@@ -583,11 +617,34 @@ export class BacktestService {
       if (this.parseIntervalToMs(replayTf) < this.parseIntervalToMs(stepInterval)) stepInterval = replayTf;
     }
     const intervalMs = this.parseIntervalToMs(stepInterval);
-    if (liveParity) {
-      const requestedBars = Math.ceil(days * 86_400_000 / intervalMs);
-      if (requestedBars > 215_000 || requestedBars * symbols.length > 2_000_000) {
-        throw new BadRequestException('Replay exceeds the historical-data budget. Reduce the period or pair count, or choose a coarser replay interval (active signal timeframes still apply).');
+    // Account for every required timeframe (including warmup) before any
+    // exchange fetch. Counting only the base interval permits an oversized
+    // multi-timeframe job to exhaust the shared 320 MiB production heap.
+    const requestedBaseBars = Math.ceil(days * 86_400_000 / intervalMs);
+    this.pruneExpiredCache();
+    let plannedRows = 0;
+    for (const symCfg of symbolConfigMap.values()) {
+      const baseCount = requestedBaseBars + this.getWarmupForInterval(symCfg, stepInterval, true) + 2;
+      if (baseCount > 215_000) throw new BadRequestException(this.REPLAY_BUDGET_MESSAGE);
+      plannedRows += baseCount;
+      const extra = this.collectRequiredIntervals(symCfg, scanInterval);
+      extra.delete(stepInterval);
+      for (const tf of extra) {
+        const tfWarmup = Math.max(this.getWarmupForInterval(symCfg, tf, false),
+          liveParity && tf === symCfg.scan_interval ? Math.max(3, symCfg.scan_lookback || 3) + 1 : 0);
+        const count = Math.ceil(baseCount * intervalMs / this.parseIntervalToMs(tf)) + tfWarmup + 5;
+        if (count > 215_000) throw new BadRequestException(this.REPLAY_BUDGET_MESSAGE);
+        plannedRows += count;
       }
+      if (liveParity) {
+        // Budget conservatively for hourly funding observations, which are
+        // smaller than candle rows but still occupy retained heap.
+        plannedRows += Math.ceil(days * 24 / 4);
+      }
+    }
+    const candleBudget = this.getReplayCandleBudget();
+    if (plannedRows > candleBudget) {
+      throw new BadRequestException(this.REPLAY_BUDGET_MESSAGE + ` Requested approximately ${plannedRows.toLocaleString()} rows; safe budget ${candleBudget.toLocaleString()}.`);
     }
 
     this.logger.log(`Starting Backtest over ${days} days (scan=${scanInterval}, step=${stepInterval}) for ${symbols.length} symbol(s) [${symbols.join(', ')}]...`);
@@ -622,8 +679,18 @@ export class BacktestService {
     }, true);
 
     let fetchedCount = 0;
+    let reservedRows = 0;
+    const reserveRows = (count: number) => {
+      reservedRows += count;
+      // A discontinuous history can extend the actual higher-timeframe
+      // request beyond the preflight estimate. Recheck before each fetch.
+      if (count > 215_000 || reservedRows > candleBudget) {
+        throw new BadRequestException(this.REPLAY_BUDGET_MESSAGE);
+      }
+    };
     for (const symbol of symbols) {
       checkAborted();
+      this.assertReplayMemoryHeadroom();
       if (fetchedCount > 0) {
         const preFetchPct = Math.max(2, Math.min(34, Math.round(((fetchedCount + 0.15) / symbols.length) * 35)));
         emitProgress({
@@ -648,6 +715,7 @@ export class BacktestService {
       const baseMinWindow = computeMinHistoryWindowBars(symCfg, stepInterval, intervalMs, baseWarmup);
       const totalCandlesNeeded = Math.ceil((days * 24 * 60 * 60 * 1000) / intervalMs) + baseWarmup + 2;
 
+      reserveRows(totalCandlesNeeded);
       const baseRes = await this.fetchHistoricalCandles(symbol, stepInterval, totalCandlesNeeded, restBase, {
         signal,
         onBatchProgress: ({ batch, totalBatches, loaded, needed, pausedForRateLimit, waitSec }) => {
@@ -674,6 +742,7 @@ export class BacktestService {
           }, Boolean(pausedForRateLimit));
         },
       });
+      this.assertReplayMemoryHeadroom();
       if (baseRes.httpStatus) lastFetchHttpStatus = baseRes.httpStatus;
       if (baseRes.errorMessage) lastFetchError = baseRes.errorMessage;
 
@@ -707,6 +776,7 @@ export class BacktestService {
           for (const tf of extraIntervals) {
             requiredTimeframesSet.add(tf);
             checkAborted();
+            this.assertReplayMemoryHeadroom();
             extraIdx++;
             const tfPct = Math.max(
               2,
@@ -733,6 +803,7 @@ export class BacktestService {
               liveParity && tf === symCfg.scan_interval ? Math.max(3, symCfg.scan_lookback || 3) + 1 : 0);
             const tfMinWindow = computeMinHistoryWindowBars(symCfg, tf, tfMs, tfWarmup);
             const tfNeeded = Math.ceil(spanMs / tfMs) + tfWarmup + 5;
+            reserveRows(tfNeeded);
             const tfRes = await this.fetchHistoricalCandles(symbol, tf, tfNeeded, restBase, {
               signal,
               onBatchProgress: ({ batch, totalBatches, loaded, needed, pausedForRateLimit, waitSec }) => {
@@ -760,6 +831,7 @@ export class BacktestService {
                 }, Boolean(pausedForRateLimit));
               },
             });
+            this.assertReplayMemoryHeadroom();
             if (liveParity && tfRes.candles.length <= tfWarmup) {
               throw new BadRequestException(`Cost-aware backtest unavailable: insufficient ${symbol} ${tf} history for signal warmup.`);
             }
@@ -833,6 +905,7 @@ export class BacktestService {
       );
     }
 
+    this.assertReplayMemoryHeadroom();
     // 3. Build chronologically aligned multi-symbol timestamp timeline (prevents index skew across symbols)
     const { timestamps: timelineTimestamps, symbolIndexByTs } = buildAlignedBacktestTimeline(
       symbolCandlesMap,
@@ -852,6 +925,7 @@ export class BacktestService {
     if (liveParity) {
       for (const [symbol, candles] of symbolCandlesMap) {
         checkAborted();
+        this.assertReplayMemoryHeadroom();
         const from = Math.max(entryStartTs, candles[symbolWarmupMap.get(symbol) || 1].time);
         const to = candles[candles.length - 1].time + intervalMs - 1;
         if (from <= to) {
@@ -1351,6 +1425,9 @@ export class BacktestService {
                 candles: candleSlice,
               });
 
+              if (includeTradeCandles && closedTrades.length > this.MAX_TRADES_WITH_CANDLES) {
+                delete closedTrades[closedTrades.length - this.MAX_TRADES_WITH_CANDLES - 1].candles;
+              }
               getAdaptiveTracker(symCfg).recordClosedTrade(netPnl, rr, pos.martingale_threshold_reset);
               activePositions.delete(symbol);
             }
@@ -1743,6 +1820,7 @@ export class BacktestService {
         const barsProcessed = tIdx + 1;
         if ((barsProcessed & 31) === 0 || tIdx === timelineTimestamps.length - 1) {
           checkAborted();
+          if ((barsProcessed & 127) === 0) this.assertReplayMemoryHeadroom();
           const now = Date.now();
           if (onProgress && (now - lastProgressEmitMs >= 150 || tIdx === timelineTimestamps.length - 1)) {
             const simFrac = barsProcessed / totalSimBars;

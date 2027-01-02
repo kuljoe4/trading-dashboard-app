@@ -1,5 +1,6 @@
 import { SessionConfig } from '../models/SessionConfig';
 import { Candle } from './kline_store.service';
+import type { ReplayCandleHistory } from './backtest-candle-history';
 import {
   MTF_INTERVALS,
   evaluateSymbolMtfSync,
@@ -657,7 +658,7 @@ export function evaluateBacktestMtfGuards(
 }
 
 export interface ExtraTimeframeCursorState {
-  candles: Candle[];
+  candles: ReplayCandleHistory;
   intervalMs: number;
   cursor: number;
   warmup: number;
@@ -867,7 +868,7 @@ export function advanceExtraTimeframeCursors(
  */
 export function materializeTimeAlignedMap(
   baseInterval: string,
-  baseCandles: Candle[],
+  baseCandles: ReplayCandleHistory,
   currentIndex: number,
   baseWarmup: number,
   extraTfStates: Map<string, ExtraTimeframeCursorState>,
@@ -909,7 +910,7 @@ export function materializeTimeAlignedMap(
  * Returns null when fewer than (lookback + 1) candles are available.
  */
 export function computeSignedScanMomentumPct(
-  candles: Candle[],
+  candles: ReplayCandleHistory,
   currentIndex: number,
   stepInterval: string,
   scanInterval: string,
@@ -947,7 +948,7 @@ export function computeSignedScanMomentumPct(
  * Returns null when fewer than (lookback + 1) candles are available.
  */
 export function computeScanMomentumPct(
-  candles: Candle[],
+  candles: ReplayCandleHistory,
   currentIndex: number,
   stepInterval: string,
   scanInterval: string,

@@ -16,7 +16,7 @@ function clamp(val: number, min: number, max: number): number {
   return val < min ? min : val > max ? max : val;
 }
 
-function resolveEndIndex(candles: readonly EfficiencyNoiseCandle[], mode: EvalMode = 'completed', endIdxOverride?: number): number {
+function resolveEndIndex(candles: ArrayLike<EfficiencyNoiseCandle>, mode: EvalMode = 'completed', endIdxOverride?: number): number {
   const len = candles.length;
   if (len === 0) return -1;
   if (endIdxOverride !== undefined && Number.isFinite(endIdxOverride)) {
@@ -110,7 +110,7 @@ export function evaluateErHysteresis(
 // ============================================================================
 
 export function computeWilderAtrAt(
-  candles: readonly EfficiencyNoiseCandle[],
+  candles: ArrayLike<EfficiencyNoiseCandle>,
   period = 14,
   endIdx?: number,
 ): { sufficientData: boolean; atr: number } {
@@ -1083,7 +1083,7 @@ export interface AtrSwingStopResult {
 export function computeAtrSwingStop(
   entryPrice: number,
   direction: 'LONG' | 'SHORT',
-  candles: readonly EfficiencyNoiseCandle[],
+  candles: ArrayLike<EfficiencyNoiseCandle>,
   options: AtrSwingStopOptions = {},
 ): AtrSwingStopResult {
   const atrPeriod = Math.round(clamp(Number(options.atrPeriod ?? 14), 2, 100));

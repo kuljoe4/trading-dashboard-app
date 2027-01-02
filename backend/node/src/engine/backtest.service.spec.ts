@@ -8,6 +8,7 @@ import { KlineStoreService } from './kline_store.service';
 import { BinanceClientFactory } from '../lib/binanceClientFactory';
 import { SessionConfig } from '../models/SessionConfig';
 import { knifeCatchSignal } from './signal-engine.filters';
+import * as packedHistory from './backtest-candle-history';
 
 describe('BacktestService', () => {
   let service: BacktestService;
@@ -73,6 +74,87 @@ describe('BacktestService', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('rejects an oversized cost-aware replay before fetching any market data', async () => {
+    jest.spyOn(service as any, 'getReplayCandleBudget').mockReturnValue(250_000);
+    const config = Object.assign(new SessionConfig(), { scan_interval: '1d', enabled_signals: ['supertrend'] });
+    const symbols = Array.from({ length: 50 }, (_, i) => `COIN${i}USDT`);
+    await expect(service.runBacktest({ config, symbols, days: 365, liveParity: true, replayInterval: '1h' }))
+      .rejects.toThrow(/safe historical-data budget/);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('includes additional signal timeframes in the budget before fetching', async () => {
+    jest.spyOn(service as any, 'getReplayCandleBudget').mockReturnValue(980);
+    const config = Object.assign(new SessionConfig(), {
+      scan_interval: '1h', enabled_signals: ['supertrend', 'ema_dual_cross'],
+      signal_timeframes: { supertrend: '1d', ema_dual_cross: '4h' },
+      sl_type: 'fixed_pct',
+    });
+    await expect(service.runBacktest({ config, symbols: ['BTCUSDT'], days: 30, liveParity: true, replayInterval: '1h' }))
+      .rejects.toThrow(/safe historical-data budget/);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects concurrent backtests and releases the lock after failure', async () => {
+    let rejectRun: (err: Error) => void;
+    const stalled = new Promise((_, reject) => { rejectRun = reject; });
+    const execute = jest.spyOn(service as any, 'executeBacktest').mockReturnValueOnce(stalled);
+    const payload = { config: new SessionConfig(), days: 1, symbols: ['BTCUSDT'] };
+    const first = service.runBacktest(payload);
+    await expect(service.runBacktest(payload)).rejects.toThrow(/already running/);
+    rejectRun!(new Error('cancelled'));
+    await expect(first).rejects.toThrow('cancelled');
+    execute.mockRestore();
+    await expect(service.runBacktest(payload)).resolves.toHaveProperty('totalTrades');
+  });
+
+  it('stops a run under memory pressure before fetching and permits retry', async () => {
+    const guard = jest.spyOn(service as any, 'assertReplayMemoryHeadroom')
+      .mockImplementationOnce(() => { throw new Error('Backtest stopped to protect the live engine'); });
+    const payload = { config: new SessionConfig(), days: 1, symbols: ['BTCUSDT'] };
+    await expect(service.runBacktest(payload)).rejects.toThrow(/protect the live engine/);
+    expect(global.fetch).not.toHaveBeenCalled();
+    guard.mockRestore();
+    await expect(service.runBacktest(payload)).resolves.toHaveProperty('totalTrades');
+  });
+
+  it('stops a replay on container RSS pressure even with free V8 heap', async () => {
+    const rssGuard = jest.spyOn(service as any, 'replayRssHeadroom').mockReturnValue(40 * 1024 ** 2);
+    // Simulate the budget having been admitted before pressure rises.
+    jest.spyOn(service as any, 'getReplayCandleBudget').mockReturnValue(250_000);
+    await expect(service.runBacktest({ config: new SessionConfig(), days: 1, symbols: ['BTCUSDT'] }))
+      .rejects.toThrow(/protect the live engine/);
+    expect(global.fetch).not.toHaveBeenCalled();
+    rssGuard.mockRestore();
+  });
+
+  it('produces identical trades and equity with packed and object-array storage', async () => {
+    const start = Date.UTC(2026, 0, 1);
+    const step = 300000;
+    const candles = Array.from({ length: 32 }, (_, i) => ({
+      time: start + i * step, open: 100 + i, high: 105 + i, low: 98 + i, close: 100 + i, volume: 1000,
+      closeTime: start + (i + 1) * step - 1, isClosed: true, isFinal: true,
+    }));
+    jest.spyOn(service as any, 'fetchHistoricalCandles').mockImplementation(async (symbol) => ({
+      candles: symbol === 'BTCUSDT' ? candles : candles.slice(3).filter((_, i) => i !== 5),
+    }));
+    jest.spyOn(service as any, 'fetchHistoricalFunding').mockResolvedValue([]);
+    const config = Object.assign(new SessionConfig(), {
+      scan_interval: '5m', entry_side: 'long', enabled_signals: ['ema_dual_cross'],
+      sl_type: 'pct', sl_distance_pct: 5, tp_mode: 'fixed', tp_ratio: 2,
+      global_scanner_enabled: false, max_fee_drag_pct: 0, knife_trailing_enabled: false,
+    });
+    const payload = { config, symbols: ['BTCUSDT', 'ETHUSDT'], days: 1, liveParity: true, replayInterval: '5m', useGlobalScanner: false };
+    const packed = await service.runBacktest(payload);
+    const unpack = jest.spyOn(packedHistory, 'packReplayCandles').mockImplementation(c => c);
+    const array = await service.runBacktest(payload);
+    unpack.mockRestore();
+    expect(packed.totalTrades).toBeGreaterThan(0);
+    expect(packed.trades).toEqual(array.trades);
+    expect(packed.equityCurve).toEqual(array.equityCurve);
+    expect(packed.totalPnl).toEqual(array.totalPnl);
   });
 
   it('should run backtest successfully over historical candles and compute performance metrics', async () => {

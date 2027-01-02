@@ -787,7 +787,7 @@ export const AlertLogBar = React.memo(({ className = '', compact = false }) => {
 });
 AlertLogBar.displayName = 'AlertLogBar';
 
-export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics: hideMetricsProp = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false, wrapTitleOnMobile = false }) => {
+export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = true, backAction, isResuming: propsResuming, hideMetrics: hideMetricsProp = false, hideMetricsNumbers = false, hideAlertBar = false, mobileOneRow = false, wrapTitleOnMobile = false, stickyOnMobile = true, displayMode }) => {
   const { balance, totalPnl, activePnl, lastKnownPnl, activeTrades, gateState, totalRiskPct, config, wsStatus, isThrottled, isSyncingOnResume, isEngineSwitching, sessionActive, initialStatusLoaded, lastAuthoritativeUpdateTs, viewMode } = useTradingStore(
     (state) => ({
       balance: state.balance,
@@ -811,6 +811,7 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
   )
   const hideMetrics = hideMetricsProp || getViewReductionPct(viewMode) >= 50
   const tradingMode = config.trading_mode || 'paper'
+  const headerMode = displayMode || tradingMode
   const coldUnhydrated = !initialStatusLoaded && !lastAuthoritativeUpdateTs || isEngineSwitching
 
   const isResuming = isThrottled || wsStatus !== 'live' || isSyncingOnResume
@@ -1001,7 +1002,7 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
           "z-40 max-w-full overflow-x-clip outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset py-1 sm:py-1.5 px-2.5 sm:px-3 [overflow-anchor:none] transition-[background-color,border-color,box-shadow,border-radius] duration-200",
           hasSplitStickyMetrics ? "mb-0" : (mobileOneRow ? "mb-1.5 md:mb-2" : "mb-1.5 md:mb-2"),
           hasSplitStickyMetrics && !isScrolled ? "rounded-t-2xl" : "rounded-2xl",
-          sticky && "sticky top-[3px] backdrop-blur-xl border-b",
+          sticky && (stickyOnMobile ? "sticky top-[3px] backdrop-blur-xl border-b" : "md:sticky md:top-[3px] backdrop-blur-xl border-b"),
           sticky && isScrolled
             ? "bg-background/95 border-border/60 shadow-md shadow-black/25"
             : "bg-background/70 border-border/35 shadow-none"
@@ -1052,10 +1053,10 @@ export const ViewHeader = ({ icon: Icon, title, subTitle, children, sticky = tru
                       mobileOneRow && backAction ? "hidden sm:flex" : "flex"
                     )}
                   >
-                    {tradingMode === 'paper' && <PaperBadge />}
-                    {tradingMode === 'testnet' && <DemoBadge />}
-                    {tradingMode === 'live' && <LiveBadge />}
-                    {tradingMode === 'backtest' && <BacktestBadge />}
+                    {headerMode === 'paper' && <PaperBadge />}
+                    {headerMode === 'testnet' && <DemoBadge />}
+                    {headerMode === 'live' && <LiveBadge />}
+                    {headerMode === 'backtest' && <BacktestBadge />}
                     <EcoBadge />
                   </div>
                 </div>

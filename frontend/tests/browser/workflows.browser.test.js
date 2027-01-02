@@ -42,6 +42,7 @@ async function withPage(width, verify) {
 
 test('Backtest renders an empty result when the response omits trades', async () => {
   await withPage(320, async (page) => {
+    await page.route('**/presets', (route) => route.fulfill({json: []}));
     await page.route('**/session/backtest/stream', (route) => route.fulfill({
       contentType: 'application/x-ndjson',
       body: JSON.stringify({
@@ -54,9 +55,99 @@ test('Backtest renders an empty result when the response omits trades', async ()
     }));
     await page.goto(origin + '/tests/browser/fixture.html?backtest');
     await page.getByRole('button', { name: 'Run Backtest' }).click();
+    await page.getByTestId('bt-workspace-trades').click();
     await page.getByText('No trades match the selected filter or search query.').waitFor();
   });
 });
+
+// The actual BacktestPanel, not a static mock; only the network response is simulated.
+for (const width of [320, 390, 1024]) {
+  test(`Backtest workspace keeps result context, diagnostics and trade controls reachable at ${width}px`, async () => {
+    await withPage(width, async (page) => {
+      const now = Date.now();
+      const trades = [
+        { id: 'one', symbol: 'BTCUSDT', direction: 'LONG', entry_ts: now-3600000, exit_ts: now-3000000, entry_price: 100, exit_price: 104, pnl: 40, pnl_pct: 0.4, rr: 2, qty: 10, exit_reason: 'TAKE_PROFIT' },
+        { id: 'two', symbol: 'ETHUSDT', direction: 'SHORT', entry_ts: now-2000000, exit_ts: now-1000000, entry_price: 100, exit_price: 102, pnl: -20, pnl_pct: -0.2, rr: -1, qty: 10, exit_reason: 'STOP_LOSS' },
+      ];
+      let runs = 0;
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.copiedBacktest = text; } } });
+      });
+      await page.route('**/session/promotion-events**', (route) => route.fulfill({ json: [] }));
+      await page.route('**/presets', (route) => route.fulfill({json: []}));
+      await page.route('**/session/backtest/stream', (route) => {
+        runs++;
+        return route.fulfill({
+          contentType: 'application/x-ndjson',
+          body: JSON.stringify({ type: 'result', data: {
+            startingBalance: 10000, endingBalance: 10020, totalTrades: 2, wins: 1, losses: 1,
+            totalPnl: 20, pnlPct: 0.2, winRate: 50, profitFactor: 2, maxDrawdown: 20, maxDrawdownPct: 0.2,
+            sharpeRatio: 0.24, expectancy: 10, avgWin: 40, avgLoss: 20, totalFees: 5, executionTimeMs: 20,
+            trades, equityCurve: [{ timestamp: now-3600000, balance: 10000, equity: 10000 }, { timestamp: now-1000000, balance: 10020, equity: 10020 }],
+            symbolPerformance: [{ symbol: 'BTCUSDT', totalTrades: 1, wins: 1, losses: 0, winRate: 100, totalPnl: 40, profitFactor: 2, isRecommended: true }],
+          } }) + '\n',
+        });
+      });
+      await page.goto(origin + (width === 390 ? '/tests/browser/fixture.html?screen=history#history?tab=backtest' : '/tests/browser/fixture.html?backtest'));
+      await page.getByRole('button', { name: 'Run Backtest' }).click();
+      if (width < 768) {
+        const overview = page.getByTestId('bt-workspace-overview');
+        await page.getByTestId('bt-mobile-summary').waitFor();
+        assert.equal(await overview.getAttribute('aria-current'), 'page');
+        if (width === 390) await page.getByTestId('bt-mobile-workspace').getByRole('heading', { name:'4H MACD EMA9-21 Max2 Pullbacks (Paper) - Demo', exact:true }).waitFor();
+        assert.equal(await page.getByTestId('bt-mobile-summary').getByText('1 trade', { exact: true }).count(), 1);
+        assert.equal(await page.getByTestId('bt-workspace-trades').isEnabled(), true);
+        assert.equal(await page.getByTestId('bt-results-toolbar').isVisible(), false);
+        assert.equal(await page.getByText('Simulated Trade Log', {exact:true}).isVisible(), false);
+        assert.equal(await page.getByText('Equity Curve', {exact:true}).isVisible(), true);
+        assert.ok((await overview.boundingBox()).height >= 44);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        if (process.env.MOBILE_QA_SCREENSHOTS) await page.screenshot({path: `${process.env.MOBILE_QA_SCREENSHOTS}/overview-${width}.png`, fullPage: false});
+        await page.getByTestId('bt-mobile-integrity-link').click();
+        await page.getByTestId('bt-results-toolbar').waitFor();
+        assert.equal(await page.getByText(/Legacy replay · funding/).isVisible(), true);
+        assert.equal(await page.getByTestId('bt-mobile-summary').isVisible(), false);
+        await page.getByTestId('bt-copy-bundle-btn').click();
+        await page.waitForFunction(() => Boolean(window.copiedBacktest));
+        const download = page.waitForEvent('download');
+        await page.getByTestId('bt-download-bundle-btn').click();
+        assert.match((await download).suggestedFilename(), /\.json$/);
+        if (process.env.MOBILE_QA_SCREENSHOTS) await page.screenshot({path: `${process.env.MOBILE_QA_SCREENSHOTS}/analytics-${width}.png`, fullPage: false});
+        await page.evaluate(() => window.scrollTo(0, 350));
+        await page.waitForFunction(() => window.scrollY > 100);
+        const navRect = await page.getByTestId('bt-mobile-workspace').boundingBox();
+        assert.ok(navRect.y >= -1 && navRect.y <= 4, `workspace nav sticks while scrolling (y=${navRect.y})`);
+        const analyticsScroll = await page.evaluate(() => window.scrollY);
+        await page.getByTestId('bt-workspace-trades').click();
+        const search = page.getByRole('textbox', {name:'Filter simulated trades'});
+        await search.fill('ETH');
+        await page.getByTestId('bt-workspace-overview').click();
+        await page.getByTestId('bt-workspace-trades').click();
+        assert.equal(await search.inputValue(), 'ETH', 'switching panes preserves trade search');
+        await page.getByTestId('bt-workspace-analytics').click();
+        await page.waitForFunction(y => Math.abs(window.scrollY-y) < 5, analyticsScroll);
+        await page.getByTestId('bt-workspace-trades').click();
+        if (process.env.MOBILE_QA_SCREENSHOTS) await page.screenshot({path: `${process.env.MOBILE_QA_SCREENSHOTS}/trades-${width}.png`, fullPage: false});
+        await page.getByTestId('bt-workspace-setup').click();
+        await page.getByTestId('bt-run-primary-btn').waitFor();
+        if (process.env.MOBILE_QA_SCREENSHOTS) {
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.screenshot({path: `${process.env.MOBILE_QA_SCREENSHOTS}/setup-${width}.png`, fullPage: false});
+        }
+        assert.equal(runs, 1, 'navigation did not restart a backtest');
+        await page.getByTestId('bt-workspace-overview').click();
+        await page.getByTestId('bt-mobile-summary').waitFor();
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      } else {
+        await page.getByTestId('bt-results-toolbar').waitFor();
+        assert.equal(await page.getByTestId('bt-mobile-workspace').isVisible(), false);
+        await page.getByText('Simulated Trade Log', {exact:true}).waitFor();
+        await page.getByText('Equity Curve', {exact:true}).waitFor();
+        await page.getByText('Performance by Pair', {exact:true}).waitFor();
+      }
+    });
+  });
+}
 
 for (const width of [320, 1024]) {
   test(`Save As works on clean drafts outside Presets at ${width}px`, async () => {
@@ -118,7 +209,7 @@ test('mobile layouts keep History, Trades, Strategy, and log search within 320px
     await page.getByRole('tablist', { name: 'Inspect filter scope' }).getByRole('tab', { name: /snapshots/i }).click();
     await page.getByRole('group', { name: 'Filter snapshots by trade status' }).waitFor();
     await verifyNoOverflow();
-    await page.getByRole('tablist', { name: 'Strategy Navigation' }).getByRole('tab', { name: /^(Decision )?Log/i }).click();
+    await page.getByRole('tablist', { name: 'Strategy Navigation' }).getByRole('tab', { name: /^(Decisions|Decision Log|Log)/i }).click();
     const outcome = page.getByRole('group', { name: 'Decision outcome' }).getByRole('button').first();
     await outcome.waitFor();
     assert.ok((await outcome.boundingBox()).height >= 40);
@@ -191,7 +282,7 @@ test('copy complete strategy diagnostic from reduced mobile view, including defe
     assert.ok(!copied.decisions.some(d => d.id === 'unrelated-log'));
     assert.equal(copied.closedTrades.length, 1);
     assert.ok(copied.rules.riskChecks.length > 0);
-    await page.getByRole('tablist', { name: 'Strategy Navigation' }).getByRole('tab', { name: /^(Decision )?Log/i }).click();
+    await page.getByRole('tablist', { name: 'Strategy Navigation' }).getByRole('tab', { name: /^(Decisions|Decision Log|Log)/i }).click();
     await copy.click();
     await page.waitForFunction(() => JSON.parse(window.copiedStrategyDiagnostic).view.activeTab === 'decisions');
   });

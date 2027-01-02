@@ -389,7 +389,7 @@ export const BottomNav = ({ selected, activeRoute }) => {
         </div>
       )}
       <MobileHealthBar />
-      <div data-bottom-nav-bar className="flex justify-around items-center h-14 px-1.5">
+      <nav aria-label="Main navigation" data-bottom-nav-bar className="flex justify-around items-center h-14 px-1.5 gap-0.5">
         {[
           { path: '/', label: reductionPct >= 50 ? 'Home' : (simplified ? 'Overview' : 'Cockpit'), icon: LayoutDashboard },
           { path: '/trades', label: 'Trades', icon: Briefcase },
@@ -427,11 +427,11 @@ export const BottomNav = ({ selected, activeRoute }) => {
                   </span>
                 )}
               </div>
-              <span data-micro="95" className="relative z-10 text-[10.5px] leading-tight font-semibold tracking-normal">{item.label}</span>
+              <span data-micro="95" className="relative z-10 text-[11px] leading-tight font-semibold tracking-normal">{item.label}</span>
             </button>
           )
         })}
-      </div>
+      </nav>
     </div>
   )
 }

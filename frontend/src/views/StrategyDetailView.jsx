@@ -3246,7 +3246,15 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
         </div>
       </SmoothCollapse>
 
-      {/* Segmented Navigation Tabs (Ultra-compact single row, zero horizontal overflow) */}
+      {/* Persistent mobile context and tabs when scrolling through diagnostics. */}
+      <div className="sticky top-[3px] z-30 bg-background/98 backdrop-blur-xl pt-1 pb-1 md:static md:bg-transparent md:p-0">
+        <div className="md:hidden flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 px-1 pb-1.5 min-w-0">
+          <span className="text-xs font-semibold text-text strategy-name min-w-0 break-words">{s.strategy_label}</span>
+          <span className={cn("text-[11px] shrink-0 font-medium", isStrategyPaused || isStrategyGated ? "text-amber" : "text-dim")}>
+            {activeTradingMode === 'paper' ? 'Paper' : activeTradingMode === 'testnet' ? 'Testnet' : activeTradingMode === 'live' ? 'Live' : 'Strategy'} · {isStrategyPaused ? 'Paused' : isStrategyGated ? formatGateBadgeLabel(effectiveGate) : sessionActive ? 'Running' : 'Stopped'}
+          </span>
+        </div>
+      {/* Segmented Navigation Tabs */}
       <div className="grid grid-cols-3 gap-1 p-0.5 bg-surface/50 border border-border/50 rounded-xl mb-1.5 sm:mb-2 text-left" role="tablist" aria-label="Strategy Navigation">
         <button
           type="button"
@@ -3254,7 +3262,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           aria-selected={activeTab === 'pipeline'}
           onClick={() => setActiveTab('pipeline')}
           className={cn(
-            "relative min-h-[34px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+            "relative min-h-[44px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
             activeTab === 'pipeline'
               ? "text-text"
               : "text-dim hover:text-text hover:bg-surface/40"
@@ -3277,7 +3285,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           aria-selected={activeTab === 'decisions'}
           onClick={() => setActiveTab('decisions')}
           className={cn(
-            "relative min-h-[34px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+            "relative min-h-[44px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
             activeTab === 'decisions'
               ? "text-text"
               : "text-dim hover:text-text hover:bg-surface/40"
@@ -3290,9 +3298,9 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
             />
           )}
           <FileText data-micro="25" size={12} className={cn("relative z-10 shrink-0 transition-colors duration-200", activeTab === 'decisions' ? "text-accent" : "text-dim")} />
-          <span className="relative z-10 sm:hidden truncate">Log</span>
+          <span className="relative z-10 sm:hidden">Decisions</span>
           <span className="relative z-10 hidden sm:inline">{isStreamlinedOrCleaner ? 'Log' : 'Decision Log'}</span>
-          <span data-micro="50" className="relative z-10 text-[10px] font-mono text-dim tabular-nums">({strategyReasons.length})</span>
+          <span data-micro="50" className="relative z-10 hidden sm:inline text-[10px] font-mono text-dim tabular-nums">({strategyReasons.length})</span>
         </button>
 
         <button
@@ -3301,7 +3309,7 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
           aria-selected={activeTab === 'performance'}
           onClick={() => setActiveTab('performance')}
           className={cn(
-            "relative min-h-[34px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+            "relative min-h-[44px] sm:min-h-[32px] py-1 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
             activeTab === 'performance'
               ? "text-text"
               : "text-dim hover:text-text hover:bg-surface/40"
@@ -3314,10 +3322,12 @@ const StrategyDetailView = ({ s, onBack, onEdit, onEditMouseEnter, onPause, onOp
             />
           )}
           <BarChart3 data-micro="25" size={12} className={cn("relative z-10 shrink-0 transition-colors duration-200", activeTab === 'performance' ? "text-accent" : "text-dim")} />
-          <span className="relative z-10 sm:hidden truncate">Perf</span>
+          <span className="relative z-10 sm:hidden">Results</span>
           <span className="relative z-10 hidden sm:inline">{isStreamlinedOrCleaner ? 'Perf' : 'Performance & Charts'}</span>
-          <span data-micro="50" className="relative z-10 text-[10px] font-mono text-dim tabular-nums">({stratPerformance.total})</span>
+          <span data-micro="50" className="relative z-10 hidden sm:inline text-[10px] font-mono text-dim tabular-nums">({stratPerformance.total})</span>
         </button>
+      </div>
+
       </div>
 
       {/* Smooth Tab Container (Rules & Diagnostics | Decision Log | Performance & Charts) */}

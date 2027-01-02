@@ -1004,7 +1004,7 @@ export const SectionTab = React.memo(({ id, label, icon: Icon, active, onClick, 
     active={active}
     onClick={() => onClick(id)}
     className={cn(
-      "flex items-center justify-center gap-1 relative overflow-hidden transition-colors duration-200 ease-[var(--ease-out-expo)] min-h-[26px] sm:min-h-[30px] px-1.5 sm:px-3 py-0.5 rounded-lg text-[10px] sm:text-xs font-bold tracking-tight sm:tracking-wider min-w-0 w-full sm:w-auto sm:shrink-0 snap-center cursor-pointer",
+      "flex items-center justify-center gap-1 relative overflow-hidden transition-colors duration-200 ease-[var(--ease-out-expo)] min-h-[44px] sm:min-h-[30px] px-1.5 sm:px-3 py-0.5 rounded-lg text-[10px] sm:text-xs font-bold tracking-tight sm:tracking-wider min-w-0 w-full sm:w-auto sm:shrink-0 snap-center cursor-pointer",
       active
         ? "text-white font-black border-accent"
         : "border-border/70 bg-background/40 text-dim hover:border-dim/50 hover:text-text",
@@ -1132,7 +1132,7 @@ export const SectionTabs = React.memo(({ section, onSectionChange, errors }) => 
             aria-label="More configuration sections"
             aria-invalid={overflowHasError}
             className={cn(
-              "flex items-center justify-center gap-0.5 sm:gap-1 relative transition-all duration-200 min-h-[26px] sm:min-h-[30px] px-1.5 sm:px-2.5 py-0.5 rounded-lg text-[10px] sm:text-xs font-bold shrink-0 border cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+              "flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 relative transition-all duration-200 min-h-[44px] sm:min-h-[30px] px-1.5 sm:px-2.5 py-0.5 rounded-lg text-[10px] sm:text-xs font-bold shrink-0 border cursor-pointer whitespace-nowrap focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
               activeOverflowTab
                 ? "bg-accent text-white font-black border-accent shadow-[0_2px_10px_rgba(var(--accent-rgb),0.3)]"
                 : "border-border/70 bg-background/40 text-dim hover:border-dim/50 hover:text-text",
@@ -1140,7 +1140,7 @@ export const SectionTabs = React.memo(({ section, onSectionChange, errors }) => 
             )}
           >
             <TriggerIcon size={12} className={cn("shrink-0", activeOverflowTab ? "text-white" : "text-dim", overflowHasError && !activeOverflowTab && "text-red")} />
-            <span className={cn("whitespace-nowrap", !activeOverflowTab && "hidden sm:inline")}>
+            <span className="whitespace-nowrap">
               {activeOverflowTab ? activeOverflowTab.label : 'More'}
             </span>
             <ChevronDown size={10} className={cn("shrink-0 opacity-75 hidden sm:inline", activeOverflowTab ? "text-white" : "text-dim")} />
@@ -1168,7 +1168,7 @@ export const SectionTabs = React.memo(({ section, onSectionChange, errors }) => 
                   id={`config-menu-${tab.id}`}
                   onSelect={() => onSectionChange(tab.id)}
                   className={cn(
-                    "flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-xs font-semibold outline-none cursor-pointer transition-colors select-none",
+                    "flex items-center justify-between gap-2.5 px-2.5 py-2 min-h-11 sm:min-h-0 rounded-lg text-xs font-semibold outline-none cursor-pointer transition-colors select-none",
                     isSelected
                       ? "bg-accent/15 text-accent font-bold"
                       : "text-text/90 hover:bg-white/5 focus:bg-white/5"

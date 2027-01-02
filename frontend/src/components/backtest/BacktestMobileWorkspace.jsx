@@ -1,0 +1,124 @@
+import React from 'react'
+import { LayoutDashboard, List, ChartNoAxesCombined, Settings2, AlertTriangle, ChevronRight } from 'lucide-react'
+import { cn, Tooltip } from '../ui/primitives'
+import { fmtUSD, pnlClass } from '../../lib/theme'
+import { formatRuntimeDuration } from '../../utils/streamProgress'
+
+const sections = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'trades', label: 'Trades', icon: List },
+  { id: 'analytics', label: 'Analytics', icon: ChartNoAxesCombined },
+  { id: 'setup', label: 'Setup', icon: Settings2 },
+]
+
+const hasNumber = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
+const formatNumber = (value, digits = 2) => hasNumber(value) ? Number(value).toFixed(digits) : '—'
+const percent = value => hasNumber(value) ? `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)}%` : '—'
+const money = value => hasNumber(value) ? fmtUSD(value) : '—'
+
+export function BacktestMobileWorkspace({ active, onSelect, title, context, status, hasResults, canOverview, integrity, parity, isExecuting }) {
+  const warningCount = integrity?.warnings?.length || 0
+  return (
+    <div data-testid="bt-mobile-workspace" className="md:hidden sticky top-[3px] z-30 bg-background/98 border-b border-border/70 px-1 pb-2 pt-2 backdrop-blur-xl flex flex-col gap-2 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-semibold tracking-wide uppercase text-dim">Backtest · Simulation</span>
+        <span className={cn('font-semibold rounded-md px-2 py-0.5', isExecuting ? 'bg-accent/15 text-accent' : 'bg-surface text-text')}>{status}</span>
+      </div>
+      <div>
+        <h2 className="text-base font-bold leading-snug text-text strategy-name break-words">{title}</h2>
+        <p className="text-xs text-dim mt-1 leading-snug">{context}</p>
+      </div>
+      <nav aria-label="Backtest workspace" className="grid grid-cols-4 gap-1 rounded-xl bg-surface border border-border/70 p-1">
+        {sections.map(({ id, label, icon: Icon }) => {
+          const disabled = id === 'overview' ? !canOverview : id !== 'setup' && !hasResults
+          return (
+            <button key={id} type="button" aria-current={active === id ? 'page' : undefined} disabled={disabled}
+              data-testid={`bt-workspace-${id}`} onClick={() => onSelect(id)}
+              className={cn('min-h-12 min-w-0 px-1 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:cursor-not-allowed',
+                active === id ? 'bg-accent/15 text-text ring-1 ring-inset ring-accent/70' : 'text-dim hover:text-text hover:bg-background')}>
+              <Icon size={16} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          )
+        })}
+      </nav>
+      {hasResults && (warningCount > 0 || !parity) && (
+        <button type="button" onClick={() => onSelect('analytics')} data-testid="bt-mobile-integrity-link"
+          className={cn('min-h-11 text-left px-2.5 py-1.5 rounded-lg border flex items-center gap-2 text-xs font-medium',
+            integrity?.hasHighSeverity ? 'border-red/35 bg-red/10 text-red' : 'border-amber/35 bg-amber/10 text-amber')}>
+          <AlertTriangle size={15} className="shrink-0" aria-hidden="true" />
+          <span className="flex-1 min-w-0">{warningCount ? `${warningCount} integrity warning${warningCount === 1 ? '' : 's'}` : 'Legacy replay limitations'}{warningCount && !parity ? ' · Legacy replay' : ''}</span>
+          <span className="shrink-0">Review</span><ChevronRight size={14} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  )
+}
+
+function MiniMetric({ label, value, detail, color, tooltip }) {
+  return <Tooltip content={tooltip}><div tabIndex={0} className="min-w-0 py-2.5 px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent">
+    <div className="text-xs font-medium text-dim">{label}</div>
+    <div className={cn('font-mono tabular-nums text-lg font-bold break-words mt-0.5', color || 'text-text')}>{value}</div>
+    {detail && <div className="text-xs text-dim leading-snug">{detail}</div>}
+  </div></Tooltip>
+}
+
+export function BacktestMobileOverview({ result, ledger, onSelect }) {
+  return (
+    <section aria-label="Backtest performance summary" className="md:hidden bg-surface rounded-2xl border border-border/65 min-w-0 overflow-hidden" data-testid="bt-mobile-summary">
+      <div className="p-3.5 grid grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-3 items-start">
+        <div className="min-w-0">
+          <div className="text-xs text-dim font-medium">Net return</div>
+          <div className={cn('text-2xl min-[380px]:text-3xl font-mono font-bold tabular-nums tracking-tight mt-1 break-words', hasNumber(result.totalPnl) && pnlClass(result.totalPnl))}>{money(result.totalPnl)}</div>
+          <span className={cn('text-sm font-semibold tabular-nums', hasNumber(result.pnlPct) && pnlClass(result.pnlPct))}>{percent(result.pnlPct)}</span>
+          <div className="text-xs text-dim mt-1">Start {money(result.startingBalance)}</div>
+        </div>
+        <div tabIndex={0} className="min-w-0 bg-background/70 rounded-xl px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          <Tooltip content="Largest peak-to-trough equity decline during the simulation."><div className="text-xs text-dim font-medium">Max drawdown</div></Tooltip>
+          <div className="font-mono text-xl font-bold text-red tabular-nums break-words mt-1">{hasNumber(result.maxDrawdownPct) ? `${Math.abs(Number(result.maxDrawdownPct)).toFixed(2)}%` : '—'}</div>
+          <div className="text-xs text-dim break-words mt-1">{money(result.maxDrawdown)}</div>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 divide-x divide-border/60 border-y border-border/60">
+        <MiniMetric label="Profit factor" value={formatNumber(result.profitFactor)} tooltip="Gross wins divided by gross losses." />
+        <MiniMetric label="Win rate" value={hasNumber(result.winRate) ? `${Number(result.winRate).toFixed(1)}%` : '—'} detail={hasNumber(result.totalTrades) ? `${result.totalTrades} trades` : undefined} tooltip="Share of simulated trades closed in profit." />
+      </div>
+      <div className="grid grid-cols-2 divide-x divide-border/60">
+        <MiniMetric label="Sharpe" value={formatNumber(result.sharpeRatio)} detail="Per-trade" tooltip="Mean per-trade return divided by standard deviation; not annualized." />
+        <MiniMetric label="Sortino" value={formatNumber(ledger.sortino)} detail="Per-trade" tooltip="Mean per-trade return divided by downside deviation, using the complete ledger and a zero target. Not annualized; unavailable when there is no downside or data is incomplete." />
+      </div>
+      <div className="border-t border-border/60 flex items-center justify-between gap-2 px-3 py-1.5">
+        <div className="min-w-0"><div className="text-xs text-dim">Longest losing streak</div><div className="text-base font-semibold tabular-nums text-text">{ledger.maxLossStreak === null ? '—' : `${ledger.maxLossStreak} trade${ledger.maxLossStreak === 1 ? '' : 's'}`}</div></div>
+        <button type="button" className="min-h-11 px-2 text-xs font-semibold text-accent-light flex items-center gap-1" onClick={() => onSelect('analytics')}>Review &amp; export <ChevronRight size={14} /></button>
+      </div>
+    </section>
+  )
+}
+
+
+// Secondary measurements reuse the existing result fields, without duplicating the
+// overview or treating absent legacy fields as measured zeros.
+export function BacktestMobileEconomics({ result, avgR, rCount }) {
+  const rows = [
+    ['Closed wins / losses', hasNumber(result.wins) && hasNumber(result.losses) ? `${result.wins} / ${result.losses}` : '—', 'Count of winning and losing simulated trades.'],
+    ['Average win', money(result.avgWin), 'Average P&L of positive trades.'],
+    ['Average loss', money(result.avgLoss), 'Average loss on negative trades.'],
+    ['Expectancy', money(result.expectancy), 'Average expected P&L per simulated trade.'],
+    ['Average R', rCount > 0 ? `${avgR.toFixed(2)}R` : '—', 'Average realized R-multiple across trades with risk metadata.'],
+    ['Exchange fees', hasNumber(result.totalFees) ? money(-Math.abs(Number(result.totalFees))) : '—', 'Simulated exchange fees deducted.'],
+    ['Simulation runtime', hasNumber(result.executionTimeMs) ? formatRuntimeDuration(result.executionTimeMs) : '—', 'Time taken to run the simulation.'],
+  ]
+  return (
+    <section className="md:hidden bg-surface border border-border/65 rounded-xl p-3.5 min-w-0" aria-label="Trade economics">
+      <h3 className="font-semibold text-sm text-text">Trade economics</h3>
+      <dl className="mt-2 divide-y divide-border/50">
+        {rows.map(([label, value, tip]) => <Tooltip key={label} content={tip}>
+          <div tabIndex={0} className="min-h-10 flex items-center justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+            <dt className="text-xs text-dim">{label}</dt>
+            <dd className="text-xs text-text font-mono tabular-nums font-semibold text-right min-w-0 break-words">{value}</dd>
+          </div>
+        </Tooltip>)}
+      </dl>
+    </section>
+  )
+}

@@ -57,7 +57,7 @@ import { BacktestClosestMatchesCard } from './backtest/BacktestClosestMatchesCar
 import { BacktestRejectionsCard } from './backtest/BacktestRejectionsCard'
 import { SavedBacktestHistoryPanel } from './backtest/SavedBacktestHistoryPanel'
 import { BacktestPeriodicPerformanceCard } from './backtest/BacktestPeriodicPerformanceCard'
-import { BacktestMobileWorkspace, BacktestMobileOverview, BacktestMobileEconomics } from './backtest/BacktestMobileWorkspace'
+import { BacktestMobileWorkspace, BacktestMobileOverview, BacktestMobileEconomics, BacktestMobileEmptyState } from './backtest/BacktestMobileWorkspace'
 import { summarizeBacktestLedger } from '../utils/backtestOverview.js'
 import { BacktestBatchLeaderboard } from './backtest/BacktestBatchLeaderboard'
 import {
@@ -163,11 +163,12 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
   // Vertical Density & Collapse Controls
   const [setupCollapsed, setSetupCollapsed] = useState(false)
-  const [workspaceTab, setWorkspaceTab] = useState('setup')
+  const isMobileWorkspace = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+  const [workspaceTab, setWorkspaceTab] = useState(() => isMobileWorkspace() ? 'overview' : 'setup')
+  const initialRestoreAttemptedRef = useRef(false)
   const workspaceStartRef = useRef(null)
   const workspaceScrollRef = useRef({})
   const pendingWorkspaceScrollRef = useRef(undefined)
-  const isMobileWorkspace = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
   const switchWorkspace = useCallback((next) => {
     if (next === workspaceTab) return
     if (isMobileWorkspace()) {
@@ -176,6 +177,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     }
     setWorkspaceTab(next)
     if (next === 'setup') setSetupCollapsed(false)
+    if (next === 'runs') setSavedRunsExpanded(true)
   }, [workspaceTab])
   // Restore scroll after the visible pane has been laid out (mobile only).
   React.useLayoutEffect(() => {
@@ -241,6 +243,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
 
   // Execution & Output State + Saved Backtest History (up to 100 runs via IndexedDB + localStorage)
   const [savedRuns, setSavedRuns] = useState(() => loadBacktestHistory())
+  const [historyHydrated, setHistoryHydrated] = useState(false)
   const [activeSavedRunId, setActiveSavedRunId] = useState(null)
   const [isExecuting, setIsExecuting] = useState(false)
 
@@ -250,11 +253,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       if (active && Array.isArray(hydrated) && hydrated.length > 0) {
         setSavedRuns(hydrated)
       }
+    }).catch(() => {
+      // Existing synchronous browser history remains available if deep storage fails.
+    }).finally(() => {
+      if (active) setHistoryHydrated(true)
     })
     return () => { active = false }
   }, [])
   const [liveProgress, setLiveProgress] = useState(null)
   const [results, setResults] = useState(null)
+  const [resultFromHistory, setResultFromHistory] = useState(false)
   const [executionErr, setExecutionErr] = useState(null)
   const [tradeFilter, setTradeFilter] = useState('all') // 'all' | 'win' | 'loss'
   const [searchQuery, setSearchQuery] = useState('')
@@ -920,6 +928,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     const controller = new AbortController()
     abortControllerRef.current = controller
 
+    initialRestoreAttemptedRef.current = true
     setIsExecuting(true)
     setWorkspaceTab('overview')
     workspaceScrollRef.current = {}
@@ -981,6 +990,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       if (controller.signal.aborted) return
 
       setResults(data)
+      setResultFromHistory(false)
       setWorkspaceTab('overview')
       setSelectedTradeForChart(null)
       setShowAllPerfPairs(false)
@@ -1079,6 +1089,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     const daysLabel = formatDurationLabel(batchDays)
 
     batchRunRecordsRef.current = new Map()
+    initialRestoreAttemptedRef.current = true
     setIsExecuting(true)
     setWorkspaceTab('overview')
     workspaceScrollRef.current = {}
@@ -1278,6 +1289,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
           : null
         if (topRecord?.result) {
           setResults(topRecord.result)
+          setResultFromHistory(false)
           setWorkspaceTab('overview')
           setActiveSavedRunId(topRecord.id)
           setActiveRunMeta({
@@ -1445,12 +1457,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       .map((s) => s.symbol)
   }, [results?.symbolPerformance, activeWatchlistSet])
 
-  const handleLoadSavedRun = useCallback((run) => {
+  const handleLoadSavedRun = useCallback((run, { preserveSetup = false, keepPane = false } = {}) => {
     if (!run || !run.result) return
+    initialRestoreAttemptedRef.current = true
     setResults(run.result)
-    setWorkspaceTab('overview')
-    workspaceScrollRef.current = {}
-    pendingWorkspaceScrollRef.current = null
+    setResultFromHistory(true)
+    if (!keepPane) {
+      setWorkspaceTab('overview')
+      workspaceScrollRef.current = {}
+      pendingWorkspaceScrollRef.current = null
+    }
     setActiveSavedRunId(run.id)
     setActiveRunMeta({
       strategyLabel: run.strategyLabel || 'Strategy',
@@ -1467,14 +1483,36 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     setSearchQuery('')
     setVisibleTradeCount(TRADE_PAGE_SIZE)
     setShowAllPerfPairs(false)
-    setSetupCollapsed(true)
     setLastPinFeedback(null)
-    if (Array.isArray(run.symbols) && run.symbols.length > 0) setSelectedSymbols(run.symbols)
-    if (run.days) setDays(run.days)
-    if (run.scanInterval) setScanInterval(run.scanInterval)
-    if (run.startingBalance) setStartingBalance(run.startingBalance)
-    if (typeof run.useGlobalScanner === 'boolean') setUseGlobalScanner(run.useGlobalScanner)
+    if (!preserveSetup) {
+      setSetupCollapsed(true)
+      if (Array.isArray(run.symbols) && run.symbols.length > 0) setSelectedSymbols(run.symbols)
+      if (run.days) setDays(run.days)
+      if (run.scanInterval) setScanInterval(run.scanInterval)
+      if (run.startingBalance) setStartingBalance(run.startingBalance)
+      if (typeof run.useGlobalScanner === 'boolean') setUseGlobalScanner(run.useGlobalScanner)
+    }
   }, [])
+
+  // Reopen the last viewed (or most recent) stored result on mobile after IndexedDB
+  // hydration. Only restore display state: never alter the current simulation draft,
+  // trigger a request, or take over a run the user already started.
+  useEffect(() => {
+    if (!historyHydrated || initialRestoreAttemptedRef.current || !isMobileWorkspace()) return
+    initialRestoreAttemptedRef.current = true
+    if (isExecuting || results) return
+    const stored = savedRuns.filter(run => run?.id && run.result && typeof run.result === 'object')
+    if (!stored.length) return
+    let lastId = null
+    try { lastId = localStorage.getItem('momentum_backtest_last_viewed_v1') } catch (_) {}
+    const mostRecent = stored.reduce((latest, run) => Number(run.savedAt || 0) > Number(latest.savedAt || 0) ? run : latest)
+    handleLoadSavedRun(stored.find(run => run.id === lastId) || mostRecent, { preserveSetup: true, keepPane: true })
+  }, [historyHydrated, isExecuting, results, savedRuns, handleLoadSavedRun])
+
+  useEffect(() => {
+    if (!activeSavedRunId || !results) return
+    try { localStorage.setItem('momentum_backtest_last_viewed_v1', activeSavedRunId) } catch (_) {}
+  }, [activeSavedRunId, results])
 
   const handleInspectBatchRow = useCallback((row) => {
     if (!row?.savedRunId) return
@@ -1742,17 +1780,11 @@ export const BacktestPanel = ({ onApplyConfig }) => {
     : selectedSymbols.slice(0, COMPACT_PAIR_LIMIT)
   const hiddenPairCount = Math.max(0, selectedSymbols.length - visibleSelectedSymbols.length)
 
-  useEffect(() => {
-    if (workspaceTab === 'overview' && !isExecuting && !results && !batchState) {
-      setWorkspaceTab('setup')
-      setSetupCollapsed(false)
-    }
-  }, [workspaceTab, isExecuting, results, batchState])
   const ledgerMetrics = useMemo(() => summarizeBacktestLedger(results), [results])
-  const viewingResult = Boolean(results) && !isExecuting && workspaceTab !== 'setup'
-  const workspaceTitle = viewingResult ? currentRunRecord?.strategyLabel || strategyTitle : isBatchMode ? `Batch · ${batchPlan.queue.length} presets` : strategyTitle
+  const viewingResult = Boolean(results) && !isExecuting && ['overview', 'trades', 'analytics'].includes(workspaceTab)
+  const workspaceTitle = workspaceTab === 'runs' ? 'Saved backtests' : viewingResult ? currentRunRecord?.strategyLabel || strategyTitle : isBatchMode ? `Batch · ${batchPlan.queue.length} presets` : strategyTitle
   const pairCountLabel = (count) => `${count} pair${count === 1 ? '' : 's'}`
-  const workspaceContext = viewingResult
+  const workspaceContext = workspaceTab === 'runs' ? `${savedRuns.length} saved run${savedRuns.length === 1 ? '' : 's'} on this device` : viewingResult
     ? `${formatDurationLabel(currentRunRecord?.days || days)} · ${currentRunRecord?.scanInterval || scanInterval} · ${pairCountLabel(currentRunRecord?.symbols?.length || 0)}${results.diagnostics?.stepInterval ? ` · ${results.diagnostics.stepInterval} replay` : ''}`
     : `${formatDurationLabel(days)} · ${isBatchMode && batchUsePresetIntervals ? 'Preset timeframes' : scanInterval} · ${pairCountLabel(selectedSymbols.length)}`
 
@@ -1761,8 +1793,8 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       <div ref={workspaceStartRef} className="md:hidden h-0" aria-hidden="true" />
       <BacktestMobileWorkspace active={workspaceTab} onSelect={switchWorkspace}
         title={workspaceTitle} context={workspaceContext}
-        status={isExecuting ? 'Running' : viewingResult ? 'Completed' : workspaceTab === 'overview' && batchState ? 'Batch completed' : results ? 'Editing setup' : 'Setup'}
-        hasResults={Boolean(results) && !isExecuting} canOverview={Boolean(results || isExecuting || batchState)}
+        status={isExecuting ? 'Running' : workspaceTab === 'runs' ? 'History' : viewingResult ? (resultFromHistory ? 'Saved result' : 'Completed') : workspaceTab === 'overview' && batchState ? 'Batch completed' : workspaceTab === 'setup' ? 'Setup' : 'No result'}
+        hasResults={Boolean(results) && !isExecuting} savedCount={savedRuns.length}
         integrity={backtestIntegrity} parity={results?.diagnostics?.liveParity} isExecuting={isExecuting}
       />
       <div className={paneClass('setup')}>
@@ -2667,7 +2699,7 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         </div>
       )}
 
-      <div className={paneClass('setup')}>
+      <div className={paneClass('runs')}>
       {/* Saved Backtest History (Memoized, Windowed, Multi-Facet Filterable, up to 100 runs) */}
       <SavedBacktestHistoryPanel
         savedRuns={savedRuns}
@@ -2687,9 +2719,9 @@ export const BacktestPanel = ({ onApplyConfig }) => {
         onDownloadBundle={handleDownloadReviewBundle}
       />
 
-      {/* Pre-Run Empty State — shown only for first-time users without saved runs */}
+      {/* Pre-run desktop guide, while mobile gets a focused empty state below. */}
       {!isExecuting && !results && !executionErr && savedRuns.length === 0 && (
-        <div className="bg-surface/60 border border-border/60 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-2 min-w-0">
+        <div className="hidden md:flex bg-surface/60 border border-border/60 rounded-2xl p-3.5 sm:p-4 flex-col gap-2 min-w-0">
           <h3 className="text-xs sm:text-sm font-semibold text-text">What you’ll see after running</h3>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 text-xs text-dim">
             <div className="space-y-0.5">
@@ -2715,6 +2747,16 @@ export const BacktestPanel = ({ onApplyConfig }) => {
       )}
 
       </div>
+
+      {!isExecuting && ((workspaceTab !== 'setup' && workspaceTab !== 'runs' && !results && !(workspaceTab === 'overview' && batchState)) ||
+        (workspaceTab === 'runs' && savedRuns.length === 0)) && (
+        <BacktestMobileEmptyState pane={workspaceTab} loading={!historyHydrated}
+          savedCount={savedRuns.length} onSelect={switchWorkspace}
+          onOpenLatest={() => {
+            const latest = savedRuns.reduce((best, run) => !best || Number(run.savedAt || 0) > Number(best.savedAt || 0) ? run : best, null)
+            if (latest) handleLoadSavedRun(latest, { preserveSetup: true })
+          }} />
+      )}
 
       {/* Results Workspace View */}
       {isExecuting && !batchState?.running ? (

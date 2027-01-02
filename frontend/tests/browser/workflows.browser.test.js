@@ -54,9 +54,55 @@ test('Backtest renders an empty result when the response omits trades', async ()
       }) + '\n',
     }));
     await page.goto(origin + '/tests/browser/fixture.html?backtest');
+    await page.getByTestId('bt-workspace-setup').click();
     await page.getByRole('button', { name: 'Run Backtest' }).click();
     await page.getByTestId('bt-workspace-trades').click();
     await page.getByText('No trades match the selected filter or search query.').waitFor();
+  });
+});
+
+test('Fresh mobile backtest shows actionable empty panes rather than disabled navigation', async () => {
+  await withPage(320, async (page) => {
+    await page.route('**/presets', (route) => route.fulfill({json: []}));
+    let runs = 0;
+    await page.route('**/session/backtest/stream', route => { runs++; return route.abort(); });
+    await page.goto(origin + '/tests/browser/fixture.html?backtest');
+    await page.getByText('No backtest result yet', {exact:true}).waitFor();
+    for (const [tab, heading] of [['trades','No simulated trades yet'],['analytics','No analytics yet'],['runs','No saved backtests yet']]) {
+      const button = page.getByTestId(`bt-workspace-${tab}`);
+      assert.equal(await button.isEnabled(), true);
+      await button.click();
+      await page.getByText(heading,{exact:true}).waitFor();
+    }
+    await page.getByRole('button',{name:'Configure backtest',exact:true}).click();
+    await page.getByTestId('bt-run-primary-btn').waitFor();
+    assert.equal(runs,0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  });
+});
+
+test('Mobile restores previously viewed saved result without changing the active draft', async () => {
+  await withPage(390, async (page) => {
+    const result = { startingBalance: 10000, totalTrades: 0, totalPnl: 50, pnlPct: 0.5, wins: 0, losses: 0, maxDrawdown: 2, maxDrawdownPct: 0.02, profitFactor: 0, winRate: 0, equityCurve: [], trades: [] };
+    await page.addInitScript(({ result }) => {
+      localStorage.setItem('momentum_backtest_history_v1', JSON.stringify([
+        { id:'newer', savedAt:200, strategyLabel:'Newer result', days:60, scanInterval:'4h', symbols:['ETHUSDT'], startingBalance:10000, result },
+        { id:'previous', savedAt:100, strategyLabel:'Previous viewed result', days:365, scanInterval:'1d', symbols:['SOLUSDT'], startingBalance:10000, result },
+      ]));
+      localStorage.setItem('momentum_backtest_last_viewed_v1','previous');
+    }, {result});
+    await page.route('**/presets', (route) => route.fulfill({json: []}));
+    await page.goto(origin + '/tests/browser/fixture.html?backtest');
+    await page.getByTestId('bt-mobile-summary').waitFor();
+    const workspace = page.getByTestId('bt-mobile-workspace');
+    await workspace.getByRole('heading',{name:'Previous viewed result',exact:true}).waitFor();
+    await workspace.getByText(/1 year · 1d · 1 pair/).waitFor();
+    await page.getByTestId('bt-workspace-setup').click();
+    await workspace.getByRole('heading',{name:'Browser Fixture',exact:true}).waitFor();
+    await workspace.getByText(/14 days · 5m · 1 pair/).waitFor();
+    await page.getByTestId('bt-workspace-runs').click();
+    await page.getByRole('button',{name:/Newer result/}).first().click();
+    await workspace.getByRole('heading',{name:'Newer result',exact:true}).waitFor();
   });
 });
 
@@ -89,6 +135,7 @@ for (const width of [320, 390, 1024]) {
         });
       });
       await page.goto(origin + (width === 390 ? '/tests/browser/fixture.html?screen=history#history?tab=backtest' : '/tests/browser/fixture.html?backtest'));
+      if (width < 768) await page.getByTestId('bt-workspace-setup').click();
       await page.getByRole('button', { name: 'Run Backtest' }).click();
       if (width < 768) {
         const overview = page.getByTestId('bt-workspace-overview');
@@ -138,6 +185,30 @@ for (const width of [320, 390, 1024]) {
         await page.getByTestId('bt-workspace-overview').click();
         await page.getByTestId('bt-mobile-summary').waitFor();
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        await page.getByTestId('bt-workspace-runs').click();
+        await page.getByText('Saved Backtests', {exact:true}).waitFor();
+        // The persisted IDB copy survives refresh even if the smaller localStorage copy is missing.
+        await page.waitForFunction(async () => {
+          const record = await new Promise(resolve => {
+            const req = indexedDB.open('momentum_backtest_history_db_v1', 1);
+            req.onsuccess = () => {
+              const db = req.result;
+              const query = db.transaction('runs','readonly').objectStore('runs').get('history_v1');
+              query.onsuccess = () => {db.close(); resolve(query.result);};
+              query.onerror = () => {db.close(); resolve(null);};
+            };
+            req.onerror = () => resolve(null);
+          });
+          return Array.isArray(record) && record.length > 0;
+        });
+        await page.evaluate(() => localStorage.removeItem('momentum_backtest_history_v1'));
+        await page.reload();
+        await page.getByTestId('bt-mobile-summary').waitFor();
+        assert.equal(await page.getByTestId('bt-workspace-overview').getAttribute('aria-current'), 'page');
+        await page.getByTestId('bt-mobile-workspace').getByText('Saved result', {exact:true}).waitFor();
+        assert.equal(runs, 1, 'refresh restored a stored result instead of running again');
+        await page.getByTestId('bt-workspace-trades').click();
+        await page.getByText('Simulated Trade Log', {exact:true}).waitFor();
       } else {
         await page.getByTestId('bt-results-toolbar').waitFor();
         assert.equal(await page.getByTestId('bt-mobile-workspace').isVisible(), false);

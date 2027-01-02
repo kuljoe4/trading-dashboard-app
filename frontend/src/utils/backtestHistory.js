@@ -69,8 +69,18 @@ const openHistoryDb = () => {
           db.createObjectStore(IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      let settled = false;
+      const settle = (db) => {
+        if (settled) {
+          try { db?.close(); } catch { /* noop */ }
+          return;
+        }
+        settled = true;
+        resolve(db);
+      };
+      req.onsuccess = () => settle(req.result);
+      req.onerror = () => settle(null);
+      req.onblocked = () => settle(null);
     } catch {
       resolve(null);
     }

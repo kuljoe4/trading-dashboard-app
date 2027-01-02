@@ -209,7 +209,8 @@ describe('Layout CLS & WCAG 2.1 UX Standards', () => {
     );
 
     assert.ok(
-      /max-w-\[1160px\][^\n"]*\bmx-auto px-2\.5 pt-2\.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6/.test(historyViewSource) &&
+      /w-full min-w-0 overflow-x-clip mx-auto px-2\.5 pt-2\.5 sm:px-4 sm:pt-4 md:px-6 md:pt-6/.test(historyViewSource) &&
+      historyViewSource.includes('effectiveViewTab === \'backtest\' ? "max-w-[1488px]" : "max-w-[1160px]"') &&
       !historyViewSource.includes('hover:translate-x-1'),
       'HistoryView must use unified mobile-first container padding and eliminate horizontal hover translate layout shifts on TradeItem'
     );

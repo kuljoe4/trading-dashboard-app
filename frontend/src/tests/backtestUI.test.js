@@ -119,8 +119,8 @@ describe('Backtest API & UI Integration', () => {
       'EquityCurve must size naturally when header is shown and clip its SVG cleanly'
     );
     assert.ok(
-      panelSrc.includes('col-span-2 md:col-span-2 lg:col-span-1'),
-      '7th Fees & Speed KPI card should span remaining columns on 2-col mobile and 4-col tablet grids'
+      panelSrc.includes('bt-desktop-summary') && panelSrc.includes('grid-cols-2 @min-[700px]/summary:grid-cols-4') && panelSrc.includes('label="Loss Streak"') && panelSrc.includes('label="Fees & Speed"'),
+      'Desktop KPI grid must use two or four columns by available width and include loss streak and fees'
     );
     assert.ok(
       panelSrc.includes('backtestStream') &&

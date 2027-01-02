@@ -145,6 +145,7 @@ export const BrandedSelect = React.forwardRef(
       prefixIcon: PrefixIcon,
       searchable = false,
       wrapLabelOnMobile = false,
+      wrapLabel = false,
       searchPlaceholder = 'Search…',
       emptyMessage = 'No options available',
       error = false,
@@ -285,13 +286,14 @@ export const BrandedSelect = React.forwardRef(
               !error && warning && 'border-amber/65 hover:border-amber focus-visible:border-amber focus-visible:ring-amber/25',
               SIZE_CLASSES[size] || SIZE_CLASSES.sm,
               wrapLabelOnMobile && "strategy-name-select",
+              wrapLabel && "h-auto whitespace-normal",
               className,
             )}
             {...rest}
           >
             <span className="flex items-center gap-1.5 min-w-0 flex-1">
               {PrefixIcon && <PrefixIcon size={13} className="shrink-0 text-dim group-data-[state=open]:text-accent transition-colors" />}
-              <span className={cn('truncate min-w-0', wrapLabelOnMobile && 'strategy-name', !selectedItem && 'text-dim font-medium')}>
+              <span className={cn('min-w-0', wrapLabel ? 'whitespace-normal [overflow-wrap:anywhere]' : 'truncate', wrapLabelOnMobile && 'strategy-name', !selectedItem && 'text-dim font-medium')}>
                 {selectedItem ? selectedItem.label : placeholder}
               </span>
             </span>
@@ -405,7 +407,7 @@ export const BrandedSelect = React.forwardRef(
                           )}
                         >
                           <div className="flex flex-col min-w-0 flex-1">
-                            <span className={cn("truncate leading-snug", wrapLabelOnMobile && "strategy-name")}>{item.label}</span>
+                            <span className={cn("leading-snug", wrapLabel ? "whitespace-normal [overflow-wrap:anywhere]" : "truncate", wrapLabelOnMobile && "strategy-name")}>{item.label}</span>
                             {item.meta ? (
                               <>
                                 <span className="text-[10px] text-dim font-mono font-normal truncate mt-0.5">

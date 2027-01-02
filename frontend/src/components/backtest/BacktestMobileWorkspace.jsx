@@ -62,6 +62,40 @@ export function BacktestMobileWorkspace({ active, onSelect, title, context, stat
   )
 }
 
+// Desktop uses the same workspace state as mobile, with a horizontal navigation
+// bar and a deliberate escape hatch for users who prefer the full scrolling report.
+export function BacktestDesktopWorkspace({ active, onSelect, allSections, onToggleAll, title, context, status, savedCount, hasResults, integrity, parity, isExecuting }) {
+  const warningCount = integrity?.warnings?.length || 0
+  const tabs = [sections[3], ...sections.slice(0, 3), { id: 'runs', label: 'Runs', icon: History }]
+  return <div data-testid="bt-desktop-workspace" className="hidden md:flex sticky top-[3px] z-30 bg-background/95 backdrop-blur-xl border border-border rounded-2xl p-3 flex-col gap-2 min-w-0">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap gap-2 items-center text-[11px] font-semibold">
+          <span className="uppercase tracking-wide text-dim">Backtest · Simulation</span>
+          <span className="rounded-md px-2 py-0.5 bg-surface text-text">{status}</span>
+        </div>
+        <h2 className="text-base font-bold text-text whitespace-normal [overflow-wrap:anywhere] leading-snug mt-1">{title}</h2>
+        <p className="text-xs text-dim mt-0.5">{context}</p>
+      </div>
+      {hasResults && <button type="button" aria-pressed={allSections} onClick={onToggleAll}
+        data-testid="bt-desktop-all" className={cn('min-h-9 rounded-lg border px-3 text-xs font-semibold shrink-0 focus-visible:ring-2 focus-visible:ring-accent', allSections ? 'bg-accent/15 border-accent/50 text-text' : 'border-border text-dim hover:text-text')}>
+        All sections
+      </button>}
+    </div>
+    <nav aria-label="Desktop Backtest workspace" className="grid grid-cols-5 gap-1 rounded-xl p-1 bg-surface border border-border/60">
+      {tabs.map(({id,label,icon:Icon}) => <button key={id} type="button"
+        data-testid={`bt-desktop-${id}`} aria-current={!allSections && active===id ? 'page' : undefined}
+        onClick={()=>onSelect(id)} className={cn('min-h-9 min-w-0 px-1 rounded-lg flex items-center justify-center flex-wrap gap-x-1.5 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-accent', !allSections && active===id ? 'bg-accent/15 text-text ring-1 ring-inset ring-accent/60' : 'text-dim hover:text-text hover:bg-background')}>
+        <Icon size={15} aria-hidden="true" className="shrink-0" />{label}{id==='runs' && <span className="tabular-nums">({savedCount})</span>}
+      </button>)}
+    </nav>
+    {hasResults && (warningCount || !parity) ? <button type="button" onClick={()=>onSelect('analytics')}
+      data-testid="bt-desktop-integrity-link" className={cn('text-left min-h-8 px-2 py-1 rounded-lg border inline-flex items-center gap-2 text-xs',integrity?.hasHighSeverity?'border-red/35 bg-red/10 text-red':'border-amber/35 bg-amber/10 text-amber')}>
+        <AlertTriangle size={14} className="shrink-0" />{warningCount ? `${warningCount} integrity warning${warningCount===1?'':'s'}` : 'Legacy replay limitations'}{warningCount && !parity ? ' · Legacy replay' : ''}<span className="ml-auto font-semibold">Review</span><ChevronRight size={14}/>
+      </button> : null}
+  </div>
+}
+
 function MiniMetric({ label, value, detail, color, tooltip }) {
   return <Tooltip content={tooltip}><div tabIndex={0} className="min-w-0 py-2.5 px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent">
     <div className="text-xs font-medium text-dim">{label}</div>
@@ -141,12 +175,12 @@ const emptyCopy = {
 export function BacktestMobileEmptyState({ pane, loading, savedCount, onSelect, onOpenLatest }) {
   const [heading, description] = emptyCopy[pane] || emptyCopy.overview
   const Icon = loading ? Loader2 : pane === 'runs' ? History : BarChart3
-  return <section className="md:hidden bg-surface rounded-2xl border border-border p-5 text-center flex flex-col items-center gap-3 min-w-0" data-testid="bt-mobile-empty-state" aria-live="polite">
+  return <section className="bg-surface rounded-2xl border border-border p-5 md:p-8 text-center flex flex-col items-center gap-3 min-w-0" data-testid="bt-mobile-empty-state" aria-live="polite">
     <div className="bg-accent/10 text-accent rounded-xl p-3"><Icon size={24} aria-hidden="true" className={loading ? 'animate-spin' : undefined} /></div>
     <h3 className="text-base font-bold text-text">{loading ? 'Checking saved backtests…' : heading}</h3>
     <p className="text-sm text-dim leading-relaxed">{loading ? 'Results saved on this device will appear here. You can set up a new test while this loads.' : description}</p>
-    {!loading && savedCount > 0 && pane !== 'runs' && <button type="button" onClick={onOpenLatest} className="min-h-11 w-full bg-accent/15 text-accent-light border border-accent/40 rounded-xl font-semibold text-sm">Open latest result</button>}
-    <button type="button" onClick={() => onSelect('setup')} className="min-h-11 w-full bg-accent text-on-accent rounded-xl font-semibold text-sm">Configure backtest</button>
-    {pane !== 'runs' && savedCount > 0 && <button type="button" onClick={() => onSelect('runs')} className="min-h-11 w-full border border-border rounded-xl text-sm font-semibold text-text">Browse saved runs ({savedCount})</button>}
+    {!loading && savedCount > 0 && pane !== 'runs' && <button type="button" onClick={onOpenLatest} className="min-h-11 w-full md:max-w-xs bg-accent/15 text-accent-light border border-accent/40 rounded-xl font-semibold text-sm">Open latest result</button>}
+    <button type="button" onClick={() => onSelect('setup')} className="min-h-11 w-full md:max-w-xs bg-accent text-on-accent rounded-xl font-semibold text-sm">Configure backtest</button>
+    {pane !== 'runs' && savedCount > 0 && <button type="button" onClick={() => onSelect('runs')} className="min-h-11 w-full md:max-w-xs border border-border rounded-xl text-sm font-semibold text-text">Browse saved runs ({savedCount})</button>}
   </section>
 }
